@@ -216,7 +216,23 @@ func (s *Service) fetchCachedAlternative(
 	incremental bool,
 	failure *feed.FetchResult,
 ) (*feed.FetchResult, bool) {
-	return s.fetchAlternativeURL(ctx, podcast, cached.AlternativeFeedURL, cached.Verification, lastFetchTime, incremental, failure)
+	result, ok := s.fetchAlternativeURL(ctx, podcast, cached.AlternativeFeedURL, cached.Verification, lastFetchTime, incremental, failure)
+	if !s.feedReviewsEnabled {
+		return result, ok
+	}
+	if ok {
+		var current models.PodcastAlternativeFeed
+		if err := s.db.WithContext(ctx).First(&current, cached.ID).Error; err != nil ||
+			current.Status != models.AlternativeCacheVerified ||
+			current.AlternativeFeedURL != cached.AlternativeFeedURL || current.IdentityKey != cached.IdentityKey {
+			setAlternativeVerification(failure, feed.IdentityVerificationUnavailable)
+			return nil, false
+		}
+	}
+	if ok {
+		s.observeAlternative(ctx, podcast.ID, cached.AlternativeFeedURL, result, nil)
+	}
+	return result, ok
 }
 
 func (s *Service) fetchAlternativeURL(
@@ -234,7 +250,9 @@ func (s *Service) fetchAlternativeURL(
 	)
 	if s.feedReviewsEnabled {
 		alternative, err = s.fetchPublicAlternative(ctx, candidateURL)
-		s.observeAlternative(ctx, podcast.ID, candidateURL, alternative, err)
+		if err != nil {
+			s.observeAlternative(ctx, podcast.ID, candidateURL, alternative, err)
+		}
 		if err == nil && incremental {
 			alternative.SetIncrementalItems(lastFetchTime)
 		}
