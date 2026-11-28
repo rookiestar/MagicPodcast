@@ -31,6 +31,7 @@ const (
 	defaultFeedTLSHandshakeTimeout   = 10 * time.Second
 	defaultFeedResponseHeaderTimeout = 15 * time.Second
 	defaultFeedOverallTimeout        = 30 * time.Second
+	art19FeedOverallTimeout          = 90 * time.Second
 
 	// Robots.txt fetch bounds. A robots lookup is a single bounded GET per
 	// admission check (the gate's singleflight + cache prevent a Feed storm from
@@ -49,6 +50,7 @@ type FeedHTTPConfig struct {
 	TLSHandshakeTimeout   time.Duration
 	ResponseHeaderTimeout time.Duration
 	OverallTimeout        time.Duration
+	art19OverallTimeout   time.Duration
 	// ConfiguredEgressLabel records which egress path the application is
 	// configured to use. It is a configuration tag ONLY — not proof of the real
 	// public egress — and is emitted as configured_egress_label in failure logs
@@ -62,8 +64,12 @@ type FeedHTTPConfig struct {
 // timeout. It lets callers keep passing a single timeout while still getting
 // layered connect/TLS/response-header behavior.
 func DefaultFeedHTTPConfig(overall time.Duration) FeedHTTPConfig {
+	var art19Timeout time.Duration
 	if overall <= 0 {
 		overall = defaultFeedOverallTimeout
+		// Large ART19 archives can take longer to receive after timely headers.
+		// An explicitly configured overall limit still applies to every host.
+		art19Timeout = art19FeedOverallTimeout
 	}
 	return FeedHTTPConfig{
 		UserAgent:             defaultFeedUserAgent,
@@ -72,6 +78,7 @@ func DefaultFeedHTTPConfig(overall time.Duration) FeedHTTPConfig {
 		TLSHandshakeTimeout:   defaultFeedTLSHandshakeTimeout,
 		ResponseHeaderTimeout: defaultFeedResponseHeaderTimeout,
 		OverallTimeout:        overall,
+		art19OverallTimeout:   art19Timeout,
 		ConfiguredEgressLabel: EgressDirect,
 	}
 }
@@ -544,8 +551,28 @@ func (f *Fetcher) fetchFeedWithContextDirect(ctx context.Context, feedURL string
 		return result, err
 	}
 
-	requestCtx, cancel := context.WithTimeout(ctx, f.httpConfig.OverallTimeout)
+	client := f.httpClient
+	overallTimeout := f.httpConfig.OverallTimeout
+	if result.Access.TargetDomain == "rss.art19.com" && f.httpConfig.art19OverallTimeout > overallTimeout {
+		overallTimeout = f.httpConfig.art19OverallTimeout
+		// Reuse the same transport and redirect policy with a longer budget.
+		extended := *client
+		extended.Timeout = overallTimeout
+		client = &extended
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, overallTimeout)
 	defer cancel()
+	requestInterruption := func() error {
+		requestErr := requestCtx.Err()
+		switch requestErr {
+		case context.DeadlineExceeded:
+			result.Access.ErrorCategory = ErrorCategoryTimeout
+			return WrapHTTPError(feedURL, requestErr)
+		case context.Canceled:
+			result.Access.ErrorCategory = ErrorCategoryCancelled
+		}
+		return requestErr
+	}
 
 	tracedCtx := httptrace.WithClientTrace(requestCtx, newFeedFetchTrace(&phase))
 	req, requestErr := http.NewRequestWithContext(tracedCtx, http.MethodGet, feedURL, nil)
@@ -571,16 +598,10 @@ func (f *Fetcher) fetchFeedWithContextDirect(ctx context.Context, feedURL string
 		}
 	}
 
-	resp, requestErr := f.httpClient.Do(req)
+	resp, requestErr := client.Do(req)
 	if requestErr != nil {
-		if requestCtx.Err() != nil {
-			err = requestCtx.Err()
-			if errorsIsDeadline(err) {
-				result.Access.ErrorCategory = ErrorCategoryTimeout
-			} else {
-				result.Access.ErrorCategory = ErrorCategoryCancelled
-			}
-			return result, err
+		if interruption := requestInterruption(); interruption != nil {
+			return result, interruption
 		}
 		err = WrapHTTPError(feedURL, requestErr)
 		if errors.Is(requestErr, ErrFeedUnsafeRedirect) {
@@ -648,13 +669,22 @@ func (f *Fetcher) fetchFeedWithContextDirect(ctx context.Context, feedURL string
 		return result, err
 	}
 
-	// Body read/parse phase: a parse failure from here is body_read.
+	// The parser reads from the HTTP body, so a transport interruption can
+	// arrive here after valid headers or even an initial XML fragment.
 	phase = FailurePhaseBodyRead
 	var counter byteCounter
 	capture := &boundedFeedCapture{maxBytes: maxCapturedFeedSnapshotBytes}
 	parsedFeed, parseErr := f.newParser().Parse(io.TeeReader(resp.Body, io.MultiWriter(&counter, capture)))
 	result.Access.ResponseBytes = counter.BytesRead
 	if parseErr != nil {
+		if interruption := requestInterruption(); interruption != nil {
+			return result, interruption
+		}
+		var transportErr net.Error
+		if errors.As(parseErr, &transportErr) && transportErr.Timeout() {
+			result.Access.ErrorCategory = ErrorCategoryTimeout
+			return result, WrapHTTPError(feedURL, context.DeadlineExceeded)
+		}
 		err = WrapFeedParseError(feedURL, parseErr)
 		result.Access.ErrorCategory = ErrorCategoryParse
 		result.Access.Freshness = FreshnessUnknown
@@ -832,8 +862,4 @@ type byteCounter struct {
 func (c *byteCounter) Write(p []byte) (int, error) {
 	c.BytesRead += int64(len(p))
 	return len(p), nil
-}
-
-func errorsIsDeadline(err error) bool {
-	return errors.Is(err, context.DeadlineExceeded)
 }
