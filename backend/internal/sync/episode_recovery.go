@@ -45,7 +45,7 @@ func (s *Service) RecoverPodcastEpisodeWindow(ctx context.Context, id uint, from
 		probeAudio = s.publicAlternativeFetcher.CheckPublicAudio
 	}
 	result := &EpisodeRecoveryResult{}
-	save := func(name string, fetched *feed.FetchResult, err error) error {
+	save := func(name string, fetched *feed.FetchResult, err error) (saveErr error) {
 		if err != nil || fetched == nil || fetched.Feed == nil {
 			result.Unavailable = append(result.Unavailable, name)
 			return ctx.Err()
@@ -74,7 +74,18 @@ func (s *Service) RecoverPodcastEpisodeWindow(ctx context.Context, id uint, from
 		if err != nil {
 			return err
 		}
-		var verified []*gofeed.Item
+		var written EpisodeSyncResult
+		defer func() {
+			result.Created += written.Created
+			result.Skipped += written.Skipped
+			if written.Created > 0 {
+				refreshErr := s.refreshPodcastEpisodeSyncFieldsWithCursor(&podcast, &written, false, nil)
+				if saveErr == nil {
+					saveErr = refreshErr
+				}
+			}
+		}()
+		config := EpisodeSyncConfig{preservePrimaryCursor: true, UsePublicEpisodeList: true}
 		for _, item := range candidates {
 			episode := s.convertGofeedItemToEpisode(&podcast, item)
 			if existingRecoveryEpisode(item, episode, existing) {
@@ -88,17 +99,14 @@ func (s *Service) RecoverPodcastEpisodeWindow(ctx context.Context, id uint, from
 				result.Unplayable = append(result.Unplayable, item.Title)
 				continue
 			}
-			verified = append(verified, item)
+			// Commit each verified item while the request still has time.
+			// The next run will skip the committed prefix after a timeout.
+			if err := s.syncEpisodeWindow(ctx, &podcast, []*gofeed.Item{item}, config, &written); err != nil {
+				return err
+			}
 			existing = append(existing, *episode)
 		}
-		if len(verified) == 0 {
-			return nil
-		}
-		written, err := s.syncPodcastEpisodeItemsWithContext(ctx, &podcast, verified,
-			EpisodeSyncConfig{preservePrimaryCursor: true, UsePublicEpisodeList: true}, false, nil)
-		result.Created += written.Created
-		result.Skipped += written.Skipped
-		return err
+		return nil
 	}
 	alternative, ok := s.fetchVerifiedAlternative(ctx, &podcast, from, false, nil)
 	if ok {

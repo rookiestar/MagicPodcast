@@ -163,3 +163,86 @@ func TestMissedFeedWindowSurvivesAndUsesOnlySubscribedShow(t *testing.T) {
 	require.NoError(t, db.First(&unchanged, show.ID).Error)
 	require.True(t, queued.RecoveryNext.Equal(*unchanged.RecoveryNext))
 }
+
+func TestDiscoveryContinuesAfterDeadStableCandidateAndRechecksNameOnlyBinding(t *testing.T) {
+	db := setupTestDB(t)
+	const dead = "https://publisher.example.com/old.xml"
+	const reused = "https://publisher.example.com/reused.xml"
+	const correct = "https://publisher.example.com/verified.xml"
+	path := createAlternativeIndexFixture(t, []alternativeIndexRow{
+		{id: 1, title: "重名节目", author: "同一作者", feedURL: dead, itunesID: 12},
+		{id: 2, title: "重名节目", author: "同一作者", feedURL: correct},
+	})
+	s, err := NewServiceWithFeedCoordinator(db, path, newAlternativeCoordinator(correct))
+	require.NoError(t, err)
+	defer s.Close()
+	show := models.Podcast{XYZID: "recheck-fixture", Title: "重名节目", Author: "同一作者", FeedURL: "https://publisher.example.org/rss"}
+	require.NoError(t, db.Create(&show).Error)
+	now := time.Now().UTC()
+	items := []*gofeed.Item{
+		{Title: "这一集谈日常运动", PublishedParsed: &now},
+		{Title: "下一集聊音乐创作", PublishedParsed: &now},
+	}
+	for _, item := range items {
+		require.NoError(t, db.Create(&models.Episode{PodcastID: show.ID, Title: item.Title,
+			GUID: item.Title, PublishedDate: now}).Error)
+	}
+	var probed []string
+	s.fetchPublicAlternative = func(_ context.Context, address string) (*feed.FetchResult, error) {
+		probed = append(probed, address)
+		switch address {
+		case dead:
+			return nil, errors.New("unavailable")
+		case reused:
+			return &feed.FetchResult{Feed: &gofeed.Feed{Title: show.Title}}, nil
+		default:
+			return &feed.FetchResult{Feed: &gofeed.Feed{Items: items}}, nil
+		}
+	}
+	identity := alternativeIdentity{itunesID: 12, title: show.Title, author: show.Author}
+	address, evidence, reason := s.discoverAlternative(t.Context(), &show, identity, reused)
+	require.Equal(t, correct, address)
+	require.Equal(t, feed.IdentityVerificationVerifiedEpisode, evidence)
+	require.Empty(t, reason)
+	require.Equal(t, []string{reused, dead, correct}, probed)
+}
+
+func TestRecoveryKeepsVerifiedPrefixWhenNextAudioTimesOut(t *testing.T) {
+	db := setupTestDB(t)
+	require.NoError(t, db.AutoMigrate(&models.PodcastFeedReview{}))
+	s, err := NewService(db, "")
+	require.NoError(t, err)
+	defer s.Close()
+	show := models.Podcast{XYZID: "recovery-fixture", Title: "恢复节目", FeedURL: "https://publisher.example.org/rss", ITunesID: "44"}
+	require.NoError(t, db.Create(&show).Error)
+	require.NoError(t, saveAlternative(db, &show, alternativeIdentity{itunesID: 44}, models.AlternativeCacheVerified,
+		"https://publisher.example.com/verified.xml", feed.IdentityVerificationVerifiedMetadata, ""))
+	now := time.Now().UTC()
+	earlier := now.Add(-time.Hour)
+	items := []*gofeed.Item{
+		{Title: "能播放的一集", GUID: "playable-first", PublishedParsed: &now,
+			Enclosures: []*gofeed.Enclosure{{URL: "https://publisher.example.com/first.mp3", Type: "audio/mpeg"}}},
+		{Title: "较慢的一集", GUID: "slow-second", PublishedParsed: &earlier,
+			Enclosures: []*gofeed.Enclosure{{URL: "https://publisher.example.com/slow.mp3", Type: "audio/mpeg"}}},
+	}
+	s.fetchPublicAlternative = func(context.Context, string) (*feed.FetchResult, error) {
+		return &feed.FetchResult{Feed: &gofeed.Feed{Items: items}}, nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	probe := func(ctx context.Context, url string) error {
+		if url == items[1].Enclosures[0].URL {
+			cancel()
+			return ctx.Err()
+		}
+		return nil
+	}
+	result, err := s.RecoverPodcastEpisodeWindow(ctx, show.ID, earlier, now.Add(time.Hour), probe)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, result.Created)
+	result, err = s.RecoverPodcastEpisodeWindow(t.Context(), show.ID, earlier, now.Add(time.Hour),
+		func(context.Context, string) error { return nil })
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Created)
+	require.Equal(t, 1, result.Skipped)
+}

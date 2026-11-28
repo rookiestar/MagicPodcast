@@ -15,15 +15,27 @@ import (
 )
 
 func (s *Service) discoverAlternative(ctx context.Context, podcast *models.Podcast, identity alternativeIdentity, previous string) (address, verification, reason string) {
+	remainingProbes := 3
 	if previous != "" {
 		ctx = feed.WithForceLiveFeedFetch(ctx)
-		// Recheck the verified binding first. It can simply have recovered.
-		previousResult, err := s.fetchPublicAlternative(ctx, previous)
-		if err == nil && previousResult != nil && previousResult.Feed != nil &&
-			!discoveryIdentityConflict(identity, parseITunesID(extractITunesID(previousResult.Feed)), extractPodcastGUID(previousResult.Feed)) &&
-			(candidateFeedMetadataEvidence(identity, previousResult.Feed) ||
-				hasDiscoveryEpisodeMatches(s.discoveryEpisodeEvidence(ctx, podcast), previousResult.Feed.Items)) {
-			return previous, feed.IdentityVerificationVerifiedMetadata, ""
+		remainingProbes--
+		// The same URL may now belong to a different show. Require live
+		// stable identity or the same two-episode evidence as discovery.
+		result, err := s.fetchPublicAlternative(ctx, previous)
+		if err == nil && result != nil && result.Feed != nil {
+			parsed := result.Feed
+			itunesID := parseITunesID(extractITunesID(parsed))
+			guid := normalizeIdentity(extractPodcastGUID(parsed))
+			if !discoveryIdentityConflict(identity, itunesID, guid) {
+				stableMatch := (itunesID > 0 && itunesID == identity.itunesID) ||
+					(guid != "" && guid == identity.podcastGUID)
+				if stableMatch && candidateFeedMetadataEvidence(identity, parsed) {
+					return previous, feed.IdentityVerificationVerifiedMetadata, ""
+				}
+				if hasDiscoveryEpisodeMatches(s.discoveryEpisodeEvidence(ctx, podcast), parsed.Items) {
+					return previous, feed.IdentityVerificationVerifiedEpisode, ""
+				}
+			}
 		}
 	}
 	candidates, err := s.podcastIndexQuery.FindCandidatesByIdentityContext(ctx, identity.itunesID, identity.podcastGUID)
@@ -57,8 +69,12 @@ func (s *Service) discoverAlternative(ctx context.Context, podcast *models.Podca
 		seen[key] = true
 		stable = append(stable, candidate)
 	}
+	stableReason := ""
 	if len(stable) > 0 {
-		return s.verifyDiscoveryCandidates(ctx, podcast, identity, stable, true, reference)
+		address, verification, stableReason = s.verifyDiscoveryCandidates(ctx, podcast, identity, stable, true, reference, &remainingProbes)
+		if address != "" || remainingProbes == 0 || stableReason == "ambiguous_candidates" {
+			return address, verification, stableReason
+		}
 	}
 	if name == "" {
 		return "", "", "insufficient_evidence"
@@ -85,18 +101,29 @@ func (s *Service) discoverAlternative(ctx context.Context, podcast *models.Podca
 		seen[key] = true
 		byName = append(byName, candidate)
 	}
-	if len(byName) == 0 && feed.IsPublicAlternativeURL(podcast.Link) &&
+	address, verification, reason = s.verifyDiscoveryCandidates(ctx, podcast, identity, byName, false, reference, &remainingProbes)
+	if address != "" || remainingProbes == 0 || reason == "ambiguous_candidates" {
+		return address, verification, reason
+	}
+	if feed.IsPublicAlternativeURL(podcast.Link) &&
 		feed.CanonicalizeURL(podcast.Link) != feed.CanonicalizeURL(podcast.FeedURL) {
+		var website []*podcastindex.PodcastInfo
 		for _, address := range s.publicAlternativeFetcher.DiscoverWebsiteRSS(ctx, podcast.Link) {
 			key := feed.CanonicalizeURL(address)
 			if seen[key] || key == feed.CanonicalizeURL(podcast.FeedURL) {
 				continue
 			}
 			seen[key] = true
-			byName = append(byName, &podcastindex.PodcastInfo{FeedURL: address})
+			website = append(website, &podcastindex.PodcastInfo{FeedURL: address})
+		}
+		if len(website) > 0 {
+			address, verification, reason = s.verifyDiscoveryCandidates(ctx, podcast, identity, website, false, reference, &remainingProbes)
 		}
 	}
-	return s.verifyDiscoveryCandidates(ctx, podcast, identity, byName, false, reference)
+	if address == "" && stableReason == "probe_failed" && (reason == "no_candidates" || reason == "insufficient_evidence") {
+		return "", "", stableReason
+	}
+	return address, verification, reason
 }
 
 func discoveryIdentityConflict(identity alternativeIdentity, itunesID int, guid string) bool {
@@ -104,11 +131,11 @@ func discoveryIdentityConflict(identity alternativeIdentity, itunesID int, guid 
 		(identity.podcastGUID != "" && guid != "" && identity.podcastGUID != normalizeIdentity(guid))
 }
 
-func (s *Service) verifyDiscoveryCandidates(ctx context.Context, podcast *models.Podcast, identity alternativeIdentity, candidates []*podcastindex.PodcastInfo, stable bool, evidence []*gofeed.Item) (address, verification, reason string) {
+func (s *Service) verifyDiscoveryCandidates(ctx context.Context, podcast *models.Podcast, identity alternativeIdentity, candidates []*podcastindex.PodcastInfo, stable bool, evidence []*gofeed.Item, remainingProbes *int) (address, verification, reason string) {
 	if len(candidates) == 0 {
 		return "", "", "no_candidates"
 	}
-	if len(candidates) > 3 {
+	if len(candidates) > *remainingProbes {
 		return "", "", "ambiguous_candidates"
 	}
 	if !stable {
@@ -121,6 +148,7 @@ func (s *Service) verifyDiscoveryCandidates(ctx context.Context, podcast *models
 	}
 	reason = "insufficient_evidence"
 	for _, candidate := range candidates {
+		*remainingProbes = *remainingProbes - 1
 		result, err := s.fetchPublicAlternative(ctx, candidate.FeedURL)
 		if err != nil || result == nil || result.Feed == nil {
 			reason = "probe_failed"
