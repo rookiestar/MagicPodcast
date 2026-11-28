@@ -43,6 +43,11 @@ type Service struct {
 	// inject a no-op sleeper and fixed randomness for determinism.
 	retryPolicy feed.RetryPolicy
 
+	feedReviewsEnabled       bool
+	publicAlternativeFetcher *feed.Fetcher
+	fetchPublicAlternative   func(context.Context, string) (*feed.FetchResult, error)
+	stopFeedReviews          context.CancelFunc
+
 	// alternativePrewarm limits best-effort PodcastIndex verification work so a
 	// successful bulk refresh never blocks on fallback preparation or opens an
 	// unbounded goroutine/query fan-out.
@@ -128,8 +133,9 @@ type EpisodeSyncConfig struct {
 	UpdateExisting        bool            // 是否更新已存在的episode
 	DeleteMissing         bool            // 是否删除feed中不存在的episode（谨慎使用）
 	TimeRangeDays         *int            // 时间范围（天数），仅在增量模式下使用
-	UsePublicEpisodeList  bool            // 周期同步可使用小宇宙公开页面的近期列表
-	preservePrimaryCursor bool            // 近期列表不能证明原 RSS 历史已覆盖
+
+	UsePublicEpisodeList  bool // 周期同步可使用小宇宙公开页面的近期列表
+	preservePrimaryCursor bool // 近期列表不能证明原 RSS 历史已覆盖
 }
 
 // DefaultEpisodeSyncConfig 默认Episode同步配置
@@ -232,14 +238,18 @@ func NewServiceWithFeedCoordinator(db *gorm.DB, podcastIndexPath string, coordin
 	}
 
 	httpConfig := feed.SharedHTTPConfig()
+	publicAlternative := feed.NewPublicAlternativeFetcher(coordinator)
 	return &Service{
-		db:                    db,
-		opmlParser:            opml.NewParser(),
-		feedFetcher:           feedFetcher,
-		podcastIndexQuery:     podcastIndexQuery,
-		scraper:               scraper.NewScraper(),
-		retryPolicy:           feed.SharedRetryPolicy(),
-		alternativePrewarmSem: make(chan struct{}, 2),
+		db:                       db,
+		feedReviewsEnabled:       db != nil && db.Migrator().HasTable(&models.PodcastFeedReview{}),
+		publicAlternativeFetcher: publicAlternative,
+		fetchPublicAlternative:   publicAlternative.FetchPublicAlternative,
+		opmlParser:               opml.NewParser(),
+		feedFetcher:              feedFetcher,
+		podcastIndexQuery:        podcastIndexQuery,
+		scraper:                  scraper.NewScraper(),
+		retryPolicy:              feed.SharedRetryPolicy(),
+		alternativePrewarmSem:    make(chan struct{}, 2),
 		videoProber: xyzvideo.NewProber(xyzvideo.ProberConfig{
 			Slotter:   coordinator,
 			UserAgent: httpConfig.UserAgent,
@@ -278,6 +288,9 @@ func (s *Service) Close() error {
 	}
 	s.alternativePrewarmMu.Lock()
 	s.alternativePrewarmClosed = true
+	if s.stopFeedReviews != nil {
+		s.stopFeedReviews()
+	}
 	s.alternativePrewarmMu.Unlock()
 	s.alternativePrewarmWG.Wait()
 	if s.podcastIndexQuery != nil {
@@ -291,6 +304,12 @@ func (s *Service) Close() error {
 // optional PodcastIndex query or candidate Feed request; Close waits for work
 // already admitted so the query handle is never closed underneath a worker.
 func (s *Service) scheduleAlternativePrewarm(podcast *models.Podcast) {
+	if s != nil && s.feedReviewsEnabled {
+		if podcast != nil && podcast.ID != 0 {
+			s.ensureFeedReview(podcast.ID)
+		}
+		return
+	}
 	if s == nil || podcast == nil || podcast.ID == 0 || s.podcastIndexQuery == nil {
 		return
 	}

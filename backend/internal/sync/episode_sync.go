@@ -40,6 +40,8 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		return nil, fmt.Errorf("failed to find podcast: %w", err)
 	}
 
+	s.queueMissedEpisodeWindow(ctx, &podcast)
+
 	logger.Infof("🔄 开始同步podcast episodes: %s (模式: %s)", podcast.Title, config.Mode)
 	reporter.Report(fmt.Sprintf("正在同步: %s", podcast.Title))
 	result := &EpisodeSyncResult{
@@ -82,10 +84,17 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 	// Last-good snapshots remain diagnostic only.
 	var fetchResult *feed.FetchResult
 	var err error
-	if useIncremental {
+	trackPrimary := scheduledFeedCycle(ctx) != 0 && feed.TargetDomain(podcast.FeedURL) == feed.XiaoyuzhouFeedDomain
+	deferredPrimary := trackPrimary && !s.primaryProbeDue(podcast.ID)
+	if deferredPrimary {
+		err = fmt.Errorf("原订阅地址暂缓复查")
+	} else if useIncremental {
 		fetchResult, err = s.feedFetcher.FetchIncrementalWithContext(ctx, podcast.FeedURL, lastFetchTime)
 	} else {
 		fetchResult, err = s.feedFetcher.FetchFeedWithContextDetailed(ctx, podcast.FeedURL)
+	}
+	if trackPrimary && !deferredPrimary {
+		s.observePrimary(ctx, podcast.ID, fetchResult, err)
 	}
 	var publicList bool
 	if err != nil {
@@ -110,6 +119,12 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		items = fetchResult.NewItems
 	}
 	publicDuplicates := 0
+	usingFallback := result.FeedAccess != nil && result.FeedAccess.SourceType == feed.AccessSourceAlternative
+	if usingFallback && s.feedReviewsEnabled {
+		config.UpdateExisting = false
+		config.DeleteMissing = false
+		config.preservePrimaryCursor = true
+	}
 	if publicList {
 		listedCount := len(items)
 		items, err = s.missingPublicEpisodes(ctx, &podcast, items)
@@ -133,7 +148,7 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		s.scheduleAlternativePrewarm(&podcast)
 	}
 
-	updateLastFetchedAt := !publicList && (result.FeedAccess == nil ||
+	updateLastFetchedAt := !publicList && !(usingFallback && s.feedReviewsEnabled) && (result.FeedAccess == nil ||
 		(result.FeedAccess.SourceType != feed.AccessSourceLastGood && result.FeedAccess.SourceType != feed.AccessSourceLocalCache))
 	episodeResult, err := s.syncPodcastEpisodeItemsWithContext(ctx, &podcast, items, config, updateLastFetchedAt, reporter)
 	episodeResult.FeedAccess = result.FeedAccess
@@ -143,6 +158,11 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		return result, fmt.Errorf("同步单集并写回播客汇总失败: %w", err)
 	}
 
+	if s.feedReviewsEnabled && result.Created > 0 {
+		now := time.Now().UTC()
+		s.db.Model(&models.PodcastFeedReview{}).Where("podcast_id = ? AND outcome = ? AND check_after IS NULL", podcast.ID, "insufficient_evidence").
+			Update("check_after", now)
+	}
 	logger.Infof("✅ 同步完成: %s - 新增: %d, 更新: %d, 跳过: %d, 错误: %d",
 		podcast.Title, result.Created, result.Updated, result.Skipped, result.Errors)
 
@@ -297,7 +317,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		return fmt.Errorf("查询已有单集身份失败: %w", err)
 	}
 	var priorBackfills map[string]*models.Episode
-	if showID != "" && config.UsePublicEpisodeList && !config.preservePrimaryCursor {
+	if showID != "" && config.UsePublicEpisodeList {
 		priorBackfills, err = s.previousXiaoyuzhouBackfills(ctx, podcast.ID, items, episodes, existingByGUID)
 		if err != nil {
 			result.Errors += len(episodes)

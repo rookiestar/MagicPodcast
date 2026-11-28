@@ -1,0 +1,369 @@
+package sync
+
+import (
+	"context"
+	"time"
+
+	"magicpodcast/internal/feed"
+	"magicpodcast/internal/logger"
+	"magicpodcast/internal/models"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+func (s *Service) ensureFeedReview(id uint) {
+	now := time.Now().UTC()
+	row := models.PodcastFeedReview{PodcastID: id, CheckAfter: &now}
+	if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+		logger.Warnf("queue feed review for podcast %d: %v", id, err)
+	}
+}
+
+// StartFeedReviews is called once by the router, only when background
+// scheduling is enabled. Unfinished rows remain due across restarts.
+func (s *Service) StartFeedReviews() {
+	if !s.feedReviewsEnabled {
+		return
+	}
+	s.alternativePrewarmMu.Lock()
+	defer s.alternativePrewarmMu.Unlock()
+	if s.alternativePrewarmClosed || s.stopFeedReviews != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stopFeedReviews = cancel
+	if s.podcastIndexQuery != nil {
+		s.podcastIndexQuery.EnableBackgroundDiscovery()
+	}
+	s.alternativePrewarmWG.Add(1)
+	go func() {
+		defer s.alternativePrewarmWG.Done()
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for ctx.Err() == nil {
+			if s.podcastIndexQuery != nil {
+				s.runFeedReviews(ctx)
+			}
+			s.runEpisodeRecoveries(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
+func (s *Service) runFeedReviews(ctx context.Context) {
+	probe, cancel := context.WithTimeout(ctx, AlternativeLiveQueryTimeout)
+	revision := s.podcastIndexQuery.CatalogRevision(probe)
+	cancel()
+	if revision == "" {
+		return
+	}
+	db := s.db.WithContext(ctx)
+	now := time.Now().UTC()
+	// Bring forward pre-existing negative results after the first healthy
+	// directory open. Registered, verified alternatives keep their binding.
+	if err := db.Exec(`INSERT INTO podcast_feed_reviews (podcast_id, check_after)
+		SELECT a.podcast_id, ? FROM podcast_alternative_feeds a
+		JOIN podcasts p ON p.id = a.podcast_id
+		WHERE a.deleted_at IS NULL AND a.status = ? AND p.deleted_at IS NULL AND p.is_subscribed
+		ON CONFLICT(podcast_id) DO NOTHING`, now, models.AlternativeCacheUnavailable).Error; err != nil {
+		logger.Warnf("seed fallback reviews: %v", err)
+		return
+	}
+	var due []models.PodcastFeedReview
+	err := db.Table("podcast_feed_reviews AS r").Select("r.*").
+		Joins("JOIN podcasts p ON p.id = r.podcast_id AND p.deleted_at IS NULL AND p.is_subscribed").
+		Where("(r.check_after <= ? OR (COALESCE(r.outcome, '') <> 'verified' AND COALESCE(r.catalog_revision, '') <> ?))", now, revision).
+		Order("r.check_after IS NULL, r.check_after, r.podcast_id").Limit(6).Find(&due).Error
+	if err != nil {
+		logger.Warnf("load due fallback reviews: %v", err)
+		return
+	}
+	for _, review := range due {
+		if ctx.Err() != nil {
+			return
+		}
+		s.reviewPodcastFeed(ctx, review, revision)
+	}
+}
+
+func (s *Service) reviewPodcastFeed(ctx context.Context, review models.PodcastFeedReview, revision string) {
+	// Name-only fallback can scan a cold local directory. This budget is
+	// independent of the workflow's short foreground lookup.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var podcast models.Podcast
+	if s.db.WithContext(ctx).Where("is_subscribed").First(&podcast, review.PodcastID).Error != nil {
+		return
+	}
+	identity, err := s.resolveAlternativeIdentityWithContext(ctx, &podcast)
+	var candidate, verification, reason string
+	reusedVerification := false
+	if err != nil {
+		reason = "candidate_query_error"
+	} else {
+		cached, _ := s.readMatchingAlternative(ctx, &podcast, identity)
+		if cached != nil && cached.Status == models.AlternativeCacheVerified && review.AlternativeFailures < 2 {
+			candidate, verification = cached.AlternativeFeedURL, cached.Verification
+			reusedVerification = true
+		} else {
+			var oldURL string
+			if cached != nil {
+				oldURL = cached.AlternativeFeedURL
+			}
+			candidate, verification, reason = s.discoverAlternative(ctx, &podcast, identity, oldURL)
+		}
+	}
+	// Use the parent-independent database operation only after the bounded lookup
+	// finished, so timeouts get a durable retry date. Compare against any newer
+	// queue state or import before publishing this result.
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		var current models.Podcast
+		if tx.First(&current, podcast.ID).Error != nil || !current.IsSubscribed ||
+			current.FeedURL != podcast.FeedURL || current.ITunesID != podcast.ITunesID ||
+			current.PodcastGUID != podcast.PodcastGUID || current.XYZID != podcast.XYZID ||
+			current.Title != podcast.Title || current.Author != podcast.Author || current.Link != podcast.Link {
+			return nil
+		}
+		var latest models.PodcastFeedReview
+		if err := tx.First(&latest, podcast.ID).Error; err != nil {
+			return err
+		}
+		if !sameReviewRequest(latest.CheckAfter, review.CheckAfter) ||
+			latest.AlternativeCycle != review.AlternativeCycle || latest.CatalogRevision != review.CatalogRevision {
+			return nil
+		}
+		updates := map[string]any{"catalog_revision": revision, "outcome": reason, "check_after": nil}
+		if candidate != "" {
+			if !reusedVerification {
+				if err := saveAlternative(tx, &podcast, identity, models.AlternativeCacheVerified, candidate, verification, ""); err != nil {
+					return err
+				}
+			}
+			updates["outcome"] = "verified"
+			updates["alternative_key"] = feed.UserAgentGateFeedFingerprint(candidate)
+			if review.AlternativeFailures >= 2 {
+				updates["alternative_failures"] = 0
+			}
+		} else if isTransientAlternativeUnavailable(reason) || review.AlternativeFailures >= 2 {
+			// Keep the last verified address and its evidence while it is down.
+			delay := 30 * time.Minute
+			if review.AlternativeFailures >= 2 {
+				delay = 24 * time.Hour
+			}
+			updates["check_after"] = time.Now().UTC().Add(delay)
+		}
+		return tx.Model(&latest).Updates(updates).Error
+	})
+	if err != nil {
+		logger.Warnf("save fallback review for podcast %d: %v", podcast.ID, err)
+	}
+}
+
+func (s *Service) readMatchingAlternative(ctx context.Context, podcast *models.Podcast, identity alternativeIdentity) (*models.PodcastAlternativeFeed, bool) {
+	var cached models.PodcastAlternativeFeed
+	if err := s.db.WithContext(ctx).Where("podcast_id = ?", podcast.ID).First(&cached).Error; err != nil ||
+		feed.CanonicalizeURL(cached.MainFeedURL) != feed.CanonicalizeURL(podcast.FeedURL) ||
+		cached.IdentityKey != identity.key() {
+		return nil, false
+	}
+	return &cached, true
+}
+
+func sameReviewRequest(left, right *time.Time) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return left.Equal(*right)
+}
+
+type missedFeedWindowKey struct{}
+type missedFeedWindow struct{ from, until time.Time }
+
+// WithMissedFeedWindow passes the scheduler's known downtime bounds to the
+// ordinary episode sync entry point.
+func WithMissedFeedWindow(ctx context.Context, from, until time.Time) context.Context {
+	if from.IsZero() || !until.After(from) {
+		return ctx
+	}
+	return context.WithValue(ctx, missedFeedWindowKey{}, missedFeedWindow{from.UTC(), until.UTC()})
+}
+
+func (s *Service) queueMissedEpisodeWindow(ctx context.Context, podcast *models.Podcast) {
+	window, found := ctx.Value(missedFeedWindowKey{}).(missedFeedWindow)
+	if !s.feedReviewsEnabled || !found || !podcast.IsSubscribed || xiaoyuzhouSubscribedPodcastID(podcast) == "" {
+		return
+	}
+	if podcast.LastEpisodeSyncAt != nil && podcast.LastEpisodeSyncAt.After(window.from) {
+		window.from = podcast.LastEpisodeSyncAt.UTC()
+	}
+	if !window.until.After(window.from) {
+		return
+	}
+	s.ensureFeedReview(podcast.ID)
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row models.PodcastFeedReview
+		if err := tx.First(&row, podcast.ID).Error; err != nil {
+			return err
+		}
+		if row.RecoveryFrom != nil && row.RecoveryUntil != nil {
+			if !window.until.After(*row.RecoveryUntil) && !window.from.Before(*row.RecoveryFrom) {
+				return nil
+			}
+			if row.RecoveryOutcome != "covered" {
+				if row.RecoveryFrom.Before(window.from) {
+					window.from = *row.RecoveryFrom
+				}
+				if row.RecoveryUntil.After(window.until) {
+					window.until = *row.RecoveryUntil
+				}
+			}
+		}
+		return tx.Model(&row).Updates(map[string]any{"recovery_from": window.from, "recovery_until": window.until,
+			"recovery_next": time.Now().UTC(), "recovery_outcome": "pending"}).Error
+	}); err != nil {
+		logger.Warnf("queue recovery for podcast %d: %v", podcast.ID, err)
+	}
+}
+
+func (s *Service) runEpisodeRecoveries(ctx context.Context) {
+	var due []models.PodcastFeedReview
+	db := s.db.WithContext(ctx)
+	err := db.Table("podcast_feed_reviews AS r").Select("r.*").
+		Joins("JOIN podcasts p ON p.id = r.podcast_id AND p.deleted_at IS NULL AND p.is_subscribed").
+		Where("r.recovery_next <= ? AND r.recovery_from IS NOT NULL AND r.recovery_until IS NOT NULL", time.Now().UTC()).
+		Order("r.recovery_next, r.podcast_id").Limit(2).Find(&due).Error
+	if err != nil {
+		logger.Warnf("load due episode recoveries: %v", err)
+		return
+	}
+	for _, row := range due {
+		if ctx.Err() != nil {
+			return
+		}
+		run, cancel := context.WithTimeout(ctx, 90*time.Second)
+		result, err := s.RecoverPodcastEpisodeWindow(run, row.PodcastID, *row.RecoveryFrom, *row.RecoveryUntil, nil)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		updates := map[string]any{"recovery_next": time.Now().UTC().Add(24 * time.Hour), "recovery_outcome": "source_unavailable"}
+		if result != nil {
+			updates["recovery_covered_from"] = result.CoveredFrom
+			switch {
+			case err != nil:
+				updates["recovery_outcome"] = "retry"
+			case len(result.Unplayable) > 0:
+				updates["recovery_outcome"] = "audio_unavailable"
+			case result.CoveredFrom != nil && !result.CoveredFrom.After(*row.RecoveryFrom):
+				updates["recovery_outcome"], updates["recovery_next"] = "covered", nil
+			case len(result.Sources) > 0:
+				updates["recovery_outcome"] = "partial_coverage"
+			}
+			logger.Infof("episode recovery: podcast=%d added=%d outcome=%s", row.PodcastID, result.Created, updates["recovery_outcome"])
+		}
+		if err := db.Model(&models.PodcastFeedReview{}).
+			Where("podcast_id = ? AND recovery_from = ? AND recovery_until = ? AND recovery_next = ?",
+				row.PodcastID, row.RecoveryFrom, row.RecoveryUntil, row.RecoveryNext).Updates(updates).Error; err != nil {
+			logger.Warnf("save episode recovery for podcast %d: %v", row.PodcastID, err)
+		}
+	}
+}
+
+type scheduledFeedCycleKey struct{}
+
+// WithScheduledFeedCycle groups batch retries and overlapping workflows at
+// the same scheduled minute into one independent observation.
+func WithScheduledFeedCycle(ctx context.Context, started time.Time) context.Context {
+	return context.WithValue(ctx, scheduledFeedCycleKey{}, started.Unix()/60)
+}
+
+func scheduledFeedCycle(ctx context.Context) int64 {
+	cycle, _ := ctx.Value(scheduledFeedCycleKey{}).(int64)
+	return cycle
+}
+
+func (s *Service) observeAlternative(ctx context.Context, id uint, address string, result *feed.FetchResult, err error) {
+	cycle := scheduledFeedCycle(ctx)
+	if !s.feedReviewsEnabled || cycle == 0 || ctx.Err() != nil {
+		return
+	}
+	if err != nil && (result == nil || result.Access.ErrorCategory == feed.ErrorCategoryRateLimited ||
+		result.Access.ErrorCategory == feed.ErrorCategoryCancelled) {
+		return
+	}
+	s.ensureFeedReview(id)
+	fetchErr := err
+	addressKey := feed.UserAgentGateFeedFingerprint(address)
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		var row models.PodcastFeedReview
+		if err := tx.First(&row, id).Error; err != nil {
+			return err
+		}
+		if cycle < row.AlternativeCycle || (fetchErr != nil && cycle == row.AlternativeCycle && row.AlternativeKey == addressKey) {
+			return nil
+		}
+		failures := row.AlternativeFailures
+		updates := map[string]any{"alternative_cycle": cycle, "alternative_key": addressKey}
+		if fetchErr == nil {
+			now := time.Now().UTC()
+			updates["last_alternative_success"] = now
+			failures = 0
+		} else {
+			if row.AlternativeKey != addressKey {
+				failures = 0
+			}
+			failures++
+			if failures == 2 {
+				updates["check_after"] = time.Now().UTC()
+			}
+		}
+		updates["alternative_failures"] = failures
+		return tx.Model(&row).Updates(updates).Error
+	})
+	if err != nil {
+		logger.Warnf("record fallback observation for podcast %d: %v", id, err)
+	}
+}
+
+func (s *Service) primaryProbeDue(id uint) bool {
+	var row models.PodcastFeedReview
+	return !s.feedReviewsEnabled || s.db.First(&row, id).Error != nil ||
+		row.PrimaryProbeAfter == nil || !row.PrimaryProbeAfter.After(time.Now().UTC())
+}
+
+func (s *Service) observePrimary(ctx context.Context, id uint, result *feed.FetchResult, fetchErr error) {
+	cycle := scheduledFeedCycle(ctx)
+	if !s.feedReviewsEnabled || cycle == 0 || ctx.Err() != nil || result == nil {
+		return
+	}
+	s.ensureFeedReview(id)
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var row models.PodcastFeedReview
+		if err := tx.First(&row, id).Error; err != nil {
+			return err
+		}
+		if cycle < row.PrimaryCycle || (fetchErr != nil && cycle == row.PrimaryCycle) {
+			return nil
+		}
+		updates := map[string]any{"primary_cycle": cycle}
+		if fetchErr == nil {
+			updates["primary_denials"], updates["primary_probe_after"] = 0, nil
+		} else if result.Access.ErrorCategory == feed.ErrorCategoryAccessDenied {
+			updates["primary_denials"] = row.PrimaryDenials + 1
+			if row.PrimaryDenials >= 1 {
+				updates["primary_probe_after"] = time.Now().UTC().Add(23*time.Hour + time.Duration(id%60)*time.Minute)
+			}
+		} else if row.PrimaryProbeAfter == nil {
+			updates["primary_denials"] = 0
+		}
+		return tx.Model(&row).Updates(updates).Error
+	})
+	if err != nil {
+		logger.Warnf("record primary observation for podcast %d: %v", id, err)
+	}
+}

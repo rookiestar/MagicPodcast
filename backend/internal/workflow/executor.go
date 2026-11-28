@@ -368,6 +368,18 @@ func (e *Executor) executeSync(
 	// primary HTTP request and records sibling skips without touching the
 	// network; alternative-source requests remain independent.
 	batchCtx = feed.WithBatchAccessGate(batchCtx, feed.NewBatchAccessGate())
+	if job.StartTime != nil && (job.TriggeredBy == "cron" || job.TriggeredBy == "cron-catchup") {
+		cycle := *job.StartTime
+		if job.TriggeredBy == "cron-catchup" && workflow.NextRunAt != nil {
+			cycle = *workflow.NextRunAt
+			from := cycle
+			if workflow.LastExecutionAt != nil && workflow.LastExecutionAt.Before(from) {
+				from = *workflow.LastExecutionAt
+			}
+			batchCtx = syncsvc.WithMissedFeedWindow(batchCtx, from, *job.StartTime)
+		}
+		batchCtx = syncsvc.WithScheduledFeedCycle(batchCtx, cycle)
+	}
 
 	states := make([]*batchFeedState, 0, len(podcasts))
 	for _, podcast := range podcasts {

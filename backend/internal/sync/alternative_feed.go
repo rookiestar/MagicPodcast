@@ -14,6 +14,7 @@ import (
 	"magicpodcast/internal/podcastindex"
 
 	"github.com/mmcdole/gofeed"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -71,6 +72,12 @@ func (s *Service) persistPodcastFeedIdentity(podcast *models.Podcast, parsed *go
 func (s *Service) InvalidateAlternativeCache(podcastID uint) {
 	if s == nil || s.db == nil || podcastID == 0 {
 		return
+	}
+	if s.feedReviewsEnabled {
+		s.db.Model(&models.PodcastFeedReview{}).Where("podcast_id = ?", podcastID).
+			Updates(map[string]any{"check_after": time.Now().UTC(), "primary_denials": 0,
+				"primary_probe_after": nil, "alternative_failures": 0, "alternative_key": ""})
+		s.ensureFeedReview(podcastID)
 	}
 	if err := s.db.Where("podcast_id = ?", podcastID).Delete(&models.PodcastAlternativeFeed{}).Error; err != nil {
 		logger.Warnf("invalidate alternative cache for podcast %d: %v", podcastID, err)
@@ -144,13 +151,26 @@ func (s *Service) fetchVerifiedAlternative(
 	queryCtx, cancel := context.WithTimeout(ctx, AlternativeLiveQueryTimeout)
 	defer cancel()
 
+	if s.feedReviewsEnabled {
+		s.ensureFeedReview(podcast.ID)
+	}
 	identity, err := s.resolveAlternativeIdentityWithContext(queryCtx, podcast)
 	if err != nil {
 		reason := "identity_resolve_error"
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			reason = "live_query_timeout"
 		}
-		s.persistAlternativeUnavailable(podcast, identity, feed.IdentityVerificationUnavailable, reason)
+		if !s.feedReviewsEnabled {
+			s.persistAlternativeUnavailable(podcast, identity, feed.IdentityVerificationUnavailable, reason)
+		}
+		setAlternativeVerification(failure, feed.IdentityVerificationUnavailable)
+		return nil, false
+	}
+	if s.feedReviewsEnabled {
+		cached, hit := s.readMatchingAlternative(queryCtx, podcast, identity)
+		if hit && cached.Status == models.AlternativeCacheVerified && cached.AlternativeFeedURL != "" {
+			return s.fetchCachedAlternative(ctx, podcast, cached, lastFetchTime, incremental, failure)
+		}
 		setAlternativeVerification(failure, feed.IdentityVerificationUnavailable)
 		return nil, false
 	}
@@ -212,7 +232,13 @@ func (s *Service) fetchAlternativeURL(
 		alternative *feed.FetchResult
 		err         error
 	)
-	if incremental {
+	if s.feedReviewsEnabled {
+		alternative, err = s.fetchPublicAlternative(ctx, candidateURL)
+		s.observeAlternative(ctx, podcast.ID, candidateURL, alternative, err)
+		if err == nil && incremental {
+			alternative.SetIncrementalItems(lastFetchTime)
+		}
+	} else if incremental {
 		alternative, err = s.feedFetcher.FetchIncrementalWithContextAsSource(ctx, candidateURL, lastFetchTime, feed.AccessSourceAlternative)
 	} else {
 		alternative, err = s.feedFetcher.FetchFeedWithContextDetailedAsSource(ctx, candidateURL, feed.AccessSourceAlternative)
@@ -393,6 +419,12 @@ func (s *Service) persistAlternative(podcast *models.Podcast, identity alternati
 		// Without the cache table, verification still works live-only.
 		return
 	}
+	if err := saveAlternative(s.db, podcast, identity, status, altURL, verification, reason); err != nil {
+		logger.Warnf("persist alternative feed cache for podcast %d: %v", podcast.ID, err)
+	}
+}
+
+func saveAlternative(db *gorm.DB, podcast *models.Podcast, identity alternativeIdentity, status, altURL, verification, reason string) error {
 	row := models.PodcastAlternativeFeed{
 		PodcastID:          podcast.ID,
 		MainFeedURL:        feed.CanonicalizeURL(podcast.FeedURL),
@@ -405,15 +437,13 @@ func (s *Service) persistAlternative(podcast *models.Podcast, identity alternati
 	}
 	// Invalidation soft-deletes the old result. The unique podcast_id index
 	// still covers that row, so reuse it and clear deleted_at on re-verification.
-	if err := s.db.Clauses(clause.OnConflict{
+	return db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "podcast_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"main_feed_url", "identity_key", "alternative_feed_url", "status",
 			"verification", "unavailable_reason", "verified_at", "updated_at", "deleted_at",
 		}),
-	}).Create(&row).Error; err != nil {
-		logger.Warnf("persist alternative feed cache for podcast %d: %v", podcast.ID, err)
-	}
+	}).Create(&row).Error
 }
 
 func setAlternativeVerification(result *feed.FetchResult, verification string) {

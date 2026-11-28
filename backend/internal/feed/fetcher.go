@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"strings"
 	"sync"
 	"time"
 
@@ -552,6 +553,20 @@ func (f *Fetcher) fetchFeedWithContextDirect(ctx context.Context, feedURL string
 	}
 
 	client := f.httpClient
+	if result.Access.TargetDomain == XiaoyuzhouFeedDomain {
+		scoped := *client
+		redirect := scoped.CheckRedirect
+		scoped.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if req.Response != nil && xiaoyuzhouIPACL(req.Response.Header) {
+				return http.ErrUseLastResponse
+			}
+			if redirect != nil {
+				return redirect(req, via)
+			}
+			return feedRedirectPolicy(req, via)
+		}
+		client = &scoped
+	}
 	overallTimeout := f.httpConfig.OverallTimeout
 	if result.Access.TargetDomain == "rss.art19.com" && f.httpConfig.art19OverallTimeout > overallTimeout {
 		overallTimeout = f.httpConfig.art19OverallTimeout
@@ -629,6 +644,11 @@ func (f *Fetcher) fetchFeedWithContextDirect(ctx context.Context, feedURL string
 	result.Access.Age = resp.Header.Get("Age")
 	if resp.ContentLength > 0 {
 		result.Access.ResponseBytes = resp.ContentLength
+	}
+
+	if result.Access.TargetDomain == XiaoyuzhouFeedDomain && xiaoyuzhouIPACL(resp.Header) {
+		result.Access.ErrorCategory = ErrorCategoryAccessDenied
+		return result, &FeedError{Type: ErrorTypeAccessDenied, FeedURL: safeURL, Message: "小宇宙原 RSS 返回访问限制"}
 	}
 
 	if status == http.StatusNotModified {
@@ -710,6 +730,10 @@ func (f *Fetcher) fetchFeedWithContextDirect(ctx context.Context, feedURL string
 	logger.Infof("  ✅ HTTP请求成功: %s (耗时: %v, 标题: %s, 单集数: %d)",
 		safeURL, time.Since(startTime), parsedFeed.Title, len(parsedFeed.Items))
 	return result, nil
+}
+
+func xiaoyuzhouIPACL(headers http.Header) bool {
+	return strings.Contains(strings.ToLower(headers.Get("X-Tengine-Error")), "denied by ip acl")
 }
 
 // FetchLastGoodWithContext returns a validated local snapshot after a live

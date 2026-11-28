@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -170,7 +171,8 @@ func matchPriorPublicEpisode(id string, candidate *models.Episode, existing []mo
 		if difference < 48*time.Hour && title != "" && title == publicEpisodeTitle(prior.Title) {
 			return prior
 		}
-		if difference <= time.Second && candidate.Duration >= 60 && candidate.Duration == prior.Duration {
+		if candidate.Duration == prior.Duration && ((difference <= time.Second && candidate.Duration >= 60) ||
+			(difference < 24*time.Hour && candidate.Duration >= 300 && sameRenamedEpisode(title, publicEpisodeTitle(prior.Title)))) {
 			sameTimeAndDuration = prior
 			matchingDurations++
 		}
@@ -179,6 +181,23 @@ func matchPriorPublicEpisode(id string, candidate *models.Episode, existing []mo
 		return sameTimeAndDuration
 	}
 	return nil
+}
+
+var episodeNumberMarker = regexp.MustCompile(`(?:vol|ep)[0-9]+$`)
+
+func sameRenamedEpisode(left, right string) bool {
+	if len([]rune(left)) >= 8 && len([]rune(right)) >= 8 &&
+		(strings.Contains(left, right) || strings.Contains(right, left)) {
+		return true
+	}
+	marker := episodeNumberMarker.FindString(left)
+	if marker == "" || marker != episodeNumberMarker.FindString(right) {
+		return false
+	}
+	// Require a shared series name immediately before the episode number.
+	leftPrefix, rightPrefix := []rune(strings.TrimSuffix(left, marker)), []rune(strings.TrimSuffix(right, marker))
+	return len(leftPrefix) >= 2 && len(rightPrefix) >= 2 &&
+		string(leftPrefix[len(leftPrefix)-2:]) == string(rightPrefix[len(rightPrefix)-2:])
 }
 
 func publicEpisodeTitle(title string) string {
