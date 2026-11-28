@@ -2,6 +2,8 @@ package feed
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -144,5 +146,72 @@ func TestFetchFeedWithContextDetailedRecordsParseOutcomeWithoutBody(t *testing.T
 	}
 	if result.Feed != nil {
 		t.Fatal("invalid content must not produce a feed")
+	}
+}
+
+type feedTestTransport func(*http.Request) (*http.Response, error)
+
+func (fn feedTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}
+
+func TestFetchFeedUsesLongerDefaultOnlyForART19(t *testing.T) {
+	const art19URL = "https://rss.art19.com/test"
+	for _, tc := range []struct {
+		name   string
+		url    string
+		config FeedConfig
+		want   time.Duration
+	}{
+		{"ART19 default", art19URL, FeedConfig{}, 90 * time.Second},
+		{"other host default", "https://rss.art19.com.example.org/test", FeedConfig{}, 30 * time.Second},
+		{"explicit overall timeout", art19URL, FeedConfig{Timeouts: FeedTimeouts{Overall: 30 * time.Second}}, 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetSharedRuntimeForTest(t)
+			if err := ConfigureSharedRuntime(tc.config); err != nil {
+				t.Fatal(err)
+			}
+			fetcher := NewFetcherWithCoordinator(0, nil)
+			fetcher.httpClient.Transport = feedTestTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/robots.txt" {
+					return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+				}
+				deadline, ok := req.Context().Deadline()
+				if remaining := time.Until(deadline); !ok || remaining < tc.want-time.Second || remaining > tc.want {
+					t.Errorf("request deadline = %v away; want %v", remaining, tc.want)
+				}
+				body := strings.NewReader(`<rss version="2.0"><channel><title>Test feed</title></channel></rss>`)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+			})
+			result, err := fetcher.FetchFeedWithContextDetailed(context.Background(), tc.url)
+			if err != nil || result.Feed == nil || result.Feed.Title != "Test feed" {
+				t.Fatalf("expected the parsed feed, got %v (%v)", result, err)
+			}
+		})
+	}
+}
+
+func TestFetchFeedReturnsBodyReadTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveRobotsNotFound(w, r) {
+			return
+		}
+		_, _ = io.WriteString(w, `<rss version="2.0"><channel><title>Slow`)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+
+	fetcher := NewFetcherWithHTTPConfig(DefaultFeedHTTPConfig(350*time.Millisecond), nil)
+	result, err := fetcher.FetchFeedWithContextDetailed(context.Background(), server.URL+"/feed.xml")
+	if !errors.Is(err, context.DeadlineExceeded) || !IsRetryable(err) {
+		t.Fatalf("expected a retryable deadline error, got %v", err)
+	}
+	if result.Access.ErrorCategory != ErrorCategoryTimeout || result.Access.FailurePhase != FailurePhaseBodyRead {
+		t.Fatalf("expected a body read timeout, got %+v", result.Access)
+	}
+	if result.Feed != nil || result.Access.ResponseBytes == 0 {
+		t.Fatalf("expected partial bytes without a parsed feed, got %+v", result)
 	}
 }

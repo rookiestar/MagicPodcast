@@ -236,6 +236,16 @@ func TestAlternativeCacheInvalidatedWhenMainFeedChanges(t *testing.T) {
 	var refreshed models.Podcast
 	require.NoError(t, db.First(&refreshed, podcast.ID).Error)
 	require.Equal(t, "https://new.example.com/feed.xml", refreshed.FeedURL)
+
+	identity := alternativeIdentity{itunesID: 1, podcastGUID: "g1"}
+	newAlternative := "https://alt.example.com/new.xml"
+	service.persistAlternativeVerified(&refreshed, identity, newAlternative, feed.IdentityVerificationVerifiedMetadata)
+	row, ok := service.loadAlternativeCache(refreshed.ID, refreshed.FeedURL, identity.key())
+	require.True(t, ok, "the new verified result must re-activate the invalidated cache row")
+	require.Equal(t, newAlternative, row.AlternativeFeedURL)
+	require.Equal(t, models.AlternativeCacheVerified, row.Status)
+	require.NoError(t, db.Unscoped().Model(&models.PodcastAlternativeFeed{}).Where("podcast_id = ?", podcast.ID).Count(&count).Error)
+	require.Equal(t, int64(1), count)
 }
 
 func TestOPMLUpdateInvalidatesAlternativeCacheWhenStableIdentityChanges(t *testing.T) {

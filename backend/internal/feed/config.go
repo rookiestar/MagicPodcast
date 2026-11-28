@@ -279,15 +279,7 @@ func ConfigureSharedRuntime(config FeedConfig) error {
 	}
 	userAgentRecovery := config.UserAgentRecovery.withDefaults()
 
-	httpConfig := FeedHTTPConfig{
-		UserAgent:             defaultFeedUserAgent,
-		Accept:                defaultFeedAccept,
-		ConnectTimeout:        defaultFeedConnectTimeout,
-		TLSHandshakeTimeout:   defaultFeedTLSHandshakeTimeout,
-		ResponseHeaderTimeout: defaultFeedResponseHeaderTimeout,
-		OverallTimeout:        defaultFeedOverallTimeout,
-		ConfiguredEgressLabel: EgressDirect,
-	}
+	httpConfig := DefaultFeedHTTPConfig(config.Timeouts.Overall)
 	if config.UserAgent != "" {
 		httpConfig.UserAgent = config.UserAgent
 	}
@@ -303,9 +295,6 @@ func ConfigureSharedRuntime(config FeedConfig) error {
 	}
 	if config.Timeouts.Header > 0 {
 		httpConfig.ResponseHeaderTimeout = config.Timeouts.Header
-	}
-	if config.Timeouts.Overall > 0 {
-		httpConfig.OverallTimeout = config.Timeouts.Overall
 	}
 	egressLabel := strings.TrimSpace(config.Diagnostics.ConfiguredEgressLabel)
 	if egressLabel == "" {

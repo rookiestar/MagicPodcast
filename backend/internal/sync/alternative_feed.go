@@ -14,6 +14,7 @@ import (
 	"magicpodcast/internal/podcastindex"
 
 	"github.com/mmcdole/gofeed"
+	"gorm.io/gorm/clause"
 )
 
 // AlternativeLiveQueryTimeout caps live PodcastIndex / candidate verification
@@ -377,61 +378,42 @@ func isTransientAlternativeUnavailable(reason string) bool {
 }
 
 func (s *Service) persistAlternativeVerified(podcast *models.Podcast, identity alternativeIdentity, altURL, verification string) {
+	s.persistAlternative(podcast, identity, models.AlternativeCacheVerified, altURL, verification, "")
+}
+
+func (s *Service) persistAlternativeUnavailable(podcast *models.Podcast, identity alternativeIdentity, verification, reason string) {
+	s.persistAlternative(podcast, identity, models.AlternativeCacheUnavailable, "", verification, reason)
+}
+
+func (s *Service) persistAlternative(podcast *models.Podcast, identity alternativeIdentity, status, altURL, verification, reason string) {
 	if s == nil || s.db == nil || podcast == nil || podcast.ID == 0 {
 		return
 	}
 	if !s.db.Migrator().HasTable(&models.PodcastAlternativeFeed{}) {
-		// Tests using AutoMigrate on core models get the table; production uses
-		// migration v8. Without the table, verification still works live-only.
+		// Without the cache table, verification still works live-only.
 		return
 	}
-	now := time.Now()
 	row := models.PodcastAlternativeFeed{
 		PodcastID:          podcast.ID,
 		MainFeedURL:        feed.CanonicalizeURL(podcast.FeedURL),
 		IdentityKey:        identity.key(),
 		AlternativeFeedURL: altURL,
-		Status:             models.AlternativeCacheVerified,
-		Verification:       verification,
-		UnavailableReason:  "",
-		VerifiedAt:         now,
-	}
-	var existing models.PodcastAlternativeFeed
-	if err := s.db.Where("podcast_id = ?", podcast.ID).First(&existing).Error; err == nil {
-		row.ID = existing.ID
-		row.CreatedAt = existing.CreatedAt
-		_ = s.db.Save(&row).Error
-		return
-	}
-	_ = s.db.Create(&row).Error
-}
-
-func (s *Service) persistAlternativeUnavailable(podcast *models.Podcast, identity alternativeIdentity, verification, reason string) {
-	if s == nil || s.db == nil || podcast == nil || podcast.ID == 0 {
-		return
-	}
-	if !s.db.Migrator().HasTable(&models.PodcastAlternativeFeed{}) {
-		return
-	}
-	now := time.Now()
-	row := models.PodcastAlternativeFeed{
-		PodcastID:          podcast.ID,
-		MainFeedURL:        feed.CanonicalizeURL(podcast.FeedURL),
-		IdentityKey:        identity.key(),
-		AlternativeFeedURL: "",
-		Status:             models.AlternativeCacheUnavailable,
+		Status:             status,
 		Verification:       verification,
 		UnavailableReason:  reason,
-		VerifiedAt:         now,
+		VerifiedAt:         time.Now(),
 	}
-	var existing models.PodcastAlternativeFeed
-	if err := s.db.Where("podcast_id = ?", podcast.ID).First(&existing).Error; err == nil {
-		row.ID = existing.ID
-		row.CreatedAt = existing.CreatedAt
-		_ = s.db.Save(&row).Error
-		return
+	// Invalidation soft-deletes the old result. The unique podcast_id index
+	// still covers that row, so reuse it and clear deleted_at on re-verification.
+	if err := s.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "podcast_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"main_feed_url", "identity_key", "alternative_feed_url", "status",
+			"verification", "unavailable_reason", "verified_at", "updated_at", "deleted_at",
+		}),
+	}).Create(&row).Error; err != nil {
+		logger.Warnf("persist alternative feed cache for podcast %d: %v", podcast.ID, err)
 	}
-	_ = s.db.Create(&row).Error
 }
 
 func setAlternativeVerification(result *feed.FetchResult, verification string) {

@@ -1247,9 +1247,11 @@ describe("ConsumptionDetailPanel", () => {
         within(dialog).queryByText("正在生成新版纪要，当前展示上一成功版本。"),
       ).not.toBeInTheDocument();
       expect(within(dialog).getByText("纪要，已可用")).toBeVisible();
-      expect(
-        within(dialog).getByRole("status", { name: "转写产物状态" }),
-      ).toHaveTextContent("逐字稿，已可用");
+      await waitFor(() =>
+        expect(
+          within(dialog).getByRole("status", { name: "转写产物状态" }),
+        ).toHaveTextContent("逐字稿，已可用"),
+      );
     });
 
     it("keeps expected products visible with stable processing states on a first run", async () => {

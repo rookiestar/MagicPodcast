@@ -1574,6 +1574,18 @@ describe("InboxPageClient", () => {
       fireEvent.pause(audio);
     });
     const load = vi.fn();
+    // Drive media readiness with the explicit events below, as in the player tests.
+    Object.defineProperty(audio, "src", {
+      configurable: true,
+      get: () => audio.getAttribute("src") ?? "",
+      set: (value: string) => {
+        if (value === "") {
+          audio.removeAttribute("src");
+        } else {
+          audio.setAttribute("src", value);
+        }
+      },
+    });
     Object.defineProperties(audio, {
       play: { configurable: true, value: play },
       pause: { configurable: true, value: pause },
