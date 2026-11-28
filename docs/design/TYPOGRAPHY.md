@@ -119,8 +119,9 @@ Tailwind Typography 的 `prose` 比例。
 
 - 文楷只加载简体中文 Screen 分片，使用 `unicode-range` 按页面字符请求。
 - Newsreader 与 IBM Plex Sans 使用只含 `wght` 轴的可变 WOFF2；IBM Plex Mono 只加载 500 / 600。
-- 所有字体使用 `font-display: swap`，缺失字形回退到系统字体。
-- 字体 CSS 在根布局静态导入，路径可分析；首屏先使用系统字体。`DeferredEditorialAssets` 在关键封面稳定后启用 UI 字体与纸纹，并按页面标题字符等待编辑字体就绪后切换；失败保留系统回退，不让正文等待字体。
+- 自托管字体使用 `font-display: optional`。文字首次显示时可直接用已就绪的网页字体，慢载、失败或缺少字形时使用系统字体，已显示的文字不会因字体晚到而换字。
+- 品牌字样和首页的 Discovery 共用小型 Newsreader 字符集。首页「最近更新」「精选报告」单独提前加载所需的文楷字形，其余标题继续按实际文字加载字体。固定文案变更时可用 [字体生成脚本](../../frontend/src/assets/fonts/generate.py) 重新生成对应文件。
+- 纸纹继续在关键封面稳定后延后加载，字体由页面样式直接声明。
 - 字体包由前端依赖锁定并随构建产物发布。
 - `/podcasts` 列表标题不得触发 LXGW 文楷分片；其冷载页面总编码传输预算见
   [性能测试指南](../PERFORMANCE_TESTING_GUIDE.md)。

@@ -1,3 +1,4 @@
+import localFont from "next/font/local";
 import DiscoveryPageClient from "@/components/discovery/DiscoveryPageClient";
 import { resolveApiBaseUrl } from "@/lib/apiBaseUrl";
 import type { DiscoveryCandidate } from "@/types/discovery";
@@ -6,6 +7,14 @@ const INITIAL_CANDIDATE_LIMIT = 5;
 const INITIAL_CANDIDATES_PATH =
   `/api/v1/discovery/candidates?limit=${INITIAL_CANDIDATE_LIMIT}&view=summary`;
 const INITIAL_FETCH_TIMEOUT_MS = 2500;
+
+const fixedCjk = localFont({
+  src: "../../assets/fonts/fixed-cjk.woff2",
+  weight: "400",
+  display: "optional",
+  variable: "--font-fixed-cjk",
+  adjustFontFallback: false,
+});
 
 interface DiscoveryCandidatesResponse {
   success: boolean;
@@ -47,5 +56,11 @@ export default async function DiscoveryPage({ searchParams }: {
     for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, item);
   }
   const initialCandidates = await loadInitialCandidates();
-  return <DiscoveryPageClient initialCandidates={initialCandidates} initialHref={`/discovery${query.size ? `?${query}` : ""}`} />;
+  return (
+    <DiscoveryPageClient
+      initialCandidates={initialCandidates}
+      initialHref={`/discovery${query.size ? `?${query}` : ""}`}
+      headingFontClassName={fixedCjk.variable}
+    />
+  );
 }
