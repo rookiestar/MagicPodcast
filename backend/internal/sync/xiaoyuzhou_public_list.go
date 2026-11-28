@@ -84,8 +84,13 @@ func (s *Service) missingPublicEpisodes(ctx context.Context, podcast *models.Pod
 	missing := make([]*gofeed.Item, 0, len(items))
 	for _, item := range items {
 		candidate := s.convertGofeedItemToEpisode(podcast, item)
-		if !matchesPriorPublicEpisode(xiaoyuzhouEpisodePathSegment(item.Link), candidate, existing) {
+		prior := matchPriorPublicEpisode(xiaoyuzhouEpisodePathSegment(item.Link), candidate, existing)
+		if prior == nil {
 			missing = append(missing, item)
+			continue
+		}
+		if err := s.promoteCollectionEpisode(ctx, prior); err != nil {
+			return nil, err
 		}
 	}
 	return missing, nil
@@ -94,7 +99,7 @@ func (s *Service) missingPublicEpisodes(ctx context.Context, podcast *models.Pod
 // previousXiaoyuzhouBackfills only checks unfamiliar public IDs, so
 // ordinary RSS updates with the same GUID still use the normal update path.
 func (s *Service) previousXiaoyuzhouBackfills(ctx context.Context, podcastID uint, items []*gofeed.Item,
-	episodes []*models.Episode, known map[string]models.Episode) (map[string]bool, error) {
+	episodes []*models.Episode, known map[string]models.Episode) (map[string]*models.Episode, error) {
 	pending := make(map[string]int)
 	var oldest, newest time.Time
 	for index, episode := range episodes {
@@ -124,11 +129,11 @@ func (s *Service) previousXiaoyuzhouBackfills(ctx context.Context, podcastID uin
 	if err != nil {
 		return nil, err
 	}
-	matches := make(map[string]bool)
+	matches := make(map[string]*models.Episode)
 	for id, index := range pending {
 		episode := episodes[index]
-		if matchesPriorPublicEpisode(id, episode, existing) {
-			matches[episode.GUID] = true
+		if prior := matchPriorPublicEpisode(id, episode, existing); prior != nil {
+			matches[episode.GUID] = prior
 		}
 	}
 	return matches, nil
@@ -136,17 +141,19 @@ func (s *Service) previousXiaoyuzhouBackfills(ctx context.Context, podcastID uin
 
 func (s *Service) nearbyXiaoyuzhouEpisodes(ctx context.Context, podcastID uint, oldest, newest time.Time) ([]models.Episode, error) {
 	var existing []models.Episode
-	err := s.db.WithContext(ctx).Unscoped().Select("id", "guid", "link", "title", "medium_url", "duration", "published_date").
+	err := s.db.WithContext(ctx).Unscoped().Select("id", "guid", "link", "title", "medium_url", "duration", "published_date", "collection_only", "deleted_at").
 		Where("podcast_id = ? AND julianday(published_date) BETWEEN julianday(?) AND julianday(?)",
 			podcastID, oldest.Add(-48*time.Hour).UTC().Format(time.RFC3339), newest.Add(48*time.Hour).UTC().Format(time.RFC3339)).
 		Find(&existing).Error
 	return existing, err
 }
 
-func matchesPriorPublicEpisode(id string, candidate *models.Episode, existing []models.Episode) bool {
+func matchPriorPublicEpisode(id string, candidate *models.Episode, existing []models.Episode) *models.Episode {
 	title := publicEpisodeTitle(candidate.Title)
-	sameTimeAndDuration := 0
-	for _, prior := range existing {
+	var sameTimeAndDuration *models.Episode
+	matchingDurations := 0
+	for index := range existing {
+		prior := &existing[index]
 		priorID := xiaoyuzhouEpisodePathSegment(prior.Link)
 		if priorID == "" && isXiaoyuzhouEpisodeID(prior.GUID) {
 			priorID = prior.GUID
@@ -156,17 +163,21 @@ func matchesPriorPublicEpisode(id string, candidate *models.Episode, existing []
 		}
 		if (id != "" && priorID == id) || prior.GUID == candidate.GUID ||
 			(candidate.MediumURL != "" && prior.MediumURL == candidate.MediumURL) {
-			return true
+			return prior
 		}
 		difference := candidate.PublishedDate.Sub(prior.PublishedDate).Abs()
 		if difference < 48*time.Hour && title != "" && title == publicEpisodeTitle(prior.Title) {
-			return true
+			return prior
 		}
 		if difference <= time.Second && candidate.Duration >= 60 && candidate.Duration == prior.Duration {
-			sameTimeAndDuration++
+			sameTimeAndDuration = prior
+			matchingDurations++
 		}
 	}
-	return sameTimeAndDuration == 1
+	if matchingDurations == 1 {
+		return sameTimeAndDuration
+	}
+	return nil
 }
 
 func publicEpisodeTitle(title string) string {

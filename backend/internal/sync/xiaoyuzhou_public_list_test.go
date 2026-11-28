@@ -28,7 +28,7 @@ func TestXiaoyuzhouPublicListPreservesBackfillAndPrimaryCursor(t *testing.T) {
 	existing := models.Episode{
 		PodcastID: podcast.ID, GUID: "xmly_track_1035245481",
 		Title:         "东观西望丨从苏格兰格纹到日本和服，英日两国如何把传统布料做成现代生意？",
-		PublishedDate: oldDate, Duration: 3544, Notes: "my notes", MyRate: 5,
+		PublishedDate: oldDate, Duration: 3544, Notes: "my notes", MyRate: 5, CollectionOnly: true,
 		Link: "https://www.ximalaya.com/sound/1035245481", MediumURL: "https://example.org/old.m4a",
 	}
 	require.NoError(t, db.Create(&existing).Error)
@@ -61,6 +61,12 @@ func TestXiaoyuzhouPublicListPreservesBackfillAndPrimaryCursor(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, result.Created)
 
+	var promoted models.Episode
+	require.NoError(t, db.First(&promoted, existing.ID).Error)
+	require.False(t, promoted.CollectionOnly)
+	require.Nil(t, promoted.FetchedAt)
+	require.NoError(t, db.Model(&promoted).UpdateColumn("collection_only", true).Error)
+
 	// If RSS resumes with the original GUID, keep the cross-platform backfill.
 	rssConfig := EpisodeSyncConfig{UsePublicEpisodeList: true, UpdateExisting: true}
 	rssResult := &EpisodeSyncResult{}
@@ -82,6 +88,7 @@ func TestXiaoyuzhouPublicListPreservesBackfillAndPrimaryCursor(t *testing.T) {
 	require.Equal(t, existing.GUID, storedEpisode.GUID)
 	require.Equal(t, existing.Notes, storedEpisode.Notes)
 	require.Equal(t, existing.MyRate, storedEpisode.MyRate)
+	require.False(t, storedEpisode.CollectionOnly)
 	var storedTriage models.EpisodeTriageDecision
 	require.NoError(t, db.First(&storedTriage, triage.ID).Error)
 	require.Equal(t, triage.State, storedTriage.State)

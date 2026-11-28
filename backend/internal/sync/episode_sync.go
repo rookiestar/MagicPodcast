@@ -296,7 +296,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		result.Errors += len(episodes)
 		return fmt.Errorf("查询已有单集身份失败: %w", err)
 	}
-	var priorBackfills map[string]bool
+	var priorBackfills map[string]*models.Episode
 	if showID != "" && config.UsePublicEpisodeList && !config.preservePrimaryCursor {
 		priorBackfills, err = s.previousXiaoyuzhouBackfills(ctx, podcast.ID, items, episodes, existingByGUID)
 		if err != nil {
@@ -312,7 +312,11 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			return err
 		}
 		item := items[index]
-		if priorBackfills[episode.GUID] {
+		if prior := priorBackfills[episode.GUID]; prior != nil {
+			if err := s.promoteCollectionEpisode(ctx, prior); err != nil {
+				result.Errors++
+				return fmt.Errorf("确认小宇宙已补回单集 %d: %w", prior.ID, err)
+			}
 			result.Skipped++
 			continue
 		}
@@ -381,11 +385,9 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		if exists && existing.CollectionOnly {
 			// 普通同步实际识别同一集后转换工作流候选资格；单纯身份核对
 			// 不转换。这里只清标识，不刷新同步时间（新增/实质更新规则不变）。
-			if err := s.db.Model(&models.Episode{}).Where("id = ?", existing.ID).
-				Update("collection_only", false).Error; err != nil {
+			if err := s.promoteCollectionEpisode(ctx, &existing); err != nil {
 				logger.Infof("   ⚠️ 转换collection_only失败: %s - %v", item.Title, err)
 			} else {
-				existing.CollectionOnly = false
 				logger.Infof("   🔁 清单收录单集经同步识别: %s", item.Title)
 			}
 		}
@@ -485,6 +487,18 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 	if firstWriteErr != nil {
 		return firstWriteErr
 	}
+	return nil
+}
+
+func (s *Service) promoteCollectionEpisode(ctx context.Context, episode *models.Episode) error {
+	if episode.DeletedAt.Valid || !episode.CollectionOnly {
+		return nil
+	}
+	if err := s.db.WithContext(ctx).Model(&models.Episode{}).
+		Where("id = ? AND collection_only = ?", episode.ID, true).Update("collection_only", false).Error; err != nil {
+		return err
+	}
+	episode.CollectionOnly = false
 	return nil
 }
 
