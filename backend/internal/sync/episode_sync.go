@@ -78,56 +78,51 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		}
 	}
 
-	// 3. 抓取feed
-	var items []*gofeed.Item
-	var selectedFeed *gofeed.Feed
-	var fetchErr error
-
-	// #35/#36: last-good is NOT used as a success fallback on ordinary primary
-	// failure. Matching-validator 304 recovery still happens inside the
-	// Coordinator; snapshots remain available for diagnostics only.
+	// A primary failure may use a public recent list or a verified alternative.
+	// Last-good snapshots remain diagnostic only.
+	var fetchResult *feed.FetchResult
+	var err error
 	if useIncremental {
-		logger.Infof("   📊 增量模式: 基准时间 %v", lastFetchTime)
-		fetchResult, err := s.feedFetcher.FetchIncrementalWithContext(ctx, podcast.FeedURL, lastFetchTime)
-		if err != nil {
-			if alternative, ok := s.fetchVerifiedAlternative(ctx, &podcast, lastFetchTime, true, fetchResult); ok {
-				fetchResult = alternative
-				err = nil
-			}
-		}
-		if fetchResult != nil {
-			selectedFeed = fetchResult.Feed
-			result.FeedAccess = &fetchResult.Access
-		}
-		if err != nil {
-			fetchErr = fmt.Errorf("增量抓取失败: %w", err)
-		} else {
-			items = fetchResult.NewItems
-			logger.Infof("   ✅ 增量抓取到 %d 个新episode", len(items))
-		}
+		fetchResult, err = s.feedFetcher.FetchIncrementalWithContext(ctx, podcast.FeedURL, lastFetchTime)
 	} else {
-		logger.Infof("   📊 全量模式: 获取所有episodes")
-		fetchResult, err := s.feedFetcher.FetchFeedWithContextDetailed(ctx, podcast.FeedURL)
-		if err != nil {
-			if alternative, ok := s.fetchVerifiedAlternative(ctx, &podcast, lastFetchTime, false, fetchResult); ok {
-				fetchResult = alternative
-				err = nil
-			}
-		}
-		if fetchResult != nil {
-			selectedFeed = fetchResult.Feed
-			result.FeedAccess = &fetchResult.Access
-		}
-		if err != nil {
-			fetchErr = fmt.Errorf("全量抓取失败: %w", err)
-		} else {
-			items = fetchResult.Feed.Items
-			logger.Infof("   ✅ 全量抓取到 %d 个episodes", len(items))
+		fetchResult, err = s.feedFetcher.FetchFeedWithContextDetailed(ctx, podcast.FeedURL)
+	}
+	var publicList bool
+	if err != nil {
+		var alternative *feed.FetchResult
+		alternative, publicList = s.fetchEpisodeFallback(ctx, &podcast, lastFetchTime, useIncremental, config.UsePublicEpisodeList, fetchResult)
+		if alternative != nil {
+			fetchResult, err = alternative, nil
 		}
 	}
-
-	if fetchErr != nil {
-		return result, fetchErr
+	if fetchResult != nil {
+		result.FeedAccess = &fetchResult.Access
+	}
+	if err != nil {
+		if useIncremental {
+			return result, fmt.Errorf("增量抓取失败: %w", err)
+		}
+		return result, fmt.Errorf("全量抓取失败: %w", err)
+	}
+	selectedFeed := fetchResult.Feed
+	items := selectedFeed.Items
+	if useIncremental || publicList {
+		items = fetchResult.NewItems
+	}
+	publicDuplicates := 0
+	if publicList {
+		listedCount := len(items)
+		items, err = s.missingPublicEpisodes(ctx, &podcast, items)
+		if err != nil {
+			return result, fmt.Errorf("核对小宇宙已收录单集: %w", err)
+		}
+		publicDuplicates = listedCount - len(items)
+		config.UpdateExisting = false
+		config.preservePrimaryCursor = true
+		if len(items) == 0 {
+			result.Skipped = publicDuplicates
+			return result, nil
+		}
 	}
 	// Only a primary refresh may establish or change the subscription identity.
 	// A verified alternative is temporary content and must never rewrite the
@@ -138,10 +133,11 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		s.scheduleAlternativePrewarm(&podcast)
 	}
 
-	updateLastFetchedAt := result.FeedAccess == nil ||
-		(result.FeedAccess.SourceType != feed.AccessSourceLastGood && result.FeedAccess.SourceType != feed.AccessSourceLocalCache)
+	updateLastFetchedAt := !publicList && (result.FeedAccess == nil ||
+		(result.FeedAccess.SourceType != feed.AccessSourceLastGood && result.FeedAccess.SourceType != feed.AccessSourceLocalCache))
 	episodeResult, err := s.syncPodcastEpisodeItemsWithContext(ctx, &podcast, items, config, updateLastFetchedAt, reporter)
 	episodeResult.FeedAccess = result.FeedAccess
+	episodeResult.Skipped += publicDuplicates
 	result = episodeResult
 	if err != nil {
 		return result, fmt.Errorf("同步单集并写回播客汇总失败: %w", err)
@@ -181,7 +177,11 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 		PodcastTitle: podcast.Title,
 	}
 
-	syncStartedAt := time.Now()
+	var cursor *time.Time
+	if !config.preservePrimaryCursor {
+		syncStartedAt := time.Now()
+		cursor = &syncStartedAt
+	}
 	if err := ctx.Err(); err != nil {
 		result.Incomplete = true
 		return result, err
@@ -199,7 +199,7 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 	// 让超过单窗上限的历史尾部能在后续同步中补齐，而不是永远卡在头部。
 	// 空抓取结果（如合法空 RSS 或增量无新条目）同样视为覆盖完成并推进游标。
 	if len(items) == 0 {
-		if err := s.refreshPodcastEpisodeSyncFieldsWithCursor(podcast, result, updateLastFetchedAt, &syncStartedAt); err != nil {
+		if err := s.refreshPodcastEpisodeSyncFieldsWithCursor(podcast, result, updateLastFetchedAt, cursor); err != nil {
 			result.Incomplete = true
 			return result, err
 		}
@@ -241,7 +241,7 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 		}
 		if !truncated {
 			// 全部条目成功提交：以本次同步开始时间为游标推进点。
-			if err := s.refreshPodcastEpisodeSyncFieldsWithCursor(podcast, result, updateLastFetchedAt, &syncStartedAt); err != nil {
+			if err := s.refreshPodcastEpisodeSyncFieldsWithCursor(podcast, result, updateLastFetchedAt, cursor); err != nil {
 				result.Incomplete = true
 				return result, err
 			}
@@ -263,7 +263,28 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		episodes = append(episodes, s.convertGofeedItemToEpisode(podcast, item))
 	}
 
-	existingByGUID, err := s.loadExistingEpisodesByGUID(collectEpisodeGUIDs(episodes))
+	guidLookup := collectEpisodeGUIDs(episodes)
+	// A recovered RSS may expose the original ID of a co-production already
+	// saved under this show's scoped GUID. Prefer the local record even when
+	// the original publisher also has its own copy.
+	coProductionGUIDs := make(map[string]string)
+	showID := xiaoyuzhouSubscribedPodcastID(podcast)
+	if showID != "" {
+		for index, item := range items {
+			externalID := xiaoyuzhouEpisodePathSegment(item.Link)
+			if externalID == "" && isXiaoyuzhouEpisodeID(item.GUID) {
+				externalID = item.GUID
+			}
+			if externalID != "" {
+				scopedGUID := feed.XiaoyuzhouCoProductionGUID(showID, externalID)
+				if episodes[index].GUID != scopedGUID {
+					coProductionGUIDs[episodes[index].GUID] = scopedGUID
+					guidLookup = append(guidLookup, scopedGUID)
+				}
+			}
+		}
+	}
+	existingByGUID, err := s.loadExistingEpisodesByGUID(guidLookup)
 	if err != nil {
 		logger.Infof("   ❌ 查询已有episodes失败: %v", err)
 		result.Errors += len(episodes)
@@ -275,6 +296,14 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		result.Errors += len(episodes)
 		return fmt.Errorf("查询已有单集身份失败: %w", err)
 	}
+	var priorBackfills map[string]*models.Episode
+	if showID != "" && config.UsePublicEpisodeList && !config.preservePrimaryCursor {
+		priorBackfills, err = s.previousXiaoyuzhouBackfills(ctx, podcast.ID, items, episodes, existingByGUID)
+		if err != nil {
+			result.Errors += len(episodes)
+			return fmt.Errorf("核对小宇宙已补回单集: %w", err)
+		}
+	}
 	var firstWriteErr error
 	videoCandidates := make([]videoProbeCandidate, 0)
 
@@ -283,8 +312,21 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			return err
 		}
 		item := items[index]
+		if prior := priorBackfills[episode.GUID]; prior != nil {
+			if err := s.promoteCollectionEpisode(ctx, prior); err != nil {
+				result.Errors++
+				return fmt.Errorf("确认小宇宙已补回单集 %d: %w", prior.ID, err)
+			}
+			result.Skipped++
+			continue
+		}
 		existing, exists := existingByGUID[episode.GUID]
 		matchedByIdentity := false
+		if !exists || existing.PodcastID != podcast.ID {
+			if scoped, ok := existingByGUID[coProductionGUIDs[episode.GUID]]; ok && scoped.PodcastID == podcast.ID {
+				existing, exists, matchedByIdentity = scoped, true, true
+			}
+		}
 		if !exists {
 			if identityKey, ok := episodeIdentityKey(episode); ok {
 				if identityExisting, identityExists := existingByIdentity[identityKey]; identityExists {
@@ -343,11 +385,9 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		if exists && existing.CollectionOnly {
 			// 普通同步实际识别同一集后转换工作流候选资格；单纯身份核对
 			// 不转换。这里只清标识，不刷新同步时间（新增/实质更新规则不变）。
-			if err := s.db.Model(&models.Episode{}).Where("id = ?", existing.ID).
-				Update("collection_only", false).Error; err != nil {
+			if err := s.promoteCollectionEpisode(ctx, &existing); err != nil {
 				logger.Infof("   ⚠️ 转换collection_only失败: %s - %v", item.Title, err)
 			} else {
-				existing.CollectionOnly = false
 				logger.Infof("   🔁 清单收录单集经同步识别: %s", item.Title)
 			}
 		}
@@ -447,6 +487,18 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 	if firstWriteErr != nil {
 		return firstWriteErr
 	}
+	return nil
+}
+
+func (s *Service) promoteCollectionEpisode(ctx context.Context, episode *models.Episode) error {
+	if episode.DeletedAt.Valid || !episode.CollectionOnly {
+		return nil
+	}
+	if err := s.db.WithContext(ctx).Model(&models.Episode{}).
+		Where("id = ? AND collection_only = ?", episode.ID, true).Update("collection_only", false).Error; err != nil {
+		return err
+	}
+	episode.CollectionOnly = false
 	return nil
 }
 

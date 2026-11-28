@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 
+	"magicpodcast/internal/feed"
 	"magicpodcast/internal/models"
 
 	"github.com/mmcdole/gofeed"
@@ -82,6 +83,10 @@ func (s *Service) findExistingEpisodeByExternalRef(podcast *models.Podcast, item
 			return nil, err
 		}
 		if episode.PodcastID != podcast.ID {
+			showID := xiaoyuzhouSubscribedPodcastID(podcast)
+			if showID != "" && item.GUID == feed.XiaoyuzhouCoProductionGUID(showID, externalID) {
+				continue
+			}
 			// 映射归属其他节目：不跨节目合并，交由调用方按冲突处理。
 			return &episode, errExternalRefPodcastMismatch
 		}

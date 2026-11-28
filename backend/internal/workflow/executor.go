@@ -721,6 +721,7 @@ func (e *Executor) syncPodcastWithAttempts(
 
 	// 构建同步配置
 	syncConfig := syncsvc.DefaultEpisodeSyncConfig
+	syncConfig.UsePublicEpisodeList = true
 
 	// 应用规则配置 - 支持三种时间范围模式
 	if workflow.RulesConfig.TimeRangeMode == "since_last_update" || workflow.RulesConfig.TimeRange == -1 {

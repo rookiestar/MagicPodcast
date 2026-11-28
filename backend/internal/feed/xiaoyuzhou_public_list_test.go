@@ -1,0 +1,68 @@
+package feed
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+const publicListTestID = "5e285856418a84a04627b7be"
+
+func TestFetchXiaoyuzhouPublicList(t *testing.T) {
+	const episode = `"eid":"6b02d28377e5b18a33310446","pid":"5e285856418a84a04627b7be",
+		"title":"Verified episode","status":"NORMAL","payType":"FREE","isPrivateMedia":false,
+		"pubDate":"2026-11-27T00:00:00.000Z","duration":3457,
+		"enclosure":{"url":"https://media.xyzcdn.net/public.m4a"},
+		"media":{"size":55961630,"mimeType":"audio/mp4"}`
+	paid := strings.Replace(episode, "FREE", "PAY_EPISODE", 1)
+	paid = strings.Replace(paid, "6b02d28377e5b18a33310446", "6b02f0cb6f7bbb70cd59449a", 1)
+	private := strings.Replace(episode, "false", "true", 1)
+	private = strings.Replace(private, "6b02d28377e5b18a33310446", "6b02f0cb6f7bbb70cd59449b", 1)
+	unrelated := strings.Replace(episode, publicListTestID, "6543750424e7ad2107e8b0b5", 1)
+	unrelated = strings.Replace(unrelated, "6b02d28377e5b18a33310446", "6b0747fad234c4df10071d7a", 1)
+	coProduction := unrelated + `,"coPodcasts":[{"pid":"` + publicListTestID + `"}]`
+	body := fmt.Sprintf(`<script id="__NEXT_DATA__" type="application/json">{
+		"props":{"pageProps":{"podcast":{"pid":"%s","status":"NORMAL","title":"Sample",
+		"episodes":[{%s},{%s},{%s},{%s},{%s}]}}}}</script>`, publicListTestID, episode, paid, private, unrelated, coProduction)
+	fetcher := NewFetcherWithCoordinator(0, nil)
+	var blocked bool
+	fetcher.httpClient.Transport = feedTestTransport(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, "www.xiaoyuzhoufm.com", req.URL.Host)
+		response := &http.Response{Request: req, Header: make(http.Header), StatusCode: http.StatusOK}
+		if req.URL.Path == "/robots.txt" {
+			content := "User-agent: *\nDisallow: /www\n"
+			if blocked {
+				content = "User-agent: *\nDisallow: /podcast\n"
+			}
+			response.Body = io.NopCloser(strings.NewReader(content))
+			return response, nil
+		}
+		require.Equal(t, "/podcast/"+publicListTestID, req.URL.Path)
+		require.Equal(t, "text/html", req.Header.Get("Accept"))
+		require.Empty(t, req.Header.Get("Cookie"))
+		response.Body = io.NopCloser(strings.NewReader(body))
+		return response, nil
+	})
+	result, err := fetcher.FetchXiaoyuzhouPublicList(t.Context(), publicListTestID)
+	require.NoError(t, err)
+	require.Equal(t, AccessSourceAlternative, result.Access.SourceType)
+	require.Len(t, result.Feed.Items, 2)
+	require.Equal(t, "6b02d28377e5b18a33310446", result.Feed.Items[0].GUID)
+	require.Equal(t, "3457", result.Feed.Items[0].ITunesExt.Duration)
+	require.Equal(t, XiaoyuzhouCoProductionGUID(publicListTestID, "6b0747fad234c4df10071d7a"), result.Feed.Items[1].GUID)
+	require.Empty(t, result.RawContent)
+
+	_, err = parseXiaoyuzhouPublicList([]byte(body), "6543750424e7ad2107e8b0b5")
+	require.Error(t, err)
+	_, err = parseXiaoyuzhouPublicList([]byte("<html>Login required</html>"), publicListTestID)
+	require.Error(t, err)
+
+	blocked = true
+	fetcher.robotsGate = NewRobotsGate(fetcher.httpConfig.UserAgent, fetcher.fetchRobotsTXT)
+	_, err = fetcher.FetchXiaoyuzhouPublicList(t.Context(), publicListTestID)
+	require.ErrorContains(t, err, "robots.txt")
+}
