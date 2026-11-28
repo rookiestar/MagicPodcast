@@ -15,6 +15,15 @@ const (
 	homepageReportQueryBatchSize = 100
 )
 
+type homepageReportView uint8
+
+const (
+	homepageReportFull homepageReportView = iota
+	homepageReportHistory
+	homepageReportInitial
+	homepageReportDirectory
+)
+
 // HomepageReportEpisode is one interactive episode on a discovery homepage report.
 type HomepageReportEpisode struct {
 	EpisodeID       uint   `json:"episode_id"`
@@ -72,6 +81,8 @@ type HomepageReportsPayload struct {
 	Today    []HomepageReport `json:"today"`
 	// History is metadata-only by default (no full Markdown bodies).
 	History []HomepageReport `json:"history,omitempty"`
+	// Latest contains the most recent day of reports when today has none.
+	Latest []HomepageReport `json:"latest,omitempty"`
 }
 
 // HomepageReportService lists structured homepage workflow reports.
@@ -99,20 +110,24 @@ func NewHomepageReportServiceWithLocation(db *gorm.DB, location *time.Location) 
 // ListToday returns today's publishable homepage reports with full content, newest first.
 func (s *HomepageReportService) ListToday() ([]HomepageReport, error) {
 	start, end := s.todayBounds()
-	return s.listPublished(start, end, 0, false)
+	return s.listPublished(start, end, 0, homepageReportFull)
 }
 
 // ListHistory returns past publishable homepage report metadata before today, newest first.
 // Bodies are omitted so the first homepage load is not forced to download many Markdown reports (#95).
 func (s *HomepageReportService) ListHistory(limit int) ([]HomepageReport, error) {
+	start, _ := s.todayBounds()
+	return s.listHistory(start, limit, homepageReportHistory)
+}
+
+func (s *HomepageReportService) listHistory(before time.Time, limit int, view homepageReportView) ([]HomepageReport, error) {
 	if limit <= 0 {
 		limit = defaultHomepageHistoryLimit
 	}
 	if limit > maxHomepageHistoryLimit {
 		limit = maxHomepageHistoryLimit
 	}
-	start, _ := s.todayBounds()
-	return s.listPublished(time.Time{}, start, limit, true)
+	return s.listPublished(time.Time{}, before, limit, view)
 }
 
 // GetPublishedReport returns one report with full body for on-demand history reading (#95).
@@ -162,6 +177,29 @@ func (s *HomepageReportService) ListTodayAndHistory(historyLimit int) (HomepageR
 	}, nil
 }
 
+// ListInitial returns a full default report and the directory for its day.
+func (s *HomepageReportService) ListInitial() (HomepageReportsPayload, error) {
+	start, end := s.todayBounds()
+	today, err := s.listPublished(start, end, 0, homepageReportInitial)
+	if err != nil {
+		return HomepageReportsPayload{}, err
+	}
+	payload := HomepageReportsPayload{Date: start.Format("2006-01-02"), Timezone: s.location.String(), Today: today}
+	if len(today) == 0 {
+		payload.Latest, err = s.listHistory(start, defaultHomepageHistoryLimit, homepageReportInitial)
+	}
+	return payload, err
+}
+
+// ListHistoryDirectory provides the drawer's catalog without episode details.
+func (s *HomepageReportService) ListHistoryDirectory(limit int) (HomepageReportsPayload, error) {
+	start, _ := s.todayBounds()
+	history, err := s.listHistory(start, limit, homepageReportDirectory)
+	return HomepageReportsPayload{
+		Date: start.Format("2006-01-02"), Timezone: s.location.String(), Today: []HomepageReport{}, History: history,
+	}, err
+}
+
 func (s *HomepageReportService) todayBounds() (time.Time, time.Time) {
 	now := s.now().In(s.location)
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, s.location)
@@ -169,7 +207,7 @@ func (s *HomepageReportService) todayBounds() (time.Time, time.Time) {
 	return start, end
 }
 
-func (s *HomepageReportService) listPublished(from, to time.Time, limit int, metadataOnly bool) ([]HomepageReport, error) {
+func (s *HomepageReportService) listPublished(from, to time.Time, limit int, view homepageReportView) ([]HomepageReport, error) {
 	type reportRow struct {
 		models.Report
 		WorkflowID       uint       `gorm:"column:workflow_id"`
@@ -231,9 +269,17 @@ func (s *HomepageReportService) listPublished(from, to time.Time, limit int, met
 
 		for _, row := range rows {
 			row.Report.ReportType = resolveHomepageReportType(row.Report, row.WorkflowSchedule)
-			report := s.toHomepageReportFiltered(row.Report, row.WorkflowID, row.JobEndTime, metadataOnly, liveIDs)
+			directoryOnly := view == homepageReportDirectory || (view == homepageReportInitial && len(out) > 0)
+			report := s.toHomepageReportFiltered(row.Report, row.WorkflowID, row.JobEndTime, view == homepageReportHistory || directoryOnly, liveIDs)
 			if report == nil {
 				continue
+			}
+			if view == homepageReportInitial && from.IsZero() && len(out) > 0 &&
+				report.CompletedAt.In(s.location).Format("2006-01-02") != out[0].CompletedAt.In(s.location).Format("2006-01-02") {
+				return out, nil
+			}
+			if directoryOnly {
+				report.Episodes = []HomepageReportEpisode{}
 			}
 			out = append(out, *report)
 			if limit > 0 && len(out) >= limit {

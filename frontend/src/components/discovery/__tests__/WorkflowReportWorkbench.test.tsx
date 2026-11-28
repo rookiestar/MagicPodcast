@@ -15,6 +15,7 @@ import { reportStatsSamples } from "@/lib/reportStatsSamples";
 
 const fetchByJobMock = vi.hoisted(() => vi.fn());
 const fetchDetailMock = vi.hoisted(() => vi.fn());
+const fetchReportsMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/workflows/MarkdownViewer", () => ({
   default: ({ content }: { content: string }) => (
@@ -28,6 +29,7 @@ vi.mock("@/lib/discoveryReports", async () => {
   );
   return {
     ...actual,
+    fetchHomepageReports: (...args: unknown[]) => fetchReportsMock(...args),
     fetchHomepageReportByJob: (...args: unknown[]) => fetchByJobMock(...args),
     fetchHomepageReportDetail: (...args: unknown[]) => fetchDetailMock(...args),
   };
@@ -66,11 +68,47 @@ describe("WorkflowReportWorkbench", () => {
   beforeEach(() => {
     window.history.replaceState({}, "", "/discovery");
     fetchDetailMock.mockReset();
+    fetchReportsMock.mockReset();
     fetchByJobMock.mockReset();
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("loads only the selected report body and fetches the directory when the drawer opens", async () => {
+    const first = makeReport({ id: 101, workflow_name: "默认报告" });
+    const second = makeReport({ id: 102, workflow_name: "第二份报告" });
+    const past = makeReport({ id: 103, workflow_name: "往期报告样本" });
+    const summary = (report: HomepageReport) => ({
+      ...report,
+      content: undefined,
+      episodes: [],
+      metadata_only: true,
+    });
+    fetchDetailMock.mockImplementation(async (id) => id === second.id ? second : past);
+    fetchReportsMock.mockResolvedValue({ history: [summary(past)] });
+
+    render(<WorkflowReportWorkbench todayReports={[first, summary(second)]} loadHistory />);
+    expect(screen.getByRole("heading", { name: "默认报告" })).toBeInTheDocument();
+    expect(fetchReportsMock).not.toHaveBeenCalled();
+    expect(fetchDetailMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "查看更早一份报告" }));
+    await screen.findByText("正文内容");
+    expect(screen.getByRole("heading", { name: "第二份报告" })).toBeInTheDocument();
+    expect(fetchDetailMock).toHaveBeenCalledExactlyOnceWith(second.id);
+    expect(fetchReportsMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "往期" }));
+    fireEvent.click(await screen.findByRole("button", { name: /往期报告样本/ }));
+    await screen.findByText("正文内容");
+    expect(screen.getByRole("heading", { name: "往期报告样本" })).toBeInTheDocument();
+    expect(fetchReportsMock).toHaveBeenCalledExactlyOnceWith(
+      "/api/v1/discovery/reports?view=history&history_limit=30",
+    );
+    expect(fetchDetailMock.mock.calls).toEqual([[second.id], [past.id]]);
+    expect(fetchByJobMock).not.toHaveBeenCalled();
   });
 
   it("loads a job-addressed report outside the metadata window", async () => {

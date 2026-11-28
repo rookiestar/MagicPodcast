@@ -166,13 +166,22 @@ func (h *DiscoveryHandler) ListHomepageReports(c *gin.Context) {
 		historyLimit = parsed
 	}
 
-	payload, err := h.homepageReportService.ListTodayAndHistory(historyLimit)
+	var payload services.HomepageReportsPayload
+	var err error
+	switch c.Query("view") {
+	case "initial":
+		payload, err = h.homepageReportService.ListInitial()
+	case "history":
+		payload, err = h.homepageReportService.ListHistoryDirectory(historyLimit)
+	default:
+		payload, err = h.homepageReportService.ListTodayAndHistory(historyLimit)
+	}
 	if err != nil {
 		middleware.InternalErrorResponseWithCode(c, "DATABASE_ERROR", "Failed to fetch homepage reports")
 		return
 	}
 
-	episodeIDs := services.CollectHomepageEpisodeIDs(payload.Today, payload.History)
+	episodeIDs := services.CollectHomepageEpisodeIDs(payload.Today, payload.History, payload.Latest)
 	decisions, err := h.triageService.DecisionsForEpisodes(episodeIDs)
 	if err != nil {
 		middleware.InternalErrorResponseWithCode(c, "DATABASE_ERROR", "Failed to fetch triage decisions")
@@ -180,6 +189,7 @@ func (h *DiscoveryHandler) ListHomepageReports(c *gin.Context) {
 	}
 	services.AttachHomepageReportDecisions(payload.Today, decisions)
 	services.AttachHomepageReportDecisions(payload.History, decisions)
+	services.AttachHomepageReportDecisions(payload.Latest, decisions)
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

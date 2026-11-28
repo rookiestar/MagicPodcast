@@ -1,7 +1,8 @@
 import localFont from "next/font/local";
 import DiscoveryPageClient from "@/components/discovery/DiscoveryPageClient";
 import { resolveApiBaseUrl } from "@/lib/apiBaseUrl";
-import type { DiscoveryCandidate } from "@/types/discovery";
+import { INITIAL_DISCOVERY_REPORTS_PATH } from "@/lib/discoveryReports";
+import type { DiscoveryCandidate, HomepageReportsData } from "@/types/discovery";
 
 const INITIAL_CANDIDATE_LIMIT = 5;
 const INITIAL_CANDIDATES_PATH =
@@ -47,6 +48,24 @@ async function loadInitialCandidates(): Promise<
   }
 }
 
+async function loadInitialReports(): Promise<HomepageReportsData | undefined> {
+  try {
+    const response = await fetch(
+      `${resolveApiBaseUrl(false)}${INITIAL_DISCOVERY_REPORTS_PATH}`,
+      {
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(INITIAL_FETCH_TIMEOUT_MS),
+      },
+    );
+    if (!response.ok) return undefined;
+    const payload = (await response.json()) as { success: boolean; data?: HomepageReportsData };
+    return payload.success && Array.isArray(payload.data?.today) ? payload.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export default async function DiscoveryPage({ searchParams }: {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 } = {}) {
@@ -55,10 +74,16 @@ export default async function DiscoveryPage({ searchParams }: {
   for (const [key, value] of Object.entries(params)) {
     for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, item);
   }
+  let readyReports: HomepageReportsData | undefined;
+  const pendingReports = loadInitialReports().then((data) => {
+    readyReports = data;
+    return data;
+  });
   const initialCandidates = await loadInitialCandidates();
   return (
     <DiscoveryPageClient
       initialCandidates={initialCandidates}
+      initialReports={readyReports ?? pendingReports}
       initialHref={`/discovery${query.size ? `?${query}` : ""}`}
       headingFontClassName={fixedCjk.variable}
     />

@@ -6,13 +6,17 @@ export const DISCOVERY_REPORTS_PATH = "/api/v1/discovery/reports";
 /** First paint uses a bounded history metadata list — not 30 full Markdown bodies (#95). */
 export const HOMEPAGE_HISTORY_METADATA_LIMIT = 30;
 
+export const INITIAL_DISCOVERY_REPORTS_PATH = `${DISCOVERY_REPORTS_PATH}?view=initial`;
+export const DISCOVERY_REPORT_HISTORY_PATH =
+  `${DISCOVERY_REPORTS_PATH}?view=history&history_limit=${HOMEPAGE_HISTORY_METADATA_LIMIT}`;
+
 export async function fetchHomepageReports(
-  historyLimit = HOMEPAGE_HISTORY_METADATA_LIMIT,
+  path = INITIAL_DISCOVERY_REPORTS_PATH,
 ): Promise<HomepageReportsData> {
   const response = await apiClient.get<{
     success: boolean;
     data: HomepageReportsData;
-  }>(`${DISCOVERY_REPORTS_PATH}?history_limit=${historyLimit}`);
+  }>(path);
   if (!response.data.success || !response.data.data) {
     throw new Error("Failed to load homepage reports");
   }

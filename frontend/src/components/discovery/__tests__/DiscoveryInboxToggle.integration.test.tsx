@@ -104,8 +104,8 @@ const reports: HomepageReportsData = {
 function mockDiscoveryData() {
   const candidatesMutate = vi.fn().mockResolvedValue(undefined);
   const reportsMutate = vi.fn().mockResolvedValue(undefined);
-  useSWRMock.mockImplementation((key: string) =>
-    key.includes("/discovery/reports")
+  useSWRMock.mockImplementation((key: string | null) =>
+    key?.includes("/discovery/reports")
       ? {
           data: reports,
           error: null,
@@ -249,8 +249,8 @@ describe("Discovery Inbox toggle integration", () => {
           reportsValidating = options?.revalidate !== false;
         },
       );
-    useSWRMock.mockImplementation((key: string) =>
-      key.includes("/discovery/reports")
+    useSWRMock.mockImplementation((key: string | null) =>
+      key?.includes("/discovery/reports")
         ? {
             data: reports,
             error: null,
@@ -275,7 +275,7 @@ describe("Discovery Inbox toggle integration", () => {
     fireEvent.click(
       within(report).getByRole("button", { name: "收集到 Inbox" }),
     );
-    await waitFor(() => expect(reportsMutate).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(within(report).getByRole("button", { name: "从 Inbox 移除" })).toBeEnabled());
     view.rerender(<DiscoveryPageClient initialCandidates={[candidate]} />);
 
     expect(
@@ -288,7 +288,8 @@ describe("Discovery Inbox toggle integration", () => {
     fireEvent.click(
       within(report).getByRole("button", { name: "从 Inbox 移除" }),
     );
-    await waitFor(() => expect(reportsMutate).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(within(report).getByRole("button", { name: "收集到 Inbox" })).toBeEnabled());
+    expect(reportsMutate).not.toHaveBeenCalled();
     view.rerender(<DiscoveryPageClient initialCandidates={[candidate]} />);
 
     expect(
@@ -309,8 +310,8 @@ describe("Discovery Inbox toggle integration", () => {
           }
         },
       );
-    useSWRMock.mockImplementation((key: string) => ({
-      data: key.includes("/discovery/reports") ? reports : [candidate],
+    useSWRMock.mockImplementation((key: string | null) => ({
+      data: key?.includes("/discovery/reports") ? reports : [candidate],
       error: null,
       isValidating: false,
       mutate: rejectRevalidation,
