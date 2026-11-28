@@ -15,7 +15,7 @@ import Link from "next/link";
 import { useLocationHref } from "@/lib/navigation";
 import DiscoveryDesk from "@/components/discovery/DiscoveryDesk";
 import DiscoveryFocusSummary from "@/components/discovery/DiscoveryFocusSummary";
-import WorkflowReportWorkbench from "@/components/discovery/WorkflowReportWorkbench";
+import WorkflowReportWorkbench, { HomepageReportLoading } from "@/components/discovery/WorkflowReportWorkbench";
 import { SimplePageLayout } from "@/components/layout/PageLayout";
 import {
   DISCOVERY_CANDIDATES_PATH,
@@ -97,6 +97,11 @@ function DiscoveryReports({
       shouldRetryOnError: false,
     },
   );
+  // SWR's existing cache takes precedence over fallbackData on repeat visits.
+  useEffect(() => {
+    if (initialData !== undefined) void mutate(initialData, { revalidate: false });
+  }, [initialData, mutate]);
+
   const failed = Boolean(error && !isValidating);
   if (data && !data.today.length && !data.latest?.length && !data.history?.length &&
       !query.has("report") && !query.has("report_history")) {
@@ -444,7 +449,7 @@ export default function DiscoveryPageClient({
     />
   );
   const reportContent = initialReports && "then" in initialReports
-    ? <Suspense fallback={null}>{reports}</Suspense>
+    ? <Suspense fallback={<HomepageReportLoading />}>{reports}</Suspense>
     : reports;
   const focusContent = (
     <DiscoveryFocusSummary onQueueChange={applyQueueChange} />

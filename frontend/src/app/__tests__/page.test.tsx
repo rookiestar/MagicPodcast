@@ -34,6 +34,8 @@ const candidates = [
   },
 ];
 
+const mutateMock = vi.hoisted(() => vi.fn());
+
 vi.mock("swr", () => ({
   default: (
     _key: string,
@@ -43,7 +45,7 @@ vi.mock("swr", () => ({
     data: options?.fallbackData,
     error: null,
     isLoading: true,
-    mutate: vi.fn(),
+    mutate: mutateMock,
   }),
 }));
 
@@ -55,6 +57,7 @@ vi.mock("@/components/layout/PageLayout", () => ({
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  mutateMock.mockClear();
   window.sessionStorage.clear();
 });
 
@@ -93,6 +96,7 @@ describe("default page", () => {
       screen.queryByText("个人播客管理与自动化处理工具"),
     ).not.toBeInTheDocument();
     expect(screen.queryByText("我的订阅管理")).not.toBeInTheDocument();
+    expect(mutateMock).toHaveBeenCalledWith({ today: [] }, { revalidate: false });
     expect(fetchMock).toHaveBeenCalledWith(
       "http://127.0.0.1:8080/api/v1/discovery/candidates?limit=5&view=summary",
       expect.objectContaining({

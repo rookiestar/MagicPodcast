@@ -161,6 +161,18 @@ function EpisodeCover({
 
 const noReports: HomepageReport[] = [];
 
+export function HomepageReportLoading() {
+  return (
+    <section
+      className="workflow-report-workbench is-loading"
+      aria-label="正在读取精选报告"
+      aria-busy="true"
+    >
+      <p role="status">正在读取精选报告…</p>
+    </section>
+  );
+}
+
 export default function WorkflowReportWorkbench({
   todayReports,
   initialHref = "",
@@ -510,15 +522,7 @@ export default function WorkflowReportWorkbench({
   const hasAvailableReport = defaultReports.length > 0;
 
   if (loading && !hasAvailableReport && !failed && !query.has("report") && !historyOpen) {
-    return (
-      <section
-        className="workflow-report-workbench is-loading"
-        aria-label="正在读取精选报告"
-        aria-busy="true"
-      >
-        <p className="sr-only">正在后台读取精选报告，最近更新不受影响。</p>
-      </section>
-    );
+    return <HomepageReportLoading />;
   }
 
   if (failed && !hasAvailableReport && !query.has("report") && !historyOpen) {
