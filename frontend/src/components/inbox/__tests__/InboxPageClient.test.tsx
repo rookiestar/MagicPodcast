@@ -2072,7 +2072,22 @@ describe("InboxPageClient", () => {
     expect(within(chapterList).getByText("章节 8")).toBeVisible();
     const audio = dialog.querySelector("audio")!;
     const play = vi.fn().mockResolvedValue(undefined);
+    const load = vi.fn();
+    // Happy DOM dispatches canplay when src is assigned. The test drives
+    // metadata and readiness explicitly, in browser order.
+    Object.defineProperty(audio, "src", {
+      configurable: true,
+      get: () => audio.getAttribute("src") ?? "",
+      set: (value: string) => {
+        if (value === "") {
+          audio.removeAttribute("src");
+        } else {
+          audio.setAttribute("src", value);
+        }
+      },
+    });
     Object.defineProperties(audio, {
+      load: { configurable: true, value: load },
       duration: { configurable: true, value: 180 },
       currentTime: { configurable: true, writable: true, value: 0 },
       paused: { configurable: true, value: true },
@@ -2083,7 +2098,9 @@ describe("InboxPageClient", () => {
     );
     // The chapter click arms the lazy audio source; metadata arrival applies
     // the chapter position before playback starts.
+    expect(load).toHaveBeenCalledTimes(1);
     fireEvent.loadedMetadata(audio);
+    fireEvent.canPlay(audio);
     expect(audio.currentTime).toBe(30);
     expect(play).toHaveBeenCalled();
     expect(
