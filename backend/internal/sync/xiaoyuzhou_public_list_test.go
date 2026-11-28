@@ -74,6 +74,16 @@ func TestXiaoyuzhouPublicListPreservesBackfillAndPrimaryCursor(t *testing.T) {
 	require.Zero(t, rssResult.Created)
 	require.Equal(t, 1, rssResult.Skipped)
 
+	// A verified alternate RSS can expose the public item under its own ID.
+	altFresh := *fresh
+	altFresh.GUID = "alternate-new"
+	altFresh.Link = "https://example.org/new"
+	altFresh.Enclosures = []*gofeed.Enclosure{{URL: "https://example.org/alternate-new.m4a", Type: "audio/mp4"}}
+	altRSSResult := &EpisodeSyncResult{}
+	require.NoError(t, service.syncEpisodeWindow(t.Context(), &podcast, []*gofeed.Item{&altFresh}, rssConfig, altRSSResult))
+	require.Zero(t, altRSSResult.Created)
+	require.Equal(t, 1, altRSSResult.Skipped)
+
 	var stored models.Podcast
 	require.NoError(t, db.First(&stored, podcast.ID).Error)
 	require.Equal(t, podcast.FeedURL, stored.FeedURL)

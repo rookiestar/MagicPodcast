@@ -96,11 +96,15 @@ func (s *Service) missingPublicEpisodes(ctx context.Context, podcast *models.Pod
 	return missing, nil
 }
 
-// previousXiaoyuzhouBackfills only checks unfamiliar public IDs, so
-// ordinary RSS updates with the same GUID still use the normal update path.
+// previousXiaoyuzhouBackfills checks new RSS GUIDs for an existing public
+// episode, including when a verified alternate RSS has a source-specific ID.
 func (s *Service) previousXiaoyuzhouBackfills(ctx context.Context, podcastID uint, items []*gofeed.Item,
 	episodes []*models.Episode, known map[string]models.Episode) (map[string]*models.Episode, error) {
-	pending := make(map[string]int)
+	type pendingEpisode struct {
+		index int
+		id    string
+	}
+	var pending []pendingEpisode
 	var oldest, newest time.Time
 	for index, episode := range episodes {
 		if _, exists := known[episode.GUID]; exists || episode.PublishedDate.IsZero() {
@@ -110,10 +114,7 @@ func (s *Service) previousXiaoyuzhouBackfills(ctx context.Context, podcastID uin
 		if id == "" && isXiaoyuzhouEpisodeID(items[index].GUID) {
 			id = items[index].GUID
 		}
-		if id == "" {
-			continue
-		}
-		pending[id] = index
+		pending = append(pending, pendingEpisode{index: index, id: id})
 		date := episode.PublishedDate
 		if oldest.IsZero() || date.Before(oldest) {
 			oldest = date
@@ -130,9 +131,9 @@ func (s *Service) previousXiaoyuzhouBackfills(ctx context.Context, podcastID uin
 		return nil, err
 	}
 	matches := make(map[string]*models.Episode)
-	for id, index := range pending {
-		episode := episodes[index]
-		if prior := matchPriorPublicEpisode(id, episode, existing); prior != nil {
+	for _, item := range pending {
+		episode := episodes[item.index]
+		if prior := matchPriorPublicEpisode(item.id, episode, existing); prior != nil {
 			matches[episode.GUID] = prior
 		}
 	}
@@ -158,7 +159,7 @@ func matchPriorPublicEpisode(id string, candidate *models.Episode, existing []mo
 		if priorID == "" && isXiaoyuzhouEpisodeID(prior.GUID) {
 			priorID = prior.GUID
 		}
-		if priorID != "" && priorID != id {
+		if (priorID == "" && id == "") || (priorID != "" && id != "" && priorID != id) {
 			continue
 		}
 		if (id != "" && priorID == id) || prior.GUID == candidate.GUID ||
