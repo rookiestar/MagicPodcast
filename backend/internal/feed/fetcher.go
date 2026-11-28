@@ -567,7 +567,6 @@ func (f *Fetcher) fetchFeedWithContextDirect(ctx context.Context, feedURL string
 		switch requestErr {
 		case context.DeadlineExceeded:
 			result.Access.ErrorCategory = ErrorCategoryTimeout
-			return WrapHTTPError(feedURL, requestErr)
 		case context.Canceled:
 			result.Access.ErrorCategory = ErrorCategoryCancelled
 		}
@@ -678,6 +677,9 @@ func (f *Fetcher) fetchFeedWithContextDirect(ctx context.Context, feedURL string
 	result.Access.ResponseBytes = counter.BytesRead
 	if parseErr != nil {
 		if interruption := requestInterruption(); interruption != nil {
+			if ctx.Err() == nil && errors.Is(interruption, context.DeadlineExceeded) {
+				interruption = WrapHTTPError(feedURL, interruption)
+			}
 			return result, interruption
 		}
 		var transportErr net.Error
