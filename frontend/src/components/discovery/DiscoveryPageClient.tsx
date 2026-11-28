@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  Suspense,
+  use,
   useCallback,
   useEffect,
   useMemo,
@@ -13,7 +15,7 @@ import Link from "next/link";
 import { useLocationHref } from "@/lib/navigation";
 import DiscoveryDesk from "@/components/discovery/DiscoveryDesk";
 import DiscoveryFocusSummary from "@/components/discovery/DiscoveryFocusSummary";
-import WorkflowReportWorkbench from "@/components/discovery/WorkflowReportWorkbench";
+import WorkflowReportWorkbench, { HomepageReportLoading } from "@/components/discovery/WorkflowReportWorkbench";
 import { SimplePageLayout } from "@/components/layout/PageLayout";
 import {
   DISCOVERY_CANDIDATES_PATH,
@@ -23,7 +25,7 @@ import {
   writeDiscoveryCandidatesCache,
 } from "@/lib/discoveryCandidates";
 import {
-  DISCOVERY_REPORTS_PATH,
+  INITIAL_DISCOVERY_REPORTS_PATH,
   fetchHomepageReports,
 } from "@/lib/discoveryReports";
 import { revalidateConsumptionSummary } from "@/lib/api/consumption";
@@ -39,13 +41,13 @@ import type { ConsumptionItem } from "@/types/consumption";
 
 interface DiscoveryPageClientProps {
   initialCandidates?: DiscoveryCandidate[];
+  initialReports?: HomepageReportsData | Promise<HomepageReportsData | undefined>;
   initialHref?: string;
   headingFontClassName?: string;
 }
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4];
 const discoveryCandidatesFetcher = () => fetchDiscoveryCandidatesWithRetry();
-const discoveryReportsFetcher = () => fetchHomepageReports(30);
 
 function legacyStateFromConsumption(
   state: DiscoveryConsumptionResponse,
@@ -74,37 +76,50 @@ function applyConsumptionToCandidate(
   };
 }
 
-function applyConsumptionToReports(
-  reports: HomepageReportsData | undefined,
-  state: DiscoveryConsumptionResponse,
-): HomepageReportsData | undefined {
-  if (!reports) return reports;
-  const updateGroup = (group: HomepageReportsData["today"]) =>
-    group.map((report) => ({
-      ...report,
-      episodes: report.episodes.map((episode) =>
-        episode.episode_id === state.episode_id
-          ? {
-              ...episode,
-              decision_state: legacyStateFromConsumption(state),
-              decision_updated_at:
-                state.queue_updated_at ??
-                state.dismissed_at ??
-                episode.decision_updated_at,
-              queue_state: state.queue_state,
-              dismissed_at: state.dismissed_at,
-              queue_updated_at: state.queue_updated_at,
-              in_progress_at: state.in_progress_at,
-              read_at: state.read_at,
-            }
-          : episode,
-      ),
-    }));
-  return {
-    ...reports,
-    today: updateGroup(reports.today),
-    history: reports.history ? updateGroup(reports.history) : reports.history,
-  };
+function DiscoveryReports({
+  initialReports,
+  ...props
+}: Pick<DiscoveryPageClientProps, "initialReports" | "initialHref"> &
+  Pick<React.ComponentProps<typeof WorkflowReportWorkbench>, "onDecision" | "decisionOverrides" | "consumptionOverrides">) {
+  const initialData = initialReports && "then" in initialReports
+    ? use(initialReports)
+    : initialReports;
+  const href = useLocationHref() || props.initialHref;
+  const query = new URL(href || "/", "http://navigation.local").searchParams;
+  const { data, error, isValidating, mutate } = useSWR<HomepageReportsData>(
+    INITIAL_DISCOVERY_REPORTS_PATH,
+    fetchHomepageReports,
+    {
+      fallbackData: initialData,
+      revalidateOnMount: initialData === undefined,
+      revalidateOnFocus: false,
+      revalidateOnReconnect: true,
+      shouldRetryOnError: false,
+    },
+  );
+  // SWR's existing cache takes precedence over fallbackData on repeat visits.
+  useEffect(() => {
+    if (initialData !== undefined) void mutate(initialData, { revalidate: false });
+  }, [initialData, mutate]);
+
+  const failed = Boolean(error && !isValidating);
+  if (data && !data.today.length && !data.latest?.length && !data.history?.length &&
+      !query.has("report") && !query.has("report_history")) {
+    return null;
+  }
+  return (
+    <WorkflowReportWorkbench
+      {...props}
+      todayReports={data?.today ?? []}
+      latestReports={data?.latest}
+      historyReports={data?.history}
+      loadHistory={data?.history === undefined}
+      timezone={data?.timezone}
+      failed={failed}
+      loading={!data && !failed}
+      onRetry={() => void mutate()}
+    />
+  );
 }
 
 function DiscoveryPageSkeleton({
@@ -202,12 +217,10 @@ function DiscoveryPageSkeleton({
 
 export default function DiscoveryPageClient({
   initialCandidates,
+  initialReports,
   initialHref = "",
   headingFontClassName = "",
 }: DiscoveryPageClientProps) {
-  const href = useLocationHref() || initialHref;
-  const locationQuery = new URL(href || "/", "http://navigation.local").searchParams;
-  const hasReportLocation = locationQuery.has("report") || locationQuery.has("report_history");
   const [cachedCandidates, setCachedCandidates] = useState<
     DiscoveryCandidate[] | undefined
   >();
@@ -237,24 +250,6 @@ export default function DiscoveryPageClient({
     },
   );
 
-  // Reports load independently so slow/failed reports never block 最近更新 (#90).
-  // History in the first payload is metadata-only (#95).
-  const {
-    data: reportsData,
-    error: reportsError,
-    isValidating: reportsValidating,
-    mutate: mutateReports,
-  } = useSWR<HomepageReportsData>(
-    DISCOVERY_REPORTS_PATH,
-    discoveryReportsFetcher,
-    {
-      revalidateOnMount: true,
-      revalidateOnFocus: false,
-      revalidateOnReconnect: true,
-      shouldRetryOnError: false,
-    },
-  );
-
   useEffect(() => {
     if (initialCandidates === undefined) {
       setCachedCandidates(readDiscoveryCandidatesCache(window.sessionStorage));
@@ -271,6 +266,7 @@ export default function DiscoveryPageClient({
     (
       episodeID: number,
       state: TriageDecisionState,
+      removingReportFromInbox = false,
     ): Promise<TriageDecisionResponse> => {
       const existing = decisionRequestsRef.current.get(episodeID);
       if (existing?.state === state) return existing.promise;
@@ -299,16 +295,11 @@ export default function DiscoveryPageClient({
         } else {
           const candidateState =
             consumptionOverrides[episodeID] ??
-            data?.find((candidate) => candidate.episode_id === episodeID);
-          const reportState = [
-            ...(reportsData?.today ?? []),
-            ...(reportsData?.history ?? []),
-          ]
-            .flatMap((report) => report.episodes)
-            .find((episode) => episode.episode_id === episodeID);
+            (data ?? cachedCandidates)?.find((candidate) => candidate.episode_id === episodeID);
           const restoringDismissed =
+            !removingReportFromInbox &&
             existing?.state !== "shortlisted" &&
-            Boolean(candidateState?.dismissed_at ?? reportState?.dismissed_at);
+            Boolean(candidateState?.dismissed_at);
           revalidateDiscoveryContent = restoringDismissed;
           response = restoringDismissed
             ? await apiClient.put<{
@@ -337,10 +328,6 @@ export default function DiscoveryPageClient({
             ),
           { revalidate: revalidateDiscoveryContent },
         );
-        await mutateReports(
-          (current) => applyConsumptionToReports(current, consumption),
-          { revalidate: revalidateDiscoveryContent },
-        );
         const decision: TriageDecisionResponse = {
           state: legacyStateFromConsumption(consumption),
           decision_updated_at:
@@ -360,7 +347,7 @@ export default function DiscoveryPageClient({
       void request.then(cleanup, cleanup);
       return request;
     },
-    [consumptionOverrides, data, mutate, mutateReports, reportsData],
+    [cachedCandidates, consumptionOverrides, data, mutate],
   );
 
   const markRead = useCallback(
@@ -402,23 +389,17 @@ export default function DiscoveryPageClient({
         ...current,
         [item.episode_id]: consumption,
       }));
-      await Promise.all([
-        mutate(
-          (current) =>
-            current?.map((candidate) =>
-              candidate.episode_id === item.episode_id
-                ? applyConsumptionToCandidate(candidate, consumption)
-                : candidate,
-            ),
-          { revalidate: false },
-        ),
-        mutateReports(
-          (current) => applyConsumptionToReports(current, consumption),
-          { revalidate: false },
-        ),
-      ]);
+      await mutate(
+        (current) =>
+          current?.map((candidate) =>
+            candidate.episode_id === item.episode_id
+              ? applyConsumptionToCandidate(candidate, consumption)
+              : candidate,
+          ),
+        { revalidate: false },
+      );
     },
-    [mutate, mutateReports],
+    [mutate],
   );
 
   const displayCandidates = useMemo(() => {
@@ -450,9 +431,6 @@ export default function DiscoveryPageClient({
   const retry = () => {
     void mutate();
   };
-  const retryReports = () => {
-    void mutateReports();
-  };
   const refreshMessage = isValidating
     ? isUsingCachedCandidates
       ? "正在后台更新，当前显示上次加载结果…"
@@ -461,30 +439,18 @@ export default function DiscoveryPageClient({
       ? "最近更新暂时无法刷新，当前显示上次加载结果。"
       : "";
 
-  const todayReports = reportsData?.today ?? [];
-  const historyReports = reportsData?.history ?? [];
-  const reportsFailed = Boolean(reportsError && !reportsValidating);
-  const reportsLoading = !reportsData && !reportsError;
-  const showReportWorkbench =
-    hasReportLocation ||
-    reportsLoading ||
-    reportsFailed ||
-    todayReports.length > 0 ||
-    historyReports.length > 0;
-  const reportContent = showReportWorkbench ? (
-    <WorkflowReportWorkbench
+  const reports = (
+    <DiscoveryReports
+      initialReports={initialReports}
       initialHref={initialHref}
-      todayReports={todayReports}
-      historyReports={historyReports}
-      timezone={reportsData?.timezone}
-      onDecision={saveDecision}
+      onDecision={(episodeID, state) => saveDecision(episodeID, state, state === "pending")}
       decisionOverrides={decisionOverrides}
       consumptionOverrides={consumptionOverrides}
-      failed={reportsFailed}
-      loading={reportsLoading}
-      onRetry={retryReports}
     />
-  ) : null;
+  );
+  const reportContent = initialReports && "then" in initialReports
+    ? <Suspense fallback={<HomepageReportLoading />}>{reports}</Suspense>
+    : reports;
   const focusContent = (
     <DiscoveryFocusSummary onQueueChange={applyQueueChange} />
   );

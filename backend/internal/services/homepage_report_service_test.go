@@ -367,3 +367,54 @@ func TestHomepageReportService_IncludesGenerationScopedReportStats(t *testing.T)
 	assert.Nil(t, today[1].ReportStats.Tokens)
 	assert.Contains(t, today[1].ReportStats.Line, "Token 未知")
 }
+
+func TestHomepageReportService_InitialIncludesOnlyOneFullReport(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	db := openHomepageReportTestDB(t, "homepage_initial")
+	svc := NewHomepageReportServiceWithLocation(db, loc)
+	morning := time.Date(2026, 8, 10, 1, 0, 0, 0, loc)
+	svc.now = func() time.Time { return morning.Add(12 * time.Hour) }
+	episode := seedLiveEpisode(t, db, "initial-live")
+	episodes := models.ReportEpisodeList{
+		{EpisodeID: episode.ID, Order: 1, EpisodeTitle: episode.Title, PodcastTitle: "Podcast"},
+	}
+
+	newer := seedPublishedReport(t, db, "newer", "daily", true, models.JobStatusCompleted, morning.UTC(), episodes)
+	older := seedPublishedReport(t, db, "older", "daily", true, models.JobStatusPartial, morning.Add(-time.Minute).UTC(), episodes)
+	previousDay := seedPublishedReport(t, db, "previous day", "daily", true, models.JobStatusCompleted, morning.Add(-2*time.Hour).UTC(), episodes)
+	seedPublishedReport(t, db, "empty", "daily", true, models.JobStatusCompleted, morning.Add(time.Hour).UTC(), nil)
+
+	initial, err := svc.ListInitial()
+	require.NoError(t, err)
+	require.Len(t, initial.Today, 2)
+	assert.Equal(t, newer.ID, initial.Today[0].ID)
+	assert.Equal(t, newer.Content, initial.Today[0].Content)
+	require.Len(t, initial.Today[0].Episodes, 1)
+	assert.Equal(t, older.ID, initial.Today[1].ID)
+	assert.True(t, initial.Today[1].MetadataOnly)
+	assert.Empty(t, initial.Today[1].Content)
+	assert.Empty(t, initial.Today[1].Episodes)
+	assert.Equal(t, 1, initial.Today[1].EpisodeCount)
+	assert.Empty(t, initial.History)
+	assert.Empty(t, initial.Latest)
+
+	svc.now = func() time.Time { return morning.AddDate(0, 0, 1) }
+	initial, err = svc.ListInitial()
+	require.NoError(t, err)
+	assert.Empty(t, initial.Today)
+	require.Len(t, initial.Latest, 2)
+	assert.Equal(t, newer.ID, initial.Latest[0].ID)
+	assert.Equal(t, newer.Content, initial.Latest[0].Content)
+	assert.Equal(t, older.ID, initial.Latest[1].ID)
+	assert.Empty(t, initial.Latest[1].Content)
+
+	directory, err := svc.ListHistoryDirectory(30)
+	require.NoError(t, err)
+	require.Len(t, directory.History, 3)
+	assert.Equal(t, previousDay.ID, directory.History[2].ID)
+	for _, report := range directory.History {
+		assert.True(t, report.MetadataOnly)
+		assert.Empty(t, report.Content)
+		assert.Empty(t, report.Episodes)
+	}
+}

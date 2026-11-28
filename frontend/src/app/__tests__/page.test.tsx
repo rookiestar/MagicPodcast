@@ -34,6 +34,8 @@ const candidates = [
   },
 ];
 
+const mutateMock = vi.hoisted(() => vi.fn());
+
 vi.mock("swr", () => ({
   default: (
     _key: string,
@@ -43,7 +45,7 @@ vi.mock("swr", () => ({
     data: options?.fallbackData,
     error: null,
     isLoading: true,
-    mutate: vi.fn(),
+    mutate: mutateMock,
   }),
 }));
 
@@ -55,18 +57,19 @@ vi.mock("@/components/layout/PageLayout", () => ({
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  mutateMock.mockClear();
   window.sessionStorage.clear();
 });
 
 describe("default page", () => {
   it("renders server-provided candidates while client revalidation is pending", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
+    const fetchMock = vi.fn(async (url: string) => ({
       ok: true,
-      json: vi.fn().mockResolvedValue({
+      json: async () => ({
         success: true,
-        data: candidates,
+        data: url.includes("/discovery/reports") ? { today: [] } : candidates,
       }),
-    });
+    }));
     vi.stubGlobal("fetch", fetchMock);
 
     render(await Home());
@@ -93,12 +96,25 @@ describe("default page", () => {
       screen.queryByText("个人播客管理与自动化处理工具"),
     ).not.toBeInTheDocument();
     expect(screen.queryByText("我的订阅管理")).not.toBeInTheDocument();
+    expect(mutateMock).toHaveBeenCalledWith({ today: [] }, { revalidate: false });
     expect(fetchMock).toHaveBeenCalledWith(
       "http://127.0.0.1:8080/api/v1/discovery/candidates?limit=5&view=summary",
       expect.objectContaining({
         cache: "no-store",
       }),
     );
+  });
+
+  it("keeps recent updates visible if the server report request fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("/discovery/reports")) throw new Error("report unavailable");
+      return { ok: true, json: async () => ({ success: true, data: candidates }) };
+    }));
+
+    render(await Home());
+
+    expect(screen.getByRole("region", { name: "工作流最近更新" })).toBeInTheDocument();
+    expect(screen.getByLabelText("正在读取精选报告")).toBeInTheDocument();
   });
 
   it("falls back to a structured skeleton when the server prefetch fails", async () => {

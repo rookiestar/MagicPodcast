@@ -119,4 +119,5 @@ export interface HomepageReportsData {
   timezone: string;
   today: HomepageReport[];
   history?: HomepageReport[];
+  latest?: HomepageReport[];
 }

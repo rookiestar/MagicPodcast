@@ -10,6 +10,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
+import useSWR from "swr";
 import {
   IconBookmarkFilled,
   IconBookmarkPlus,
@@ -26,6 +27,8 @@ import MarkdownViewer from "@/components/workflows/MarkdownViewer";
 import PlainImage from "@/components/ui/PlainImage";
 import { useOriginalEpisodeRecovery } from "@/hooks/useOriginalEpisodeRecovery";
 import {
+  DISCOVERY_REPORT_HISTORY_PATH,
+  fetchHomepageReports,
   fetchHomepageReportDetail,
   fetchHomepageReportByJob,
   formatReportDay,
@@ -61,6 +64,8 @@ export interface WorkflowReportWorkbenchProps {
   todayReports: HomepageReport[];
   initialHref?: string;
   historyReports?: HomepageReport[];
+  latestReports?: HomepageReport[];
+  loadHistory?: boolean;
   timezone?: string;
   onDecision?: (
     episodeID: number,
@@ -154,10 +159,26 @@ function EpisodeCover({
   );
 }
 
+const noReports: HomepageReport[] = [];
+
+export function HomepageReportLoading() {
+  return (
+    <section
+      className="workflow-report-workbench is-loading"
+      aria-label="正在读取精选报告"
+      aria-busy="true"
+    >
+      <p role="status">正在读取精选报告…</p>
+    </section>
+  );
+}
+
 export default function WorkflowReportWorkbench({
   todayReports,
   initialHref = "",
-  historyReports = [],
+  historyReports: initialHistory = noReports,
+  latestReports,
+  loadHistory = false,
   timezone,
   onDecision,
   decisionOverrides,
@@ -170,6 +191,12 @@ export default function WorkflowReportWorkbench({
   const query = useMemo(() => new URL(href || "/discovery", "http://navigation.local").searchParams, [href]);
   const requestedJob = positiveID(singleParam(query, "report"));
   const historyOpen = singleParam(query, "report_history") === "1";
+  const { data: history, error: historyError, isValidating: historyValidating, mutate: retryHistory } = useSWR(
+    historyOpen && loadHistory ? DISCOVERY_REPORT_HISTORY_PATH : null,
+    fetchHomepageReports,
+    { revalidateOnFocus: false, shouldRetryOnError: false },
+  );
+  const historyReports = loadHistory ? history?.history ?? noReports : initialHistory;
   const [requestedDetails, setRequestedDetails] = useState<Record<number, HomepageReport>>({});
   const [reportRetry, setReportRetry] = useState(0);
   const [historyDayDetails, setHistoryDayDetails] = useState<
@@ -225,45 +252,50 @@ export default function WorkflowReportWorkbench({
     [historyReports, effectiveWorkflowFilterIds],
   );
 
-  const latestHistoryDay = historyReports[0]
-    ? reportDayKey(historyReports[0].completed_at, timezone)
+  const latestHistoryDay = initialHistory[0]
+    ? reportDayKey(initialHistory[0].completed_at, timezone)
     : "";
   const latestHistoryDayReports = latestHistoryDay
-    ? historyReports.filter(
+    ? initialHistory.filter(
         (report) =>
           reportDayKey(report.completed_at, timezone) === latestHistoryDay,
       )
     : [];
   const defaultReports = hasToday
     ? todayReports
-    : latestHistoryDayReports.map(
+    : latestReports ?? latestHistoryDayReports.map(
         (report) => historyDayDetails[report.id] ?? report,
       );
 
-  const knownReport = [...todayReports, ...historyReports].find((report) => report.job_id === requestedJob);
+  const knownReport = defaultReports.find((report) => report.job_id === requestedJob)
+    ?? historyReports.find((report) => report.job_id === requestedJob);
   const requestedReport = requestedJob ? requestedDetails[requestedJob] ?? knownReport : undefined;
   const activeIndex = requestedJob ? defaultReports.findIndex((report) => report.job_id === requestedJob) : 0;
   const historySelection = requestedJob && activeIndex < 0 ? requestedReport ?? null : null;
   const safeIndex = Math.max(activeIndex, 0);
   const activeReport = query.has("report") ? requestedReport ?? null : defaultReports[safeIndex] ?? null;
   const canSwitch = !historySelection && activeIndex >= 0 && defaultReports.length > 1;
+  const knownReportId = requestedReport?.id;
+  const needsRequestedDetail = Boolean(requestedJob && (!requestedReport || requestedReport.metadata_only));
   useEffect(() => {
     setHistoryLoadError("");
-    if (!requestedJob || requestedDetails[requestedJob] || (requestedReport && !requestedReport.metadata_only && requestedReport.content)) {
+    if (!requestedJob || !needsRequestedDetail) {
       setHistoryLoading(false);
       return;
     }
     let active = true;
     setHistoryLoading(true);
-    const request = knownReport ? fetchHomepageReportDetail(knownReport.id) : fetchHomepageReportByJob(requestedJob);
+    const request = knownReportId
+      ? fetchHomepageReportDetail(knownReportId)
+      : fetchHomepageReportByJob(requestedJob);
     request.then((report) => {
       if (report.job_id !== requestedJob) throw new Error("报告执行归属不匹配");
       if (active) setRequestedDetails((current) => ({ ...current, [requestedJob]: report }));
-    }).catch((error: {response?:{status?:number}}) => {
+    }).catch((error: { response?: { status?: number } }) => {
       if (active) setHistoryLoadError(error.response?.status === 404 ? "报告不存在或尚未发布。" : "报告读取失败，请重试。");
     }).finally(() => { if (active) setHistoryLoading(false); });
     return () => { active = false; };
-  }, [requestedJob, requestedReport, requestedDetails, knownReport, reportRetry]);
+  }, [requestedJob, needsRequestedDetail, knownReportId, reportRetry]);
 
   useEffect(() => {
     if (requestedJob || hasToday || historySelection || !activeReport) {
@@ -271,7 +303,7 @@ export default function WorkflowReportWorkbench({
       setLatestHistoryLoadError("");
       return;
     }
-    if (!activeReport.metadata_only && activeReport.content) {
+    if (!activeReport.metadata_only) {
       setLatestHistoryLoading(false);
       setLatestHistoryLoadError("");
       return;
@@ -452,7 +484,10 @@ export default function WorkflowReportWorkbench({
   };
 
   const pickHistoryReport = (report: HomepageReport) => {
-    if (!report.metadata_only && report.content) setRequestedDetails((current) => ({...current, [report.job_id]: report}));
+    setRequestedDetails((current) => ({
+      ...current,
+      [report.job_id]: current[report.job_id] ?? report,
+    }));
     updateQuery({ report: String(report.job_id), report_history: null });
     setWorkflowFilterOpen(false);
     setWorkflowFilterKeyword("");
@@ -471,21 +506,26 @@ export default function WorkflowReportWorkbench({
             onClearSelection: clearWorkflowFilterSelection,
           };
 
+  const historyDrawer = historyOpen ? (
+    <HistoryDrawer
+      reports={filteredHistoryReports}
+      currentReportId={historySelection?.id}
+      timezone={timezone}
+      onClose={closeHistory}
+      onSelect={pickHistoryReport}
+      filter={historyFilter}
+      loading={loadHistory && !history && (historyValidating || !historyError)}
+      onRetry={historyError && !historyValidating && !history ? () => void retryHistory() : undefined}
+    />
+  ) : null;
+
   const hasAvailableReport = defaultReports.length > 0;
 
-  if (loading && !hasAvailableReport && !failed && !query.has("report")) {
-    return (
-      <section
-        className="workflow-report-workbench is-loading"
-        aria-label="正在读取精选报告"
-        aria-busy="true"
-      >
-        <p className="sr-only">正在后台读取精选报告，最近更新不受影响。</p>
-      </section>
-    );
+  if (loading && !hasAvailableReport && !failed && !query.has("report") && !historyOpen) {
+    return <HomepageReportLoading />;
   }
 
-  if (failed && !hasAvailableReport && !query.has("report")) {
+  if (failed && !hasAvailableReport && !query.has("report") && !historyOpen) {
     return (
       <section
         className="workflow-report-workbench is-error"
@@ -508,8 +548,8 @@ export default function WorkflowReportWorkbench({
   }
 
   if (!activeReport) {
-    if (!query.has("report")) return historyOpen ? <HistoryDrawer reports={filteredHistoryReports} timezone={timezone} onClose={closeHistory} onSelect={pickHistoryReport} filter={historyFilter} /> : null;
-    return <section aria-label="精选报告"><p role={historyLoadError || !requestedJob ? "alert" : "status"}>{!requestedJob ? "报告地址无效，无法定位。" : historyLoadError || "正在读取指定报告…"}</p>{requestedJob && <button onClick={() => setReportRetry((value) => value + 1)}>重试读取报告</button>}<button onClick={clearHistorySelection}>查看默认报告</button>{historyOpen && <HistoryDrawer reports={filteredHistoryReports} timezone={timezone} onClose={closeHistory} onSelect={pickHistoryReport} filter={historyFilter} />}</section>;
+    if (!query.has("report")) return historyDrawer;
+    return <section aria-label="精选报告"><p role={historyLoadError || !requestedJob ? "alert" : "status"}>{!requestedJob ? "报告地址无效，无法定位。" : historyLoadError || "正在读取指定报告…"}</p>{requestedJob && <button onClick={() => setReportRetry((value) => value + 1)}>重试读取报告</button>}<button onClick={clearHistorySelection}>查看默认报告</button>{historyDrawer}</section>;
   }
 
   const hasEpisodes = activeReport.episodes.length > 0;
@@ -786,18 +826,7 @@ export default function WorkflowReportWorkbench({
         )}
       </div>
 
-      {historyOpen && (
-        <HistoryDrawer
-          reports={filteredHistoryReports}
-          currentReportId={historySelection?.id}
-          timezone={timezone}
-          onClose={closeHistory}
-          onSelect={(report) => {
-            void pickHistoryReport(report);
-          }}
-          filter={historyFilter}
-        />
-      )}
+      {historyDrawer}
     </section>
   );
 }
@@ -823,6 +852,8 @@ export function HistoryDrawer({
   onClose,
   onSelect,
   filter,
+  loading = false,
+  onRetry,
 }: {
   reports: HomepageReport[];
   currentReportId?: number;
@@ -830,6 +861,8 @@ export function HistoryDrawer({
   onClose: () => void;
   onSelect: (report: HomepageReport) => void;
   filter: HistoryDrawerFilter;
+  loading?: boolean;
+  onRetry?: () => void;
 }) {
   const {
     options: filterOptions,
@@ -1064,7 +1097,14 @@ export function HistoryDrawer({
             )}
           </section>
         )}
-        {reports.length === 0 && hasFilterSelection ? (
+        {loading ? (
+          <p role="status">正在读取往期报告…</p>
+        ) : onRetry ? (
+          <div role="alert">
+            <p>往期报告暂时无法读取。</p>
+            <button type="button" onClick={onRetry}>重新尝试</button>
+          </div>
+        ) : reports.length === 0 && hasFilterSelection ? (
           <div className="workflow-report-history-filter-noresults">
             <p>没有符合所选工作流的报告。</p>
             <button
