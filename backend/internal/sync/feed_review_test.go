@@ -246,3 +246,52 @@ func TestRecoveryKeepsVerifiedPrefixWhenNextAudioTimesOut(t *testing.T) {
 	require.Equal(t, 1, result.Created)
 	require.Equal(t, 1, result.Skipped)
 }
+
+func TestRejectedBindingIsSuspendedUntilEpisodeIdentityMatchesAgain(t *testing.T) {
+	db := setupTestDB(t)
+	require.NoError(t, db.AutoMigrate(&models.PodcastFeedReview{}))
+	const main = "https://publisher.example.org/rss"
+	const alternate = "https://publisher.example.com/alternative.xml"
+	path := createAlternativeIndexFixture(t, []alternativeIndexRow{
+		{id: 1, title: "同名节目", author: "作者", feedURL: main},
+	})
+	s, err := NewServiceWithFeedCoordinator(db, path, newAlternativeCoordinator(main))
+	require.NoError(t, err)
+	defer s.Close()
+	show := models.Podcast{XYZID: "binding-review-fixture", Title: "同名节目", Author: "作者", FeedURL: main}
+	require.NoError(t, db.Create(&show).Error)
+	identity := alternativeIdentity{title: show.Title, author: show.Author}
+	require.NoError(t, saveAlternative(db, &show, identity, models.AlternativeCacheVerified,
+		alternate, feed.IdentityVerificationVerifiedEpisode, ""))
+	now := time.Now().UTC().Add(-time.Minute)
+	review := models.PodcastFeedReview{PodcastID: show.ID, CheckAfter: &now, AlternativeFailures: 2}
+	require.NoError(t, db.Create(&review).Error)
+	requests := 0
+	var items []*gofeed.Item
+	s.fetchPublicAlternative = func(_ context.Context, address string) (*feed.FetchResult, error) {
+		require.Equal(t, alternate, address)
+		requests++
+		return &feed.FetchResult{Feed: &gofeed.Feed{Title: "同名节目", Items: items}}, nil
+	}
+	s.runFeedReviews(t.Context())
+	current, exists := s.readMatchingAlternative(t.Context(), &show, identity)
+	require.True(t, exists)
+	require.Equal(t, alternate, current.AlternativeFeedURL)
+	require.Equal(t, models.AlternativeCacheSuspended, current.Status)
+	_, ok := s.fetchVerifiedAlternative(t.Context(), &show, now, false, nil)
+	require.False(t, ok)
+	require.Equal(t, 1, requests)
+
+	for _, title := range []string{"第一集节目证据", "第二集节目证据"} {
+		require.NoError(t, db.Create(&models.Episode{PodcastID: show.ID, Title: title,
+			GUID: title, PublishedDate: now}).Error)
+		items = append(items, &gofeed.Item{Title: title, PublishedParsed: &now})
+	}
+	require.NoError(t, db.Model(&review).Update("check_after", now).Error)
+	s.runFeedReviews(t.Context())
+	current, exists = s.readMatchingAlternative(t.Context(), &show, identity)
+	require.True(t, exists)
+	require.Equal(t, models.AlternativeCacheVerified, current.Status)
+	_, ok = s.fetchVerifiedAlternative(t.Context(), &show, now, false, nil)
+	require.True(t, ok)
+}

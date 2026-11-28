@@ -5,8 +5,9 @@ import "time"
 // Alternative verification cache statuses. These are local policy outcomes,
 // not upstream HTTP codes.
 const (
-	AlternativeCacheVerified   = "verified"
+	AlternativeCacheVerified    = "verified"
 	AlternativeCacheUnavailable = "unavailable"
+	AlternativeCacheSuspended   = "suspended"
 )
 
 // PodcastAlternativeFeed stores a pre-verified (or rejected) alternative Feed

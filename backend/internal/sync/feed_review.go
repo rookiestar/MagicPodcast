@@ -102,11 +102,13 @@ func (s *Service) reviewPodcastFeed(ctx context.Context, review models.PodcastFe
 	}
 	identity, err := s.resolveAlternativeIdentityWithContext(ctx, &podcast)
 	var candidate, verification, reason string
+	var reviewedBinding *models.PodcastAlternativeFeed
 	reusedVerification := false
 	if err != nil {
 		reason = "candidate_query_error"
 	} else {
 		cached, _ := s.readMatchingAlternative(ctx, &podcast, identity)
+		reviewedBinding = cached
 		if cached != nil && cached.Status == models.AlternativeCacheVerified && review.AlternativeFailures < 2 {
 			candidate, verification = cached.AlternativeFeedURL, cached.Verification
 			reusedVerification = true
@@ -149,6 +151,17 @@ func (s *Service) reviewPodcastFeed(ctx context.Context, review models.PodcastFe
 			if review.AlternativeFailures >= 2 {
 				updates["alternative_failures"] = 0
 			}
+		} else if reason == "previous_identity_rejected" && reviewedBinding != nil {
+			// Keep the old address and evidence for diagnostics, but stop
+			// serving it when its current contents no longer verify.
+			updated := tx.Model(&models.PodcastAlternativeFeed{}).
+				Where("id = ? AND alternative_feed_url = ? AND status = ? AND verified_at = ?",
+					reviewedBinding.ID, reviewedBinding.AlternativeFeedURL, reviewedBinding.Status, reviewedBinding.VerifiedAt).
+				Updates(map[string]any{"status": models.AlternativeCacheSuspended, "unavailable_reason": reason})
+			if updated.Error != nil || updated.RowsAffected == 0 {
+				return updated.Error
+			}
+			updates["check_after"] = time.Now().UTC().Add(24 * time.Hour)
 		} else if isTransientAlternativeUnavailable(reason) || review.AlternativeFailures >= 2 {
 			// Keep the last verified address and its evidence while it is down.
 			delay := 30 * time.Minute

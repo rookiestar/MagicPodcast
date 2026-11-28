@@ -16,6 +16,12 @@ import (
 
 func (s *Service) discoverAlternative(ctx context.Context, podcast *models.Podcast, identity alternativeIdentity, previous string) (address, verification, reason string) {
 	remainingProbes := 3
+	previousIdentityRejected := false
+	defer func() {
+		if address == "" && previousIdentityRejected {
+			reason = "previous_identity_rejected"
+		}
+	}()
 	if previous != "" {
 		ctx = feed.WithForceLiveFeedFetch(ctx)
 		remainingProbes--
@@ -26,6 +32,7 @@ func (s *Service) discoverAlternative(ctx context.Context, podcast *models.Podca
 			parsed := result.Feed
 			itunesID := parseITunesID(extractITunesID(parsed))
 			guid := normalizeIdentity(extractPodcastGUID(parsed))
+			previousIdentityRejected = true
 			if !discoveryIdentityConflict(identity, itunesID, guid) {
 				stableMatch := (itunesID > 0 && itunesID == identity.itunesID) ||
 					(guid != "" && guid == identity.podcastGUID)
