@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"magicpodcast/internal/logger"
+	"os"
 	"strconv"
 	"strings"
 
@@ -15,7 +16,8 @@ import (
 // and the verified alternative-feed fallback. The database is optional and is
 // never mutated by this package.
 type Query struct {
-	db *sql.DB
+	db       *sql.DB
+	revision string
 }
 
 // PodcastInfo contains the bounded metadata needed to identify and rank a
@@ -64,7 +66,62 @@ func NewQuery(dbPath string) (*Query, error) {
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
 
-	return &Query{db: db}, nil
+	var revision string
+	if info, err := os.Stat(dbPath); err == nil {
+		// The supported directory upgrade replaces the verified file with the
+		// service stopped. A different file is observed when it next opens.
+		revision = fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
+	}
+	return &Query{db: db, revision: revision}, nil
+}
+
+// EnableBackgroundDiscovery leaves a connection for foreground identity
+// lookups while the background worker performs a bounded title search.
+func (q *Query) EnableBackgroundDiscovery() {
+	q.db.SetMaxOpenConns(2)
+}
+
+// CatalogRevision returns a version only when the opened directory can be queried.
+func (q *Query) CatalogRevision(ctx context.Context) string {
+	if q == nil || q.revision == "" {
+		return ""
+	}
+	var id int
+	if err := q.db.QueryRowContext(ctx, "SELECT id FROM podcasts LIMIT 1").Scan(&id); err != nil {
+		return ""
+	}
+	return q.revision
+}
+
+// FindAlternativeTitles searches raw rows so separate publishers sharing a
+// title remain visible. A capped query and caller deadline bound directory work.
+func (q *Query) FindAlternativeTitles(ctx context.Context, titles []string) ([]*PodcastInfo, error) {
+	source, err := q.rawSourceContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	args := make([]any, 0, len(titles))
+	placeholders := make([]string, 0, len(titles))
+	for _, title := range titles {
+		args = append(args, title)
+		placeholders = append(placeholders, "?")
+	}
+	query := fmt.Sprintf("SELECT %s FROM %s WHERE trim(p.title) COLLATE NOCASE IN (%s) ORDER BY p.dead ASC, p.newestItemPubdate DESC, p.id ASC LIMIT 30",
+		podcastInfoSelect(source), source.from, strings.Join(placeholders, ","))
+	rows, err := q.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var candidates []*PodcastInfo
+	for rows.Next() {
+		candidate, err := scanPodcastInfo(rows)
+		if err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, candidate)
+	}
+	return candidates, rows.Err()
 }
 
 // Close 关闭数据库连接

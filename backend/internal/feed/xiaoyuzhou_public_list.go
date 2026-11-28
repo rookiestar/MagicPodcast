@@ -129,6 +129,7 @@ func parseXiaoyuzhouPublicList(body []byte, podcastID string) (*gofeed.Feed, err
 				Podcast struct {
 					ID       string `json:"pid"`
 					Title    string
+					Author   string
 					Status   string
 					Episodes []xyzPublicEpisode
 				}
@@ -143,6 +144,9 @@ func parseXiaoyuzhouPublicList(body []byte, podcastID string) (*gofeed.Feed, err
 		return nil, fmt.Errorf("Xiaoyuzhou public list did not verify the requested show")
 	}
 	result := &gofeed.Feed{Title: show.Title}
+	if show.Author != "" {
+		result.Author = &gofeed.Person{Name: show.Author}
+	}
 	seen := make(map[string]bool)
 	for _, episode := range show.Episodes {
 		if seen[episode.ID] {

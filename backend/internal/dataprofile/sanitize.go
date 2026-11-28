@@ -28,9 +28,10 @@ const SanitizerVersion = "v12"
 // snapshot columns on episode_collection_items — reviewed in the same class.
 // 迁移 v34（import_tasks，#398/#403）新增任务表后按当前 schema 重新计算的
 // sanitizer 契约指纹。
-// 指纹随 #462 的 podcast_history_sync_tasks（节目历史同步任务：运行元数据，
-// 不含用户内容）刷新。
-const sanitizerSchemaFingerprint = "9dc041379745ffa97b02f42ff37a5d19c8b26cb24861129662c16366aba26225"
+// v37 新增的 podcast_feed_reviews 是后台任务状态。快照移除该表的行，
+// 避免恢复开发数据时携带待执行的发现和补缺任务。
+const sanitizerSchemaFingerprint = "2c64db1ebfa0caec62f20bca3715e78bba4e452a15fbb8342ea6303e7b953b60"
+
 // 迁移 v36（podcast_history_sync_tasks，#462）新增任务表后按当前 schema 重新
 // 计算的 sanitizer schema-object 契约指纹（v36 的三个显式索引为迁移自有
 // DDL，与 v26 恢复表索引同样不在 baseline 对象集合内）。
@@ -98,6 +99,7 @@ func SanitizeSnapshot(db *sql.DB) error {
 		`UPDATE podcast_alternative_feeds
 		 SET main_feed_url = '',
 		     alternative_feed_url = ''`,
+		"DELETE FROM podcast_feed_reviews",
 		"DELETE FROM feed_snapshots",
 		// Processing rows and their schedule history reference local artifact
 		// paths, opaque provider identities, and private processing intent that

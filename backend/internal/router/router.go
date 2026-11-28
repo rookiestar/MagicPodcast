@@ -480,6 +480,7 @@ func SetupRouter(options ...Option) *gin.Engine {
 					return err == nil && enabled[podcastID]
 				})
 				syncsvc.StartHistorySyncManager(db, syncService)
+				syncService.StartFeedReviews()
 			}
 			go func() {
 				if err := globalScheduler.Start(); err != nil {

@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion = 36
+const CurrentSchemaVersion = 37
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -367,6 +367,15 @@ func migrationRegistry() []Migration {
 				{Operation: SchemaChangeCreateIndex, Table: models.PodcastHistorySyncTask{}.TableName(), Object: "idx_history_sync_tasks_podcast"},
 				{Operation: SchemaChangeCreateIndex, Table: models.PodcastHistorySyncTask{}.TableName(), Object: "idx_history_sync_tasks_one_active_per_podcast"},
 				{Operation: SchemaChangeCreateIndex, Table: models.PodcastHistorySyncTask{}.TableName(), Object: "idx_history_sync_tasks_retry"},
+			}},
+		},
+		{
+			Version:     37,
+			Name:        "podcast-feed-review",
+			Description: "Persist restart-safe fallback discovery and source review.",
+			Apply:       func(db *gorm.DB) error { return db.AutoMigrate(&models.PodcastFeedReview{}) },
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeCreateTable, Table: models.PodcastFeedReview{}.TableName()},
 			}},
 		},
 	}
