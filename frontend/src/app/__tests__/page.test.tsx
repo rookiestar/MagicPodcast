@@ -60,13 +60,13 @@ afterEach(() => {
 
 describe("default page", () => {
   it("renders server-provided candidates while client revalidation is pending", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
+    const fetchMock = vi.fn(async (url: string) => ({
       ok: true,
-      json: vi.fn().mockResolvedValue({
+      json: async () => ({
         success: true,
-        data: candidates,
+        data: url.includes("/discovery/reports") ? { today: [] } : candidates,
       }),
-    });
+    }));
     vi.stubGlobal("fetch", fetchMock);
 
     render(await Home());
@@ -99,6 +99,18 @@ describe("default page", () => {
         cache: "no-store",
       }),
     );
+  });
+
+  it("keeps recent updates visible if the server report request fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("/discovery/reports")) throw new Error("report unavailable");
+      return { ok: true, json: async () => ({ success: true, data: candidates }) };
+    }));
+
+    render(await Home());
+
+    expect(screen.getByRole("region", { name: "工作流最近更新" })).toBeInTheDocument();
+    expect(screen.getByLabelText("正在读取精选报告")).toBeInTheDocument();
   });
 
   it("falls back to a structured skeleton when the server prefetch fails", async () => {

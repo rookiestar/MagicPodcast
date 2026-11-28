@@ -74,16 +74,16 @@ export default async function DiscoveryPage({ searchParams }: {
   for (const [key, value] of Object.entries(params)) {
     for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, item);
   }
-  let readyReports: HomepageReportsData | undefined;
+  let settledReports: { data: HomepageReportsData | undefined } | undefined;
   const pendingReports = loadInitialReports().then((data) => {
-    readyReports = data;
+    settledReports = { data };
     return data;
   });
   const initialCandidates = await loadInitialCandidates();
   return (
     <DiscoveryPageClient
       initialCandidates={initialCandidates}
-      initialReports={readyReports ?? pendingReports}
+      initialReports={settledReports ? settledReports.data : pendingReports}
       initialHref={`/discovery${query.size ? `?${query}` : ""}`}
       headingFontClassName={fixedCjk.variable}
     />
