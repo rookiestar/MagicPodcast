@@ -40,6 +40,7 @@ import type { ConsumptionItem } from "@/types/consumption";
 interface DiscoveryPageClientProps {
   initialCandidates?: DiscoveryCandidate[];
   initialHref?: string;
+  headingFontClassName?: string;
 }
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4];
@@ -202,6 +203,7 @@ function DiscoveryPageSkeleton({
 export default function DiscoveryPageClient({
   initialCandidates,
   initialHref = "",
+  headingFontClassName = "",
 }: DiscoveryPageClientProps) {
   const href = useLocationHref() || initialHref;
   const locationQuery = new URL(href || "/", "http://navigation.local").searchParams;
@@ -504,7 +506,10 @@ export default function DiscoveryPageClient({
   ) : null;
 
   return (
-    <SimplePageLayout maxWidth={false} className="discovery-page-shell">
+    <SimplePageLayout
+      maxWidth={false}
+      className={`discovery-page-shell ${headingFontClassName}`}
+    >
       {!hasCandidates ? (
         <DiscoveryPageSkeleton
           failed={Boolean(error && !isValidating)}

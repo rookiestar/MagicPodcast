@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import localFont from "next/font/local";
 import "lxgw-wenkai-screen-webfont/lxgwwenkaigbscreen.css";
 import "@fontsource-variable/newsreader/wght.css";
 import "@fontsource-variable/ibm-plex-sans/wght.css";
@@ -8,6 +9,14 @@ import "./globals.css";
 import DeferredEditorialAssets from "@/components/layout/DeferredEditorialAssets";
 import { ToastProvider } from "@/lib/toast";
 import { SearchProvider } from "@/contexts/SearchContext";
+
+const fixedLatin = localFont({
+  src: "../assets/fonts/fixed-latin.woff2",
+  weight: "650",
+  display: "optional",
+  variable: "--font-fixed-latin",
+  adjustFontFallback: false,
+});
 
 export const metadata: Metadata = {
   title: "MagicPodcast - 个人播客知识库",
@@ -35,7 +44,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="zh-CN">
+    <html lang="zh-CN" className={fixedLatin.variable}>
       <body>
         <DeferredEditorialAssets />
         <SearchProvider>

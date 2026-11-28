@@ -37,16 +37,21 @@
     --ring: 222.2 84% 4.9%;
     --radius: 0.5rem;
 
-    /* First paint uses metric-compatible system faces. Web fonts and the
-       decorative texture activate after critical covers settle. */
-    --font-latin-display: Georgia, serif;
-    --font-cjk-display: "Songti SC", "STKaiti", serif;
-    --font-serif: Georgia, "Songti SC", "STKaiti", serif;
+    /* The stacks stay fixed from first paint. Font faces use optional display
+       so a late download cannot change text that is already visible. */
+    --font-latin-display: "Newsreader Variable", Georgia, serif;
+    --font-cjk-display: "LXGW WenKai Screen", "Songti SC", "STKaiti", serif;
+    /* Resolve the Latin fallback before entering the segmented CJK face, so
+       fallback metrics (such as the space width) stay on a Latin font. */
+    --font-serif:
+      "Newsreader Variable", Georgia, "LXGW WenKai Screen", "Songti SC", "STKaiti", serif;
+    --font-fixed-latin-display: var(--font-fixed-latin, "Newsreader Variable"), Georgia, serif;
     --font-sans:
-      -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
-      "Microsoft YaHei", sans-serif;
+      "IBM Plex Sans Variable", -apple-system, BlinkMacSystemFont,
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     --font-mono:
-      ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+      monospace;
     --editorial-paper-texture: none;
     --font-body: var(--font-sans);
     --font-display: var(--font-serif);
@@ -74,24 +79,6 @@
     --type-meta-leading: 1.4;
     --type-report-size: 15px;
     --type-report-leading: 1.7;
-  }
-
-  :root.editorial-assets-ready {
-    --font-sans:
-      "IBM Plex Sans Variable", -apple-system, BlinkMacSystemFont,
-      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-    --font-mono:
-      "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
-      monospace;
-  }
-
-  :root.editorial-typography-ready {
-    /* Latin web fonts come first and fall through to the CJK face because
-       their bundled files only contain Latin glyphs. */
-    --font-latin-display: "Newsreader Variable", Georgia, serif;
-    --font-cjk-display: "LXGW WenKai Screen", "Songti SC", "STKaiti", serif;
-    --font-serif:
-      "Newsreader Variable", "LXGW WenKai Screen", "Songti SC", "STKaiti", serif;
   }
 
   .dark {
@@ -2233,7 +2220,7 @@
 
   .magic-wordmark-name {
     white-space: nowrap;
-    font-family: var(--font-display);
+    font-family: var(--font-fixed-latin-display);
     font-size: var(--type-card-title-size);
     font-weight: var(--font-display-weight);
     letter-spacing: -0.035em;
@@ -7212,6 +7199,8 @@ textarea.editorial-field {
 /* Issue #101 — reviewed Discovery B shell */
 .discovery-page-shell {
   overflow-x: clip;
+  --font-fixed-cjk-display:
+    var(--font-fixed-cjk, "LXGW WenKai Screen"), "Songti SC", "STKaiti", serif;
 }
 
 .discovery-desk.discovery-unified-layout {
@@ -7243,6 +7232,7 @@ textarea.editorial-field {
 }
 
 .discovery-sidebar .discovery-workbench-copy h1 {
+  font-family: var(--font-fixed-latin-display);
   font-size: 27px;
   line-height: 1;
 }
@@ -7328,6 +7318,7 @@ textarea.editorial-field {
 }
 
 .discovery-stream .workflow-report-header-copy h2 {
+  font-family: var(--font-fixed-cjk-display);
   font-size: 24px;
 }
 
@@ -7381,6 +7372,7 @@ textarea.editorial-field {
 }
 
 .discovery-section-heading h2 {
+  font-family: var(--font-fixed-cjk-display);
   font-size: 24px;
 }
 

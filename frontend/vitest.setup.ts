@@ -23,6 +23,11 @@ vi.mock('next/navigation', () => ({
   },
 }))
 
+// The production build replaces next/font calls with generated CSS classes.
+vi.mock('next/font/local', () => ({
+  default: () => ({ variable: 'mock-local-font' }),
+}))
+
 // Mock Next.js Image component
 vi.mock('next/image', () => ({
   __esModule: true,

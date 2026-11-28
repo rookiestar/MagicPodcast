@@ -1,23 +1,38 @@
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { resolve } from "node:path";
+import postcss from "postcss";
 import { describe, expect, it } from "vitest";
 
+const require = createRequire(import.meta.url);
+const editorialFontDisplay = require("../../../postcss/editorial-font-display.cjs");
 const globalsCss = readFileSync(resolve("src/app/globals.css"), "utf8");
 const layoutSource = readFileSync(resolve("src/app/layout.tsx"), "utf8");
 
 describe("editorial asset critical path", () => {
-  it("keeps web fonts and the paper texture behind the ready class", () => {
-    expect(globalsCss).toContain(":root.editorial-assets-ready");
-    expect(globalsCss).toMatch(
-      /:root\.editorial-typography-ready[\s\S]*--font-serif:\s*"Newsreader Variable"/,
-    );
-    const assetsReadyBlock =
-      globalsCss.match(/:root\.editorial-assets-ready\s*{([\s\S]*?)\n  }/)?.[1] ?? "";
-    expect(assetsReadyBlock).not.toContain("--font-serif");
-    expect(assetsReadyBlock).not.toContain("--font-cjk-display");
-    expect(globalsCss).toMatch(
-      /:root\s*{[\s\S]*--editorial-paper-texture:\s*none/,
-    );
+  it("sets the initial font stacks without depending on deferred assets", () => {
+    const base = globalsCss.match(/:root\s*{([\s\S]*?)\n  }/)?.[1];
+    expect(base).toContain('--font-latin-display: "Newsreader Variable"');
+    expect(base).toContain('--font-cjk-display: "LXGW WenKai Screen"');
+    expect(base).toMatch(/--font-serif:\s*"Newsreader Variable", Georgia, "LXGW WenKai Screen"/);
+    expect(base).toMatch(/--font-sans:\s*"IBM Plex Sans Variable"/);
+    expect(base).toMatch(/--font-mono:\s*"IBM Plex Mono"/);
+    expect(base).toContain("--editorial-paper-texture: none");
+    expect(globalsCss).not.toMatch(/\.editorial-(assets|typography)-ready/);
+  });
+
+  it.each([
+    "lxgw-wenkai-screen-webfont/lxgwwenkaigbscreen.css",
+    "@fontsource-variable/newsreader/wght.css",
+    "@fontsource-variable/ibm-plex-sans/wght.css",
+    "@fontsource/ibm-plex-mono/latin-500.css",
+    "@fontsource/ibm-plex-mono/latin-600.css",
+  ])("makes the packaged faces optional in %s without changing their glyph ranges", async (path) => {
+    const from = require.resolve(path);
+    const css = readFileSync(from, "utf8");
+    const result = await postcss([editorialFontDisplay()]).process(css, { from });
+
+    expect(result.css).toBe(css.replaceAll("font-display: swap", "font-display: optional"));
   });
 
   it("uses the deferred texture token instead of eager background URLs", () => {
