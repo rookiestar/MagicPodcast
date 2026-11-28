@@ -22,6 +22,15 @@ import (
 	"magicpodcast/internal/database"
 )
 
+func failingTestCommand(t *testing.T) []string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	path := filepath.Join(dir, "exit-with-error")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0o700))
+	return []string{path}
+}
+
 func TestProfileStopHelperProcess(t *testing.T) {
 	if os.Getenv("MAGICPODCAST_PROFILE_STOP_HELPER") != "1" {
 		return
@@ -264,7 +273,7 @@ func TestSnapshotStartFailureRestoresRunningFixture(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, getPodcastListBody(t, port), "Fixture：深度科技")
 
-	controller.Command = []string{"/usr/bin/false"}
+	controller.Command = failingTestCommand(t)
 	_, err = controller.UseSnapshot(context.Background(), "latest")
 	require.ErrorContains(t, err, "previous profile restored")
 

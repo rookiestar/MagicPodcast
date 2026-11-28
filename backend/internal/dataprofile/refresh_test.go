@@ -390,7 +390,7 @@ func TestRefreshTransferAdapterFailureDoesNotPublishOrChangeLatest(t *testing.T)
 		Source:       "configured-adapter",
 		Confirmation: RefreshConfirmation,
 		Keep:         3,
-	}, CommandTransfer{Command: []string{"/usr/bin/false"}})
+	}, CommandTransfer{Command: failingTestCommand(t)})
 	require.ErrorContains(t, err, "transfer adapter failed")
 	latest, latestErr := ResolveSnapshot(home, "latest")
 	require.NoError(t, latestErr)
