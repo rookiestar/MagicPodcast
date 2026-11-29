@@ -349,9 +349,9 @@ describe("ConsumptionDetailPanel", () => {
     );
     expect(await screen.findByRole("tab", { name: "转写，准备音频" })).toBeVisible();
     expect(screen.getByText("你可以继续阅读 Show Notes。")).toBeVisible();
-    expect(screen.getByRole("button", { name: "原节目" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "原节目网页" })).toBeVisible();
     expect(
-      screen.queryByRole("link", { name: "原节目" }),
+      screen.queryByRole("link", { name: "在小宇宙 App 中打开" }),
     ).not.toBeInTheDocument();
   });
 
@@ -377,7 +377,7 @@ describe("ConsumptionDetailPanel", () => {
     expect(
       screen.queryByRole("button", { name: "开始转写" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "原节目" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "原节目网页" })).toBeVisible();
   });
 
   it("keeps identity, tabs, and Show Notes visible while regional requests are slow", async () => {
@@ -418,7 +418,7 @@ describe("ConsumptionDetailPanel", () => {
   });
 
   it.each([1280, 390])(
-    "renders exactly one episode-action group beside the fixed tab row at %ipx",
+    "renders exactly one set of episode actions at %ipx",
     (viewportWidth) => {
       const previousWidth = window.innerWidth;
       Object.defineProperty(window, "innerWidth", {
@@ -428,13 +428,23 @@ describe("ConsumptionDetailPanel", () => {
       window.dispatchEvent(new Event("resize"));
 
       try {
-        renderDetail();
+        renderDetail({ item: xyzItem });
 
-        // Desktop merges the actions into the nav row; mobile moves them into
-        // the hero meta area. Either way there is exactly one focusable copy.
-        expect(screen.getAllByRole("button", { name: "原节目" })).toHaveLength(
-          1,
-        );
+        if (viewportWidth === 390) {
+          const back = screen.getByRole("button", { name: "返回列表" });
+          const tools = screen.getByRole("group", { name: "单集操作" });
+          expect(back.parentElement).toContainElement(tools);
+          expect(within(tools).getByRole("link", { name: "原节目网页" })).toBeVisible();
+          expect(within(tools).getByRole("link", { name: "在小宇宙 App 中打开" })).toBeVisible();
+          expect(within(tools).getByRole("button", { name: /当前队列/ })).toBeVisible();
+          expect(within(tools).getByRole("button", { name: "单集助手" })).toBeVisible();
+        }
+        expect(
+          screen.getAllByRole("link", { name: "原节目网页" }),
+        ).toHaveLength(1);
+        expect(
+          screen.getAllByRole("link", { name: "在小宇宙 App 中打开" }),
+        ).toHaveLength(1);
         expect(
           screen.getAllByRole("button", {
             name: "当前队列 Focus，打开切换菜单",
@@ -457,32 +467,30 @@ describe("ConsumptionDetailPanel", () => {
     const onMove = vi.fn();
     renderDetail({ onMove });
 
-    fireEvent.click(screen.getByRole("button", { name: "原节目" }));
+    const web = screen.getByRole("link", { name: "原节目网页" });
+    web.addEventListener("click", (event) => event.preventDefault(), { once: true });
+    fireEvent.click(web);
 
-    expect(window.open).toHaveBeenCalledWith(
-      "https://example.com/episode/201",
-      "_blank",
-      "noopener,noreferrer",
-    );
+    expect(web).toHaveAttribute("href", item.original_url);
     expect(apiMocks.markInProgress).toHaveBeenCalledWith(201);
     expect(
       await screen.findByText(
-        "原节目已打开，但进行中记录未保存。队列没有改变。",
+        "进行中记录未保存。队列保持原位。",
       ),
     ).toBeInTheDocument();
     expect(onMove).not.toHaveBeenCalled();
   });
 
-  it("opens the original URL only from the openable state", async () => {
+  it("offers the web link only for ordinary hosts", () => {
     renderDetail();
 
-    fireEvent.click(screen.getByRole("button", { name: "原节目" }));
-
-    expect(window.open).toHaveBeenCalledWith(
-      "https://example.com/episode/201",
-      "_blank",
-      "noopener,noreferrer",
-    );
+    const web = screen.getByRole("link", { name: "原节目网页" });
+    expect(web).toHaveAttribute("href", item.original_url);
+    expect(web).toHaveAttribute("target", "_blank");
+    expect(web).toHaveAttribute("rel", "noopener noreferrer");
+    expect(
+      screen.queryByRole("link", { name: "在小宇宙 App 中打开" }),
+    ).not.toBeInTheDocument();
   });
 
   it("shows the shared missing copy when the original link is empty", () => {
@@ -493,9 +501,8 @@ describe("ConsumptionDetailPanel", () => {
       "missing",
     );
     expect(
-      screen.queryByRole("button", { name: "原节目" }),
+      screen.queryByRole("link", { name: "原节目网页" }),
     ).not.toBeInTheDocument();
-    expect(window.open).not.toHaveBeenCalled();
   });
 
   it("shows the shared rejected copy for dangerous original links", () => {
@@ -506,112 +513,39 @@ describe("ConsumptionDetailPanel", () => {
       "rejected",
     );
     expect(
-      screen.queryByRole("button", { name: "原节目" }),
-    ).not.toBeInTheDocument();
-    expect(window.open).not.toHaveBeenCalled();
-  });
-
-  it("keeps Xiaoyuzhou recovery available without changing the queue", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-    });
-    const onMove = vi.fn();
-    renderDetail({ item: xyzItem, onMove });
-
-    fireEvent.click(screen.getByRole("button", { name: "原节目" }));
-
-    expect(window.open).toHaveBeenCalledWith(
-      xyzItem.original_url,
-      "_blank",
-      "noopener,noreferrer",
-    );
-    expect(apiMocks.markInProgress).toHaveBeenCalledTimes(1);
-    expect(
-      screen.getByRole("region", { name: "原节目页恢复" }),
-    ).toHaveTextContent("如果新页面是 403");
-
-    fireEvent.click(screen.getByRole("button", { name: "重试打开" }));
-    expect(window.open).toHaveBeenLastCalledWith(
-      "https://www.xiaoyuzhoufm.com/episode/6a8cf80a1352af56ff3b7e2d",
-      "_blank",
-      "noopener,noreferrer",
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "用小宇宙打开" }));
-    expect(window.open).toHaveBeenLastCalledWith(
-      "cosmos://page.cos/episode/6a8cf80a1352af56ff3b7e2d",
-      "_blank",
-      "noopener,noreferrer",
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "复制页面链接" }));
-    await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith(
-        "https://www.xiaoyuzhoufm.com/episode/6a8cf80a1352af56ff3b7e2d",
-      ),
-    );
-    expect(apiMocks.markInProgress).toHaveBeenCalledTimes(1);
-    expect(onMove).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "关闭原节目页恢复" }));
-    expect(
-      screen.queryByRole("region", { name: "原节目页恢复" }),
+      screen.queryByRole("link", { name: "原节目网页" }),
     ).not.toBeInTheDocument();
   });
 
-  it("shows a copy failure instead of pretending the link was copied", async () => {
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
-    });
-    renderDetail({ item: xyzItem });
+  it.each(["原节目网页", "在小宇宙 App 中打开"])(
+    "offers both Xiaoyuzhou destinations and records use of %s without opening a notice",
+    async (label) => {
+      const onMove = vi.fn();
+      const onItemChange = vi.fn();
+      renderDetail({ item: xyzItem, onMove, onItemChange });
 
-    fireEvent.click(screen.getByRole("button", { name: "原节目" }));
-    fireEvent.click(screen.getByRole("button", { name: "复制页面链接" }));
+      const web = screen.getByRole("link", { name: "原节目网页" });
+      const app = screen.getByRole("link", { name: "在小宇宙 App 中打开" });
+      expect(web).toHaveAttribute("href", xyzItem.original_url);
+      expect(app).toHaveAttribute(
+        "href",
+        "cosmos://page.cos/episode/6a8cf80a1352af56ff3b7e2d",
+      );
+      expect(app).not.toHaveAttribute("target");
 
-    expect(
-      await screen.findByText("复制失败，请改用重试或用小宇宙打开。"),
-    ).toBeInTheDocument();
-  });
+      const link = screen.getByRole("link", { name: label });
+      link.addEventListener("click", (event) => event.preventDefault(), { once: true });
+      fireEvent.click(link);
 
-  it("keeps recovery actions visible when saving and copying both fail", async () => {
-    apiMocks.markInProgress.mockRejectedValue(new Error("离线"));
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
-    });
-    renderDetail({ item: xyzItem });
-
-    fireEvent.click(screen.getByRole("button", { name: "原节目" }));
-    expect(
-      await screen.findByText(
-        "原节目已打开，但进行中记录未保存。队列没有改变。",
-      ),
-    ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "复制页面链接" }));
-    expect(
-      await screen.findByText("复制失败，请改用重试或用小宇宙打开。"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("region", { name: "原节目页恢复" }),
-    ).toBeInTheDocument();
-  });
-
-  it("does not show original-page recovery for ordinary hosts", async () => {
-    renderDetail();
-
-    fireEvent.click(screen.getByRole("button", { name: "原节目" }));
-
-    expect(
-      screen.queryByRole("region", { name: "原节目页恢复" }),
-    ).not.toBeInTheDocument();
-    await waitFor(() =>
-      expect(apiMocks.markInProgress).toHaveBeenCalledWith(201),
-    );
-  });
+      await waitFor(() => expect(onItemChange).toHaveBeenCalled());
+      expect(apiMocks.markInProgress).toHaveBeenCalledExactlyOnceWith(201);
+      expect(onMove).not.toHaveBeenCalled();
+      expect(
+        screen.queryByRole("region", { name: "原节目页恢复" }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText("复制页面链接")).not.toBeInTheDocument();
+    },
+  );
 
   it("only enters Done after the explicit Done command in the queue menu", async () => {
     const onMove = vi
@@ -961,7 +895,7 @@ describe("ConsumptionDetailPanel", () => {
       expect(
         screen.queryByRole("menu", { name: "切换至" }),
       ).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "原节目" })).toHaveFocus();
+      expect(screen.getByRole("link", { name: "原节目网页" })).toHaveFocus();
     });
   });
 

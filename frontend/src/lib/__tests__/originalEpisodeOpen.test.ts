@@ -5,82 +5,42 @@ import {
   ORIGINAL_EPISODE_REJECTED_TEXT,
   originalEpisodeAccessText,
   planOriginalEpisodeAccess,
-  planSafeOriginalEpisodeOpen,
 } from "../originalEpisodeOpen";
 
 const XYZ_ID = "6a8cf80a1352af56ff3b7e2d";
 
-describe("planSafeOriginalEpisodeOpen", () => {
-  it("offers recovery for Xiaoyuzhou www episode URLs with RSS tracking", () => {
-    const openUrl = `https://www.xiaoyuzhoufm.com/episode/${XYZ_ID}?utm_source=rss`;
-    expect(planSafeOriginalEpisodeOpen(openUrl)).toEqual({
-      recovery: true,
+describe("Xiaoyuzhou app access", () => {
+  it.each([
+    `https://www.xiaoyuzhoufm.com/episode/${XYZ_ID}?utm_source=rss`,
+    `https://web.xiaoyuzhoufm.com/episode/${XYZ_ID}/`,
+  ])("preserves the web destination and derives the app link from %s", (openUrl) => {
+    expect(planOriginalEpisodeAccess(openUrl)).toEqual({
+      state: "openable",
       openUrl,
-      retryUrl: `https://www.xiaoyuzhoufm.com/episode/${XYZ_ID}`,
       appUrl: `cosmos://page.cos/episode/${XYZ_ID}`,
-      copyText: `https://www.xiaoyuzhoufm.com/episode/${XYZ_ID}`,
     });
   });
 
-  it("offers recovery for the web subdomain and ignores a trailing slash", () => {
-    const openUrl = `https://web.xiaoyuzhoufm.com/episode/${XYZ_ID}/`;
-    expect(planSafeOriginalEpisodeOpen(openUrl)).toEqual({
-      recovery: true,
+  it.each([
+    `https://www.xiaoyuzhoufm.com/podcast/${XYZ_ID}`,
+    `https://www.xiaoyuzhoufm.com/episode/${XYZ_ID}/comments`,
+    "https://www.xiaoyuzhoufm.com/episode/",
+    "https://example.com/episode/201",
+    `https://www.xiaoyuzhoufm.com.example.com/episode/${XYZ_ID}`,
+  ])("leaves %s web-only", (openUrl) => {
+    expect(planOriginalEpisodeAccess(openUrl)).toEqual({
+      state: "openable",
       openUrl,
-      retryUrl: `https://www.xiaoyuzhoufm.com/episode/${XYZ_ID}`,
-      appUrl: `cosmos://page.cos/episode/${XYZ_ID}`,
-      copyText: `https://www.xiaoyuzhoufm.com/episode/${XYZ_ID}`,
     });
   });
 
-  it("does not offer recovery for non-episode Xiaoyuzhou paths or extra segments", () => {
-    expect(
-      planSafeOriginalEpisodeOpen(
-        `https://www.xiaoyuzhoufm.com/podcast/${XYZ_ID}`,
-      ),
-    ).toEqual({
-      recovery: false,
-      openUrl: `https://www.xiaoyuzhoufm.com/podcast/${XYZ_ID}`,
-    });
-    expect(
-      planSafeOriginalEpisodeOpen(
-        `https://www.xiaoyuzhoufm.com/episode/${XYZ_ID}/comments`,
-      ),
-    ).toEqual({
-      recovery: false,
-      openUrl: `https://www.xiaoyuzhoufm.com/episode/${XYZ_ID}/comments`,
-    });
-    expect(
-      planSafeOriginalEpisodeOpen("https://www.xiaoyuzhoufm.com/episode/"),
-    ).toEqual({
-      recovery: false,
-      openUrl: "https://www.xiaoyuzhoufm.com/episode/",
-    });
-  });
-
-  it("does not offer recovery for other hosts or unsafe schemes", () => {
-    expect(
-      planSafeOriginalEpisodeOpen("https://example.com/episode/201"),
-    ).toEqual({
-      recovery: false,
-      openUrl: "https://example.com/episode/201",
-    });
-    expect(planSafeOriginalEpisodeOpen("javascript:alert(1)")).toBeNull();
-    expect(
-      planSafeOriginalEpisodeOpen("data:text/html,<script>alert(1)</script>"),
-    ).toBeNull();
-  });
-
-  it("keeps recovery for any nonempty Xiaoyuzhou episode path segment", () => {
+  it("keeps the app link for any nonempty Xiaoyuzhou episode path segment", () => {
     const episodeId = "a".repeat(129);
     const openUrl = `https://www.xiaoyuzhoufm.com/episode/${episodeId}`;
-
-    expect(planSafeOriginalEpisodeOpen(openUrl)).toEqual({
-      recovery: true,
+    expect(planOriginalEpisodeAccess(openUrl)).toEqual({
+      state: "openable",
       openUrl,
-      retryUrl: openUrl,
       appUrl: `cosmos://page.cos/episode/${episodeId}`,
-      copyText: openUrl,
     });
   });
 });
@@ -165,5 +125,4 @@ function assertOpenable(
     throw new Error(`expected openable access, got ${access.state}`);
   }
   expect(access.openUrl).toBe(openUrl);
-  expect(access.plan.openUrl).toBe(openUrl);
 }

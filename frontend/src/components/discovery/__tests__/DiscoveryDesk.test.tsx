@@ -786,7 +786,7 @@ describe("DiscoveryDesk", () => {
     );
     expect(toolbar?.children).toHaveLength(3);
     expect(toolbar).toContainElement(
-      screen.getByRole("link", { name: "打开节目页面" }),
+      screen.getByRole("link", { name: "原节目网页" }),
     );
     expect(toolbar).toContainElement(
       screen.getByRole("button", { name: "不感兴趣" }),
@@ -839,7 +839,7 @@ describe("DiscoveryDesk", () => {
       "rejected",
     );
     expect(
-      screen.queryByRole("link", { name: "打开节目页面" }),
+      screen.queryByRole("link", { name: "原节目网页" }),
     ).not.toBeInTheDocument();
   });
 
@@ -1021,40 +1021,31 @@ describe("DiscoveryDesk", () => {
     expect(
       screen.queryByRole("button", { name: "与我相关" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "打开节目页面" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "原节目网页" })).toHaveAttribute(
       "href",
       "https://example.com/episodes/11",
     );
   });
 
-  it("offers Xiaoyuzhou recovery after opening the original episode page", () => {
-    const xyzCandidates: DiscoveryCandidate[] = [
-      {
-        ...candidates[0],
-        original_url:
-          "https://www.xiaoyuzhoufm.com/episode/6a8cf80a1352af56ff3b7e2d?utm_source=rss",
-      },
+  it("offers both Xiaoyuzhou links as soon as the preview opens", () => {
+    const openUrl =
+      "https://www.xiaoyuzhoufm.com/episode/6a8cf80a1352af56ff3b7e2d?utm_source=rss";
+    render(<DiscoveryDesk candidates={[
+      { ...candidates[0], original_url: openUrl },
       candidates[1],
-    ];
-    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
-    render(<DiscoveryDesk candidates={xyzCandidates} />);
+    ]} />);
 
     openPreview(11);
-    fireEvent.click(screen.getByRole("link", { name: "打开节目页面" }));
-
-    expect(
-      screen.getByRole("region", { name: "原节目页恢复" }),
-    ).toHaveTextContent("如果新页面是 403");
-    fireEvent.click(screen.getByRole("button", { name: "用小宇宙打开" }));
-    expect(openSpy).toHaveBeenCalledWith(
+    const web = screen.getByRole("link", { name: "原节目网页" });
+    expect(web).toHaveAttribute("href", openUrl);
+    expect(screen.getByRole("link", { name: "在小宇宙 App 中打开" })).toHaveAttribute(
+      "href",
       "cosmos://page.cos/episode/6a8cf80a1352af56ff3b7e2d",
-      "_blank",
-      "noopener,noreferrer",
     );
-    openSpy.mockRestore();
+    expect(screen.queryByRole("region", { name: "原节目页恢复" })).not.toBeInTheDocument();
   });
 
-  it("keeps recovery with Show Notes when the metadata editor opens", () => {
+  it("keeps source actions and Show Notes available when the metadata editor opens", () => {
     const xyzCandidates: DiscoveryCandidate[] = [
       {
         ...candidates[0],
@@ -1066,10 +1057,10 @@ describe("DiscoveryDesk", () => {
     render(<DiscoveryDesk candidates={xyzCandidates} />);
 
     openPreview(11);
-    fireEvent.click(screen.getByRole("link", { name: "打开节目页面" }));
     fireEvent.click(screen.getByRole("button", { name: "编辑标签与备注" }));
 
-    const recovery = screen.getByRole("region", { name: "原节目页恢复" });
+    expect(screen.getByRole("link", { name: "原节目网页" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "在小宇宙 App 中打开" })).toBeVisible();
     const showNotes = screen.getByRole("region", { name: "Show Notes" });
     const editor = screen.getByRole("complementary", {
       name: "标签与备注编辑",
@@ -1077,8 +1068,8 @@ describe("DiscoveryDesk", () => {
     for (const tab of screen.getAllByRole("tab")) {
       expect(tab).toHaveAttribute("data-editorial-display-text", "true");
     }
-    const primaryPane = recovery.closest(".discovery-preview-primary");
-    const workarea = recovery.closest(".discovery-preview-workarea");
+    const primaryPane = showNotes.closest(".discovery-preview-primary");
+    const workarea = showNotes.closest(".discovery-preview-workarea");
 
     expect(primaryPane).not.toBeNull();
     expect(primaryPane).toContainElement(showNotes);

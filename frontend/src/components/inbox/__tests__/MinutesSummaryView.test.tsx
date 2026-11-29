@@ -53,13 +53,16 @@ describe("MinutesSummaryView", () => {
         artifactSetId={7}
         content="# 纪要\n\n文字总结"
         mode="visual"
-        visualItems={visuals}
+        visualItems={[{ ...visuals[0], width: 2560, height: 2560 }, visuals[1]]}
       />,
     );
 
     const images = screen.getAllByRole("img");
     expect(images).toHaveLength(1);
     expect(images[0]).toHaveAccessibleName("飞书智能纪要画板");
+    expect(images[0]).toHaveAttribute("sizes", expect.stringContaining("100vw"));
+    expect(images[0]).toHaveAttribute("srcset", expect.stringContaining("w=1080&q=75 1080w"));
+    expect(images[0]).toHaveAttribute("srcset", expect.stringContaining("w=1920&q=75 1920w"));
     expect(
       screen.queryByRole("img", { name: "普通图片" }),
     ).not.toBeInTheDocument();
@@ -71,13 +74,18 @@ describe("MinutesSummaryView", () => {
         artifactSetId={7}
         content="# 纪要\n\n段落\n\n后续正文"
         mode="minutes"
-        visualItems={visuals}
+        visualItems={[visuals[0], { ...visuals[1], width: 1706, height: 725 }]}
         inlineImages={inlineImages}
       />,
     );
 
     expect(screen.queryByRole("img", { name: "飞书智能纪要画板" })).toBeNull();
-    expect(screen.getByRole("img", { name: "普通图片" })).toBeVisible();
+    const inlinePreview = screen.getByRole("img", { name: "普通图片" });
+    expect(inlinePreview).toBeVisible();
+    expect(inlinePreview).toHaveAttribute("loading", "lazy");
+    expect(inlinePreview).toHaveAttribute("sizes", expect.stringMatching(/^auto,/));
+    expect(inlinePreview).toHaveAttribute("srcset", expect.stringContaining("w=1920&q=75 1706w"));
+    expect(inlinePreview).not.toHaveAttribute("srcset", expect.stringContaining("1920w"));
     expect(screen.getByText("图片说明")).toBeVisible();
 
     fireEvent.click(
@@ -85,7 +93,10 @@ describe("MinutesSummaryView", () => {
     );
     const lightbox = screen.getByRole("dialog", { name: "图片预览" });
     expect(within(lightbox).getAllByRole("img")).toHaveLength(1);
-    expect(within(lightbox).getByRole("img")).toHaveAccessibleName("普通图片");
+    const original = within(lightbox).getByRole("img");
+    expect(original).toHaveAccessibleName("普通图片");
+    expect(original).toHaveAttribute("src", "/api/v1/artifact-sets/7/media/image-1");
+    expect(original).not.toHaveAttribute("srcset");
 
     fireEvent.keyDown(lightbox, { key: "Escape" });
     expect(

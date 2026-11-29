@@ -5,10 +5,12 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { IconArrowLeft } from "@tabler/icons-react";
+import { OriginalEpisodeActions } from "@/components/common/OriginalEpisodeActions";
 import PageLayout from "@/components/layout/PageLayout";
 import PodcastCover from "@/components/podcasts/PodcastCover";
 import RichText from "@/components/RichText";
 import RefreshCollectionModal from "@/components/collections/RefreshCollectionModal";
+import { planOriginalEpisodeAccess } from "@/lib/originalEpisodeOpen";
 import { positiveID } from "@/lib/navigation";
 import { requestTypedConfirmation } from "@/lib/confirmation";
 import {
@@ -480,14 +482,9 @@ export default function CollectionDetailContent({
                   </p>
                 )}
                 <div className="collection-item-actions">
-                  <a
-                    href={item.episode_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="collection-btn-secondary"
-                  >
-                    打开原单集
-                  </a>
+                  <OriginalEpisodeActions
+                    access={planOriginalEpisodeAccess(item.episode_url)}
+                  />
                   {!item.adopted_episode_id && (
                     <button
                       type="button"

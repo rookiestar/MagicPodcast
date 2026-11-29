@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useMemo, useState, type CSSProperties } from "react";
-import { useOriginalEpisodeRecovery } from "@/hooks/useOriginalEpisodeRecovery";
 import {
   getEpisodeListDisplayTotal,
   getEpisodeListFinishedMessage,
@@ -203,7 +202,6 @@ export default function EpisodeListSection({
         : previous;
     });
   }, []);
-  const originalRecovery = useOriginalEpisodeRecovery();
   const showNotesStore = useMemo(() => createEpisodeShowNotesStore(), []);
   const episodeListStatus = getEpisodeListStatus({
     episodeCount: episodes.length,
@@ -261,7 +259,6 @@ export default function EpisodeListSection({
                   podcastCover={podcastCover}
                   index={index}
                   priority={getEpisodeImagePriority(index)}
-                  originalRecovery={originalRecovery}
                   showNotesStore={showNotesStore}
                 />
               </div>

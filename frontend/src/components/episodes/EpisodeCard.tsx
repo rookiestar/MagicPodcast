@@ -4,10 +4,9 @@ import EpisodeQueueMenu from "./EpisodeQueueMenu";
 import EpisodeLink from "./EpisodeLink";
 import { IconBrandYoutube, IconPlayerPlay } from "@tabler/icons-react";
 import { memo } from "react";
-import { OriginalEpisodeRecovery } from "@/components/common/OriginalEpisodeRecovery";
+import { OriginalEpisodeActions } from "@/components/common/OriginalEpisodeActions";
 import { EpisodeShowNotes } from "@/components/episodes/EpisodeShowNotes";
 import { EpisodeThumbnail } from "@/components/episodes/EpisodeThumbnail";
-import type { OriginalEpisodeRecoveryController } from "@/hooks/useOriginalEpisodeRecovery";
 import { useEpisodeShowNotes } from "@/hooks/useEpisodeShowNotes";
 import {
   formatEpisodeDuration,
@@ -34,7 +33,6 @@ interface EpisodeCardProps {
   podcastCover?: string;
   index?: number;
   priority?: EpisodeImagePriority;
-  originalRecovery: OriginalEpisodeRecoveryController;
   showNotesStore: EpisodeShowNotesStore;
 }
 
@@ -46,7 +44,6 @@ function EpisodeCard({
   podcastCover,
   index = 0,
   priority = "medium",
-  originalRecovery,
   showNotesStore,
 }: EpisodeCardProps) {
   const durationLabel = formatEpisodeDuration(episode.duration);
@@ -69,12 +66,6 @@ function EpisodeCard({
     showNotes,
     showNotesStore,
   );
-  const handleOriginalOpen = () => {
-    if (originalAccess.state === "openable") {
-      originalRecovery.activate(episode.id, originalAccess.plan);
-    }
-  };
-
   return (
     <div className="podcast-episode-card">
       {/* Content */}
@@ -132,7 +123,6 @@ function EpisodeCard({
                     className="podcast-episode-video"
                     aria-label="看视频"
                     title="看视频"
-                    onClick={handleOriginalOpen}
                   >
                     <IconBrandYoutube aria-hidden="true" stroke={1.8} />
                   </a>
@@ -187,22 +177,9 @@ function EpisodeCard({
             onRetry={() => void showNotesState.retry()}
           />
         )}
-        {originalOpenUrl && (
-          <a href={originalOpenUrl} target="_blank" rel="noopener noreferrer"
-            className="podcast-episode-original-link" onClick={handleOriginalOpen}>
-            原节目 ↗
-          </a>
+        {originalAccess.state === "openable" && (
+          <OriginalEpisodeActions access={originalAccess} />
         )}
-        {originalRecovery.plan &&
-          originalRecovery.activeKey === episode.id && (
-            <OriginalEpisodeRecovery
-              copyError={originalRecovery.copyError}
-              onRetry={originalRecovery.retry}
-              onOpenApp={originalRecovery.openApp}
-              onCopy={() => void originalRecovery.copy()}
-              onDismiss={originalRecovery.dismiss}
-            />
-          )}
       </div>
     </div>
   );
@@ -213,11 +190,6 @@ function arePropsEqual(
   prevProps: Readonly<EpisodeCardProps>,
   nextProps: Readonly<EpisodeCardProps>,
 ) {
-  const wasRecoveryActive =
-    prevProps.originalRecovery.activeKey === prevProps.episode.id;
-  const isRecoveryActive =
-    nextProps.originalRecovery.activeKey === nextProps.episode.id;
-
   return (
     prevProps.episode.id === nextProps.episode.id &&
     prevProps.episode.queue_state === nextProps.episode.queue_state &&
@@ -239,13 +211,7 @@ function arePropsEqual(
     prevProps.podcastCover === nextProps.podcastCover &&
     prevProps.index === nextProps.index &&
     prevProps.priority === nextProps.priority &&
-    prevProps.showNotesStore === nextProps.showNotesStore &&
-    wasRecoveryActive === isRecoveryActive &&
-    (!isRecoveryActive ||
-      (prevProps.originalRecovery.plan ===
-        nextProps.originalRecovery.plan &&
-        prevProps.originalRecovery.copyError ===
-          nextProps.originalRecovery.copyError))
+    prevProps.showNotesStore === nextProps.showNotesStore
   );
 }
 

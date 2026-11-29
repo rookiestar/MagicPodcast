@@ -5,24 +5,6 @@ const XIAOYUZHOU_EPISODE_HOSTS = new Set([
   "web.xiaoyuzhoufm.com",
 ]);
 
-export type OriginalEpisodeOpenPlan =
-  | {
-      recovery: false;
-      openUrl: string;
-    }
-  | {
-      recovery: true;
-      openUrl: string;
-      retryUrl: string;
-      appUrl: string;
-      copyText: string;
-    };
-
-export type OriginalEpisodeRecoveryPlan = Extract<
-  OriginalEpisodeOpenPlan,
-  { recovery: true }
->;
-
 export function getSafeOriginalUrl(value: string | undefined | null) {
   const safeUrl = sanitizeContentUrl(value);
   if (
@@ -34,50 +16,24 @@ export function getSafeOriginalUrl(value: string | undefined | null) {
   return "";
 }
 
-function planOriginalEpisodeOpen(
-  openUrl: string,
-  parsed: URL,
-): OriginalEpisodeOpenPlan {
+function getXiaoyuzhouAppUrl(parsed: URL) {
   const host = parsed.hostname.replace(/\.$/, "").toLowerCase();
   if (!XIAOYUZHOU_EPISODE_HOSTS.has(host)) {
-    return { recovery: false, openUrl };
+    return undefined;
   }
 
-  const segments = parsed.pathname.replace(/\/+$/, "").split("/").filter(Boolean);
-  if (segments.length !== 2 || segments[0] !== "episode") {
-    return { recovery: false, openUrl };
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  if (segments.length === 2 && segments[0] === "episode") {
+    return `cosmos://page.cos/episode/${segments[1]}`;
   }
-
-  const episodeId = segments[1];
-  const retryUrl = `https://www.xiaoyuzhoufm.com/episode/${episodeId}`;
-  return {
-    recovery: true,
-    openUrl,
-    retryUrl,
-    appUrl: `cosmos://page.cos/episode/${episodeId}`,
-    copyText: retryUrl,
-  };
-}
-
-export function planSafeOriginalEpisodeOpen(
-  value: string | undefined | null,
-): OriginalEpisodeOpenPlan | null {
-  const openUrl = getSafeOriginalUrl(value);
-  if (!openUrl) {
-    return null;
-  }
-  const parsed = parseAbsoluteHttpUrl(openUrl);
-  if (!parsed) {
-    return null;
-  }
-  return planOriginalEpisodeOpen(openUrl, parsed);
+  return undefined;
 }
 
 export const ORIGINAL_EPISODE_MISSING_TEXT = "原节目链接暂缺";
 export const ORIGINAL_EPISODE_REJECTED_TEXT = "原节目链接不可安全打开";
 
 export type OriginalEpisodeAccess =
-  | { state: "openable"; openUrl: string; plan: OriginalEpisodeOpenPlan }
+  | { state: "openable"; openUrl: string; appUrl?: string }
   | { state: "missing" }
   | { state: "rejected" };
 
@@ -109,8 +65,11 @@ export function planOriginalEpisodeAccess(
   if (!parsed) {
     return { state: "rejected" };
   }
-  const plan = planOriginalEpisodeOpen(candidate, parsed);
-  return { state: "openable", openUrl: plan.openUrl, plan };
+  return {
+    state: "openable",
+    openUrl: candidate,
+    appUrl: getXiaoyuzhouAppUrl(parsed),
+  };
 }
 
 function parseAbsoluteHttpUrl(value: string) {
@@ -126,8 +85,4 @@ function parseAbsoluteHttpUrl(value: string) {
   } catch {
     return null;
   }
-}
-
-export function openOriginalEpisodeTab(url: string) {
-  window.open(url, "_blank", "noopener,noreferrer");
 }

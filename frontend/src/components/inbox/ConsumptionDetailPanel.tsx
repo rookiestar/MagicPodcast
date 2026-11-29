@@ -15,15 +15,13 @@ import {
   IconCircleCheck,
   IconChevronDown,
   IconEdit,
-  IconExternalLink,
   IconMessage2Star,
   IconPlus,
   IconRefresh,
   IconX,
 } from "@tabler/icons-react";
-import { OriginalEpisodeRecovery } from "@/components/common/OriginalEpisodeRecovery";
+import { OriginalEpisodeActions } from "@/components/common/OriginalEpisodeActions";
 import { ShowNotesDocumentView } from "@/components/common/ShowNotesDocumentView";
-import { useOriginalEpisodeRecovery } from "@/hooks/useOriginalEpisodeRecovery";
 import { episodeApi, tagApi } from "@/lib/api";
 import {
   consumptionApi,
@@ -31,7 +29,6 @@ import {
 } from "@/lib/api/consumption";
 import { getErrorMessage } from "@/lib/errorMessage";
 import {
-  openOriginalEpisodeTab,
   originalEpisodeAccessText,
   planOriginalEpisodeAccess,
 } from "@/lib/originalEpisodeOpen";
@@ -533,7 +530,7 @@ function QueueSwitchMenu({
           if (!busy) toggleMenu();
         }}
       >
-        {showInlineBusy ? `${currentLabel} · 保存中…` : currentLabel}
+        {currentLabel}{showInlineBusy && <span className={styles.queueSaving}> · 保存中…</span>}
         {!showInlineBusy && (
           <IconChevronDown size={15} stroke={1.8} aria-hidden="true" />
         )}
@@ -614,6 +611,7 @@ export default function ConsumptionDetailPanel({
 }: ConsumptionDetailPanelProps) {
   const copilotWorkspaceRef = useRef<HTMLElement>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
+  const pageRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const copilotTriggerRef = useRef<HTMLButtonElement>(null);
   const copilotReturnRef = useRef<HTMLButtonElement>(null);
@@ -676,7 +674,6 @@ export default function ConsumptionDetailPanel({
     () => planOriginalEpisodeAccess(item.original_url),
     [item.original_url],
   );
-  const originalRecovery = useOriginalEpisodeRecovery();
   const showNotesStore = useMemo(
     () => createEpisodeShowNotesStore(episodeApi.getShowNotes),
     [],
@@ -708,7 +705,8 @@ export default function ConsumptionDetailPanel({
 
   useEffect(() => {
     if (!wasCopilotOpen.current) {
-      closeButtonRef.current?.focus({ preventScroll: true });
+      const entry = window.innerWidth <= 900 ? pageRef.current : closeButtonRef.current;
+      entry?.focus({ preventScroll: true });
     }
   }, []);
 
@@ -778,18 +776,13 @@ export default function ConsumptionDetailPanel({
     }
   };
 
-  const openOriginal = async () => {
-    if (originalAccess.state !== "openable" || externalState === "saving")
-      return;
+  const recordOriginalOpen = async () => {
+    if (externalState === "saving") return;
     setExternalState("saving");
     setDetailError(null);
 
-    const saveIntent = consumptionApi.markInProgress(item.episode_id);
-    openOriginalEpisodeTab(originalAccess.openUrl);
-    originalRecovery.activate(item.episode_id, originalAccess.plan);
-
     try {
-      const updated = await saveIntent;
+      const updated = await consumptionApi.markInProgress(item.episode_id);
       onItemChange(updated);
       setExternalState("idle");
     } catch {
@@ -815,26 +808,18 @@ export default function ConsumptionDetailPanel({
   };
 
   const retryQueueMove = () => {
-    detailScrollRef.current
+    pageRef.current
       ?.querySelector<HTMLButtonElement>("[data-queue-switch-trigger]")
       ?.focus({ preventScroll: true });
     onRetryQueueMove?.();
   };
 
-  // One shared control: it sits in the merged nav row on desktop and inside
-  // the hero meta area on mobile, so only one focusable copy ever exists
-  // (#314).
   const originalEpisodeControl =
     originalAccess.state === "openable" ? (
-      <button
-        type="button"
-        className={styles.originalLink}
-        disabled={externalState === "saving"}
-        onClick={() => void openOriginal()}
-      >
-        原节目
-        <IconExternalLink size={16} stroke={1.8} aria-hidden="true" />
-      </button>
+      <OriginalEpisodeActions
+        access={originalAccess}
+        onOpen={() => void recordOriginalOpen()}
+      />
     ) : (
       <span
         className={styles.unsafeOriginal}
@@ -975,25 +960,53 @@ export default function ConsumptionDetailPanel({
     ? titleDetails[0].trim()
     : "";
 
+  const copilotButton = (
+    <button
+      ref={copilotTriggerRef}
+      type="button"
+      className="editorial-quiet-action editorial-quiet-action--icon"
+      aria-label="单集助手"
+      aria-expanded={isCopilotOpen}
+      aria-controls="episode-copilot-workspace"
+      title="单集助手"
+      onClick={isCopilotOpen ? closeCopilot : openCopilot}
+    >
+      <IconMessage2Star size={22} stroke={1.65} aria-hidden="true" />
+    </button>
+  );
+
   const showMobileCopilot = isCopilotOpen && isMobileViewport;
 
   return (
     <main
+      ref={pageRef}
+      tabIndex={-1}
       className={styles.episodePage}
       aria-labelledby={
         showMobileCopilot ? "episode-copilot-workspace-title" : "consumption-detail-title"
       }
       onKeyDown={handlePanelKeyDown}
     >
-      <button
-        ref={closeButtonRef}
-        type="button"
-        className={styles.detailBack}
-        onClick={onClose}
-      >
-        <IconArrowLeft size={18} stroke={1.8} aria-hidden="true" />
-        返回列表
-      </button>
+      <div className={styles.detailTopBar} hidden={showMobileCopilot}>
+        <button
+          ref={closeButtonRef}
+          type="button"
+          className={styles.detailBack}
+          onClick={onClose}
+          aria-label="返回列表"
+          title="返回列表"
+        >
+          <IconArrowLeft size={20} stroke={1.8} aria-hidden="true" />
+          <span>返回列表</span>
+        </button>
+        {isMobileViewport && (
+          <div className={styles.detailTools} role="group" aria-label="单集操作">
+            {originalAccess.state === "openable" && originalEpisodeControl}
+            {queueSwitchMenu}
+            {copilotButton}
+          </div>
+        )}
+      </div>
 
       <div className={styles.detailPanel}>
         <div
@@ -1038,12 +1051,7 @@ export default function ConsumptionDetailPanel({
               </p>
             )}
 
-            {isMobileViewport && (
-              <div className={styles.detailHeroActions}>
-                {originalEpisodeControl}
-                {queueSwitchMenu}
-              </div>
-            )}
+            {isMobileViewport && originalAccess.state !== "openable" && originalEpisodeControl}
           </header>
 
           {queueMoveFailure && (
@@ -1067,7 +1075,7 @@ export default function ConsumptionDetailPanel({
             <div className={styles.detailNotice} role="alert">
               <span>
                 {externalState === "failed"
-                  ? "原节目已打开，但进行中记录未保存。队列没有改变。"
+                  ? "进行中记录未保存。队列保持原位。"
                   : detailError || readFailure}
               </span>
               {readFailure && onRetryRead && (
@@ -1086,19 +1094,6 @@ export default function ConsumptionDetailPanel({
               )}
             </div>
           )}
-
-          {originalRecovery.plan &&
-            originalRecovery.activeKey === item.episode_id && (
-              <div className={styles.recoverySlot}>
-                <OriginalEpisodeRecovery
-                  copyError={originalRecovery.copyError}
-                  onRetry={originalRecovery.retry}
-                  onOpenApp={originalRecovery.openApp}
-                  onCopy={() => void originalRecovery.copy()}
-                  onDismiss={originalRecovery.dismiss}
-                />
-              </div>
-            )}
 
           {completionNotice && (
             <div className={styles.completionNotice} role="status">
@@ -1163,22 +1158,13 @@ export default function ConsumptionDetailPanel({
               })}
             </div>
 
-            <div className={styles.detailNavActions}>
-              {!isMobileViewport && originalEpisodeControl}
-              {!isMobileViewport && queueSwitchMenu}
-              <button
-                ref={copilotTriggerRef}
-                type="button"
-                className="editorial-quiet-action editorial-quiet-action--icon"
-                aria-label="单集助手"
-                aria-expanded={isCopilotOpen}
-                aria-controls="episode-copilot-workspace"
-                title="单集助手"
-                onClick={isCopilotOpen ? closeCopilot : openCopilot}
-              >
-                <IconMessage2Star size={22} stroke={1.65} aria-hidden="true" />
-              </button>
-            </div>
+            {!isMobileViewport && (
+              <div className={styles.detailNavActions}>
+                {originalEpisodeControl}
+                {queueSwitchMenu}
+                {copilotButton}
+              </div>
+            )}
           </div>
 
           <section

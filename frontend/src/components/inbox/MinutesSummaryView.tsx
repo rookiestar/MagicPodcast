@@ -13,6 +13,7 @@ import { createPortal } from "react-dom";
 import MarkdownViewer from "@/components/workflows/MarkdownViewer";
 import {
   getOptimizedImageUrl,
+  OPTIMIZED_IMAGE_WIDTHS,
   RICH_TEXT_IMAGE_WIDTH,
 } from "@/lib/imageOptimization";
 import { acquireDocumentScrollLock } from "@/lib/documentScrollLock";
@@ -29,6 +30,35 @@ const MIN_LIGHTBOX_ZOOM = 1;
 const MAX_LIGHTBOX_ZOOM = 4;
 const LIGHTBOX_ZOOM_STEP = 0.25;
 const LIGHTBOX_WHEEL_DELTA_PER_STEP = 100;
+
+const MINUTES_PREVIEW_WIDTHS = OPTIMIZED_IMAGE_WIDTHS.filter((width) => width >= 256);
+// Upper bounds for the episode panel after its gutters, padding and borders.
+const MINUTES_PREVIEW_SIZES =
+  "(max-width: 767px) calc(100vw - 98px), (max-width: 900px) calc(100vw - 102px), min(798px, calc(100vw - 134px))";
+
+function minutesPreviewSources(
+  src: string,
+  originalWidth?: number,
+  sizes = MINUTES_PREVIEW_SIZES,
+) {
+  const sourceWidth =
+    originalWidth && originalWidth > 0 ? originalWidth : Infinity;
+  const finalIndex = MINUTES_PREVIEW_WIDTHS.findIndex(
+    (width) => width >= sourceWidth,
+  );
+  const widths = finalIndex === -1
+    ? MINUTES_PREVIEW_WIDTHS
+    : MINUTES_PREVIEW_WIDTHS.slice(0, finalIndex + 1);
+
+  return {
+    sizes,
+    // The optimizer never enlarges a small image to the requested bucket.
+    srcSet: widths
+      .map((width) => `${getOptimizedImageUrl(src, width)} ${Math.min(width, sourceWidth)}w`)
+      .join(", "),
+    src: getOptimizedImageUrl(src, RICH_TEXT_IMAGE_WIDTH),
+  };
+}
 
 interface LightboxPan {
   x: number;
@@ -261,12 +291,19 @@ export default function MinutesSummaryView({
           {/* Managed local artifact media; not a remote Next image. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src={getOptimizedImageUrl(src, RICH_TEXT_IMAGE_WIDTH)}
             alt={item.alt || alt || "飞书智能纪要图片"}
             width={item.width || undefined}
             height={item.height || undefined}
+            style={{ width: item.width || undefined }}
             loading="lazy"
             decoding="async"
+            {...minutesPreviewSources(
+              src,
+              item.width,
+              item.width && item.height
+                ? `auto, ${MINUTES_PREVIEW_SIZES}`
+                : MINUTES_PREVIEW_SIZES,
+            )}
             onError={() => handleVisualError(item.media_id)}
           />
           <span>放大查看图片</span>
@@ -289,7 +326,6 @@ export default function MinutesSummaryView({
 
   const visualPreviews = visibleVisualItems.map((item) => {
     const src = managedMediaURL(artifactSetId, item.media_id);
-    const previewSrc = getOptimizedImageUrl(src, RICH_TEXT_IMAGE_WIDTH);
     const isWhiteboard = item.type === "whiteboard";
     const alt =
       item.alt || (isWhiteboard ? "飞书智能纪要画板" : "飞书智能纪要图片");
@@ -321,7 +357,7 @@ export default function MinutesSummaryView({
           {/* Managed local artifact media; not a remote Next image. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src={previewSrc}
+            {...minutesPreviewSources(src, item.width)}
             alt={alt}
             width={item.width || undefined}
             height={item.height || undefined}
