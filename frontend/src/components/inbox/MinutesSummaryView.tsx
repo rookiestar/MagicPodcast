@@ -10,6 +10,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { IconArrowsDiagonal } from "@tabler/icons-react";
 import MarkdownViewer from "@/components/workflows/MarkdownViewer";
 import {
   getOptimizedImageUrl,
@@ -34,7 +35,7 @@ const LIGHTBOX_WHEEL_DELTA_PER_STEP = 100;
 const MINUTES_PREVIEW_WIDTHS = OPTIMIZED_IMAGE_WIDTHS.filter((width) => width >= 256);
 // Upper bounds for the episode panel after its gutters, padding and borders.
 const MINUTES_PREVIEW_SIZES =
-  "(max-width: 767px) calc(100vw - 98px), (max-width: 900px) calc(100vw - 102px), min(798px, calc(100vw - 134px))";
+  "(max-width: 767px) calc(100vw - 64px), (max-width: 900px) calc(100vw - 68px), min(836px, calc(100vw - 96px))";
 
 function minutesPreviewSources(
   src: string,
@@ -329,6 +330,7 @@ export default function MinutesSummaryView({
     const isWhiteboard = item.type === "whiteboard";
     const alt =
       item.alt || (isWhiteboard ? "飞书智能纪要画板" : "飞书智能纪要图片");
+    const previewLabel = isWhiteboard ? "放大查看画板" : "放大查看图片";
     if (failedMediaIds.has(item.media_id)) {
       return (
         <figure className={styles.minutesWhiteboard} key={item.media_id}>
@@ -350,9 +352,8 @@ export default function MinutesSummaryView({
           aria-haspopup="dialog"
           aria-expanded={openMediaId === item.media_id}
           aria-controls={openMediaId === item.media_id ? lightboxId : undefined}
-          aria-label={
-            isWhiteboard ? `放大查看画板：${alt}` : `放大查看图片：${alt}`
-          }
+          aria-label={`${previewLabel}：${alt}`}
+          title={previewLabel}
         >
           {/* Managed local artifact media; not a remote Next image. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -363,7 +364,9 @@ export default function MinutesSummaryView({
             height={item.height || undefined}
             onError={() => handleVisualError(item.media_id)}
           />
-          <span>{isWhiteboard ? "放大查看画板" : "放大查看图片"}</span>
+          <span className={styles.minutesWhiteboardExpand} aria-hidden="true">
+            <IconArrowsDiagonal size={18} stroke={1.7} />
+          </span>
         </button>
         {item.summary ? <figcaption>{item.summary}</figcaption> : null}
       </figure>
@@ -375,11 +378,7 @@ export default function MinutesSummaryView({
     : undefined;
 
   return (
-    <div
-      className={`${styles.minutesSummary} ${
-        isVisualMode ? styles.minutesVisualSummary : ""
-      }`}
-    >
+    <div className={styles.minutesSummary}>
       {isVisualMode ? (
         <section
           className={styles.minutesSection}

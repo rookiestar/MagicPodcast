@@ -1141,15 +1141,14 @@
 
 .processingSection {
   display: grid;
-  gap: 18px;
-  padding-bottom: 46px;
+  gap: 24px;
+  padding-bottom: 24px;
 }
 
 .processingSummary {
   display: grid;
   min-width: 0;
-  border: 1px solid var(--rule);
-  background: rgba(255, 250, 240, 0.66);
+  gap: 16px;
 }
 
 .processingStateCard {
@@ -1299,13 +1298,8 @@
     var(--font-sans);
 }
 
-/* Run details live in a low-presence footer at the tail of the transcript
-   view, detached from the readable artifact; failures still surface next to
-   the content above it. */
 .processingDiagnostics {
-  margin-top: 14px;
-  border-top: 1px solid var(--rule);
-  background: transparent;
+  min-width: 0;
 }
 
 .processingDiagnostics > summary {
@@ -1314,8 +1308,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 2px;
-  color: var(--ink-soft);
+  padding: 8px 0;
+  color: var(--ink);
   cursor: pointer;
   font: 500 var(--type-secondary-size) / var(--type-secondary-leading)
     var(--font-sans);
@@ -1326,62 +1320,73 @@
   display: none;
 }
 
-.processingDiagnostics > summary > span:last-child {
+.processingDiagnosticsStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   color: var(--ink-soft);
-  font: 600 var(--type-meta-size) / var(--type-meta-leading) var(--font-mono);
+  font: 500 var(--type-secondary-size) / var(--type-secondary-leading) var(--font-sans);
 }
 
-.processingDiagnostics > summary > span:first-child::before {
-  display: inline-block;
-  width: 18px;
-  margin-right: 4px;
-  color: var(--ink-soft);
-  content: "＋";
-  text-align: center;
+.processingDiagnosticsStatus::before {
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--editorial-muted);
+  content: "";
 }
 
-.processingDiagnostics[open] > summary > span:first-child::before {
-  content: "−";
+.processingDiagnosticsStatus[data-status="completed"]::before,
+.processingDiagnosticsStatus[data-status="ready"]::before {
+  background: #737c48;
+}
+
+.processingDiagnosticsStatus[data-status="failed"]::before {
+  background: #a83d2f;
+}
+
+.processingDiagnosticsStatus svg {
+  flex-shrink: 0;
+}
+
+.processingDiagnostics[open] .processingDiagnosticsStatus svg {
+  transform: rotate(180deg);
 }
 
 .processingDiagnostics > summary:hover {
-  color: var(--orange-dark);
+  background: rgba(237, 229, 216, 0.42);
 }
 
 .processingDiagnostics > summary:focus-visible {
-  outline: 2px solid var(--orange);
+  outline: 2px solid var(--editorial-focus);
   outline-offset: 2px;
-}
-
-.processingDiagnostics[open] > summary {
-  color: var(--orange-dark);
 }
 
 .processingDiagnosticsBody {
   display: grid;
-  gap: 14px;
-  padding: 2px 0 4px;
+  gap: 16px;
+  padding: 8px 0 4px;
+  overflow-wrap: anywhere;
 }
 
 .processingDiagnosticsBody dl {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 28px;
   margin: 0;
 }
 
 .processingDiagnosticsBody dl > div {
+  display: grid;
+  grid-template-columns: 6em minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
   min-width: 0;
-  padding: 11px 12px;
-  background: rgba(243, 236, 221, 0.5);
 }
 
 .processingDiagnosticsBody dt {
-  margin-bottom: 4px;
   color: var(--ink-soft);
-  font: 600 var(--type-meta-size) / var(--type-meta-leading) var(--font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font: 400 var(--type-secondary-size) / var(--type-secondary-leading) var(--font-sans);
 }
 
 .processingDiagnosticsBody dd {
@@ -1446,8 +1451,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px 16px;
-  padding: 13px 16px 11px 18px;
-  border-bottom: 1px solid var(--rule);
 }
 
 .processingArtifactTabs {
@@ -1455,22 +1458,21 @@
   flex: 0 1 auto;
   min-width: 0;
   margin-left: auto;
-  border: 1px solid var(--rule);
-  background: var(--paper-card);
+  gap: 4px;
 }
 
 .processingArtifactTabs button {
   display: inline-flex;
   flex: 1 1 0;
   min-width: 62px;
-  min-height: 34px;
+  min-height: 44px;
   align-items: center;
   justify-content: center;
   gap: 7px;
   padding: 0 13px;
   color: var(--ink-soft);
   border: 0;
-  border-left: 1px solid var(--rule);
+  border-radius: 3px;
   background: transparent;
   cursor: pointer;
   font: 500 var(--type-secondary-size) / var(--type-secondary-leading)
@@ -1478,13 +1480,9 @@
   white-space: nowrap;
 }
 
-.processingArtifactTabs button:first-child {
-  border-left: 0;
-}
-
 .processingArtifactTabs button[aria-selected="true"] {
-  color: var(--ink);
-  background: rgba(215, 104, 29, 0.12);
+  color: var(--editorial-primary-ink);
+  background: var(--editorial-primary);
   font-weight: 600;
 }
 
@@ -1513,7 +1511,6 @@
   display: grid;
   min-height: 168px;
   gap: 12px;
-  padding: 18px;
 }
 
 .processingArtifactPanel[hidden] {
@@ -1574,11 +1571,6 @@
 
 .processingDocumentSkeleton i:nth-child(3) {
   width: 66%;
-}
-
-.processingArtifacts {
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--rule);
 }
 
 .processingArtifactMeta {
@@ -1930,19 +1922,14 @@
 .transcriptSegments {
   margin-top: 12px;
   min-width: 0;
-  background: rgba(255, 250, 240, 0.78);
 }
 
 .transcriptSegments ol {
   display: grid;
-  gap: 0;
+  gap: 2px;
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.transcriptSegments li + li {
-  border-top: 1px solid var(--rule);
 }
 
 /* Uniform left-aligned reading blocks. Speaker tints are quiet, near-paper
@@ -3067,24 +3054,13 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
 .minutesSummary {
   display: grid;
   min-width: 0;
-  gap: 0;
-  padding-bottom: 20px;
-  overflow-x: hidden;
-}
-
-.minutesVisualSummary {
-  min-height: 100%;
-}
-
-.minutesVisualSummary .minutesSection {
-  padding-top: 4px;
+  gap: 26px;
 }
 
 .minutesMasthead {
   display: grid;
   gap: 14px;
-  padding: 4px 0 18px;
-  border-bottom: 1px solid var(--rule);
+  padding-top: 4px;
 }
 
 .minutesAiNotice {
@@ -3128,30 +3104,28 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
 }
 
 .minutesWhiteboardButton {
+  position: relative;
   display: grid;
   width: 100%;
   min-width: 0;
   gap: 0;
   padding: 0;
-  border: 1px solid var(--rule);
-  border-radius: 2px;
-  background: rgba(243, 236, 221, 0.42);
+  border: 1px solid var(--editorial-rule);
+  border-radius: 4px;
+  background: var(--paper-card);
+  overflow: hidden;
   color: inherit;
   text-align: left;
   cursor: pointer;
-  transition:
-    border-color 160ms ease,
-    background 160ms ease;
 }
 
-.minutesWhiteboardButton:hover {
-  border-color: rgba(215, 104, 29, 0.52);
-  background: rgba(243, 236, 221, 0.7);
-}
-
-.minutesWhiteboardButton:focus-visible,
 .minutesLinkList a:focus-visible {
   outline: 2px solid var(--orange);
+  outline-offset: 3px;
+}
+
+.minutesWhiteboardButton:focus-visible {
+  outline: 2px solid var(--editorial-focus);
   outline-offset: 3px;
 }
 
@@ -3183,26 +3157,24 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
   background: var(--paper-deep);
 }
 
-.minutesWhiteboardButton span {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 9px 12px 10px;
-  border-top: 1px solid var(--rule);
-  color: var(--ink-soft);
-  font: 600 var(--type-meta-size) / var(--type-meta-leading) var(--font-sans);
+.minutesWhiteboardExpand {
+  position: absolute;
+  inset: auto 8px 8px auto;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--editorial-primary-ink);
+  background: var(--editorial-canvas);
 }
 
-.minutesWhiteboardButton span::after {
-  content: "↗";
-  color: var(--orange-dark);
-  font-family: var(--font-mono);
+.minutesWhiteboardButton:hover .minutesWhiteboardExpand {
+  background: var(--editorial-primary);
 }
 
 .minutesWhiteboard figcaption {
-  padding: 8px 12px 10px;
-  border-top: 1px solid var(--rule);
+  padding-top: 8px;
   color: var(--ink-soft);
   font: 500 var(--type-meta-size) / var(--type-meta-leading) var(--font-sans);
   overflow-wrap: anywhere;
@@ -3254,7 +3226,6 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
   justify-content: space-between;
   gap: 12px;
   padding: 7px 10px 8px;
-  border-top: 1px solid var(--rule);
   color: var(--ink-soft);
   font: 600 var(--type-meta-size) / var(--type-meta-leading) var(--font-sans);
 }
@@ -3292,8 +3263,6 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
 .minutesSection {
   display: grid;
   gap: 14px;
-  padding: 26px 0 28px;
-  border-bottom: 1px solid var(--rule);
 }
 
 .minutesSection h3 {
@@ -3327,7 +3296,6 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
   grid-template-columns: 30px minmax(0, 1fr);
   gap: 10px;
   padding: 11px 0;
-  border-top: 1px solid var(--rule);
   counter-increment: minutes-decision;
   font: 500 var(--type-body-size) / var(--type-body-leading) var(--font-sans);
 }
@@ -3351,7 +3319,6 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
   min-width: 0;
   padding: 12px 2px;
   border: 0;
-  border-bottom: 1px solid var(--rule);
   border-radius: 0;
   background: transparent;
   color: inherit;
@@ -3445,10 +3412,6 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
   padding: 0 8px;
   color: rgba(23, 21, 18, 0.28);
   font-family: var(--font-mono);
-}
-
-.minutesLinkList li {
-  border-top: 1px solid var(--rule);
 }
 
 .minutesLinkList a {
@@ -3637,10 +3600,6 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
 
   .minutesKeywords {
     gap: 6px;
-  }
-
-  .minutesSection {
-    padding-block: 22px 24px;
   }
 
   .minutesLightbox {
@@ -3894,7 +3853,6 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
     flex-direction: column;
     align-items: stretch;
     gap: 10px;
-    padding: 16px 16px 12px;
   }
 
   .processingArtifactTabs {
@@ -3905,16 +3863,11 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
 
   .processingArtifactTabs button {
     min-width: 0;
-    min-height: 38px;
     padding-inline: 8px;
   }
 
-  .processingArtifactPanel {
-    padding: 16px;
-  }
-
-  .processingDiagnostics > summary {
-    align-items: baseline;
+  .processingDiagnosticsBody dl {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .metadataSection {
@@ -3972,10 +3925,6 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
 
   .transcriptSegment {
     padding-inline: var(--page-gutter);
-  }
-
-  .processingDiagnostics > summary {
-    min-height: 44px;
   }
 
   .confirmDialog {
