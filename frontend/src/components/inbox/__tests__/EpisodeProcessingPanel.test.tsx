@@ -1308,7 +1308,7 @@ describe("EpisodeProcessingPanel", () => {
     expect(apiMocks.retry).not.toHaveBeenCalled();
   });
 
-  it("shows pending manual knowledge delivery separately from local completion", async () => {
+  it("shows a pending knowledge delivery separately from local completion", async () => {
     const completedRun: ProcessingRun = {
       ...failedRun,
       id: 61,
@@ -1326,9 +1326,9 @@ describe("EpisodeProcessingPanel", () => {
         {
           id: 71,
           artifact_set_id: artifact.id,
-          target: "ima",
-          destination: "manual-import",
-          adapter_version: "ima-manual-import-v2",
+          target: "archive",
+          destination: "library",
+          adapter_version: "v2",
           status: "pending",
           attempt_count: 1,
           error_retryable: false,
@@ -1343,10 +1343,7 @@ describe("EpisodeProcessingPanel", () => {
 
     expect((await screen.findAllByText("已完成")).length).toBeGreaterThan(0);
     expect(screen.getByText("知识交付")).toBeVisible();
-    expect(
-      screen.getByText("ima · manual-import · 包已生成 / 待人工导入"),
-    ).toBeVisible();
-    expect(screen.getByText("本地包已保存，可按说明人工导入。")).toBeVisible();
+    expect(screen.getByText("archive · library · 未交付")).toBeVisible();
   });
 
   it("shows a cancellation warning and blocks retry while external work may continue", async () => {

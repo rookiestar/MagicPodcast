@@ -132,15 +132,17 @@ func TestLoadAppliesProcessingEnvOverrides(t *testing.T) {
 	t.Setenv("MAGICPODCAST_PROCESSING_RUNTIME_PYTHON", "/opt/codex/bin/python")
 	t.Setenv("MAGICPODCAST_PROCESSING_RUNTIME_HOST_SCRIPT", "/opt/codex/runtime_host.py")
 	t.Setenv("MAGICPODCAST_PROCESSING_RUNTIME_WORK_ROOT", "/tmp/magicpodcast/runtime")
-	t.Setenv("MAGICPODCAST_PROCESSING_IMA_ENABLED", "true")
-	t.Setenv("MAGICPODCAST_PROCESSING_IMA_PACKAGE_ROOT", "/tmp/magicpodcast/ima")
-	t.Setenv("MAGICPODCAST_PROCESSING_IMA_DESTINATION", "manual-import")
 	t.Setenv("MAGICPODCAST_PROCESSING_SCHEDULE_ENABLED", "true")
 	t.Setenv("MAGICPODCAST_PROCESSING_SCHEDULE_CRON", "15 3 * * *")
 	t.Setenv("MAGICPODCAST_PROCESSING_SCHEDULE_TIMEZONE", "Asia/Shanghai")
 	t.Setenv("MAGICPODCAST_PROCESSING_SCHEDULE_BATCH_SIZE", "1")
 
-	writeTestConfig(t, configPath, minimalBaseConfigYAML)
+	writeTestConfig(t, configPath, minimalBaseConfigYAML+`
+processing:
+  ima:
+    enabled: true
+    package_root: ./retired-import
+`)
 	loaded, err := Load(configPath)
 	require.NoError(t, err)
 	require.True(t, loaded.Processing.Enabled)
@@ -155,9 +157,6 @@ func TestLoadAppliesProcessingEnvOverrides(t *testing.T) {
 	require.Equal(t, "/opt/codex/bin/python", loaded.Processing.Runtime.Python)
 	require.Equal(t, "/opt/codex/runtime_host.py", loaded.Processing.Runtime.HostScript)
 	require.Equal(t, "/tmp/magicpodcast/runtime", loaded.Processing.Runtime.WorkRoot)
-	require.True(t, loaded.Processing.IMA.Enabled)
-	require.Equal(t, "/tmp/magicpodcast/ima", loaded.Processing.IMA.PackageRoot)
-	require.Equal(t, "manual-import", loaded.Processing.IMA.Destination)
 	require.True(t, loaded.Processing.Schedule.Enabled)
 	require.Equal(t, "0 15 3 * * *", loaded.Processing.Schedule.Cron)
 	require.Equal(t, "Asia/Shanghai", loaded.Processing.Schedule.Timezone)
@@ -324,11 +323,6 @@ func TestValidateProcessingRequiresExplicitSafeConfiguration(t *testing.T) {
 				HostScript: "/srv/magicpodcast/runtime_host.py",
 				WorkRoot:   "/srv/magicpodcast/runtime",
 			},
-			IMA: ProcessingIMAConfig{
-				Enabled:     true,
-				PackageRoot: "/srv/magicpodcast/ima",
-				Destination: "manual-import",
-			},
 			Schedule: ProcessingScheduleConfig{
 				Enabled:   true,
 				Cron:      "0 0 3 * * *",
@@ -347,22 +341,6 @@ func TestValidateProcessingRequiresExplicitSafeConfiguration(t *testing.T) {
 	incompleteRuntime.Processing.Runtime.Python = ""
 	require.ErrorContains(t, incompleteRuntime.Validate(), "commands are incomplete")
 
-	relativeIMA := base
-	relativeIMA.Processing.IMA.PackageRoot = "./ima"
-	require.ErrorContains(t, relativeIMA.Validate(), "ima package_root must be an absolute path")
-
-	rootIMA := base
-	rootIMA.Processing.IMA.PackageRoot = "/"
-	require.ErrorContains(t, rootIMA.Validate(), "ima package_root must be an absolute path")
-
-	missingIMADestination := base
-	missingIMADestination.Processing.IMA.Destination = ""
-	require.ErrorContains(t, missingIMADestination.Validate(), "ima destination must be a safe identity")
-
-	traversingIMADestination := base
-	traversingIMADestination.Processing.IMA.Destination = "../ima"
-	require.ErrorContains(t, traversingIMADestination.Validate(), "ima destination must be a safe identity")
-
 	invalidSchedule := base
 	invalidSchedule.Processing.Schedule.Cron = "bad"
 	require.ErrorContains(t, invalidSchedule.Validate(), "schedule configuration is invalid")
@@ -378,10 +356,6 @@ func TestValidateProcessingRequiresExplicitSafeConfiguration(t *testing.T) {
 	disabled := base
 	disabled.Processing = ProcessingConfig{}
 	require.NoError(t, disabled.Validate())
-
-	orphanedIMA := disabled
-	orphanedIMA.Processing.IMA.Enabled = true
-	require.ErrorContains(t, orphanedIMA.Validate(), "ima requires processing to be enabled")
 
 	orphanedSchedule := disabled
 	orphanedSchedule.Processing.Schedule.Enabled = true

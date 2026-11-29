@@ -200,10 +200,6 @@ func main() {
 			processing.WithAudioRecovery(audioRecovery),
 			processing.WithFeishuRetryRecovery(minutesAdapter),
 		)
-		bridges, err := newProcessingBridgeBindings(cfg.Processing)
-		if err != nil {
-			logger.Fatalf("Failed to initialize processing knowledge bridges: %v", err)
-		}
 		librarySearch, err := contentsearch.NewService(db)
 		if err != nil {
 			logger.Fatalf("Failed to initialize content search: %v", err)
@@ -218,7 +214,7 @@ func main() {
 			minutesAdapter,
 			runtimeAdapter,
 			artifactStore,
-			bridges,
+			nil,
 			personIdentity,
 		)
 		if err != nil {
@@ -392,22 +388,4 @@ func main() {
 	}
 
 	logger.Info("✅ Server exited gracefully")
-}
-
-func newProcessingBridgeBindings(
-	processingConfig config.ProcessingConfig,
-) ([]processing.BridgeBinding, error) {
-	if !processingConfig.IMA.Enabled {
-		return nil, nil
-	}
-	bridge, err := processing.NewIMAManualImportBridge(
-		processingConfig.IMA.PackageRoot,
-	)
-	if err != nil {
-		return nil, err
-	}
-	return []processing.BridgeBinding{{
-		Destination: processingConfig.IMA.Destination,
-		Adapter:     bridge,
-	}}, nil
 }

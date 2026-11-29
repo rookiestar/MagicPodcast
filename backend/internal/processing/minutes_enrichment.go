@@ -1272,7 +1272,7 @@ func sanitizePublicMinutesURL(raw string) (string, bool) {
 
 func containsUnsafeMinutesURLData(raw string) bool {
 	decoded := raw
-	for range imaMaxURLDecodePasses + 1 {
+	for range maxURLDecodePasses + 1 {
 		if feishuIdentityPattern.MatchString(decoded) ||
 			feishuURLHostPattern.MatchString(decoded) ||
 			nestedUnsafeSchemePattern.MatchString(decoded) {

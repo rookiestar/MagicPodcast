@@ -112,7 +112,7 @@ const minutesResyncErrorCodes = new Set([
 ]);
 
 const deliveryStatusLabels: Record<KnowledgeDelivery["status"], string> = {
-  pending: "包已生成 / 待人工导入",
+  pending: "未交付",
   delivering: "交付中",
   delivered: "已交付",
   failed: "交付失败",
@@ -1839,13 +1839,6 @@ function EpisodeProcessingPanel({
                     </span>
                   ))}
                 </div>
-                {detail.deliveries.some(
-                  (delivery) => delivery.status === "pending",
-                ) && (
-                  <span className={styles.processingHint}>
-                    本地包已保存，可按说明人工导入。
-                  </span>
-                )}
               </div>
             )}
           </div>
