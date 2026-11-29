@@ -1247,40 +1247,44 @@ describe("ConsumptionDetailPanel", () => {
           );
         },
       );
-      renderDetail();
-      const dialog = await openTranscriptArea();
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        renderDetail();
+        const dialog = await openTranscriptArea();
 
-      fireEvent.click(await within(dialog).findByRole("tab", { name: "纪要" }));
-      const minutesTab = within(dialog).getByRole("tab", { name: "纪要" });
-      expect(await within(dialog).findByText("正文锚点")).toBeVisible();
-      expect(
-        within(dialog).getByText("正在生成新版纪要，当前展示上一成功版本。"),
-      ).toBeVisible();
-      expect(minutesTab.querySelector('[data-state="working"]')).not.toBeNull();
-      expect(
-        within(dialog).getByText("纪要，正在生成新版，当前展示上一成功版本"),
-      ).toBeVisible();
-
-      fireEvent.click(within(dialog).getByRole("tab", { name: "逐字稿" }));
-      expect(await within(dialog).findByText("逐字稿正文")).toBeVisible();
-
-      expect(
-        await within(dialog).findByText("新版逐字稿正文", undefined, {
-          timeout: 6000,
-        }),
-      ).toBeVisible();
-      expect(
-        within(dialog).getByRole("tab", { name: "逐字稿" }),
-      ).toHaveAttribute("aria-selected", "true");
-      expect(
-        within(dialog).queryByText("正在生成新版纪要，当前展示上一成功版本。"),
-      ).not.toBeInTheDocument();
-      expect(within(dialog).getByText("纪要，已可用")).toBeVisible();
-      await waitFor(() =>
+        fireEvent.click(await within(dialog).findByRole("tab", { name: "纪要" }));
+        const minutesTab = within(dialog).getByRole("tab", { name: "纪要" });
+        expect(await within(dialog).findByText("正文锚点")).toBeVisible();
         expect(
-          within(dialog).getByRole("status", { name: "转写产物状态" }),
-        ).toHaveTextContent("逐字稿，已可用"),
-      );
+          within(dialog).getByText("正在生成新版纪要，当前展示上一成功版本。"),
+        ).toBeVisible();
+        expect(minutesTab.querySelector('[data-state="working"]')).not.toBeNull();
+        expect(
+          within(dialog).getByText("纪要，正在生成新版，当前展示上一成功版本"),
+        ).toBeVisible();
+
+        fireEvent.click(within(dialog).getByRole("tab", { name: "逐字稿" }));
+        expect(await within(dialog).findByText("逐字稿正文")).toBeVisible();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(4000);
+        });
+        expect(within(dialog).getByText("新版逐字稿正文")).toBeVisible();
+        expect(
+          within(dialog).getByRole("tab", { name: "逐字稿" }),
+        ).toHaveAttribute("aria-selected", "true");
+        expect(
+          within(dialog).queryByText("正在生成新版纪要，当前展示上一成功版本。"),
+        ).not.toBeInTheDocument();
+        expect(within(dialog).getByText("纪要，已可用")).toBeVisible();
+        await waitFor(() =>
+          expect(
+            within(dialog).getByRole("status", { name: "转写产物状态" }),
+          ).toHaveTextContent("逐字稿，已可用"),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("keeps expected products visible with stable processing states on a first run", async () => {
