@@ -115,7 +115,7 @@ interface InboxLocateTarget {
   episodeId: number;
 }
 
-interface CopilotListSnapshot {
+interface DetailListSnapshot {
   windowX: number;
   windowY: number;
   viewportScrollLeft: number;
@@ -353,7 +353,6 @@ export default function InboxPageClient() {
   useEffect(() => { if (href.startsWith("/episodes/")) normalizeEpisodeQuery(); }, [href]);
   const returnHref = useRef("/inbox");
   const [routeError, setRouteError] = useState<string | null>(null);
-  const [routeLoading, setRouteLoading] = useState(false);
   const [routeRetry, setRouteRetry] = useState(0);
   const [queues, setQueues] = useState<QueueViewStateMap>(makeInitialQueues);
   const [mobileQueue, setMobileQueue] = useState<ConsumptionQueue>("inbox");
@@ -412,7 +411,7 @@ export default function InboxPageClient() {
   const summaryRequestVersion = useRef(0);
   const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
   const boardViewportRef = useRef<HTMLElement | null>(null);
-  const copilotListSnapshotRef = useRef<CopilotListSnapshot | null>(null);
+  const detailListSnapshotRef = useRef<DetailListSnapshot | null>(null);
   const locatedEpisodeRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -476,33 +475,53 @@ export default function InboxPageClient() {
       setLocateTarget({ queue, episodeId: id });
   }, []);
 
+  const restoreDetailListSnapshot = useCallback(() => {
+    const snapshot = detailListSnapshotRef.current;
+    detailListSnapshotRef.current = null;
+    if (!snapshot) return;
+    window.requestAnimationFrame(() => {
+      const viewport = boardViewportRef.current;
+      if (viewport) {
+        viewport.scrollLeft = snapshot.viewportScrollLeft;
+        viewport.scrollTop = snapshot.viewportScrollTop;
+      }
+      if (
+        window.scrollX !== snapshot.windowX ||
+        window.scrollY !== snapshot.windowY
+      ) {
+        window.scrollTo(snapshot.windowX, snapshot.windowY);
+      }
+    });
+  }, []);
+
   useEffect(() => {
     if (!href) return;
     setRouteError(null);
     if (!route.id) {
+      restoreDetailListSnapshot();
       setDetailItem(null);
-      setRouteLoading(false);
-      if (detailItem)
+      if (detailItem) {
+        const episodeId = detailItem.episode_id;
         window.requestAnimationFrame(() => {
-          const trigger = detailTriggerRef.current;
-          if (trigger?.isConnected) trigger.focus({ preventScroll: true });
-          else boardViewportRef.current?.focus({ preventScroll: true });
+          const originalTrigger = detailTriggerRef.current;
+          const trigger = originalTrigger?.isConnected
+            ? originalTrigger
+            : boardViewportRef.current?.querySelector<HTMLButtonElement>(
+                `[data-episode-id="${episodeId}"] button[aria-label^="打开 "]`,
+              );
+          (trigger ?? boardViewportRef.current)?.focus({ preventScroll: true });
         });
+      }
       return;
     }
     let active = true;
-    setRouteLoading(true);
     void consumptionApi
       .getItem(route.id)
       .then((item) => {
-        if (active) {
-          setDetailItem(item);
-          setRouteLoading(false);
-        }
+        if (active) setDetailItem(item);
       })
       .catch((error: unknown) => {
         if (active) {
-          setRouteLoading(false);
           setRouteError(
             getConsumptionErrorDetails(error).status === 404
               ? "该单集不存在。"
@@ -1230,11 +1249,20 @@ export default function InboxPageClient() {
   }, []);
 
   const openDetail = (item: ConsumptionItem, trigger: HTMLButtonElement) => {
-    if (!route.id) {
+    const openingFromList = !route.id;
+    const viewport = boardViewportRef.current;
+    const listSnapshot = {
+      windowX: window.scrollX,
+      windowY: window.scrollY,
+      viewportScrollLeft: viewport?.scrollLeft ?? 0,
+      viewportScrollTop: viewport?.scrollTop ?? 0,
+    };
+    if (openingFromList) {
       returnHref.current = window.location.pathname + window.location.search;
       rememberEpisodeOrigin(item.episode_id, trigger.id);
     }
     if (!navigate(episodeHref(item.episode_id, { from: "inbox" }))) return;
+    if (openingFromList) detailListSnapshotRef.current = listSnapshot;
     attachEpisodeOrigin(item.episode_id);
     detailTriggerRef.current = trigger;
     setDetailItem(item);
@@ -1248,63 +1276,8 @@ export default function InboxPageClient() {
     [detailItem?.episode_id],
   );
 
-  const restoreCopilotListSnapshot = useCallback(() => {
-    const snapshot = copilotListSnapshotRef.current;
-    copilotListSnapshotRef.current = null;
-    if (!snapshot) return;
-    window.requestAnimationFrame(() => {
-      const viewport = boardViewportRef.current;
-      if (viewport) {
-        viewport.scrollLeft = snapshot.viewportScrollLeft;
-        viewport.scrollTop = snapshot.viewportScrollTop;
-      }
-      if (
-        window.scrollX !== snapshot.windowX ||
-        window.scrollY !== snapshot.windowY
-      ) {
-        window.scrollTo(snapshot.windowX, snapshot.windowY);
-      }
-    });
-  }, []);
-
-  const handleCopilotWorkspaceChange = useCallback(
-    (isOpen: boolean) => {
-      if (!isOpen) {
-        restoreCopilotListSnapshot();
-        return;
-      }
-      const viewport = boardViewportRef.current;
-      copilotListSnapshotRef.current = {
-        windowX: window.scrollX,
-        windowY: window.scrollY,
-        viewportScrollLeft: viewport?.scrollLeft ?? 0,
-        viewportScrollTop: viewport?.scrollTop ?? 0,
-      };
-    },
-    [restoreCopilotListSnapshot],
-  );
-
   const closeDetail = () => {
-    if (!closeTo(returnHref.current)) return;
-    const episodeId = detailItem?.episode_id;
-    const originalTrigger = detailTriggerRef.current;
-    restoreCopilotListSnapshot();
-    setDetailItem(null);
-    window.requestAnimationFrame(() => {
-      if (originalTrigger?.isConnected) {
-        originalTrigger.focus();
-        return;
-      }
-      if (episodeId) {
-        document
-          .querySelector<HTMLButtonElement>(
-            `[data-episode-id="${episodeId}"] button[aria-label^="打开 "]`,
-          )
-          ?.focus();
-        if (document.activeElement !== document.body) return;
-      }
-      boardViewportRef.current?.focus();
-    });
+    closeTo(returnHref.current);
   };
 
   const focusLimit = summary?.focus_limit ?? 7;
@@ -1349,7 +1322,7 @@ export default function InboxPageClient() {
       rootClassName={styles.shell}
       className={styles.layout}
     >
-      <main className={styles.page}>
+      <main className={styles.page} hidden={Boolean(route.id)}>
         <h1 className={styles.srOnly}>Inbox</h1>
         <nav className={styles.mobileQueueNav} aria-label="行动队列切换">
           {CONSUMPTION_QUEUES.map((queue) => (
@@ -1495,23 +1468,22 @@ export default function InboxPageClient() {
       </main>
 
       {route.id && routeError && detailItem?.episode_id !== route.id && (
-        <div role="alert" className={styles.detailBackdrop}>
-          <div className={styles.detailPanel}>
+        <main className={styles.episodePage}>
+          <div role="alert">
             <p>{routeError}</p>
             <button onClick={() => setRouteRetry((value) => value + 1)}>
               重试
             </button>
             <button onClick={closeDetail}>返回列表</button>
           </div>
-        </div>
+        </main>
       )}
       {route.id &&
-        routeLoading &&
         detailItem?.episode_id !== route.id &&
         !routeError && (
-          <div role="status" className={styles.detailBackdrop}>
-            正在读取单集…
-          </div>
+          <main className={styles.episodePage}>
+            <p role="status">正在读取单集…</p>
+          </main>
         )}
       {detailItem && detailItem.episode_id === route.id && (
         <ConsumptionDetailPanel
@@ -1533,7 +1505,6 @@ export default function InboxPageClient() {
               ? () => retryFailedAction(detailFailedAction)
               : undefined
           }
-          onCopilotWorkspaceChange={handleCopilotWorkspaceChange}
           selectedCopilotProfileID={selectedCopilotProfileID}
           onSelectedCopilotProfileIDChange={setSelectedCopilotProfileID}
           rejectedCopilotProfileIDs={rejectedCopilotProfileIDs}

@@ -157,19 +157,7 @@ export default function EpisodeDetailPage() {
   };
   return (
     <PageLayout toolbar={false} rootClassName={styles.shell} className={styles.layout} maxWidth={false}>
-      <main className={styles.page}>
-        <h1>单集详情</h1>
-        {error ? (
-          <div role="alert">
-            <p>{error}</p>
-            <button onClick={() => setRetry((value) => value + 1)}>重试</button>
-            <button onClick={close}>返回列表</button>
-          </div>
-        ) : item?.episode_id !== route.id ? (
-          <p role="status">正在读取单集…</p>
-        ) : null}
-      </main>
-      {item && item.episode_id === route.id && !error && (
+      {item && item.episode_id === route.id && !error ? (
         <ConsumptionDetailPanel
           item={item}
           routeState={route}
@@ -182,6 +170,19 @@ export default function EpisodeDetailPage() {
             navigate(episodeHref(id, { tab: "transcript" }));
           }}
         />
+      ) : (
+        <main className={styles.episodePage}>
+          <h1>单集详情</h1>
+          {error ? (
+            <div role="alert">
+              <p>{error}</p>
+              <button onClick={() => setRetry((value) => value + 1)}>重试</button>
+              <button onClick={close}>返回列表</button>
+            </div>
+          ) : (
+            <p role="status">正在读取单集…</p>
+          )}
+        </main>
       )}
       {item && focus && (
         <FocusLimitDialog

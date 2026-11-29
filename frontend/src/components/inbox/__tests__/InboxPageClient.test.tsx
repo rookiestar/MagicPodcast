@@ -463,7 +463,7 @@ async function openNativeMinutesDetail() {
       name: "打开 可处理单集 明细",
     }),
   );
-  const dialog = await screen.findByRole("dialog", {
+  const dialog = await screen.findByRole("main", {
     name: "可处理单集",
   });
   fireEvent.click(await within(dialog).findByRole("tab", { name: "转写" }));
@@ -552,7 +552,7 @@ describe("InboxPageClient", () => {
       }),
     );
 
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("main", {
       name: "AI 原生组织转型",
     });
     const showNotes = within(dialog).getByRole("tabpanel", {
@@ -607,7 +607,7 @@ describe("InboxPageClient", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "打开 纯 HTML 单集 明细" }),
     );
-    const dialog = await screen.findByRole("dialog", { name: "纯 HTML 单集" });
+    const dialog = await screen.findByRole("main", { name: "纯 HTML 单集" });
     const showNotes = within(dialog).getByRole("tabpanel", {
       name: "Show Notes",
     });
@@ -664,7 +664,7 @@ describe("InboxPageClient", () => {
         name: "打开 纯 Markdown 单集 明细",
       }),
     );
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("main", {
       name: "纯 Markdown 单集",
     });
     const showNotes = within(dialog).getByRole("tabpanel", {
@@ -713,7 +713,7 @@ describe("InboxPageClient", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "打开 普通文本单集 明细" }),
     );
-    const dialog = await screen.findByRole("dialog", { name: "普通文本单集" });
+    const dialog = await screen.findByRole("main", { name: "普通文本单集" });
     expect(
       await within(dialog).findByText(/第一段普通文本。/),
     ).toHaveTextContent("第一段普通文本。 第二行仍然可读。");
@@ -735,7 +735,7 @@ describe("InboxPageClient", () => {
         name: "打开 空 Show Notes 单集 明细",
       }),
     );
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("main", {
       name: "空 Show Notes 单集",
     });
     expect(
@@ -758,7 +758,7 @@ describe("InboxPageClient", () => {
   it("closes a routed people layer before the episode on Escape", async () => {
     window.history.replaceState({}, "", "/episodes/101?tab=transcript&artifact=transcript&panel=people");
     render(<InboxPageClient />);
-    const dialog=await screen.findByRole("dialog");
+    const dialog=await screen.findByRole("main", { name: "可处理单集" });
     fireEvent.keyDown(dialog,{key:"Escape"});
     expect(dialog).toBeVisible();
     expect(window.location.pathname).toBe("/episodes/101");
@@ -768,7 +768,7 @@ describe("InboxPageClient", () => {
   it("keeps the address in sync with detail, tabs and close", async () => {
     render(<InboxPageClient />);
     fireEvent.click(await screen.findByRole("button", { name: "打开 可处理单集 明细" }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("main");
     expect(window.location.pathname).toBe("/episodes/101");
     fireEvent.click(within(dialog).getByRole("tab", { name: "笔记" }));
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("notes");
@@ -779,7 +779,7 @@ describe("InboxPageClient", () => {
   it("opens detail directly when requested by a queue link", async () => {
     window.history.replaceState({}, "", "/inbox?queue=inbox&episode=101&detail=1");
     render(<InboxPageClient />);
-    expect(await screen.findByRole("dialog")).toBeVisible();
+    expect(await screen.findByRole("main", { name: "可处理单集" })).toBeVisible();
   });
 
   it("locates and focuses an action-queue item linked from history", async () => {
@@ -1058,7 +1058,7 @@ describe("InboxPageClient", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "打开 可处理单集 明细" }),
     );
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("main", {
       name: "可处理单集",
     });
     fireEvent.click(
@@ -1262,9 +1262,9 @@ describe("InboxPageClient", () => {
 
     fireEvent.click(trigger);
     expect(
-      await screen.findByRole("dialog", { name: "可处理单集" }),
+      await screen.findByRole("main", { name: "可处理单集" }),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "关闭单集明细" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
 
     await waitFor(() => expect(trigger).toHaveFocus());
   });
@@ -1276,7 +1276,7 @@ describe("InboxPageClient", () => {
     });
 
     fireEvent.click(trigger);
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("main", {
       name: "可处理单集",
     });
     const tabs = within(dialog).getAllByRole("tab");
@@ -1295,12 +1295,12 @@ describe("InboxPageClient", () => {
     expect(within(dialog).queryByText("YOUR CONTEXT")).not.toBeInTheDocument();
 
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "关闭单集明细" }),
+      within(dialog).getByRole("button", { name: "返回列表" }),
     );
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
-  it("promotes the desktop detail drawer into a two-column Copilot workspace and restores context", async () => {
+  it("keeps the desktop detail in place with Copilot open and restores list context on return", async () => {
     render(<InboxPageClient />);
     const trigger = await screen.findByRole("button", {
       name: "打开 可处理单集 明细",
@@ -1311,7 +1311,7 @@ describe("InboxPageClient", () => {
     boardViewport.scrollLeft = 137;
 
     fireEvent.click(trigger);
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("main", {
       name: "可处理单集",
     });
     const showNotes = within(dialog).getByRole("tabpanel", {
@@ -1328,9 +1328,7 @@ describe("InboxPageClient", () => {
     } as unknown as Selection);
     fireEvent(document, new Event("selectionchange"));
 
-    const detailScroll = within(dialog).getByRole("tablist", {
-      name: "单集详情内容",
-    }).parentElement as HTMLElement;
+    const detailScroll = dialog.querySelector<HTMLElement>("[data-detail-scroll]")!;
     detailScroll.scrollTop = 164;
     fireEvent.click(within(dialog).getByRole("tab", { name: "笔记" }));
 
@@ -1340,7 +1338,7 @@ describe("InboxPageClient", () => {
     fireEvent.click(openCopilot);
 
     const workspace = await within(dialog).findByRole("complementary", {
-      name: "单集助手双栏工作台",
+      name: "本集问答",
     });
     expect(within(dialog).getByRole("tab", { name: "笔记" })).toHaveAttribute(
       "aria-selected",
@@ -1354,20 +1352,22 @@ describe("InboxPageClient", () => {
     expect(detailScroll.scrollTop).toBe(164);
 
     boardViewport.scrollLeft = 0;
+    detailScroll.scrollTop = 232;
     fireEvent.click(closeCopilot);
 
     await waitFor(() => expect(openCopilot).toHaveFocus());
     expect(
       within(dialog).queryByRole("complementary", {
-        name: "单集助手双栏工作台",
+        name: "本集问答",
       }),
     ).not.toBeInTheDocument();
     expect(within(dialog).getByRole("tab", { name: "笔记" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
-    expect(detailScroll.scrollTop).toBe(164);
-    expect(boardViewport.scrollLeft).toBe(137);
+    expect(detailScroll.scrollTop).toBe(232);
+    fireEvent.click(within(dialog).getByRole("button", { name: "返回列表" }));
+    await waitFor(() => expect(boardViewport.scrollLeft).toBe(137));
     selectionSpy.mockRestore();
   });
 
@@ -1386,7 +1386,7 @@ describe("InboxPageClient", () => {
             name: "打开 可处理单集 明细",
           }),
         );
-        const detailDialog = await screen.findByRole("dialog", {
+        const detailDialog = await screen.findByRole("main", {
           name: "可处理单集",
         });
         fireEvent.click(
@@ -1397,11 +1397,11 @@ describe("InboxPageClient", () => {
         });
         fireEvent.click(openCopilot);
 
-        const mobileDialog = await screen.findByRole("dialog", {
-          name: "单集助手",
+        const mobileDialog = await screen.findByRole("main", {
+          name: "本集问答",
         });
         const workspace = within(mobileDialog).getByRole("complementary", {
-          name: "移动端单集助手",
+          name: "本集问答",
         });
         const returnButton = within(workspace).getByRole("button", {
           name: "返回单集",
@@ -1415,7 +1415,7 @@ describe("InboxPageClient", () => {
 
         fireEvent.click(returnButton);
 
-        const restoredDialog = await screen.findByRole("dialog", {
+        const restoredDialog = await screen.findByRole("main", {
           name: "可处理单集",
         });
         expect(
@@ -1466,7 +1466,7 @@ describe("InboxPageClient", () => {
         name: "打开 可处理单集 明细",
       }),
     );
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("main", {
       name: "可处理单集",
     });
     const source = within(dialog).getByText("正文");
@@ -1863,7 +1863,7 @@ describe("InboxPageClient", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "打开 可处理单集 明细" }),
     );
-    const dialog = await screen.findByRole("dialog", { name: "可处理单集" });
+    const dialog = await screen.findByRole("main", { name: "可处理单集" });
     fireEvent.click(await within(dialog).findByRole("tab", { name: "转写" }));
 
     expect(await within(dialog).findByText("飞书智能纪要")).toBeVisible();
@@ -1874,13 +1874,7 @@ describe("InboxPageClient", () => {
       () => expect(summaryTab).toHaveAttribute("aria-selected", "true"),
       { timeout: 5000 },
     );
-    const boardViewport = screen.getByRole("region", {
-      name: "行动工作台",
-    });
-    const detailScroll = within(dialog).getByRole("tablist", {
-      name: "单集详情内容",
-    }).parentElement as HTMLElement;
-    boardViewport.scrollLeft = 137;
+    const detailScroll = dialog.querySelector<HTMLElement>("[data-detail-scroll]")!;
     detailScroll.scrollTop = 164;
     const minutesTab = within(dialog).getByRole("tab", { name: "纪要" });
     expect(summaryTab).toHaveAttribute("aria-selected", "true");
@@ -1927,7 +1921,6 @@ describe("InboxPageClient", () => {
     expect(
       within(lightbox).getByRole("button", { name: "关闭" }),
     ).toHaveFocus();
-    expect(boardViewport.scrollLeft).toBe(137);
     expect(detailScroll.scrollTop).toBe(164);
     fireEvent.keyDown(lightbox, { key: "Tab" });
     expect(
@@ -2015,7 +2008,6 @@ describe("InboxPageClient", () => {
       ).not.toBeInTheDocument(),
     );
     expect(document.documentElement.style.overflow).toBe("");
-    expect(boardViewport.scrollLeft).toBe(137);
     expect(detailScroll.scrollTop).toBe(164);
     expect(
       within(dialog).getByRole("button", { name: /放大查看画板/ }),
@@ -2224,7 +2216,7 @@ describe("InboxPageClient", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "打开 可处理单集 明细" }),
     );
-    const dialog = await screen.findByRole("dialog", { name: "可处理单集" });
+    const dialog = await screen.findByRole("main", { name: "可处理单集" });
     fireEvent.click(
       await within(dialog).findByRole("tab", { name: "转写，等待智能纪要" }),
     );
@@ -2352,7 +2344,7 @@ describe("InboxPageClient", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "打开 可处理单集 明细" }),
     );
-    const dialog = await screen.findByRole("dialog", { name: "可处理单集" });
+    const dialog = await screen.findByRole("main", { name: "可处理单集" });
     fireEvent.click(await within(dialog).findByRole("tab", { name: "转写" }));
     expect(
       within(dialog).queryByRole("tab", { name: "总结" }),
@@ -2400,7 +2392,7 @@ describe("InboxPageClient", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "打开 可处理单集 明细" }),
     );
-    const dialog = await screen.findByRole("dialog", { name: "可处理单集" });
+    const dialog = await screen.findByRole("main", { name: "可处理单集" });
     fireEvent.click(
       await within(dialog).findByRole("tab", { name: "转写，等待智能纪要" }),
     );
@@ -2484,7 +2476,7 @@ describe("InboxPageClient", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "打开 可处理单集 明细" }),
     );
-    const dialog = await screen.findByRole("dialog", { name: "可处理单集" });
+    const dialog = await screen.findByRole("main", { name: "可处理单集" });
     fireEvent.click(
       await within(dialog).findByRole("tab", {
         name: "转写，智能纪要同步失败",
@@ -2615,7 +2607,7 @@ describe("InboxPageClient", () => {
         name: "打开 可处理单集 明细",
       }),
     );
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("main", {
       name: "可处理单集",
     });
     fireEvent.click(await within(dialog).findByRole("tab", { name: "转写" }));
@@ -2641,17 +2633,17 @@ describe("InboxPageClient", () => {
     expect(within(dialog).getByText("恢复期间正文仍在这里。")).toBeVisible();
 
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "关闭单集明细" }),
+      within(dialog).getByRole("button", { name: "返回列表" }),
     );
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "可处理单集" })).toBeNull(),
+      expect(screen.queryByRole("main", { name: "可处理单集" })).toBeNull(),
     );
     fireEvent.click(
       await screen.findByRole("button", {
         name: "打开 可处理单集 明细",
       }),
     );
-    const reopened = await screen.findByRole("dialog", {
+    const reopened = await screen.findByRole("main", {
       name: "可处理单集",
     });
     fireEvent.click(await within(reopened).findByRole("tab", { name: "转写" }));
@@ -2758,7 +2750,7 @@ describe("InboxPageClient", () => {
         name: "打开 可处理单集 明细",
       }),
     );
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("main", {
       name: "可处理单集",
     });
     fireEvent.click(await within(dialog).findByRole("tab", { name: "转写" }));
@@ -2850,7 +2842,7 @@ describe("InboxPageClient", () => {
         name: "打开 可处理单集 明细",
       }),
     );
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("main", {
       name: "可处理单集",
     });
     fireEvent.click(
@@ -2946,7 +2938,7 @@ describe("InboxPageClient", () => {
         name: "打开 可处理单集 明细",
       }),
     );
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("main", {
       name: "可处理单集",
     });
     fireEvent.click(
@@ -3032,7 +3024,7 @@ describe("InboxPageClient", () => {
         name: "打开 可处理单集 明细",
       }),
     );
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("main", {
       name: "可处理单集",
     });
     fireEvent.click(
@@ -3110,7 +3102,7 @@ describe("InboxPageClient", () => {
         name: "打开 可处理单集 明细",
       }),
     );
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("main", {
       name: "可处理单集",
     });
     fireEvent.click(await within(dialog).findByRole("tab", { name: "转写" }));
@@ -3673,7 +3665,7 @@ describe("InboxPageClient", () => {
     render(<InboxPageClient />);
     const trigger = await screen.findByRole("button", { name: "打开 可处理单集 明细" });
     fireEvent.click(trigger);
-    fireEvent.click(await screen.findByRole("button", { name: "关闭单集明细" }));
+    fireEvent.click(await screen.findByRole("button", { name: "返回列表" }));
     await waitFor(() => expect(window.location.pathname).toBe("/inbox"));
     expect(window.location.search).toBe("?queue=inbox");
     await waitFor(() => expect(trigger).toHaveFocus());

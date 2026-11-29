@@ -183,10 +183,10 @@ function emitFullRun(
 
 async function openDetailAndCopilot() {
   render(<ConsumptionDetailPanel item={item} isQueueBusy={false} onClose={vi.fn()} onItemChange={vi.fn()} onMove={vi.fn()} />);
-  const dialog = await screen.findByRole("dialog", { name: item.episode_title });
+  const dialog = await screen.findByRole("main", { name: item.episode_title });
   fireEvent.click(within(dialog).getByRole("button", { name: "单集助手" }));
   const workspace = await within(dialog).findByRole("complementary", {
-    name: "单集助手双栏工作台",
+    name: "本集问答",
   });
   return { dialog, workspace };
 }
@@ -470,7 +470,7 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
     );
     fireEvent.click(within(dialog).getByRole("button", { name: "单集助手" }));
     const reopened = await within(dialog).findByRole("complementary", {
-      name: "单集助手双栏工作台",
+      name: "本集问答",
     });
     expect(
       await within(reopened).findByText("为什么需要按次收窄权限？", {
@@ -668,7 +668,7 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
     );
     fireEvent.click(within(dialog).getByRole("button", { name: "单集助手" }));
     const reopened = await within(dialog).findByRole("complementary", {
-      name: "单集助手双栏工作台",
+      name: "本集问答",
     });
     expect(
       await within(reopened).findByText("失败后还能继续吗？", {
@@ -837,17 +837,17 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
           />,
         );
         fireEvent(window, new Event("resize"));
-        const detailDialog = await screen.findByRole("dialog", {
+        const detailDialog = await screen.findByRole("main", {
           name: item.episode_title,
         });
         fireEvent.click(
           within(detailDialog).getByRole("button", { name: "单集助手" }),
         );
-        const mobileDialog = await screen.findByRole("dialog", {
-          name: "单集助手",
+        const mobileDialog = await screen.findByRole("main", {
+          name: "本集问答",
         });
         const workspace = within(mobileDialog).getByRole("complementary", {
-          name: "移动端单集助手",
+          name: "本集问答",
         });
 
         // This jsdom test covers the narrow-screen branch and interaction
@@ -900,7 +900,7 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
         fireEvent.click(
           within(workspace).getByRole("button", { name: "返回单集" }),
         );
-        const restored = await screen.findByRole("dialog", {
+        const restored = await screen.findByRole("main", {
           name: item.episode_title,
         });
         expect(
