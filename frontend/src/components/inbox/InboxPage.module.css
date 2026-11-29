@@ -344,7 +344,6 @@
 .dragHandle:focus-visible,
 .iconButton:focus-visible,
 .iconButtonStrong:focus-visible,
-.detailClose:focus-visible,
 .primaryCommand:focus-visible,
 .secondaryCommand:focus-visible,
 .originalLink:focus-visible,
@@ -491,8 +490,7 @@
 }
 
 .iconButton,
-.iconButtonStrong,
-.detailClose {
+.iconButtonStrong {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
@@ -511,8 +509,7 @@
     background 150ms ease;
 }
 
-.iconButton:hover:not(:disabled),
-.detailClose:hover:not(:disabled) {
+.iconButton:hover:not(:disabled) {
   color: var(--orange-dark);
   border-color: var(--orange);
   background: rgba(215, 104, 29, 0.08);
@@ -530,8 +527,7 @@
 }
 
 .iconButton:disabled,
-.iconButtonStrong:disabled,
-.detailClose:disabled {
+.iconButtonStrong:disabled {
   opacity: 0.42;
   cursor: not-allowed;
 }
@@ -795,7 +791,6 @@
   opacity: 0.42;
 }
 
-.detailBackdrop,
 .confirmBackdrop {
   position: fixed;
   z-index: 80;
@@ -806,187 +801,120 @@
   backdrop-filter: blur(2px);
 }
 
-.detailBackdropWorkspace {
-  z-index: 100;
-  inset: 0;
-  background: rgba(18, 15, 11, 0.72);
+.episodePage {
+  width: min(900px, 100% - 2 * var(--page-gutter));
+  margin-inline: auto;
+  padding-block: 20px 16px;
+}
+
+.detailBack {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-bottom: 8px;
+  padding-inline: 0 8px;
+  color: var(--ink-soft);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .detailPanel {
-  display: flex;
-  width: min(920px, 82vw);
-  min-width: 0;
-  height: 100%;
-  flex-direction: column;
-  border-left: 2px solid var(--ink);
-  background:
-    radial-gradient(
-      circle at 90% 2%,
-      rgba(215, 104, 29, 0.1),
-      transparent 22rem
-    ),
-    var(--paper);
-  box-shadow: -18px 0 45px rgba(18, 15, 11, 0.25);
-  animation: detailEnter 190ms ease-out both;
+  position: relative;
+  block-size: max(420px, calc(100dvh - var(--app-navbar-offset) - 148px));
 }
 
-.detailPanel.detailPanelWorkspace {
-  width: 100%;
-  border-left: 0;
-  box-shadow: none;
+.detailScroll {
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  border: 1px solid var(--rule);
+  background: var(--paper-card);
 }
 
 .detailHeader {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 70px;
-  gap: 18px;
-  padding: 13px 22px;
-  border-bottom: 2px solid var(--ink);
-  background: rgba(243, 236, 221, 0.96);
+  padding: 24px 30px 0;
 }
 
-.detailHeader[hidden] {
-  display: none;
-}
-
-.detailHeader > div:first-child {
-  min-width: 0;
-}
-
-.detailHeaderActions {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 8px;
+.detailHeader p {
+  margin: 4px 0 0;
+  color: var(--ink-soft);
+  font-size: 12px;
 }
 
 .detailCopilotTrigger,
 .copilotReturn {
-  display: inline-flex;
-  min-height: 44px;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 0 12px;
-  color: var(--ink);
-  border: 1px solid var(--ink);
-  background: rgba(255, 250, 240, 0.74);
-  cursor: pointer;
-  font: 600 var(--type-label-size) / var(--type-label-leading) var(--font-sans);
-}
-
-.detailCopilotTrigger {
-  width: 44px;
-  min-width: 44px;
-  padding: 0;
-}
-
-.detailCopilotGlyph {
-  position: relative;
   display: inline-grid;
-  width: 26px;
-  height: 24px;
   place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  border-radius: 6px;
+  color: var(--ink);
+  background: transparent;
 }
 
-.detailCopilotGlyph > span {
-  font: 750 12px/1 var(--font-mono);
-  letter-spacing: -0.06em;
-}
-
-.detailCopilotGlyph > svg {
-  position: absolute;
-  top: -3px;
-  right: -2px;
+.detailBack:hover,
+.detailCopilotTrigger:hover,
+.detailCopilotTrigger[aria-expanded="true"],
+.copilotReturn:hover {
   color: var(--orange-dark);
-  fill: var(--paper);
-}
-
-.detailCopilotTrigger:hover .detailCopilotGlyph > svg {
-  color: #fffaf0;
-  fill: var(--orange-dark);
 }
 
 .detailCopilotTrigger:hover,
+.detailCopilotTrigger[aria-expanded="true"],
 .copilotReturn:hover {
-  color: #fffaf0;
-  border-color: var(--orange-dark);
-  background: var(--orange-dark);
+  background: rgb(215 104 29 / 8%);
 }
 
+.detailBack:focus-visible,
 .detailCopilotTrigger:focus-visible,
 .copilotReturn:focus-visible {
-  outline: 2px solid var(--orange);
+  outline: 2px solid var(--orange-dark);
   outline-offset: 2px;
 }
 
-.detailCopilotTrigger[hidden] {
-  display: none;
-}
-
-.detailHeader p {
-  max-width: 560px;
-  margin: 4px 0 0;
-  overflow: hidden;
-  color: var(--ink-soft);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.detailClose {
-  width: 44px;
-  min-width: 44px;
-  height: 44px;
-}
-
-.detailWorkspace {
-  display: grid;
-  min-width: 0;
-  min-height: 0;
-  flex: 1 1 auto;
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.detailPanelWorkspace .detailWorkspace {
-  grid-template-columns: minmax(520px, 1fr) minmax(360px, 34vw);
-}
-
-.detailScroll {
-  min-height: 0;
-  height: 100%;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
 .copilotWorkspace {
+  position: absolute;
+  z-index: 10;
+  inset-block: 0;
+  right: min(0px, (900px + 2 * var(--page-gutter) - 100vw) / 2);
   display: flex;
+  width: min(344px, 100%);
   min-width: 0;
-  min-height: 0;
   flex-direction: column;
   overflow: hidden;
-  border-left: 2px solid var(--ink);
-  background: var(--paper);
+  border: 1px solid var(--rule);
+  background: var(--paper-card);
+  box-shadow: -8px 4px 24px rgb(23 21 18 / 10%);
 }
 
 .copilotWorkspace[hidden] {
   display: none;
 }
 
+@media (min-width: 1600px) {
+  .copilotWorkspace {
+    left: calc(100% + 16px);
+    right: auto;
+    width: clamp(300px, calc((100vw - 900px) / 2 - 48px), 344px);
+    box-shadow: none;
+  }
+}
+
 .copilotWorkspaceHeader {
   display: flex;
-  min-height: 82px;
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 13px 16px 13px 20px;
-  border-bottom: 2px solid var(--ink);
-  background: rgba(243, 236, 221, 0.97);
+  gap: 10px;
+  padding: 12px 12px 12px 18px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.copilotWorkspaceHeader > div {
+  min-width: 0;
 }
 
 .copilotWorkspaceHeader h2 {
@@ -1009,10 +937,6 @@
   white-space: nowrap;
 }
 
-.copilotReturn {
-  flex: 0 0 auto;
-}
-
 .copilotWorkspaceScroll {
   display: flex;
   min-height: 0;
@@ -1024,8 +948,7 @@
 .detailHero {
   display: grid;
   gap: 16px;
-  padding: 22px 30px 18px;
-  border-bottom: 1px solid var(--ink);
+  padding: 14px 30px 22px;
 }
 
 .detailMetaLine {
@@ -1045,13 +968,13 @@
   text-transform: uppercase;
 }
 
-.detailTitleBlock h2 {
+.detailTitleBlock h1 {
   width: 100%;
   /* Extra air between the meta line and the title keeps the heading level
      clear (issue #297). */
   margin: 20px 0 0;
   font-family: var(--font-display);
-  font-size: clamp(24px, 2.15vw, 30px);
+  font-size: clamp(28px, 2.6vw, 42px);
   font-weight: var(--font-display-weight);
   letter-spacing: -0.02em;
   line-height: 1.16;
@@ -1174,10 +1097,10 @@
   justify-content: center;
   min-height: 44px;
   gap: 4px;
-  padding: 0 11px;
+  padding: 0 10px;
   color: var(--ink);
-  border: 1px solid rgba(23, 21, 18, 0.34);
-  background: var(--paper);
+  border-radius: 6px;
+  background: transparent;
   cursor: pointer;
   font-size: 12px;
   font-weight: 600;
@@ -1186,7 +1109,7 @@
 .queueMenuTrigger:hover:not(:disabled),
 .queueMenuTrigger[aria-expanded="true"] {
   color: var(--orange-dark);
-  border-color: var(--orange);
+  background: rgb(215 104 29 / 8%);
 }
 
 .queueMenuPopup {
@@ -1321,12 +1244,13 @@
 }
 
 .detailNavBar {
-  position: relative;
+  position: sticky;
+  top: 0;
   z-index: 3;
   display: flex;
   align-items: center;
-  border-bottom: 1px solid var(--ink);
-  background: var(--paper);
+  border-block: 1px solid var(--rule);
+  background: var(--paper-card);
 }
 
 .detailTabs {
@@ -1909,7 +1833,7 @@
    axis takes the remaining width, and time/rate stay compact. */
 .transcriptPlayer {
   position: sticky;
-  top: 0;
+  top: 52px;
   z-index: 2;
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr) auto auto;
@@ -3889,17 +3813,6 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
   }
 }
 
-@keyframes detailEnter {
-  from {
-    opacity: 0.4;
-    transform: translateX(18px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
 @media (max-width: 1179px) {
   .board {
     width: max-content;
@@ -3911,10 +3824,6 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
 
   .queueColumn {
     min-height: 430px;
-  }
-
-  .detailPanel {
-    width: min(760px, 84vw);
   }
 }
 
@@ -3936,37 +3845,14 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
     justify-content: flex-start;
   }
 
-  .detailBackdrop {
-    inset: 0;
-    z-index: 100;
-  }
-
-  .detailPanel {
-    width: 100%;
-    height: 100%;
-    border-left: 0;
-    box-shadow: none;
-  }
-
-  .detailPanelWorkspace .detailWorkspace {
-    grid-template-columns: minmax(0, 1fr);
+  .episodePage {
+    padding-block: 8px;
   }
 
   .copilotWorkspace {
-    border-left: 0;
-  }
-
-  .copilotWorkspaceHeader {
-    min-height: calc(72px + env(safe-area-inset-top));
-    padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
-  }
-
-  .copilotWorkspaceHeader p {
-    max-width: 22ch;
-  }
-
-  .copilotReturn {
-    min-width: 106px;
+    right: 0;
+    width: 100%;
+    box-shadow: none;
   }
 
   .copilotComposerShell {
@@ -3974,8 +3860,7 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
   }
 
   .detailHeader {
-    min-height: calc(62px + env(safe-area-inset-top));
-    padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+    padding: 16px 16px 0;
   }
 
   .detailHero {
@@ -3983,7 +3868,7 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
     padding: 18px 16px 16px;
   }
 
-  .detailTitleBlock h2 {
+  .detailTitleBlock h1 {
     font-size: 26px;
   }
 
@@ -4006,13 +3891,8 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
     margin: 12px 14px 0;
   }
 
-  /* The tabs own their row on mobile; the episode actions live in the hero
-     meta area, so the pinned player only has to clear this bar (#314). */
-  .detailNavBar {
-    position: sticky;
-    top: 0;
-    background: rgba(243, 236, 221, 0.97);
-    backdrop-filter: blur(8px);
+  .detailNavActions {
+    padding-right: 8px;
   }
 
   .detailTabs {
@@ -4118,7 +3998,6 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
      keep reachable sizes below it. The offset keeps the pinned player clear
      of the sticky detail nav bar (z-index 3). */
   .transcriptPlayer {
-    top: 51px;
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas:
       "progress progress progress"
@@ -4199,7 +4078,7 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
     font-size: 14px;
   }
 
-  .detailTitleBlock h2 {
+  .detailTitleBlock h1 {
     font-size: 24px;
   }
 
@@ -4263,7 +4142,6 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
 @media (prefers-reduced-motion: reduce) {
   .card,
   .copilotAnswer,
-  .detailPanel,
   .queueLoading span,
   .transcriptChapters summary::before {
     animation: none;

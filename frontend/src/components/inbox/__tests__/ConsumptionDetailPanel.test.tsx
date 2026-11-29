@@ -229,15 +229,13 @@ describe("ConsumptionDetailPanel", () => {
       "src",
     );
     expect(
-      screen.queryByRole("heading", { name: "单集助手" }),
+      screen.queryByRole("heading", { name: "本集问答" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "单集助手" })).toHaveAttribute(
       "aria-expanded",
       "false",
     );
-    expect(screen.getByRole("button", { name: "单集助手" })).toHaveTextContent(
-      "AI",
-    );
+    expect(screen.getByRole("button", { name: "单集助手" })).toHaveTextContent(/^$/);
     const queueTrigger = screen.getByRole("button", {
       name: "当前队列 Focus，打开切换菜单",
     });
@@ -918,8 +916,8 @@ describe("ConsumptionDetailPanel", () => {
       expect(
         screen.queryByRole("menu", { name: "切换至" }),
       ).not.toBeInTheDocument();
-      // The merged nav row reads tabs-first, actions-second, so tabbing past
-      // the menu lands in the active Show Notes panel.
+      expect(screen.getByRole("button", { name: "单集助手" })).toHaveFocus();
+      await user.tab();
       expect(screen.getByRole("link", { name: "安全链接" })).toHaveFocus();
 
       // Shift+Tab can return to the trigger, then closes on leaving the pair.
@@ -1064,7 +1062,7 @@ describe("ConsumptionDetailPanel", () => {
     }
 
     async function openTranscriptArea() {
-      const dialog = screen.getByRole("dialog", { name: item.episode_title });
+      const dialog = screen.getByRole("main", { name: item.episode_title });
       fireEvent.click(await within(dialog).findByRole("tab", { name: "转写" }));
       return dialog;
     }
@@ -1591,7 +1589,7 @@ describe("ConsumptionDetailPanel", () => {
           await Promise.resolve();
         });
 
-        const dialog = screen.getByRole("dialog", { name: item.episode_title });
+        const dialog = screen.getByRole("main", { name: item.episode_title });
         expect(
           within(dialog).getByRole("tab", { name: "转写，等待妙记" }),
         ).toBeVisible();
