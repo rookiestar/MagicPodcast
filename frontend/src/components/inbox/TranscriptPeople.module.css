@@ -26,8 +26,8 @@
   color: var(--ink-soft, #554d43);
 }
 .toolbar button,
-.panel button,
-.editor button {
+.panel button:not(:global(.editorial-btn--primary)),
+.editor button:not(:global(.editorial-btn--primary)) {
   border: 1px solid var(--rule, rgba(23, 21, 18, 0.22));
   border-radius: 2px;
   background: var(--paper-card, #fbf7ee);
@@ -187,12 +187,6 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.panel .primary,
-.editor .primary {
-  color: white;
-  background: var(--orange-dark, #9f4310);
-  border-color: transparent;
-}
 .panel .error,
 .editor .error {
   color: var(--error-color, #ad3939);
@@ -232,8 +226,8 @@
   margin: 10px 0;
 }
 .toolbar button:focus-visible,
-.panel button:focus-visible,
-.editor button:focus-visible,
+.panel button:not(:global(.editorial-btn--primary)):focus-visible,
+.editor button:not(:global(.editorial-btn--primary)):focus-visible,
 .label button:focus-visible {
   outline: 2px solid var(--orange-dark, #9f4310);
   outline-offset: 3px;

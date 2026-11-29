@@ -1179,7 +1179,7 @@ function EpisodeProcessingPanel({
       {!currentArtifact && canStartFromCard && (
         <button
           type="button"
-          className={styles.primaryCommand}
+          className="editorial-btn editorial-btn--primary"
           disabled={isMutating}
           onClick={() => void startProcessing()}
         >
@@ -1189,7 +1189,7 @@ function EpisodeProcessingPanel({
       {!currentArtifact && cardRetryCommand && (
         <button
           type="button"
-          className={styles.primaryCommand}
+          className="editorial-btn editorial-btn--primary"
           disabled={isMutating}
           onClick={() => void cardRetryCommand.run()}
         >
@@ -1564,7 +1564,7 @@ function EpisodeProcessingPanel({
             </label>
             {feishuRetryError?.runId === run.id && <p role="alert">{feishuRetryError.message}</p>}
             <div className={styles.feishuRetryActions}>
-              <button type="submit" className={styles.primaryCommand} disabled={isMutating}>
+              <button type="submit" className="editorial-btn editorial-btn--primary" disabled={isMutating}>
                 {isMutating ? "正在核对…" : needsMinuteLink ? "复用这条妙记" : "查找并继续"}
               </button>
               <button

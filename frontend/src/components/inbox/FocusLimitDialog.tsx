@@ -78,7 +78,7 @@ export default function FocusLimitDialog({
           </button>
           <button
             type="button"
-            className={styles.confirmPrimary}
+            className="editorial-btn editorial-btn--primary"
             disabled={isSaving}
             onClick={onConfirm}
           >

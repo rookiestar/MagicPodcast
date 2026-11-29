@@ -929,7 +929,7 @@ export function useTranscriptPeople(
               </button>
               <button
                 type="button"
-                className={styles.primary}
+                className="editorial-btn editorial-btn--primary"
                 disabled={
                   !!busy ||
                   readOnly ||
@@ -1062,7 +1062,7 @@ export function useTranscriptPeople(
                   </button>
                   <button
                     type="button"
-                    className={styles.primary}
+                    className="editorial-btn editorial-btn--primary"
                     disabled={!!busy || !editor.name.trim() || !people}
                     onClick={() => void saveManual()}
                   >

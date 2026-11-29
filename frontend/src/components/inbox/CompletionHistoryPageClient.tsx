@@ -711,7 +711,7 @@ export default function CompletionHistoryPageClient() {
               </button>
               <button
                 type="button"
-                className={styles.dialogPrimary}
+                className="editorial-btn editorial-btn--primary"
                 onClick={() => {
                   const prompt = focusPrompt;
                   setFocusPrompt(null);

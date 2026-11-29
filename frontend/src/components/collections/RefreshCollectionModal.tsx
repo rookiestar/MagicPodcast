@@ -295,7 +295,7 @@ export default function RefreshCollectionModal({
           </button>
           <button
             type="button"
-            className="collection-btn-primary"
+            className="editorial-btn editorial-btn--primary"
             onClick={() => void apply()}
             disabled={loading || !preview || applying}
           >

@@ -207,7 +207,7 @@ describe("ConsumptionDetailPanel", () => {
       />,
     );
 
-    expect(screen.getByText("单集详情")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: item.episode_title })).toBeVisible();
     expect(screen.queryByText("FOCUS DETAIL")).not.toBeInTheDocument();
     expect(await screen.findByRole("link", { name: "安全链接" })).toHaveAttribute(
       "href",
@@ -319,7 +319,7 @@ describe("ConsumptionDetailPanel", () => {
     await waitFor(() => expect(tabs[2]).toHaveFocus());
     expect(tabs[2]).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByText("备注与标签")).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "备注" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "我的备注" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "标签" })).toBeVisible();
   });
 
@@ -644,14 +644,45 @@ describe("ConsumptionDetailPanel", () => {
       expect(apiMocks.updateNotes).toHaveBeenCalledWith(201, "新备注"),
     );
 
-    fireEvent.change(screen.getByRole("combobox", { name: "选择已有标签" }), {
-      target: { value: "9" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "添加所选标签" }));
+    const trigger = screen.getByRole("button", { name: "选择标签" });
+    fireEvent.click(trigger);
+    const search = screen.getByRole("searchbox", { name: "搜索已有标签" });
+    expect(search).toHaveFocus();
+    fireEvent.change(search, { target: { value: "ai" } });
+    const option = screen.getByRole("button", { name: "AI", pressed: false });
+    fireEvent.click(option);
     await waitFor(() => expect(apiMocks.addTag).toHaveBeenCalledWith(201, 9));
+    expect(option).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(option).toHaveAttribute("aria-disabled", "false"));
+
+    fireEvent.click(option);
+    await waitFor(() => expect(apiMocks.removeTag).toHaveBeenCalledWith(201, 9));
+    expect(option).toHaveAttribute("aria-pressed", "false");
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("uses aligned note and tag cards without the redundant section heading", async () => {
+  it("keeps the draft available when saving fails", async () => {
+    apiMocks.updateNotes.mockRejectedValueOnce(new Error("暂时离线"));
+    renderDetail();
+
+    fireEvent.click(screen.getByRole("tab", { name: "笔记" }));
+    const edit = await screen.findByRole("button", { name: "编辑单集备注" });
+    fireEvent.click(edit);
+    const draft = screen.getByRole("textbox", { name: "单集备注" });
+    expect(draft).toHaveFocus();
+    fireEvent.change(draft, { target: { value: "未保存的新备注" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存单集备注" }));
+    expect(await screen.findByText("备注保存失败：暂时离线")).toBeVisible();
+    expect(draft).toHaveValue("未保存的新备注");
+    fireEvent.click(screen.getByRole("button", { name: "取消编辑单集备注" }));
+    expect(screen.getByText("旧备注")).toBeVisible();
+    expect(screen.getByRole("button", { name: "编辑单集备注" })).toHaveFocus();
+  });
+
+  it("shows empty notes and tags with direct access to available tags", async () => {
     apiMocks.getNotes.mockResolvedValue("");
     apiMocks.getTags.mockResolvedValue([]);
     renderDetail();
@@ -663,11 +694,11 @@ describe("ConsumptionDetailPanel", () => {
     ).toBeVisible();
     expect(screen.queryByText("备注与标签")).not.toBeInTheDocument();
     expect(
-      screen.getByText("暂无备注。记录这一集值得留下的判断。"),
+      screen.getByText("记下这一集值得留下的想法…"),
     ).toBeVisible();
-    expect(screen.getByText("暂无标签。")).toBeVisible();
+    expect(screen.getByText("尚未添加标签")).toBeVisible();
     expect(
-      screen.getByRole("combobox", { name: "选择已有标签" }),
+      screen.getByRole("button", { name: "选择标签" }),
     ).toBeVisible();
   });
 
@@ -1216,40 +1247,44 @@ describe("ConsumptionDetailPanel", () => {
           );
         },
       );
-      renderDetail();
-      const dialog = await openTranscriptArea();
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        renderDetail();
+        const dialog = await openTranscriptArea();
 
-      fireEvent.click(await within(dialog).findByRole("tab", { name: "纪要" }));
-      const minutesTab = within(dialog).getByRole("tab", { name: "纪要" });
-      expect(await within(dialog).findByText("正文锚点")).toBeVisible();
-      expect(
-        within(dialog).getByText("正在生成新版纪要，当前展示上一成功版本。"),
-      ).toBeVisible();
-      expect(minutesTab.querySelector('[data-state="working"]')).not.toBeNull();
-      expect(
-        within(dialog).getByText("纪要，正在生成新版，当前展示上一成功版本"),
-      ).toBeVisible();
-
-      fireEvent.click(within(dialog).getByRole("tab", { name: "逐字稿" }));
-      expect(await within(dialog).findByText("逐字稿正文")).toBeVisible();
-
-      expect(
-        await within(dialog).findByText("新版逐字稿正文", undefined, {
-          timeout: 6000,
-        }),
-      ).toBeVisible();
-      expect(
-        within(dialog).getByRole("tab", { name: "逐字稿" }),
-      ).toHaveAttribute("aria-selected", "true");
-      expect(
-        within(dialog).queryByText("正在生成新版纪要，当前展示上一成功版本。"),
-      ).not.toBeInTheDocument();
-      expect(within(dialog).getByText("纪要，已可用")).toBeVisible();
-      await waitFor(() =>
+        fireEvent.click(await within(dialog).findByRole("tab", { name: "纪要" }));
+        const minutesTab = within(dialog).getByRole("tab", { name: "纪要" });
+        expect(await within(dialog).findByText("正文锚点")).toBeVisible();
         expect(
-          within(dialog).getByRole("status", { name: "转写产物状态" }),
-        ).toHaveTextContent("逐字稿，已可用"),
-      );
+          within(dialog).getByText("正在生成新版纪要，当前展示上一成功版本。"),
+        ).toBeVisible();
+        expect(minutesTab.querySelector('[data-state="working"]')).not.toBeNull();
+        expect(
+          within(dialog).getByText("纪要，正在生成新版，当前展示上一成功版本"),
+        ).toBeVisible();
+
+        fireEvent.click(within(dialog).getByRole("tab", { name: "逐字稿" }));
+        expect(await within(dialog).findByText("逐字稿正文")).toBeVisible();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(4000);
+        });
+        expect(within(dialog).getByText("新版逐字稿正文")).toBeVisible();
+        expect(
+          within(dialog).getByRole("tab", { name: "逐字稿" }),
+        ).toHaveAttribute("aria-selected", "true");
+        expect(
+          within(dialog).queryByText("正在生成新版纪要，当前展示上一成功版本。"),
+        ).not.toBeInTheDocument();
+        expect(within(dialog).getByText("纪要，已可用")).toBeVisible();
+        await waitFor(() =>
+          expect(
+            within(dialog).getByRole("status", { name: "转写产物状态" }),
+          ).toHaveTextContent("逐字稿，已可用"),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("keeps expected products visible with stable processing states on a first run", async () => {

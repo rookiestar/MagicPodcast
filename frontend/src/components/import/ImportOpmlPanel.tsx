@@ -603,11 +603,7 @@ export default function ImportOpmlPanel({
           onClick={onImport}
           disabled={!canSubmitImport || disabled}
           aria-describedby={submitHint ? "import-submit-hint" : undefined}
-          className={`editorial-btn editorial-btn--primary min-h-[44px] px-6 py-2.5 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 ${
-            !canSubmitImport || disabled
-              ? "cursor-not-allowed is-disabled"
-              : "cursor-pointer"
-          }`}
+          className="editorial-btn editorial-btn--primary"
         >
           {importing ? "导入中..." : "开始导入"}
         </button>
