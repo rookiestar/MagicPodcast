@@ -703,7 +703,10 @@ func processingActionSuggestion(
 		return "飞书用户授权不可用。重新授权后，可从失败的步骤继续转写。"
 	case "lark_permission_denied":
 		return "请补齐飞书云空间与妙记所需的用户权限后重试。"
-	case "lark_drive_result_unknown", "lark_minutes_result_unknown", "external_result_unknown":
+	case "lark_result_unknown", "lark_drive_result_unknown", "lark_minutes_result_unknown", "external_result_unknown":
+		if !externalResultUnresolved {
+			return "已核对飞书结果并发起后续任务。"
+		}
 		return "请先在飞书确认远端资源是否已创建；系统不会自动重复上传。"
 	case cancellationExternalResultUnknown:
 		if !externalResultUnresolved {
@@ -1222,7 +1225,11 @@ func externalResultUnresolved(
 		return false, nil
 	}
 	if run.ErrorCode != cancellationExternalResultUnknown {
-		return true, nil
+		_, state, err := feishuRetryState(db, run)
+		if errors.Is(err, ErrRetryUnsafe) {
+			return true, nil
+		}
+		return !state.RemoteResultReconciled, err
 	}
 
 	var checkpoint models.ProcessingCheckpoint
@@ -1318,6 +1325,7 @@ func (s *Service) RetryProcessingRunWithResolution(
 	}
 
 	var checkedCheckpoint models.ProcessingCheckpoint
+	var reconciledSourceState []byte
 	var resolvedState []byte
 	if resolution != nil {
 		if s.feishuRetry == nil {
@@ -1327,6 +1335,13 @@ func (s *Service) RetryProcessingRunWithResolution(
 		if err != nil {
 			return StartResult{}, err
 		}
+		sourceState := state
+		sourceState.RemoteResultReconciled = true
+		reconciledSourceState, err = encodeFeishuCheckpoint(sourceState)
+		if err != nil {
+			return StartResult{}, err
+		}
+		state.RemoteResultReconciled = false
 		state, err = s.feishuRetry.resolveRetry(ctx, source.EpisodeID, state, *resolution)
 		if err != nil {
 			return StartResult{}, err
@@ -1389,6 +1404,22 @@ func (s *Service) RetryProcessingRunWithResolution(
 			}
 			if resolution != nil {
 				if checkpoint.ID != checkedCheckpoint.ID || checkpoint.StateHash != checkedCheckpoint.StateHash {
+					return ErrRetryUnsafe
+				}
+				// Reconciliation and the successor are committed together. Keep
+				// the original phase and error for the failed run's history.
+				sourceHash := sha256.Sum256(reconciledSourceState)
+				marked := tx.Model(&models.ProcessingCheckpoint{}).
+					Where("id = ? AND state_hash = ?", checkpoint.ID, checkpoint.StateHash).
+					Updates(map[string]any{
+						"state_json": string(reconciledSourceState),
+						"state_hash": hex.EncodeToString(sourceHash[:]),
+						"updated_at": now,
+					})
+				if marked.Error != nil {
+					return marked.Error
+				}
+				if marked.RowsAffected != 1 {
 					return ErrRetryUnsafe
 				}
 				hash := sha256.Sum256(resolvedState)

@@ -59,6 +59,7 @@ type feishuCheckpoint struct {
 	Version                   int               `json:"version"`
 	Phase                     string            `json:"phase"`
 	AudioDigest               string            `json:"audio_digest"`
+	RemoteResultReconciled    bool              `json:"remote_result_reconciled,omitempty"`
 	FileToken                 string            `json:"file_token,omitempty"`
 	MinuteToken               string            `json:"minute_token,omitempty"`
 	MinuteURL                 string            `json:"minute_url,omitempty"`

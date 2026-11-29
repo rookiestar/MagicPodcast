@@ -53,7 +53,7 @@ func TestFeishuRetryReconcilesUncertainWrites(t *testing.T) {
 				func(context.Context, uint) (string, string, error) { return audioPath, digest, nil },
 			)
 			require.NoError(t, err)
-			service := newProcessingService(db, WithFeishuRetryRecovery(adapter))
+			service, resolver := newProcessingServiceWithResolver(db, WithFeishuRetryRecovery(adapter))
 			source := startProcessingRun(t, service, episode.ID)
 			state := feishuCheckpoint{Version: feishuCheckpointVersion, Phase: tc.phase, AudioDigest: digest}
 			if tc.phase == feishuPhaseMinutesIntent {
@@ -73,6 +73,7 @@ func TestFeishuRetryReconcilesUncertainWrites(t *testing.T) {
 
 			detail, err := service.GetProcessingRun(ctx, source.ID)
 			require.NoError(t, err)
+			require.True(t, detail.ExternalResultUnresolved)
 			require.Equal(t, tc.phase, detail.FeishuRetryStep)
 			_, err = service.RetryProcessingRun(ctx, source.ID)
 			require.ErrorIs(t, err, ErrRetryUnsafe)
@@ -83,15 +84,28 @@ func TestFeishuRetryReconcilesUncertainWrites(t *testing.T) {
 				var runCount int64
 				require.NoError(t, db.Model(&models.EpisodeProcessingRun{}).Where("episode_id = ?", episode.ID).Count(&runCount).Error)
 				require.EqualValues(t, 1, runCount)
+				after, err := service.GetProcessingRun(ctx, source.ID)
+				require.NoError(t, err)
+				require.True(t, after.ExternalResultUnresolved)
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, source.ID, *retry.Run.PreviousRunID)
+			after, err := service.GetProcessingRun(ctx, source.ID)
+			require.NoError(t, err)
+			require.False(t, after.ExternalResultUnresolved)
+			require.Empty(t, after.FeishuRetryStep)
+			require.Equal(t, tc.code, after.Run.ErrorCode)
+			require.Equal(t, models.ProcessingRunStatusFailed, after.Run.Status)
+			_, original, err := feishuRetryState(db, after.Run)
+			require.NoError(t, err)
+			require.Equal(t, tc.phase, original.Phase)
 			var copied models.ProcessingCheckpoint
 			require.NoError(t, db.Where("run_id = ?", retry.Run.ID).First(&copied).Error)
 			require.True(t, checkpointIsValid(copied))
 			resolved := mustDecodeFeishuCheckpoint(t, []byte(copied.StateJSON))
 			require.Equal(t, tc.nextPhase, resolved.Phase)
+			require.False(t, resolved.RemoteResultReconciled)
 			if tc.nextPhase != feishuPhaseDriveReady {
 				require.Equal(t, "file_existing", resolved.FileToken)
 			}
@@ -103,6 +117,16 @@ func TestFeishuRetryReconcilesUncertainWrites(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, second.ReusedActive)
 			require.Equal(t, retry.Run.ID, second.Run.ID)
+
+			require.NoError(t, db.Model(&retry.Run).Update("status", models.ProcessingRunStatusCompleted).Error)
+			resolver.Set(ProcessingInput{AudioDigest: digest, PipelineVersion: "pipeline-v2"})
+			scheduled, err := service.StartEpisodeProcessing(ctx, StartRequest{
+				EpisodeID: episode.ID, TriggerSource: models.ProcessingTriggerScheduled,
+			})
+			require.NoError(t, err)
+			require.False(t, scheduled.ReusedTerminal)
+			require.Equal(t, models.ProcessingRunStatusQueued, scheduled.Run.Status)
+			require.Equal(t, "pipeline-v2", scheduled.Run.PipelineVersion)
 		})
 	}
 }
