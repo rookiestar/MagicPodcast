@@ -342,7 +342,7 @@ function ConsumptionCard({
           {currentQueue !== "done" && (
             <button
               type="button"
-              className={styles.iconButton}
+              className="editorial-quiet-action editorial-quiet-action--icon"
               disabled={busy}
               onClick={() => void handleMove("done")}
               aria-label={`将 ${item.episode_title} 标记完成`}
@@ -355,7 +355,7 @@ function ConsumptionCard({
             <button
               ref={menuTriggerRef}
               type="button"
-              className={styles.iconButton}
+              className="editorial-quiet-action editorial-quiet-action--icon"
               disabled={busy}
               onClick={toggleMenu}
               aria-label={`将 ${item.episode_title} 移动到其他队列`}

@@ -451,9 +451,10 @@ function TagCard({
       ) : (
         <button
           type="button"
-          className="tag-card-action"
+          className="editorial-quiet-action tag-card-action"
           onClick={() => onEdit(tag)}
           aria-label={`编辑标签 ${tag.name}`}
+          title="编辑标签"
         >
           {tagContent}
         </button>
@@ -466,7 +467,7 @@ function TagCard({
             e.stopPropagation();
             onDelete(tag.id, tag.name);
           }}
-          className="tag-card-delete"
+          className="editorial-quiet-action editorial-quiet-action--icon tag-card-delete"
           title="删除标签"
           aria-label={`删除标签 ${tag.name}`}
         >

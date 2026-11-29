@@ -958,7 +958,7 @@ export default function DiscoveryDesk({
                               }
                             }}
                             type="button"
-                            className="discovery-card-action"
+                            className="editorial-quiet-action editorial-quiet-action--icon discovery-card-action"
                             data-state={
                               candidate.queue_state ??
                               (candidate.dismissed_at ? "discarded" : "pending")
@@ -1010,6 +1010,7 @@ export default function DiscoveryDesk({
             >
               <button
                 type="button"
+                className="editorial-quiet-action editorial-quiet-action--icon"
                 aria-label="上一页"
                 title="上一页"
                 disabled={(candidatesIncomplete ? requestedRecentPage : safeRecentPage) <= 0}
@@ -1029,6 +1030,7 @@ export default function DiscoveryDesk({
               </span>
               <button
                 type="button"
+                className="editorial-quiet-action editorial-quiet-action--icon"
                 aria-label="下一页"
                 title="下一页"
                 disabled={candidatesIncomplete ? requestedRecentPage > safeRecentPage : safeRecentPage >= recentPageCount - 1}

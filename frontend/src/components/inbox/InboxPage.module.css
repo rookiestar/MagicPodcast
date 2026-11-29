@@ -347,7 +347,6 @@
 .primaryCommand:focus-visible,
 .secondaryCommand:focus-visible,
 .originalLink:focus-visible,
-.queueMenuTrigger:focus-visible,
 .queueMenuPopup button:focus-visible,
 .detailTabs button:focus-visible,
 .processingArtifactTabs button:focus-visible,
@@ -539,9 +538,10 @@
   width: max-content;
   min-width: 156px;
   padding: 5px;
-  border: 1px solid var(--ink);
-  background: #fffaf0;
-  box-shadow: 5px 6px 0 rgba(23, 21, 18, 0.16);
+  border: 1px solid var(--editorial-rule);
+  border-radius: 8px;
+  background: var(--editorial-surface);
+  box-shadow: 0 6px 20px rgba(23, 21, 18, 0.16);
   color: var(--ink);
 }
 
@@ -551,6 +551,7 @@
   min-height: 44px;
   gap: 8px;
   padding: 8px 10px;
+  border-radius: 4px;
   color: var(--ink);
   text-align: left;
   border: 0;
@@ -843,34 +844,11 @@
   font-size: 12px;
 }
 
-.detailCopilotTrigger,
-.copilotReturn {
-  display: inline-grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  flex: 0 0 auto;
-  border-radius: 6px;
-  color: var(--ink);
-  background: transparent;
-}
-
-.detailBack:hover,
-.detailCopilotTrigger:hover,
-.detailCopilotTrigger[aria-expanded="true"],
-.copilotReturn:hover {
+.detailBack:hover {
   color: var(--orange-dark);
 }
 
-.detailCopilotTrigger:hover,
-.detailCopilotTrigger[aria-expanded="true"],
-.copilotReturn:hover {
-  background: rgb(215 104 29 / 8%);
-}
-
-.detailBack:focus-visible,
-.detailCopilotTrigger:focus-visible,
-.copilotReturn:focus-visible {
+.detailBack:focus-visible {
   outline: 2px solid var(--orange-dark);
   outline-offset: 2px;
 }
@@ -1088,28 +1066,11 @@
   flex: 0 0 auto;
 }
 
-/* The queue trigger reads as a secondary control next to the episode
-   actions: light stroke on paper, so the primary black command stays in the
-   transcript body (#314). */
 .queueMenuTrigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 44px;
+  --editorial-quiet-padding: 0 10px;
   gap: 4px;
-  padding: 0 10px;
-  color: var(--ink);
-  border-radius: 6px;
-  background: transparent;
-  cursor: pointer;
   font-size: 12px;
   font-weight: 600;
-}
-
-.queueMenuTrigger:hover:not(:disabled),
-.queueMenuTrigger[aria-expanded="true"] {
-  color: var(--orange-dark);
-  background: rgb(215 104 29 / 8%);
 }
 
 .queueMenuPopup {

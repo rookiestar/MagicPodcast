@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import Link from "next/link";
 import { createPortal } from "react-dom";
 import EpisodeLink from "@/components/episodes/EpisodeLink";
@@ -27,7 +27,12 @@ interface DiscoveryFocusSummaryProps {
 export default function DiscoveryFocusSummary({
   onQueueChange,
 }: DiscoveryFocusSummaryProps) {
+  const selectorId = useId();
   const titleId = useId();
+  const selectorTriggerRef = useRef<HTMLButtonElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const confirmationRef = useRef<HTMLDivElement>(null);
+  const cancelConfirmationRef = useRef<HTMLButtonElement>(null);
   const [selectorOpen, setSelectorOpen] = useState(false);
   const [savingEpisodeId, setSavingEpisodeId] = useState<number | null>(null);
   const [pendingConfirmation, setPendingConfirmation] =
@@ -77,6 +82,56 @@ export default function DiscoveryFocusSummary({
   const focusLimit = summary?.focus_limit ?? 7;
   const focusItems = focus?.items ?? [];
 
+  useEffect(() => {
+    if (!selectorOpen) return;
+    const trigger = selectorTriggerRef.current;
+    closeButtonRef.current?.focus({ preventScroll: true });
+    return () => trigger?.focus({ preventScroll: true });
+  }, [selectorOpen]);
+
+  useEffect(() => {
+    if (!pendingConfirmation) return;
+    const previous = document.activeElement;
+    cancelConfirmationRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [pendingConfirmation]);
+
+  function closeSelector() {
+    setSelectorOpen(false);
+    setPendingConfirmation(null);
+  }
+
+  function handleSelectorKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (pendingConfirmation) setPendingConfirmation(null);
+      else closeSelector();
+      return;
+    }
+
+    if (event.key !== "Tab") return;
+    const scope = confirmationRef.current ?? event.currentTarget;
+    const buttons = scope.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
+    if (buttons.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
   const refreshQueues = async (item: ConsumptionItem) => {
     await Promise.all([
       mutateSummary(),
@@ -97,8 +152,7 @@ export default function DiscoveryFocusSummary({
         acknowledgeFocusLimit,
       });
       await refreshQueues(updated);
-      setPendingConfirmation(null);
-      setSelectorOpen(false);
+      closeSelector();
     } catch (error) {
       if (!acknowledgeFocusLimit && requiresFocusConfirmation(error)) {
         setPendingConfirmation(item);
@@ -152,8 +206,12 @@ export default function DiscoveryFocusSummary({
           )}
         </div>
         <button
+          ref={selectorTriggerRef}
           type="button"
-          className="discovery-focus-add"
+          className="editorial-quiet-action editorial-quiet-action--icon discovery-focus-add"
+          aria-haspopup="dialog"
+          aria-expanded={selectorOpen}
+          aria-controls={selectorOpen ? selectorId : undefined}
           aria-label="从 Inbox 添加到 Focus"
           title="从 Inbox 添加到 Focus"
           onClick={() => {
@@ -176,22 +234,28 @@ export default function DiscoveryFocusSummary({
             type="button"
             className="discovery-focus-selector-backdrop"
             aria-label="关闭 Focus 添加"
-            onClick={() => setSelectorOpen(false)}
+            tabIndex={-1}
+            onClick={closeSelector}
           />
           <section
+            id={selectorId}
             className="discovery-focus-selector"
             role="dialog"
             aria-modal="true"
             aria-labelledby={titleId}
+            onKeyDown={handleSelectorKeyDown}
           >
             <header>
               <div>
                 <h2 id={titleId}>从 Inbox 添加</h2>
               </div>
               <button
+                ref={closeButtonRef}
                 type="button"
+                className="editorial-quiet-action editorial-quiet-action--icon"
                 aria-label="关闭"
-                onClick={() => setSelectorOpen(false)}
+                title="关闭"
+                onClick={closeSelector}
               >
                 <IconX aria-hidden="true" />
               </button>
@@ -229,6 +293,7 @@ export default function DiscoveryFocusSummary({
                     </span>
                     <button
                       type="button"
+                      className="editorial-quiet-action editorial-quiet-action--icon"
                       aria-label={`将 ${item.episode_title} 添加到 Focus`}
                       title="添加到 Focus"
                       disabled={savingEpisodeId !== null}
@@ -243,6 +308,7 @@ export default function DiscoveryFocusSummary({
 
             {pendingConfirmation && (
               <div
+                ref={confirmationRef}
                 className="discovery-focus-confirmation"
                 role="alertdialog"
                 aria-label="确认超过 Focus 软上限"
@@ -250,6 +316,7 @@ export default function DiscoveryFocusSummary({
                 <p>Focus 已有 {focusCount} 项。仍加入不会自动移出任何内容。</p>
                 <div>
                   <button
+                    ref={cancelConfirmationRef}
                     type="button"
                     onClick={() => setPendingConfirmation(null)}
                   >

@@ -473,7 +473,7 @@ function QueueSwitchMenu({
         ref={triggerRef}
         type="button"
         data-queue-switch-trigger
-        className={styles.queueMenuTrigger}
+        className={`editorial-quiet-action ${styles.queueMenuTrigger}`}
         aria-label={
           showInlineBusy
             ? `${triggerContext} ${currentLabel}，正在保存队列`
@@ -1126,7 +1126,7 @@ export default function ConsumptionDetailPanel({
               <button
                 ref={copilotTriggerRef}
                 type="button"
-                className={styles.detailCopilotTrigger}
+                className="editorial-quiet-action editorial-quiet-action--icon"
                 aria-label="单集助手"
                 aria-expanded={isCopilotOpen}
                 aria-controls="episode-copilot-workspace"
@@ -1225,7 +1225,7 @@ export default function ConsumptionDetailPanel({
             <button
               ref={copilotReturnRef}
               type="button"
-              className={styles.copilotReturn}
+              className="editorial-quiet-action editorial-quiet-action--icon"
               onClick={closeCopilot}
               aria-label={isMobileViewport ? "返回单集" : "关闭助手"}
               title={isMobileViewport ? "返回单集" : "关闭助手"}
