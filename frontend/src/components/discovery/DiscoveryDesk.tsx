@@ -25,10 +25,9 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import EpisodeLink from "@/components/episodes/EpisodeLink";
 import { closeTo, positiveID, singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
-import { OriginalEpisodeRecovery } from "@/components/common/OriginalEpisodeRecovery";
+import { OriginalEpisodeActions } from "@/components/common/OriginalEpisodeActions";
 import DiscoveryMetadataEditor from "@/components/discovery/DiscoveryMetadataEditor";
 import PlainImage from "@/components/ui/PlainImage";
-import { useOriginalEpisodeRecovery } from "@/hooks/useOriginalEpisodeRecovery";
 import { formatEpisodeNumber } from "@/lib/episodeDisplay";
 import {
   ORIGINAL_EPISODE_MISSING_TEXT,
@@ -270,7 +269,6 @@ export default function DiscoveryDesk({
   const [detailRetryVersion, setDetailRetryVersion] = useState(0);
   const [isMetadataEditorOpen, setIsMetadataEditorOpen] = useState(false);
   const [metadataDirty, setMetadataDirty] = useState(false);
-  const originalRecovery = useOriginalEpisodeRecovery();
   const candidateLinkRefs = useRef(new Map<number, HTMLAnchorElement>());
   const candidateActionRefs = useRef(new Map<number, HTMLButtonElement>());
   const previewRef = useRef<HTMLElement>(null);
@@ -1093,25 +1091,8 @@ export default function DiscoveryDesk({
                   className="discovery-quick-actions"
                   aria-label="单集快捷操作"
                 >
-                  {selectedOriginalAccess?.state === "openable" &&
-                  selected ? (
-                    <a
-                      className="discovery-action-button"
-                      href={selectedOriginalAccess.openUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label="打开节目页面"
-                      data-tooltip="打开节目页面"
-                      title="打开节目页面"
-                      onClick={() =>
-                        originalRecovery.activate(
-                          selected.episode_id,
-                          selectedOriginalAccess.plan,
-                        )
-                      }
-                    >
-                      <IconExternalLink aria-hidden="true" stroke={1.8} />
-                    </a>
+                  {selectedOriginalAccess?.state === "openable" ? (
+                    <OriginalEpisodeActions access={selectedOriginalAccess} />
                   ) : (
                     <button
                       type="button"
@@ -1257,16 +1238,6 @@ export default function DiscoveryDesk({
             >
               <div className="discovery-preview-primary">
                 <div className="px-4 py-3"><EpisodeLink episodeID={selected.episode_id} source="discovery" href={`/episodes/${selected.episode_id}?from=discovery`}>打开单集工作台</EpisodeLink></div>
-                {originalRecovery.plan &&
-                  originalRecovery.activeKey === selected.episode_id && (
-                    <OriginalEpisodeRecovery
-                      copyError={originalRecovery.copyError}
-                      onRetry={originalRecovery.retry}
-                      onOpenApp={originalRecovery.openApp}
-                      onCopy={() => void originalRecovery.copy()}
-                      onDismiss={originalRecovery.dismiss}
-                    />
-                  )}
                 <section
                   ref={showNotesPaneRef}
                   className="discovery-show-notes"

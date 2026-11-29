@@ -178,21 +178,18 @@ describe("CollectionDetailContent", () => {
     await user.click(screen.getByText("Show Notes"));
     expect(await screen.findByText("时间轴：00:00 开场")).toBeInTheDocument();
 
-    const sourceLinks = screen.getAllByRole("link", { name: "打开原单集" });
-    expect(sourceLinks[0]).toHaveAttribute(
-      "href",
-      "https://www.xiaoyuzhoufm.com/episode/e1",
-    );
-    expect(sourceLinks[0]).toHaveAttribute("target", "_blank");
+    const firstItem = within2(screen.getAllByTestId("collection-item")[0]);
+    const web = firstItem.getByRole("link", { name: "原节目网页" });
+    const app = firstItem.getByRole("link", { name: "在小宇宙 App 中打开" });
+    expect(web).toHaveAttribute("href", "https://www.xiaoyuzhoufm.com/episode/e1");
+    expect(web).toHaveAttribute("target", "_blank");
+    expect(app).toHaveAttribute("href", "cosmos://page.cos/episode/e1");
 
-    const actions = screen
-      .getAllByTestId("collection-item")[0]
-      .querySelector(".collection-item-actions");
-    expect(
-      Array.from(actions?.querySelectorAll("a,button") ?? []).map((node) =>
-        node.textContent?.trim(),
-      ),
-    ).toEqual(["打开原单集", "加入 Inbox"]);
+    const actions = firstItem.getByRole("group", { name: "打开原节目" });
+    expect(actions.children).toHaveLength(2);
+    expect(actions.children[0]).toBe(web);
+    expect(actions.children[1]).toBe(app);
+    expect(firstItem.getByRole("button", { name: "加入 Inbox" })).toBeVisible();
   });
 
   it("shows a distinct failure state with a way back", async () => {

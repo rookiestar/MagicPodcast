@@ -2890,8 +2890,7 @@
   }
 
   .discovery-quick-actions {
-    display: grid;
-    grid-template-columns: repeat(3, 44px);
+    display: flex;
     align-items: center;
     gap: 4px;
     padding-left: 8px;
@@ -3607,14 +3606,6 @@
     margin-bottom: 2px;
     font: 600 11px/1.3 var(--font-mono);
     color: #6a6359;
-  }
-
-  .workflow-report-episode-link {
-    display: inline-block;
-    margin-top: 8px;
-    color: #c4552a;
-    font: 600 12px/1.4 var(--font-mono);
-    text-decoration: underline;
   }
 
   .workflow-report-episode-link-state {
@@ -4753,6 +4744,14 @@
   height: 44px;
 }
 
+.original-episode-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  vertical-align: middle;
+  --editorial-quiet-ink: var(--editorial-muted);
+}
+
 .editorial-quiet-action:focus-visible {
   outline: 2px solid var(--editorial-focus);
   outline-offset: 2px;
@@ -5297,16 +5296,6 @@ textarea.editorial-field {
   justify-content: flex-end;
   gap: 8px;
 }
-
-.podcast-episode-original-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  color: var(--editorial-muted);
-  font: 600 var(--type-label-size)/var(--type-label-leading) var(--font-sans);
-}
-.podcast-episode-original-link:hover { color: var(--editorial-ink); text-decoration: underline; }
-.podcast-episode-original-link:focus-visible { outline: 2px solid var(--editorial-focus); outline-offset: 2px; }
 
 /* Editorial loading tone (opt-in via LoadingLayout tone="editorial"). */
 .editorial-loading {
@@ -7708,8 +7697,6 @@ textarea.editorial-field {
 }
 
 .discovery-preview-overlay .discovery-quick-actions {
-  display: grid;
-  grid-template-columns: repeat(3, 44px);
   gap: 0;
   padding: 0;
   border: 0;
@@ -8001,6 +7988,7 @@ textarea.editorial-field {
   }
 
   .discovery-preview-overlay .discovery-current-count {
+    min-width: 0;
     margin-right: auto;
     padding-right: 8px;
   }

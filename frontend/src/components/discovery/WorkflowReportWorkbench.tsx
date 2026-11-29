@@ -22,10 +22,9 @@ import {
 } from "@tabler/icons-react";
 import { closeTo, positiveID, singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
 import EpisodeLink from "@/components/episodes/EpisodeLink";
-import { OriginalEpisodeRecovery } from "@/components/common/OriginalEpisodeRecovery";
+import { OriginalEpisodeActions } from "@/components/common/OriginalEpisodeActions";
 import MarkdownViewer from "@/components/workflows/MarkdownViewer";
 import PlainImage from "@/components/ui/PlainImage";
-import { useOriginalEpisodeRecovery } from "@/hooks/useOriginalEpisodeRecovery";
 import {
   DISCOVERY_REPORT_HISTORY_PATH,
   fetchHomepageReports,
@@ -223,7 +222,6 @@ export default function WorkflowReportWorkbench({
   const reportExpanded = mobileReportExpanded ?? query.has("report");
   useEffect(() => setMobileReportExpanded(null), [requestedJob]);
   const [savingEpisodeID, setSavingEpisodeID] = useState<number | null>(null);
-  const originalRecovery = useOriginalEpisodeRecovery();
   const [decisionError, setDecisionError] = useState("");
   const [localDecisions, setLocalDecisions] = useState<
     Record<number, TriageDecisionState>
@@ -784,20 +782,7 @@ export default function WorkflowReportWorkbench({
                         </p>
                       )}
                       {originalAccess.state === "openable" ? (
-                        <a
-                          href={originalAccess.openUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="workflow-report-episode-link"
-                          onClick={() =>
-                            originalRecovery.activate(
-                              episode.episode_id,
-                              originalAccess.plan,
-                            )
-                          }
-                        >
-                          打开原单集
-                        </a>
+                        <OriginalEpisodeActions access={originalAccess} />
                       ) : (
                         <span
                           className="workflow-report-episode-link-state"
@@ -806,16 +791,6 @@ export default function WorkflowReportWorkbench({
                           {originalEpisodeAccessText(originalAccess)}
                         </span>
                       )}
-                      {originalRecovery.plan &&
-                        originalRecovery.activeKey === episode.episode_id && (
-                          <OriginalEpisodeRecovery
-                            copyError={originalRecovery.copyError}
-                            onRetry={originalRecovery.retry}
-                            onOpenApp={originalRecovery.openApp}
-                            onCopy={() => void originalRecovery.copy()}
-                            onDismiss={originalRecovery.dismiss}
-                          />
-                        )}
                     </div>
                   )}
                 </article>

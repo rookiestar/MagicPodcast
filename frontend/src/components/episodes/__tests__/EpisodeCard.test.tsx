@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useMemo, type ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useOriginalEpisodeRecovery } from "@/hooks/useOriginalEpisodeRecovery";
 import type { Episode } from "@/types";
 import { useQueuedEpisodeImage } from "@/hooks/useQueuedEpisodeImage";
 import {
@@ -39,14 +38,13 @@ const getShowNotesMock = vi.fn((episodeId: number) =>
 
 type TestEpisodeCardProps = Omit<
   ComponentProps<typeof EpisodeCard>,
-  "originalRecovery" | "showNotesStore"
+  "showNotesStore"
 > & { showNotesStore?: EpisodeShowNotesStore };
 
 function TestEpisodeCard({
   showNotesStore,
   ...props
 }: TestEpisodeCardProps) {
-  const originalRecovery = useOriginalEpisodeRecovery();
   const fallbackStore = useMemo(
     () => createEpisodeShowNotesStore(getShowNotesMock),
     [],
@@ -54,14 +52,12 @@ function TestEpisodeCard({
   return (
     <EpisodeCard
       {...props}
-      originalRecovery={originalRecovery}
       showNotesStore={showNotesStore ?? fallbackStore}
     />
   );
 }
 
 function EpisodeCardPairHarness() {
-  const originalRecovery = useOriginalEpisodeRecovery();
   const showNotesStore = useMemo(
     () => createEpisodeShowNotesStore(getShowNotesMock),
     [],
@@ -73,13 +69,11 @@ function EpisodeCardPairHarness() {
     <>
       <EpisodeCard
         episode={makeEpisode({ id: 1, title: "单集 A", link: episodeUrl(1) })}
-        originalRecovery={originalRecovery}
-        showNotesStore={showNotesStore}
+          showNotesStore={showNotesStore}
       />
       <EpisodeCard
         episode={makeEpisode({ id: 2, title: "单集 B", link: episodeUrl(2) })}
-        originalRecovery={originalRecovery}
-        showNotesStore={showNotesStore}
+          showNotesStore={showNotesStore}
       />
     </>
   );
@@ -195,10 +189,9 @@ describe("EpisodeCard", () => {
       "_blank",
     );
 
-    fireEvent.click(videoLink);
     expect(
-      screen.getByRole("region", { name: "原节目页恢复" }),
-    ).toBeInTheDocument();
+      screen.queryByRole("region", { name: "原节目页恢复" }),
+    ).not.toBeInTheDocument();
 
     rerender(
       <TestEpisodeCard
@@ -274,109 +267,22 @@ describe("EpisodeCard", () => {
     );
   });
 
-  it("offers Xiaoyuzhou recovery after opening the original episode page", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-    });
-    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
-
-    render(
-      <TestEpisodeCard
-        episode={makeEpisode({
-          link: "https://www.xiaoyuzhoufm.com/episode/6a8cf80a1352af56ff3b7e2d?utm_source=rss",
-        })}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("link", { name: /原节目/ }));
-    expect(
-      screen.getByRole("region", { name: "原节目页恢复" }),
-    ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "重试打开" }));
-    expect(openSpy).toHaveBeenCalledWith(
-      "https://www.xiaoyuzhoufm.com/episode/6a8cf80a1352af56ff3b7e2d",
-      "_blank",
-      "noopener,noreferrer",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "复制页面链接" }));
-    await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith(
-        "https://www.xiaoyuzhoufm.com/episode/6a8cf80a1352af56ff3b7e2d",
-      ),
-    );
-    openSpy.mockRestore();
-  });
-
-  it("keeps only the latest episode recovery in a shared list", () => {
+  it("keeps each Xiaoyuzhou card's web and app destinations scoped to that episode", () => {
     render(<EpisodeCardPairHarness />);
 
-    fireEvent.click(within(screen.getByRole("link", { name: "单集 A" }).closest(".podcast-episode-card") as HTMLElement).getByRole("link", { name: /原节目/ }));
-    expect(screen.getAllByRole("region", { name: "原节目页恢复" })).toHaveLength(
-      1,
-    );
-
-    fireEvent.click(within(screen.getByRole("link", { name: "单集 B" }).closest(".podcast-episode-card") as HTMLElement).getByRole("link", { name: /原节目/ }));
-    expect(screen.getAllByRole("region", { name: "原节目页恢复" })).toHaveLength(
-      1,
-    );
-    expect(
-      screen
-        .getByRole("link", { name: "单集 B" })
-        .closest(".podcast-episode-card"),
-    ).toContainElement(
-      screen.getByRole("region", { name: "原节目页恢复" }),
-    );
-  });
-
-  it("ignores a stale copy failure after switching episodes", async () => {
-    let rejectFirstCopy: (reason?: unknown) => void;
-    const firstCopy = new Promise<void>((_resolve, reject) => {
-      rejectFirstCopy = reject;
-    });
-    const writeText = vi.fn().mockImplementationOnce(() => firstCopy);
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-    });
-    render(<EpisodeCardPairHarness />);
-
-    fireEvent.click(within(screen.getByRole("link", { name: "单集 A" }).closest(".podcast-episode-card") as HTMLElement).getByRole("link", { name: /原节目/ }));
-    fireEvent.click(screen.getByRole("button", { name: "复制页面链接" }));
-    fireEvent.click(within(screen.getByRole("link", { name: "单集 B" }).closest(".podcast-episode-card") as HTMLElement).getByRole("link", { name: /原节目/ }));
-
-    await act(async () => {
-      rejectFirstCopy(new Error("denied"));
-      await Promise.resolve();
-    });
-
-    expect(
-      screen
-        .getByRole("link", { name: "单集 B" })
-        .closest(".podcast-episode-card"),
-    ).toContainElement(
-      screen.getByRole("region", { name: "原节目页恢复" }),
-    );
-    expect(
-      screen.queryByText("复制失败，请改用重试或用小宇宙打开。"),
-    ).not.toBeInTheDocument();
-  });
-
-  it("offers recovery from the explicit original episode link", () => {
-    render(
-      <TestEpisodeCard
-        episode={makeEpisode({
-          link: "https://www.xiaoyuzhoufm.com/episode/6a8cf80a1352af56ff3b7e2d?utm_source=rss",
-        })}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("link", { name: /原节目/ }));
-    expect(
-      screen.getByRole("region", { name: "原节目页恢复" }),
-    ).toBeInTheDocument();
+    for (const [id, title] of [[1, "单集 A"], [2, "单集 B"]] as const) {
+      const card = screen.getByRole("link", { name: title }).closest(".podcast-episode-card");
+      expect(card).toBeInstanceOf(HTMLElement);
+      const actions = within(card as HTMLElement).getByRole("group", { name: "打开原节目" });
+      expect(within(actions).getByRole("link", { name: "原节目网页" })).toHaveAttribute(
+        "href",
+        `https://www.xiaoyuzhoufm.com/episode/${id}?utm_source=rss`,
+      );
+      expect(within(actions).getByRole("link", { name: "在小宇宙 App 中打开" })).toHaveAttribute(
+        "href",
+        `cosmos://page.cos/episode/${id}`,
+      );
+    }
   });
 
   it("queues only episode-specific cover images", () => {

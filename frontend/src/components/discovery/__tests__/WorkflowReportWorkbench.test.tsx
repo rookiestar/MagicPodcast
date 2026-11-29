@@ -1079,7 +1079,7 @@ describe("WorkflowReportWorkbench", () => {
     expect(screen.queryByText("Show Notes")).not.toBeInTheDocument();
     expect(screen.queryByText("报告推荐")).not.toBeInTheDocument();
     expect(screen.queryByText("不应展示")).not.toBeInTheDocument();
-    expect(screen.getByText("打开原单集")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "原节目网页" })).toBeInTheDocument();
   });
 
   it("strips dangerous episode links from the expand detail", () => {
@@ -1106,7 +1106,7 @@ describe("WorkflowReportWorkbench", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: /危险链接单集/ }));
-    expect(screen.queryByText("打开原单集")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "原节目网页" })).not.toBeInTheDocument();
     expect(screen.getByText("原节目链接不可安全打开")).toHaveAttribute(
       "data-original-access",
       "rejected",
@@ -1138,15 +1138,14 @@ describe("WorkflowReportWorkbench", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /缺链单集/ }));
-    expect(screen.queryByText("打开原单集")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "原节目网页" })).not.toBeInTheDocument();
     expect(screen.getByText("原节目链接暂缺")).toHaveAttribute(
       "data-original-access",
       "missing",
     );
   });
 
-  it("offers Xiaoyuzhou recovery after opening the original episode", () => {
-    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+  it("shows both Xiaoyuzhou links together in the expanded episode", () => {
     render(
       <WorkflowReportWorkbench
         todayReports={[
@@ -1171,17 +1170,14 @@ describe("WorkflowReportWorkbench", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /物理AI单集/ }));
-    fireEvent.click(screen.getByRole("link", { name: "打开原单集" }));
-    expect(
-      screen.getByRole("region", { name: "原节目页恢复" }),
-    ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "重试打开" }));
-    expect(openSpy).toHaveBeenCalledWith(
-      "https://www.xiaoyuzhoufm.com/episode/6a8cf80a1352af56ff3b7e2d",
-      "_blank",
-      "noopener,noreferrer",
+    const web = screen.getByRole("link", { name: "原节目网页" });
+    const app = screen.getByRole("link", { name: "在小宇宙 App 中打开" });
+    expect(web).toHaveAttribute(
+      "href",
+      "https://www.xiaoyuzhoufm.com/episode/6a8cf80a1352af56ff3b7e2d?utm_source=rss",
     );
-    openSpy.mockRestore();
+    expect(app).toHaveAttribute("href", "cosmos://page.cos/episode/6a8cf80a1352af56ff3b7e2d");
+    expect(screen.queryByRole("region", { name: "原节目页恢复" })).not.toBeInTheDocument();
   });
 
   it("keeps indented markdown after removing a leading heading", () => {

@@ -334,7 +334,6 @@
 .dragHandle:focus-visible,
 .iconButton:focus-visible,
 .secondaryCommand:focus-visible,
-.originalLink:focus-visible,
 .queueMenuPopup button:focus-visible,
 .detailTabs button:focus-visible,
 .processingArtifactTabs button:focus-visible,
@@ -937,15 +936,6 @@
   border-inline-start: 1px solid var(--editorial-rule);
 }
 
-.detailHeroActions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 12px;
-}
-
 .completionNotice {
   display: flex;
   align-items: center;
@@ -1053,33 +1043,6 @@
   background: var(--rule);
 }
 
-.originalLink {
-  display: inline-flex;
-  flex: 0 0 auto;
-  min-height: 44px;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 0 7px;
-  color: var(--ink-soft);
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  font: 600 var(--type-label-size) / var(--type-label-leading) var(--font-sans);
-  text-decoration: none;
-}
-
-.originalLink:hover:not(:disabled) {
-  color: var(--orange-dark);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.originalLink:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-
 .commandStatus {
   margin: 4px 12px 2px;
   color: var(--orange-dark);
@@ -1106,14 +1069,6 @@
 
 .detailNotice > span {
   flex: 1 1 auto;
-}
-
-.recoverySlot {
-  margin: 15px 30px 0;
-}
-
-.recoverySlot > * {
-  margin: 0;
 }
 
 .detailNavBar {
@@ -1182,11 +1137,6 @@
 .showNotesSection,
 .metadataSection {
   padding: 30px;
-}
-
-.processingSection,
-.showNotesSection {
-  border-bottom: 1px solid var(--ink);
 }
 
 .processingSection {
@@ -3776,7 +3726,79 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
   }
 
   .episodePage {
-    padding-block: 8px;
+    padding-block: 4px 8px;
+  }
+
+  .episodePage:has(> .detailPanel) {
+    display: flex;
+    flex-direction: column;
+    block-size: calc(100dvh - var(--app-navbar-offset) - 60px - env(safe-area-inset-bottom));
+  }
+
+  .episodePage:focus {
+    outline: none;
+  }
+
+  .detailTopBar:not([hidden]) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: 0 0 44px;
+    margin-bottom: 4px;
+  }
+
+  .detailTools {
+    display: flex;
+    align-items: center;
+  }
+
+  .detailTools .queueMenu {
+    z-index: 5;
+  }
+
+  .detailBack {
+    justify-content: center;
+    width: 44px;
+    margin: 0;
+    padding: 0;
+    border-radius: 6px;
+  }
+
+  .detailBack span {
+    display: none;
+  }
+
+  .detailBack:is(:hover, :focus-visible) {
+    background: var(--editorial-primary);
+  }
+
+  .detailBack:focus-visible {
+    outline-color: var(--editorial-focus);
+    outline-offset: -2px;
+  }
+
+  .detailPanel {
+    flex: 1;
+    min-height: 0;
+    block-size: auto;
+  }
+
+  .detailScroll {
+    scrollbar-gutter: auto;
+  }
+
+  .detailTools .queueMenuTrigger {
+    --editorial-quiet-padding: 0 6px;
+    white-space: nowrap;
+  }
+
+  .detailTools .queueSaving {
+    font-size: 0;
+  }
+
+  .detailTools .queueSaving::after {
+    content: "…";
+    font-size: 14px;
   }
 
   .copilotWorkspace {
@@ -3797,32 +3819,31 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
     font-size: var(--type-body-size);
   }
 
-  .detailHeroActions {
-    gap: 8px;
-  }
-
-  .originalLink {
-    min-width: 82px;
-  }
 
   .detailNotice,
   .completionNotice {
     margin: 12px 14px 0;
   }
 
-  .detailNavActions {
-    padding-right: 8px;
-  }
-
   .detailTabs {
-    padding: 0 8px;
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 0;
   }
 
   .detailTabs button {
     min-width: 0;
-    flex: 1 1 0;
-    padding-inline: 8px;
+    min-height: 44px;
+    padding-inline: 4px;
     white-space: nowrap;
+  }
+
+  .detailTabs button::after {
+    inset-inline: 0;
+    width: 24px;
+    height: 2px;
+    margin-inline: auto;
   }
 
   .processingSection,
@@ -3973,6 +3994,30 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
 
   .confirmActions > button {
     width: 100%;
+  }
+}
+
+@media (max-width: 390px) {
+  .detailHero {
+    padding: 14px 16px 12px;
+  }
+
+  .detailSeries {
+    font-size: var(--type-body-size);
+  }
+
+  .detailTitle {
+    margin: 7px 0 10px;
+    font-size: clamp(22px, 6vw, 24px);
+    line-height: 1.35;
+    text-wrap: wrap;
+  }
+
+  .detailSubtitle {
+    margin-top: 3px;
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.45;
   }
 }
 
