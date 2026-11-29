@@ -2000,9 +2000,7 @@ export default function WorkflowFormModal({
             <button
               onClick={handleNext}
               disabled={loading}
-              className={`px-4 sm:px-6 py-2 min-h-[44px] bg-blue-600 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${
-                loading ? "" : "hover:bg-blue-700"
-              }`}
+              className="editorial-btn editorial-btn--primary"
             >
               {loading ? "处理中..." : step === 4 ? (workflow ? "保存并启用" : "创建并启用") : "下一步"}
             </button>
@@ -2029,9 +2027,7 @@ export default function WorkflowFormModal({
             <button
               onClick={handleNext}
               disabled={loading}
-              className={`flex-1 min-h-[44px] px-4 py-2 bg-blue-600 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed transition-colors font-medium ${
-                loading ? "" : "hover:bg-blue-700"
-              }`}
+              className="editorial-btn editorial-btn--primary flex-1"
             >
               {loading ? "处理中..." : step === 4 ? (workflow ? "保存并启用" : "创建并启用") : "下一步"}
             </button>

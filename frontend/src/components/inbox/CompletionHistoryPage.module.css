@@ -550,7 +550,7 @@
   margin-top: 24px;
 }
 
-.dialogActions button {
+.dialogActions button:not(:global(.editorial-btn--primary)) {
   min-height: 44px;
   padding: 0 15px;
   color: var(--ink);
@@ -559,11 +559,6 @@
   cursor: pointer;
   font-size: 12px;
   font-weight: 650;
-}
-
-.dialogActions .dialogPrimary {
-  color: #fff;
-  background: var(--ink);
 }
 
 .contextNav a:focus-visible,
@@ -577,7 +572,7 @@
 .rowMenuPopover button:focus-visible,
 .pagination button:focus-visible,
 .centerState button:focus-visible,
-.dialogActions button:focus-visible {
+.dialogActions button:not(:global(.editorial-btn--primary)):focus-visible {
   outline: 2px solid var(--orange);
   outline-offset: 2px;
 }
@@ -673,7 +668,7 @@
     flex-direction: column-reverse;
   }
 
-  .dialogActions button {
+  .dialogActions button:not(:global(.editorial-btn--primary)) {
     width: 100%;
   }
 }

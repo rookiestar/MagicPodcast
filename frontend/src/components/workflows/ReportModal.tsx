@@ -251,7 +251,7 @@ export default function ReportModal({ isOpen, onClose, jobId, jobStatus }: Repor
                   document.body.removeChild(a)
                   URL.revokeObjectURL(url)
                 }}
-                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
+                className="editorial-btn editorial-btn--primary"
               >
                 <IconDownload className="w-4 h-4" aria-hidden="true" stroke={1.8} />
                 下载 Markdown

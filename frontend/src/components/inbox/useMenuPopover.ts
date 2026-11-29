@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type RefObject,
 } from "react";
 
 const menuItemsSelector = [
@@ -21,7 +22,7 @@ const menuItemsSelector = [
 // focus restoration for explicit closes. Escape is handled in the document
 // capture phase so an open menu never also closes the surrounding detail
 // dialog.
-export function useMenuPopover() {
+export function useMenuPopover(initialFocusRef?: RefObject<HTMLElement>) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -49,7 +50,7 @@ export function useMenuPopover() {
     const initial =
       items.find((item) => item.getAttribute("aria-checked") === "true") ??
       items[0];
-    initial?.focus({ preventScroll: true });
+    (initialFocusRef?.current ?? initial)?.focus({ preventScroll: true });
 
     const closeOnOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target;
@@ -91,7 +92,7 @@ export function useMenuPopover() {
       document.removeEventListener("keydown", closeOnEscape, true);
       document.removeEventListener("focusin", closeOnFocusOutside, true);
     };
-  }, [closeMenu, dismissMenu, open]);
+  }, [closeMenu, dismissMenu, initialFocusRef, open]);
 
   const handleMenuKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {

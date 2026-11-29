@@ -97,7 +97,7 @@ function PodcastDetailManagement({
         isSavingNotes={isSavingNotes}
         textareaRows={textareaRows}
         editButtonClassName="podcast-management-link"
-        saveButtonClassName="podcast-management-primary"
+        saveButtonClassName="editorial-btn editorial-btn--primary"
         cancelButtonClassName="podcast-management-secondary"
         readOnlyClassName={readOnlyClassName}
         emptyClassName="podcast-notes-empty"

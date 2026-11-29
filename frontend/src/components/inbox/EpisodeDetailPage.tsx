@@ -164,7 +164,9 @@ export default function EpisodeDetailPage() {
           isQueueBusy={busy}
           queueMoveFailure={moveError}
           onClose={close}
-          onItemChange={setItem}
+          onItemChange={(next) => {
+            setItem((previous) => previous?.episode_id === next.episode_id ? next : previous);
+          }}
           onMove={move}
           onOpenSourceEpisode={(id) => {
             navigate(episodeHref(id, { tab: "transcript" }));

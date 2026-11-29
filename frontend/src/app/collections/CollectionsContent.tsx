@@ -69,7 +69,7 @@ export default function CollectionsContent() {
         rightContent: (
           <button
             type="button"
-            className="collection-import-button"
+            className="editorial-btn editorial-btn--primary"
             onClick={() => setImportOpen(true)}
           >
             <IconPlus aria-hidden="true" stroke={1.8} />

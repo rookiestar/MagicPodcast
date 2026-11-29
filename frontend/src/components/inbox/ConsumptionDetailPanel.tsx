@@ -11,13 +11,13 @@ import {
 } from "react";
 import {
   IconArrowLeft,
-  IconBookmarkPlus,
   IconCheck,
   IconCircleCheck,
   IconChevronDown,
   IconEdit,
   IconExternalLink,
   IconMessage2Star,
+  IconPlus,
   IconRefresh,
   IconX,
 } from "@tabler/icons-react";
@@ -106,8 +106,10 @@ const INITIAL_PROCESSING_HEADER: EpisodeProcessingHeaderState = {
 function EpisodeMetadata({
   item,
   onItemChange,
+  active,
 }: {
   item: ConsumptionItem;
+  active: boolean;
   onItemChange: (item: ConsumptionItem) => void;
 }) {
   const [notes, setNotes] = useState(item.notes ?? "");
@@ -118,38 +120,43 @@ function EpisodeMetadata({
   );
   const [tags, setTags] = useState<Tag[]>(item.tags ?? []);
   const [allTags, setAllTags] = useState<Tag[]>([]);
-  const [selectedTagId, setSelectedTagId] = useState("");
+  const [tagQuery, setTagQuery] = useState("");
+  const tagSearchRef = useRef<HTMLInputElement>(null);
+  const tagPicker = useMenuPopover(tagSearchRef);
+  const { dismissMenu } = tagPicker;
+  const [tagPickerAbove, setTagPickerAbove] = useState(false);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreEditFocus = useRef(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isEditingNotes, setIsEditingNotes] = useState(false);
   const [isSavingNotes, setIsSavingNotes] = useState(false);
   const [isUpdatingTags, setIsUpdatingTags] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const latestItem = useRef(item);
+  useLayoutEffect(() => {
+    latestItem.current = item;
+  }, [item]);
 
-  const loadMetadata = async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const [nextNotes, nextTags, availableTags] = await Promise.all([
-        episodeApi.getNotes(item.episode_id),
-        episodeApi.getTags(item.episode_id),
-        tagApi.list(),
-      ]);
-      setNotes(nextNotes);
-      setSavedNotes(nextNotes);
-      setTags(nextTags);
-      setAllTags(availableTags);
-      onItemChange({ ...item, notes: nextNotes, tags: nextTags });
-    } catch (loadError) {
-      setError(`备注与标签加载失败：${getErrorMessage(loadError)}`);
-    } finally {
-      setIsLoading(false);
+  useLayoutEffect(() => {
+    if (isEditingNotes) {
+      editorRef.current?.focus({ preventScroll: true });
+    } else if (restoreEditFocus.current) {
+      restoreEditFocus.current = false;
+      editButtonRef.current?.focus({ preventScroll: true });
     }
-  };
+  }, [isEditingNotes]);
+
+  useEffect(() => {
+    if (!active) dismissMenu();
+  }, [active, dismissMenu]);
 
   useEffect(() => {
     let active = true;
     setIsLoading(true);
-    setError(null);
+    setLoadError("");
 
     void Promise.all([
       episodeApi.getNotes(item.episode_id),
@@ -162,11 +169,11 @@ function EpisodeMetadata({
         setSavedNotes(nextNotes);
         setTags(nextTags);
         setAllTags(availableTags);
-        onItemChange({ ...item, notes: nextNotes, tags: nextTags });
+        onItemChange({ ...latestItem.current, notes: nextNotes, tags: nextTags });
       })
       .catch((loadError: unknown) => {
         if (!active) return;
-        setError(`备注与标签加载失败：${getErrorMessage(loadError)}`);
+        setLoadError(`备注与标签加载失败：${getErrorMessage(loadError)}`);
       })
       .finally(() => {
         if (active) setIsLoading(false);
@@ -178,65 +185,71 @@ function EpisodeMetadata({
     // A new episode identity owns a new metadata session. Item updates from
     // queue writes should not restart an in-flight note edit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.episode_id]);
+  }, [item.episode_id, retry]);
 
-  const availableTags = useMemo(() => {
-    const selected = new Set(tags.map((tag) => tag.id));
-    return allTags.filter((tag) => !selected.has(tag.id));
-  }, [allTags, tags]);
+  const openTagPicker = () => {
+    if (!tagPicker.open) {
+      const trigger = tagPicker.triggerRef.current;
+      const triggerBounds = trigger?.getBoundingClientRect();
+      const scrollBounds = trigger?.closest("[data-detail-scroll]")?.getBoundingClientRect();
+      if (triggerBounds && scrollBounds) {
+        const spaceBelow = Math.min(scrollBounds.bottom, window.innerHeight) - triggerBounds.bottom;
+        const spaceAbove = triggerBounds.top - Math.max(scrollBounds.top, 0);
+        setTagPickerAbove(spaceBelow < 280 && spaceAbove > spaceBelow);
+      }
+      setTagQuery("");
+    }
+    tagPicker.toggleMenu();
+  };
+
+  const selectedTagIds = new Set(tags.map((tag) => tag.id));
+  const quickTags = allTags.slice(0, 3).filter((tag) => !selectedTagIds.has(tag.id));
+  const query = tagQuery.trim().toLocaleLowerCase();
+  // Keep attached tags selectable even if the library changed after loading.
+  const tagChoices = [
+    ...allTags,
+    ...tags.filter((tag) => !allTags.some((entry) => entry.id === tag.id)),
+  ];
+  const matchingTags = tagChoices.filter((tag) => tag.name.toLocaleLowerCase().includes(query));
+  const writePending = isSavingNotes || isUpdatingTags;
+
+  const finishEditing = () => {
+    restoreEditFocus.current = true;
+    setIsEditingNotes(false);
+  };
 
   const saveNotes = async () => {
-    if (isSavingNotes || isUpdatingTags) return;
-    const previous = savedNotes;
+    if (writePending) return;
     setIsSavingNotes(true);
-    setError(null);
+    setError("");
     try {
       await episodeApi.updateNotes(item.episode_id, notes);
       setSavedNotes(notes);
-      setIsEditingNotes(false);
-      onItemChange({ ...item, notes, tags });
+      finishEditing();
+      onItemChange({ ...latestItem.current, notes });
     } catch (saveError) {
-      setNotes(previous);
       setError(`备注保存失败：${getErrorMessage(saveError)}`);
     } finally {
       setIsSavingNotes(false);
     }
   };
 
-  const addSelectedTag = async () => {
-    const tagId = Number(selectedTagId);
-    const tag = availableTags.find((candidate) => candidate.id === tagId);
-    if (!tag || isUpdatingTags || isSavingNotes) return;
+  const toggleTag = async (tag: Tag) => {
+    if (isLoading || writePending) return;
+    const selected = selectedTagIds.has(tag.id);
+    const next = selected
+      ? tags.filter((entry) => entry.id !== tag.id)
+      : [...tags, tag];
 
-    const previous = tags;
-    const next = [...tags, tag];
-    setTags(next);
-    setSelectedTagId("");
-    setIsUpdatingTags(true);
-    setError(null);
-    try {
-      await episodeApi.addTag(item.episode_id, tag.id);
-      onItemChange({ ...item, notes: savedNotes, tags: next });
-    } catch (tagError) {
-      setTags(previous);
-      setError(`标签更新失败：${getErrorMessage(tagError)}`);
-    } finally {
-      setIsUpdatingTags(false);
-    }
-  };
-
-  const removeTag = async (tag: Tag) => {
-    if (isUpdatingTags || isSavingNotes) return;
-    const previous = tags;
-    const next = tags.filter((candidate) => candidate.id !== tag.id);
     setTags(next);
     setIsUpdatingTags(true);
-    setError(null);
+    setError("");
     try {
-      await episodeApi.removeTag(item.episode_id, tag.id);
-      onItemChange({ ...item, notes: savedNotes, tags: next });
+      if (selected) await episodeApi.removeTag(item.episode_id, tag.id);
+      else await episodeApi.addTag(item.episode_id, tag.id);
+      onItemChange({ ...latestItem.current, tags: next });
     } catch (tagError) {
-      setTags(previous);
+      setTags(tags);
       setError(`标签更新失败：${getErrorMessage(tagError)}`);
     } finally {
       setIsUpdatingTags(false);
@@ -249,161 +262,194 @@ function EpisodeMetadata({
       aria-label="单集笔记与标签"
       aria-busy={isLoading}
     >
-      {error && (
+      {error && <div className={styles.inlineError} role="alert">{error}</div>}
+      {loadError && (
         <div className={styles.inlineError} role="alert">
-          <span>{error}</span>
-          {!isLoading && error.includes("加载失败") && (
-            <button
-              type="button"
-              className={styles.iconButton}
-              onClick={() => void loadMetadata()}
-              aria-label="重试加载备注与标签"
-              title="重试"
-            >
-              <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
-            </button>
-          )}
+          <span>{loadError}</span>
+          <button
+            type="button"
+            className="editorial-quiet-action editorial-quiet-action--icon"
+            disabled={isEditingNotes || writePending}
+            onClick={() => setRetry((value) => value + 1)}
+            aria-label="重试加载备注与标签"
+            title="重试"
+          >
+            <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
+          </button>
         </div>
       )}
 
       <div className={styles.metadataGrid}>
         <div className={styles.metadataBlock}>
           <div className={styles.metadataCardHeader}>
-            <h3>备注</h3>
+            <h3>我的备注</h3>
             {isLoading ? (
-              <span className={styles.metadataStatus} role="status">
-                同步中…
-              </span>
-            ) : !isEditingNotes ? (
+              <span className={styles.metadataStatus} role="status">同步中…</span>
+            ) : !isEditingNotes && (
               <button
+                ref={editButtonRef}
                 type="button"
-                className={styles.iconButton}
-                disabled={isSavingNotes || isUpdatingTags}
+                className={`editorial-quiet-action ${styles.metadataAction}`}
+                disabled={writePending}
                 onClick={() => setIsEditingNotes(true)}
                 aria-label="编辑单集备注"
-                title="编辑备注"
               >
-                <IconEdit size={18} stroke={1.8} aria-hidden="true" />
+                <IconEdit size={16} stroke={1.8} aria-hidden="true" />
+                编辑
               </button>
-            ) : null}
+            )}
           </div>
           {isEditingNotes ? (
-            <div className={styles.metadataEditor}>
+            <div>
               <textarea
+                ref={editorRef}
                 className={styles.notesTextarea}
                 value={notes}
-                rows={5}
-                disabled={isSavingNotes || isUpdatingTags}
+                rows={4}
+                readOnly={isSavingNotes}
                 onChange={(event) => setNotes(event.target.value)}
                 aria-label="单集备注"
-                placeholder="记录你的判断、疑问或待办…"
+                placeholder="记下这一集值得留下的想法…"
               />
               <div className={styles.metadataActions}>
                 {isSavingNotes && <span role="status">正在保存备注…</span>}
                 <button
                   type="button"
-                  className={styles.iconButton}
+                  className="editorial-quiet-action"
                   disabled={isSavingNotes}
                   onClick={() => {
                     setNotes(savedNotes);
-                    setIsEditingNotes(false);
+                    finishEditing();
                   }}
                   aria-label="取消编辑单集备注"
-                  title="取消"
                 >
-                  <IconX size={18} stroke={1.8} aria-hidden="true" />
+                  取消
                 </button>
                 <button
                   type="button"
-                  className={styles.iconButtonStrong}
-                  disabled={isSavingNotes || isUpdatingTags}
+                  className="editorial-btn editorial-btn--primary"
+                  disabled={writePending}
                   onClick={() => void saveNotes()}
                   aria-label="保存单集备注"
-                  title="保存"
                 >
-                  <IconCheck size={18} stroke={1.9} aria-hidden="true" />
+                  保存备注
                 </button>
               </div>
             </div>
           ) : (
             <p className={styles.notesReadOnly} data-empty={!savedNotes.trim()}>
-              {savedNotes.trim() || "暂无备注。记录这一集值得留下的判断。"}
+              {savedNotes.trim() || "记下这一集值得留下的想法…"}
             </p>
           )}
         </div>
 
-        <div className={styles.metadataBlock}>
+        <div className={`${styles.metadataBlock} ${styles.metadataTags}`}>
           <div className={styles.metadataCardHeader}>
             <h3>标签</h3>
-            {isUpdatingTags && (
-              <span className={styles.metadataStatus} role="status">
-                更新中…
-              </span>
-            )}
+            <div className={styles.tagPicker}>
+              <button
+                ref={tagPicker.triggerRef}
+                type="button"
+                className={`editorial-quiet-action ${styles.metadataAction}`}
+                disabled={isLoading}
+                aria-expanded={tagPicker.open}
+                aria-controls={tagPicker.menuId}
+                onClick={openTagPicker}
+              >
+                <IconPlus size={16} aria-hidden="true" />
+                选择标签
+              </button>
+              <div
+                ref={tagPicker.menuRef}
+                id={tagPicker.menuId}
+                className={styles.tagPopover}
+                data-above={tagPickerAbove}
+                hidden={!tagPicker.open}
+              >
+                <input
+                  ref={tagSearchRef}
+                  type="search"
+                  value={tagQuery}
+                  aria-label="搜索已有标签"
+                  placeholder="搜索已有标签"
+                  onChange={(event) => setTagQuery(event.target.value)}
+                />
+                <div
+                  className={styles.tagOptions}
+                  style={{ minHeight: Math.min(210, Math.max(1, tagChoices.length) * 44 + 8) }}
+                >
+                  {matchingTags.map((tag) => (
+                    <button
+                      type="button"
+                      key={tag.id}
+                      className="editorial-quiet-action"
+                      aria-pressed={selectedTagIds.has(tag.id)}
+                      aria-disabled={writePending}
+                      onClick={() => void toggleTag(tag)}
+                    >
+                      <span>{tag.name}</span>
+                      {selectedTagIds.has(tag.id)
+                        ? <IconCheck size={16} aria-hidden="true" />
+                        : <IconPlus size={16} aria-hidden="true" />}
+                    </button>
+                  ))}
+                  {matchingTags.length === 0 && (
+                    <p role="status">{query ? "没有匹配的标签" : "暂无可选标签"}</p>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
-          <div className={styles.tagList} aria-label="现有单集标签">
-            {tags.length === 0 ? (
-              <span className={styles.metadataEmpty}>暂无标签。</span>
-            ) : (
-              tags.map((tag) => (
-                <span className={styles.tagChip} key={tag.id}>
+          {isUpdatingTags && <span className="sr-only" role="status">正在更新标签…</span>}
+          {tags.length === 0 ? (
+            <p className={styles.metadataEmpty}>尚未添加标签</p>
+          ) : (
+            <ul className={styles.tagList} aria-label="现有单集标签">
+              {tags.map((tag) => (
+                <li className={styles.tagChip} key={tag.id}>
                   <span
                     className={styles.tagDot}
                     style={{ backgroundColor: tag.color || "#d7681d" }}
                     aria-hidden="true"
                   />
-                  {tag.name}
+                  <span>{tag.name}</span>
                   <button
                     type="button"
-                    disabled={isUpdatingTags || isSavingNotes}
-                    onClick={() => void removeTag(tag)}
+                    className="editorial-quiet-action editorial-quiet-action--icon"
+                    disabled={writePending}
+                    onClick={() => {
+                      tagPicker.triggerRef.current?.focus({ preventScroll: true });
+                      void toggleTag(tag);
+                    }}
                     aria-label={`移除标签 ${tag.name}`}
                     title="移除标签"
                   >
                     <IconX size={14} stroke={1.9} aria-hidden="true" />
                   </button>
-                </span>
-              ))
-            )}
-          </div>
-          <div className={styles.tagPicker}>
-            <label htmlFor={`episode-tag-picker-${item.episode_id}`}>
-              添加标签
-            </label>
-            <div>
-              <select
-                id={`episode-tag-picker-${item.episode_id}`}
-                value={selectedTagId}
-                onChange={(event) => setSelectedTagId(event.target.value)}
-                disabled={
-                  isLoading ||
-                  isUpdatingTags ||
-                  isSavingNotes ||
-                  availableTags.length === 0
-                }
-                aria-label="选择已有标签"
-              >
-                <option value="">
-                  {availableTags.length > 0 ? "选择标签" : "没有可添加的标签"}
-                </option>
-                {availableTags.map((tag) => (
-                  <option key={tag.id} value={tag.id}>
-                    {tag.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className={styles.iconButton}
-                disabled={!selectedTagId || isUpdatingTags || isSavingNotes}
-                onClick={() => void addSelectedTag()}
-                aria-label="添加所选标签"
-                title="添加标签"
-              >
-                <IconBookmarkPlus size={18} stroke={1.8} aria-hidden="true" />
-              </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {quickTags.length > 0 && (
+            <div className={styles.quickTags} aria-label="快捷添加标签">
+              {quickTags.map((tag) => (
+                <button
+                  type="button"
+                  key={tag.id}
+                  className={`editorial-quiet-action ${styles.metadataAction}`}
+                  disabled={writePending || isLoading}
+                  onClick={() => {
+                    tagPicker.triggerRef.current?.focus({ preventScroll: true });
+                    void toggleTag(tag);
+                  }}
+                  aria-label={`添加标签 ${tag.name}`}
+                >
+                  <IconPlus size={14} aria-hidden="true" />
+                  <span>{tag.name}</span>
+                </button>
+              ))}
             </div>
-          </div>
+          )}
         </div>
       </div>
     </section>
@@ -924,6 +970,11 @@ export default function ConsumptionDetailPanel({
     selectTab(DETAIL_TABS[nextIndex].id, true);
   };
 
+  const [episodeTitle, ...titleDetails] = item.episode_title.split(/\s+[|｜]\s+|\s*｜\s*/u);
+  const titleDetail = episodeTitle.trim() && titleDetails.length === 1
+    ? titleDetails[0].trim()
+    : "";
+
   const showMobileCopilot = isCopilotOpen && isMobileViewport;
 
   return (
@@ -951,49 +1002,41 @@ export default function ConsumptionDetailPanel({
           data-detail-scroll=""
           hidden={showMobileCopilot}
         >
-          <header className={styles.detailHeader}>
-            <div>
-              <span className={styles.detailKicker}>单集详情</span>
-              <p>{item.podcast_title}</p>
-              {item.collection_sources?.[0] && (
-                <p className={styles.detailCollectionSource}>
-                  来自清单{" "}
-                  {item.collection_sources[0].collection_id ? <a href={`/collections/${item.collection_sources[0].collection_id}`}>《{item.collection_sources[0].collection_title}》</a> : <span>《{item.collection_sources[0].collection_title}》（本地清单已删除）</span>}
-                  {" "}
-                  <a
-                    href={item.collection_sources[0].collection_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    打开源站
-                  </a>
-                </p>
+          <header className={styles.detailHero}>
+            <p className={styles.detailSeries}>{item.podcast_title}</p>
+            <h1 id="consumption-detail-title" className={styles.detailTitle}>
+              {titleDetail ? (
+                <>
+                  {episodeTitle}
+                  <span className={styles.detailSubtitle}>
+                    <span className="sr-only"> | </span>{titleDetail}
+                  </span>
+                </>
+              ) : item.episode_title}
+            </h1>
+            <div className={styles.detailMetaLine}>
+              {item.episode_no && <span>{item.episode_no}</span>}
+              {item.podcast_author && item.podcast_author !== item.podcast_title && (
+                <span>{item.podcast_author}</span>
               )}
+              <span><span className="sr-only">时长 </span>{formatDuration(item.duration)}</span>
+              <span><span className="sr-only">发布日期 </span>{formatPublishedDate(item.published_date)}</span>
             </div>
-          </header>
 
-          <section className={styles.detailHero}>
-            <div className={styles.detailTitleBlock}>
-              <div className={styles.detailMetaLine}>
-                <span className={styles.detailEpisodeNo}>
-                  {item.episode_no || "EPISODE"}
-                </span>
-                <span className={styles.detailByline}>
-                  {item.podcast_author || item.podcast_title}
-                </span>
-                <dl className={styles.detailFacts}>
-                  <div>
-                    <dt>时长</dt>
-                    <dd>{formatDuration(item.duration)}</dd>
-                  </div>
-                  <div>
-                    <dt>发布日期</dt>
-                    <dd>{formatPublishedDate(item.published_date)}</dd>
-                  </div>
-                </dl>
-              </div>
-              <h1 id="consumption-detail-title">{item.episode_title}</h1>
-            </div>
+            {item.collection_sources?.[0] && (
+              <p className={styles.detailCollectionSource}>
+                来自清单{" "}
+                {item.collection_sources[0].collection_id ? <a href={`/collections/${item.collection_sources[0].collection_id}`}>《{item.collection_sources[0].collection_title}》</a> : <span>《{item.collection_sources[0].collection_title}》（本地清单已删除）</span>}
+                {" "}
+                <a
+                  href={item.collection_sources[0].collection_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  打开源站
+                </a>
+              </p>
+            )}
 
             {isMobileViewport && (
               <div className={styles.detailHeroActions}>
@@ -1001,7 +1044,7 @@ export default function ConsumptionDetailPanel({
                 {queueSwitchMenu}
               </div>
             )}
-          </section>
+          </header>
 
           {queueMoveFailure && (
             <div className={styles.detailNotice} role="alert">
@@ -1206,7 +1249,12 @@ export default function ConsumptionDetailPanel({
             aria-labelledby="detail-tab-notes"
             hidden={activeTab !== "notes"}
           >
-            <EpisodeMetadata item={item} onItemChange={onItemChange} />
+            <EpisodeMetadata
+              key={item.episode_id}
+              item={item}
+              active={activeTab === "notes" && !showMobileCopilot}
+              onItemChange={onItemChange}
+            />
           </div>
         </div>
 

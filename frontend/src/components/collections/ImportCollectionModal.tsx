@@ -325,7 +325,7 @@ export default function ImportCollectionModal({
               {preview.duplicate ? (
                 <button
                   type="button"
-                  className="collection-btn-primary"
+                  className="editorial-btn editorial-btn--primary"
                   onClick={() => void openExistingCollection()}
                   disabled={importing || !preview.existing_collection_id}
                 >
@@ -334,7 +334,7 @@ export default function ImportCollectionModal({
               ) : (
                 <button
                   type="button"
-                  className="collection-btn-primary"
+                  className="editorial-btn editorial-btn--primary"
                   onClick={() => void runConfirm()}
                   disabled={importing}
                 >
@@ -353,7 +353,7 @@ export default function ImportCollectionModal({
               </button>
               <button
                 type="button"
-                className="collection-btn-primary"
+                className="editorial-btn editorial-btn--primary"
                 onClick={() => void runPreview()}
                 disabled={previewing || !url.trim()}
               >

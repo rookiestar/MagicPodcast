@@ -491,7 +491,7 @@ export default function CollectionDetailContent({
                   {!item.adopted_episode_id && (
                     <button
                       type="button"
-                      className="collection-btn-primary"
+                      className="editorial-btn editorial-btn--primary"
                       disabled={adoptingItemIDs.has(item.id)}
                       onClick={() => void adopt(item)}
                     >

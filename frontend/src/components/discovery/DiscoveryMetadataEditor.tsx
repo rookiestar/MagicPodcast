@@ -111,7 +111,7 @@ export default function DiscoveryMetadataEditor({
               isSavingNotes={isBusy}
               textareaRows={5}
               editButtonClassName="podcast-management-link"
-              saveButtonClassName="podcast-management-primary"
+              saveButtonClassName="editorial-btn editorial-btn--primary"
               cancelButtonClassName="podcast-management-secondary"
               readOnlyClassName="podcast-notes-readonly"
               emptyClassName="podcast-notes-empty"

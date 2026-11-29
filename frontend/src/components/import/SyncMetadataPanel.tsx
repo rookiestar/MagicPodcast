@@ -29,11 +29,7 @@ export default function SyncMetadataPanel({
           type="button"
           onClick={onSync}
           disabled={disabled}
-          className={`editorial-btn editorial-btn--primary min-h-[44px] px-6 py-2.5 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 ${
-            disabled
-              ? "cursor-not-allowed is-disabled"
-              : "cursor-pointer"
-          }`}
+          className="editorial-btn editorial-btn--primary"
         >
           <IconRefresh aria-hidden="true" />
           {syncing ? "同步中..." : "开始同步"}

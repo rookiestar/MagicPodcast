@@ -10,8 +10,11 @@
     --editorial-ink: #28231e;
     --editorial-muted: #6f6559;
     --editorial-rule: #d8cfc0;
-    --editorial-primary: #ff8a3d;
-    --editorial-primary-hover: #f47a2f;
+    --editorial-primary: #ede5d8;
+    --editorial-primary-ink: #625448;
+    --editorial-primary-hover: #e6dbcc;
+    --editorial-primary-active: #ded2c1;
+    --editorial-field-focus: #594f43;
     --editorial-focus: #1768d0;
     --editorial-paper-wash: linear-gradient(rgba(248, 245, 237, 0.8), rgba(248, 245, 237, 0.8));
     --page-gutter: 16px;
@@ -1055,7 +1058,6 @@
     font-weight: 600;
   }
 
-  .podcast-management-primary,
   .podcast-management-secondary {
     min-height: 44px;
     padding: 0 14px;
@@ -1063,11 +1065,6 @@
     border-radius: 1px;
     font-size: 12px;
     font-weight: 600;
-  }
-
-  .podcast-management-primary {
-    color: #171717;
-    background: #ff8a3d;
   }
 
   .podcast-management-secondary {
@@ -4870,12 +4867,28 @@
 }
 
 .editorial-btn--primary {
-  color: #171717;
+  padding-inline: 18px;
+  border-color: transparent;
+  border-radius: 3px;
+  color: var(--editorial-primary-ink);
   background: var(--editorial-primary);
+  font-size: var(--type-body-size);
+  font-weight: 500;
+  letter-spacing: normal;
 }
 
 .editorial-btn--primary:hover:not(:disabled) {
+  color: var(--editorial-primary-ink);
   background: var(--editorial-primary-hover);
+}
+
+.editorial-btn--primary:active:not(:disabled) {
+  background: var(--editorial-primary-active);
+  transform: none;
+}
+
+.editorial-btn--primary:focus-visible {
+  outline-color: var(--editorial-field-focus);
 }
 
 .editorial-btn--solid {
@@ -6647,21 +6660,6 @@ textarea.editorial-field {
   padding-top: 24px;
 }
 
-.import-page .import-primary-action .editorial-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  /* 本页主动作字号：覆盖共享 .editorial-btn 的 12px（仅导入页范围）。 */
-  font-size: 0.875rem;
-}
-
-.import-page .import-primary-action .is-disabled {
-  border-color: #c7bbab;
-  color: #8c8275;
-  background: #e6ded1;
-  opacity: 1;
-}
-
 .import-page .import-log-column {
   min-width: 0;
   padding: 20px;
@@ -8207,31 +8205,6 @@ textarea.editorial-field {
   gap: 8px;
 }
 
-.collection-import-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0 14px;
-  border: 1px solid #171717;
-  background: var(--editorial-primary);
-  color: var(--editorial-ink);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.collection-import-button:hover {
-  color: var(--editorial-ink);
-  background: var(--editorial-primary-hover);
-  border-color: #c4552a;
-}
-
-.collection-import-button:focus-visible {
-  outline: 2px solid var(--editorial-focus);
-  outline-offset: 2px;
-}
-
 .collection-search {
   position: relative;
   display: flex;
@@ -8273,7 +8246,6 @@ textarea.editorial-field {
 }
 
 /* Shared buttons (list cards, detail actions, modal). */
-.collection-btn-primary,
 .collection-btn-secondary {
   display: inline-flex;
   align-items: center;
@@ -8288,22 +8260,6 @@ textarea.editorial-field {
   cursor: pointer;
 }
 
-.collection-btn-primary {
-  background: var(--editorial-primary);
-  color: var(--editorial-ink);
-}
-
-.collection-btn-primary:hover:not(:disabled) {
-  background: var(--editorial-primary-hover);
-  border-color: #c4552a;
-  color: var(--editorial-ink);
-}
-
-.collection-btn-primary:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
 .collection-btn-secondary {
   background: transparent;
   color: #171717;
@@ -8314,7 +8270,6 @@ textarea.editorial-field {
   border-color: #c4552a;
 }
 
-.collection-btn-primary:focus-visible,
 .collection-btn-secondary:focus-visible {
   outline: 2px solid var(--editorial-focus);
   outline-offset: 2px;
