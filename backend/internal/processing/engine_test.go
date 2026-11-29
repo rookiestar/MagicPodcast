@@ -222,13 +222,13 @@ func TestEngineNativeMinutesPipelineSkipsRuntimeAndPublishesCompleteArtifacts(t 
 		SkillVersions: map[string]string{"lark-minutes": "1.0.0"},
 	}}}
 	runtime := &fakeRuntime{err: errors.New("must not execute")}
-	bridge := &fakeBridge{target: "ima", version: "fake-v2"}
+	bridge := &fakeBridge{target: "test-bridge", version: "fake-v2"}
 	engine, err := NewEngine(
 		service,
 		transcriber,
 		runtime,
 		store,
-		[]BridgeBinding{{Destination: "manual-import", Adapter: bridge}},
+		[]BridgeBinding{{Destination: "test-library", Adapter: bridge}},
 	)
 	require.NoError(t, err)
 
@@ -1266,9 +1266,9 @@ func TestEngineKnowledgeDeliveriesAreIndependentPerTargetAndDestination(t *testi
 		),
 	}
 	successful := &fakeBridge{
-		target:  "ima",
-		version: "fake-ima-v1",
-		receipt: DeliveryReceipt{RemoteRef: "package-1"},
+		target:  "archive",
+		version: "fake-archive-v1",
+		receipt: DeliveryReceipt{RemoteRef: "document-1"},
 	}
 	pkg := KnowledgePackage{
 		EpisodeID:       episode.ID,
@@ -1288,7 +1288,7 @@ func TestEngineKnowledgeDeliveriesAreIndependentPerTargetAndDestination(t *testi
 		context.Background(),
 		artifact,
 		pkg,
-		BridgeBinding{Destination: "manual-package", Adapter: successful},
+		BridgeBinding{Destination: "library", Adapter: successful},
 	))
 
 	detail, err := service.GetProcessingRun(context.Background(), run.ID)
@@ -1302,8 +1302,8 @@ func TestEngineKnowledgeDeliveriesAreIndependentPerTargetAndDestination(t *testi
 		keyByTarget[delivery.Target] = delivery.DeliveryKey
 	}
 	require.Equal(t, models.DeliveryStatusFailed, statusByTarget["gemini"])
-	require.Equal(t, models.DeliveryStatusDelivered, statusByTarget["ima"])
-	require.NotEqual(t, keyByTarget["gemini"], keyByTarget["ima"])
+	require.Equal(t, models.DeliveryStatusDelivered, statusByTarget["archive"])
+	require.NotEqual(t, keyByTarget["gemini"], keyByTarget["archive"])
 }
 
 func TestEnginePersistsSuccessfulDeliveryAfterContextCancellation(t *testing.T) {

@@ -228,7 +228,6 @@ type ProcessingConfig struct {
 	ExternalPollInterval time.Duration            `mapstructure:"external_poll_interval"`
 	WorkerBatchSize      int                      `mapstructure:"worker_batch_size"`
 	Runtime              ProcessingRuntimeConfig  `mapstructure:"runtime"`
-	IMA                  ProcessingIMAConfig      `mapstructure:"ima"`
 	Schedule             ProcessingScheduleConfig `mapstructure:"schedule"`
 }
 
@@ -236,12 +235,6 @@ type ProcessingRuntimeConfig struct {
 	Python     string `mapstructure:"python"`
 	HostScript string `mapstructure:"host_script"`
 	WorkRoot   string `mapstructure:"work_root"`
-}
-
-type ProcessingIMAConfig struct {
-	Enabled     bool   `mapstructure:"enabled"`
-	PackageRoot string `mapstructure:"package_root"`
-	Destination string `mapstructure:"destination"`
 }
 
 type ProcessingScheduleConfig struct {
@@ -355,9 +348,6 @@ func bindProcessingEnvKeys() {
 		"processing.runtime.python",
 		"processing.runtime.host_script",
 		"processing.runtime.work_root",
-		"processing.ima.enabled",
-		"processing.ima.package_root",
-		"processing.ima.destination",
 		"processing.schedule.enabled",
 		"processing.schedule.cron",
 		"processing.schedule.timezone",
@@ -650,28 +640,6 @@ func (c *Config) Validate() error {
 			c.Processing.WorkerBatchSize < 1 {
 			return fmt.Errorf("processing worker configuration is invalid")
 		}
-		if c.Processing.IMA.Enabled {
-			packageRoot := filepath.Clean(strings.TrimSpace(c.Processing.IMA.PackageRoot))
-			if !filepath.IsAbs(packageRoot) ||
-				packageRoot == filepath.Clean(string(os.PathSeparator)) {
-				return fmt.Errorf("processing ima package_root must be an absolute path")
-			}
-			destination := strings.TrimSpace(c.Processing.IMA.Destination)
-			if destination == "" ||
-				destination != c.Processing.IMA.Destination ||
-				len(destination) > 255 ||
-				destination == "." ||
-				destination == ".." ||
-				filepath.IsAbs(destination) ||
-				strings.ContainsAny(destination, `/\`) {
-				return fmt.Errorf("processing ima destination must be a safe identity")
-			}
-			for _, character := range destination {
-				if character < 0x20 || character == 0x7f {
-					return fmt.Errorf("processing ima destination must be a safe identity")
-				}
-			}
-		}
 		if c.Processing.Schedule.Enabled {
 			cronExpression := strings.TrimSpace(c.Processing.Schedule.Cron)
 			timezone := strings.TrimSpace(c.Processing.Schedule.Timezone)
@@ -690,8 +658,6 @@ func (c *Config) Validate() error {
 			c.Processing.Schedule.Cron = normalizedCron
 			c.Processing.Schedule.Timezone = timezone
 		}
-	} else if c.Processing.IMA.Enabled {
-		return fmt.Errorf("processing ima requires processing to be enabled")
 	} else if c.Processing.Schedule.Enabled {
 		return fmt.Errorf("processing schedule requires processing to be enabled")
 	}
