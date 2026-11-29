@@ -687,6 +687,40 @@ describe("EpisodeProcessingPanel", () => {
     await waitFor(() => expect(apiMocks.getRun).toHaveBeenCalledWith(32));
   });
 
+  it("guides a Focus episode through checking an uncertain Feishu upload", async () => {
+    const run: ProcessingRun = {
+      ...failedRun,
+      pipeline_version: "focus-processing-v2",
+      error_code: "lark_drive_result_unknown",
+      error_retryable: false,
+    };
+    apiMocks.listEpisodeRuns.mockResolvedValue([run]);
+    apiMocks.getRun.mockResolvedValue({
+      ...detail(run),
+      current_artifact: undefined,
+      external_result_unresolved: true,
+      feishu_retry_step: "drive_upload_intent",
+    });
+    apiMocks.retry
+      .mockRejectedValueOnce({ response: { data: { error: { message: "未找到对应音频" } } } })
+      .mockResolvedValueOnce({
+        run: { ...run, id: 32, status: "queued", error_code: undefined },
+        reused_active: false,
+        reused_successful: false,
+        preparing_audio: false,
+      });
+    render(<EpisodeProcessingPanel item={item} />);
+
+    fireEvent.click(await screen.findByText("核对飞书并继续"));
+    expect(screen.queryByRole("button", { name: "重试转写" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查找并继续" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("未找到对应音频");
+    expect(apiMocks.retry).toHaveBeenNthCalledWith(1, run.id, {});
+    fireEvent.click(screen.getByRole("button", { name: "确认未创建，继续" }));
+    await waitFor(() => expect(apiMocks.retry).toHaveBeenNthCalledWith(2, run.id, { confirmed_absent: true }));
+    await waitFor(() => expect(apiMocks.getRun).toHaveBeenCalledWith(32));
+  });
+
   it("restarts a failed legacy run while preserving old content on slow failure", async () => {
     let rejectStart: (reason: Error) => void = () => undefined;
     apiMocks.listEpisodeRuns.mockResolvedValue([failedRun]);

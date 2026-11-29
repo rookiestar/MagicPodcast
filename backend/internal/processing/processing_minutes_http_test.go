@@ -131,23 +131,28 @@ func newMinutesHTTPHarness(t *testing.T, steps []scriptedMinutesStep) *minutesHT
 	store, err := processing.NewDiskArtifactStore(t.TempDir())
 	require.NoError(t, err)
 	resolver := nativeMinutesResolver{digest: digest}
+	runner := &scriptedMinutesRunner{steps: steps}
+	workRoot := t.TempDir()
+	audioDirectory, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	audioPath := filepath.Join(audioDirectory, "asset-1.m4a")
+	require.NoError(t, os.WriteFile(audioPath, []byte("audio fixture"), 0o600))
+	adapter, err := processing.NewFeishuMinutesAdapterForTest(
+		runner.Run,
+		workRoot,
+		func(context.Context, uint) (string, string, error) {
+			return audioPath, digest, nil
+		},
+		clock.Now,
+	)
+	require.NoError(t, err)
 	service := processing.NewService(
 		db,
 		processing.WithClock(clock.Now),
 		processing.WithProcessingInputResolver(resolver),
 		processing.WithArtifactReader(store),
+		processing.WithFeishuRetryRecovery(adapter),
 	)
-	runner := &scriptedMinutesRunner{steps: steps}
-	workRoot := t.TempDir()
-	adapter, err := processing.NewFeishuMinutesAdapterForTest(
-		runner.Run,
-		workRoot,
-		func(context.Context, uint) (string, string, error) {
-			return "", "", errors.New("unused")
-		},
-		clock.Now,
-	)
-	require.NoError(t, err)
 	engine, err := processing.NewEngine(service, adapter, stubRuntime{}, store, nil)
 	require.NoError(t, err)
 	handler := handlers.NewProcessingHandler(service, nil)
@@ -285,6 +290,37 @@ func (h *minutesHTTPHarness) getRun(runID uint) *httptest.ResponseRecorder {
 	response := h.request(http.MethodGet, fmt.Sprintf("/api/v1/processing-runs/%d", runID), "")
 	h.assertNoLeak(response.Body.String())
 	return response
+}
+
+func TestMinutesHTTPChecksUncertainDriveBeforeRetrying(t *testing.T) {
+	h := newMinutesHTTPHarness(t, []scriptedMinutesStep{
+		{err: errors.New("unknown upload result")},
+		{output: []byte(`{"ok":true,"data":{"has_more":false,"files":[{"name":"asset-1.m4a","type":"file","token":"boxcn_http_123"}]}}`)},
+		{output: []byte(`{"minute_url":"https://example.feishu.cn/minutes/obcn_http_123"}`)},
+	})
+	run := h.start(models.ProcessingTriggerManual)
+	failed, err := h.engine.Advance(context.Background(), run.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.ProcessingRunStatusFailed, failed.Status)
+	detail := h.getRun(run.ID)
+	require.Contains(t, detail.Body.String(), `"feishu_retry_step":"drive_upload_intent"`)
+	path := fmt.Sprintf("/api/v1/processing-runs/%d/retry", run.ID)
+	require.Equal(t, http.StatusConflict, h.request(http.MethodPost, path, "").Code)
+	require.Equal(t, http.StatusBadRequest, h.request(http.MethodPost, path, `{"recovery":{"unknown":true}}`).Code)
+	retry := h.request(http.MethodPost, path, `{"recovery":{}}`)
+	require.Equal(t, http.StatusCreated, retry.Code, retry.Body.String())
+	h.assertNoLeak(retry.Body.String())
+	require.Len(t, h.runner.calls, 2)
+	require.Equal(t, []string{"drive", "files", "list"}, h.runner.calls[1].args[:3])
+	var response struct {
+		Data processing.StartResult `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(retry.Body.Bytes(), &response))
+	waiting, err := h.engine.Advance(context.Background(), response.Data.Run.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.ProcessingRunStatusWaitingExternal, waiting.Status)
+	require.Len(t, h.runner.calls, 3)
+	require.Equal(t, []string{"minutes", "+upload", "--file-token", "boxcn_http_123"}, h.runner.calls[2].args[:4])
 }
 
 func writeHTTPTranscript(cwd string) {

@@ -198,6 +198,7 @@ func main() {
 			processing.WithAudioPreparer(audioStore),
 			processing.WithArtifactReader(artifactStore),
 			processing.WithAudioRecovery(audioRecovery),
+			processing.WithFeishuRetryRecovery(minutesAdapter),
 		)
 		bridges, err := newProcessingBridgeBindings(cfg.Processing)
 		if err != nil {

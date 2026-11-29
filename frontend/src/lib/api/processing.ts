@@ -6,6 +6,7 @@ import type {
   ArtifactContent,
   AudioRecoveryEnqueueResult,
   EpisodeAudioAsset,
+  FeishuRetryResolution,
   ProcessingErrorDetails,
   ProcessingRun,
   ProcessingRunDetail,
@@ -96,9 +97,11 @@ export const processingApi = {
     return handleResponse(response);
   },
 
-  retry: async (runId: number): Promise<ProcessingStartResult> => {
+  retry: async (runId: number, recovery?: FeishuRetryResolution): Promise<ProcessingStartResult> => {
     const response = await api.post<ApiResponse<ProcessingStartResult>>(
       `/api/v1/processing-runs/${runId}/retry`,
+      recovery ? { recovery } : undefined,
+      recovery ? inlineApiErrorConfig : undefined,
     );
     return handleResponse(response);
   },
