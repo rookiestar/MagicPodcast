@@ -599,51 +599,55 @@ export default function WorkflowReportWorkbench({
               {hasToday ? "回到今日" : "回到最新"}
             </button>
           )}
-          <button
-            ref={historyTriggerRef}
-            type="button"
-            className="workflow-report-history-trigger"
-            onClick={openHistory}
-            aria-haspopup="dialog"
-            aria-expanded={historyOpen}
-          >
-            <IconHistory size={18} aria-hidden />
-            往期
-          </button>
-          {canSwitch && (
-            <div
-              className="workflow-report-switchers"
-              role="group"
-              aria-label="按完成时间浏览报告"
+          <div className="workflow-report-history-actions">
+            <button
+              ref={historyTriggerRef}
+              type="button"
+              className="editorial-quiet-action workflow-report-history-trigger"
+              onClick={openHistory}
+              aria-haspopup="dialog"
+              aria-expanded={historyOpen}
             >
-              <button
-                type="button"
-                className="workflow-report-arrow"
-                onClick={goPrev}
-                disabled={safeIndex <= 0}
-                aria-label="查看更新一份报告"
+              <IconHistory size={18} aria-hidden />
+              往期
+            </button>
+            {canSwitch && (
+              <div
+                className="workflow-report-switchers"
+                role="group"
+                aria-label="按完成时间浏览报告"
               >
-                <IconChevronLeft size={20} aria-hidden />
-              </button>
-              <span
-                className="workflow-report-position"
-                role="status"
-                aria-live="polite"
-                aria-atomic="true"
-              >
-                {safeIndex + 1} / {defaultReports.length}
-              </span>
-              <button
-                type="button"
-                className="workflow-report-arrow"
-                onClick={goNext}
-                disabled={safeIndex >= defaultReports.length - 1}
-                aria-label="查看更早一份报告"
-              >
-                <IconChevronRight size={20} aria-hidden />
-              </button>
-            </div>
-          )}
+                <button
+                  type="button"
+                  className="editorial-quiet-action editorial-quiet-action--icon"
+                  onClick={goPrev}
+                  disabled={safeIndex <= 0}
+                  aria-label="查看更新一份报告"
+                  title="查看更新一份报告"
+                >
+                  <IconChevronLeft size={20} aria-hidden />
+                </button>
+                <span
+                  className="workflow-report-position"
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  {safeIndex + 1} / {defaultReports.length}
+                </span>
+                <button
+                  type="button"
+                  className="editorial-quiet-action editorial-quiet-action--icon"
+                  onClick={goNext}
+                  disabled={safeIndex >= defaultReports.length - 1}
+                  aria-label="查看更早一份报告"
+                  title="查看更早一份报告"
+                >
+                  <IconChevronRight size={20} aria-hidden />
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -731,7 +735,7 @@ export default function WorkflowReportWorkbench({
                     </EpisodeLink>
                     <button
                       type="button"
-                      className="workflow-report-episode-toggle"
+                      className="editorial-quiet-action editorial-quiet-action--icon workflow-report-episode-toggle"
                       aria-label={`${expanded ? "收起" : "展开"}单集详情：${episode.episode_title}`}
                       aria-expanded={expanded}
                       aria-controls={`report-ep-detail-${activeReport.id}-${episode.episode_id}`}
@@ -748,7 +752,8 @@ export default function WorkflowReportWorkbench({
                     </button>
                     <button
                       type="button"
-                      className={`workflow-report-shortlist ${queue ? `is-on is-${queue}` : ""}`}
+                      className="editorial-quiet-action editorial-quiet-action--icon workflow-report-shortlist"
+                      data-state={queue ?? "pending"}
                       aria-label={collectLabel}
                       aria-pressed={queue === "inbox"}
                       aria-busy={saving || undefined}

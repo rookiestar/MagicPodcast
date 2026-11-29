@@ -238,7 +238,7 @@ export default function WorkflowsPage() {
                           <small>下次执行 · {workflow.is_enabled ? formatDateTime(workflow.stats?.next_execution) : "已停用"}</small>
                         </div>
                         <div className="workflow-rhythm-actions">
-                          <button type="button" className="workflow-quiet-action" onClick={(e) => handleTrigger(workflow.id, e)} disabled={triggeringId === workflow.id} aria-label={`执行工作流：${workflow.name}`} title="执行工作流">
+                          <button type="button" className="editorial-quiet-action editorial-quiet-action--icon" onClick={(e) => handleTrigger(workflow.id, e)} disabled={triggeringId === workflow.id} aria-label={`执行工作流：${workflow.name}`} title="执行工作流">
                             {triggeringId === workflow.id ? <IconLoader2 size={18} className="animate-spin" aria-hidden="true" /> : <IconPlayerPlay size={18} aria-hidden="true" />}
                           </button>
                           <WorkflowActionMenu workflow={workflow} onToggle={handleToggle} onEdit={handleEdit} onDelete={handleDelete} />

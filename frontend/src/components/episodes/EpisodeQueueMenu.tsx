@@ -109,7 +109,7 @@ export default function EpisodeQueueMenu({
         <button
           ref={menu.triggerRef}
           type="button"
-          className={styles.queueMenuTrigger}
+          className={`editorial-quiet-action ${styles.queueMenuTrigger}`}
           aria-label={`${label}，${episode.title}，打开队列菜单`}
           aria-haspopup="menu"
           aria-expanded={menu.open}

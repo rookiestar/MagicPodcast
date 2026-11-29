@@ -3394,10 +3394,8 @@
     color: #5d574f;
   }
 
-  .workflow-report-history-trigger,
   .workflow-report-back-today,
-  .workflow-report-mobile-toggle,
-  .workflow-report-arrow {
+  .workflow-report-mobile-toggle {
     min-height: 44px;
     min-width: 44px;
     display: inline-flex;
@@ -3412,17 +3410,16 @@
     cursor: pointer;
   }
 
-  .workflow-report-history-trigger:focus-visible,
   .workflow-report-back-today:focus-visible,
-  .workflow-report-mobile-toggle:focus-visible,
-  .workflow-report-arrow:focus-visible {
+  .workflow-report-mobile-toggle:focus-visible {
     outline: 3px solid #1768d0;
     outline-offset: 2px;
   }
 
-  .workflow-report-arrow:disabled {
-    opacity: 0.35;
-    cursor: not-allowed;
+  .workflow-report-history-trigger {
+    --editorial-quiet-padding: 0 10px;
+    white-space: nowrap;
+    font: 600 12px/1 var(--font-mono);
   }
 
   .workflow-report-mobile-toggle {
@@ -3437,14 +3434,19 @@
     transform: rotate(180deg);
   }
 
+  .workflow-report-history-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
   .workflow-report-switchers {
     display: inline-flex;
     align-items: stretch;
     flex-shrink: 0;
     gap: 0;
-    margin-left: 2px;
-    padding-left: 8px;
-    border-left: 1px solid #171717;
+    padding-left: 4px;
+    border-left: 1px solid var(--editorial-rule);
   }
 
   .workflow-report-position {
@@ -3453,7 +3455,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 0 8px;
+    padding: 0 4px;
+    white-space: nowrap;
     font: 600 12px/1 var(--font-mono);
     color: #171717;
   }
@@ -3539,15 +3542,13 @@
     color: inherit;
   }
 
-  .workflow-report-episode-main:focus-visible,
-  .workflow-report-episode-toggle:focus-visible {
+  .workflow-report-episode-main:focus-visible {
     outline: 3px solid #1768d0;
     outline-offset: 2px;
   }
 
   .workflow-report-episode-main:hover { color: inherit; text-decoration: none; }
   .workflow-report-episode-main:hover .workflow-report-episode-title { text-decoration: underline; }
-  .workflow-report-episode-toggle { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; }
 
   @media (max-width: 767px) {
     .workflow-report-episode-row { grid-template-columns: minmax(0, 1fr) 44px; gap: 4px 8px; }
@@ -3590,46 +3591,6 @@
     margin: 4px 0 0;
     font: 600 11px/1.3 var(--font-mono);
     color: #6a6359;
-  }
-
-  .workflow-report-shortlist {
-    width: 44px;
-    height: 44px;
-    min-width: 44px;
-    min-height: 44px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border: 1px solid transparent;
-    background: transparent;
-    color: #e96321;
-    cursor: pointer;
-  }
-
-  .workflow-report-shortlist.is-on {
-    color: #1768d0;
-  }
-
-  .workflow-report-shortlist.is-focus {
-    color: #c4552a;
-  }
-
-  .workflow-report-shortlist.is-someday {
-    color: #7a5b92;
-  }
-
-  .workflow-report-shortlist.is-done {
-    color: #4f7462;
-  }
-
-  .workflow-report-shortlist:focus-visible {
-    outline: 3px solid #1768d0;
-    outline-offset: 2px;
-  }
-
-  .workflow-report-shortlist:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
   }
 
   .workflow-report-episode-detail {
@@ -4095,28 +4056,6 @@
     font-size: 11px;
   }
 
-  .discovery-focus-add {
-    width: 44px;
-    height: 44px;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: 1px solid #171717;
-    color: #171717;
-    background: transparent;
-  }
-
-  .discovery-focus-add svg {
-    width: 20px;
-    height: 20px;
-  }
-
-  .discovery-focus-add:focus-visible,
-  .discovery-focus-selector button:focus-visible {
-    outline: 3px solid #1768d0;
-    outline-offset: 2px;
-  }
-
   .discovery-focus-error {
     grid-column: 1 / -1;
     margin: 0;
@@ -4175,18 +4114,6 @@
     margin-top: 3px;
     color: #6a6359;
     font-size: 12px;
-  }
-
-  .discovery-focus-selector header button,
-  .discovery-focus-selector-list li > button {
-    width: 44px;
-    height: 44px;
-    flex: 0 0 44px;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: 1px solid #171717;
-    background: transparent;
   }
 
   .discovery-focus-selector-list {
@@ -4808,6 +4735,82 @@
    ============================================================ */
 
 /* Shared editorial primitives — only take effect where applied. */
+.editorial-quiet-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: var(--editorial-quiet-padding, 0);
+  border: 0;
+  border-radius: 6px;
+  color: var(--editorial-quiet-ink, var(--editorial-ink));
+  background: transparent;
+  cursor: pointer;
+}
+
+.editorial-quiet-action--icon {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+}
+
+.editorial-quiet-action:focus-visible {
+  outline: 2px solid var(--editorial-focus);
+  outline-offset: 2px;
+}
+
+.editorial-quiet-action:not(:disabled, [aria-disabled="true"]):is(
+  :focus-visible, :active, [aria-expanded="true"]
+) {
+  color: var(--editorial-quiet-accent, #9f4310);
+  background-color: var(--editorial-quiet-wash, rgb(215 104 29 / 8%));
+}
+
+@media (hover: hover) {
+  .editorial-quiet-action:not(:disabled, [aria-disabled="true"]):hover {
+    color: var(--editorial-quiet-accent, #9f4310);
+    background-color: var(--editorial-quiet-wash, rgb(215 104 29 / 8%));
+  }
+}
+
+.editorial-quiet-action:disabled,
+.editorial-quiet-action[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* A filled bookmark communicates queue status even when the action is unavailable. */
+:is(.workflow-report-shortlist, .discovery-card-action) {
+  --editorial-quiet-ink: #9f4310;
+}
+
+:is(.workflow-report-shortlist, .discovery-card-action)[data-state]:not([data-state="pending"]):disabled:not([aria-busy="true"]) {
+  opacity: 1;
+  cursor: default;
+}
+
+:is(.workflow-report-shortlist, .discovery-card-action)[data-state="inbox"] {
+  --editorial-quiet-ink: #1768d0;
+}
+
+:is(.workflow-report-shortlist, .discovery-card-action)[data-state="focus"] {
+  --editorial-quiet-ink: #a84a22;
+}
+
+:is(.workflow-report-shortlist, .discovery-card-action)[data-state="someday"] {
+  --editorial-quiet-ink: #7a5b92;
+}
+
+:is(.workflow-report-shortlist, .discovery-card-action)[data-state="done"] {
+  --editorial-quiet-ink: #4f7462;
+}
+
+.discovery-card-action[data-state="discarded"] {
+  --editorial-quiet-ink: var(--editorial-muted);
+}
+
 .editorial-kicker {
   margin: 0;
   color: #8c3a16;
@@ -5584,8 +5587,8 @@ textarea.editorial-field {
   box-shadow: inset 0 0 0 2px #e96321;
 }
 
-.tag-card:focus-within {
-  outline: 2px solid #1768d0;
+.tag-card:has(.tag-card-checkbox:focus-visible) {
+  outline: 2px solid var(--editorial-focus);
   outline-offset: 2px;
 }
 
@@ -5600,18 +5603,8 @@ textarea.editorial-field {
 }
 
 .tag-card-action {
-  padding: 0;
-  border: 0;
-  color: inherit;
   text-align: left;
-  background: transparent;
-  cursor: pointer;
   font: inherit;
-}
-
-.tag-card-action:focus-visible {
-  outline: 2px solid #1768d0;
-  outline-offset: -2px;
 }
 
 .tag-card-dot {
@@ -5646,20 +5639,10 @@ textarea.editorial-field {
 }
 
 .tag-card-delete {
-  width: 44px;
-  height: 44px;
-  display: inline-grid;
-  place-items: center;
+  --editorial-quiet-ink: var(--editorial-muted);
+  --editorial-quiet-accent: #9d2d20;
+  --editorial-quiet-wash: rgb(157 45 32 / 8%);
   margin: 0 -8px 0 -4px;
-  border: 0;
-  color: #6f685e;
-  background: transparent;
-  transition: color 150ms ease;
-}
-
-.tag-card-delete:hover {
-  color: #9d2d20;
-  background: rgba(157, 45, 32, 0.08);
 }
 
 .tag-card-delete svg {
@@ -7444,8 +7427,7 @@ textarea.editorial-field {
   background: rgba(239, 229, 211, 0.46);
 }
 
-.discovery-candidate:focus-visible,
-.discovery-card-action:focus-visible {
+.discovery-candidate:focus-visible {
   position: relative;
   z-index: 1;
   outline: 3px solid #1768d0;
@@ -7518,46 +7500,9 @@ textarea.editorial-field {
   border-left: 1px solid #d7cbb9;
 }
 
-.discovery-card-action {
-  width: 44px;
-  height: 44px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 1px solid transparent;
-  color: #e96321;
-  background: transparent;
-  cursor: pointer;
-}
-
 .discovery-card-action svg {
   width: 19px;
   height: 19px;
-}
-
-.discovery-card-action[data-state="inbox"] {
-  color: #1768d0;
-}
-
-.discovery-card-action[data-state="focus"] {
-  color: #c4552a;
-}
-
-.discovery-card-action[data-state="someday"] {
-  color: #7a5b92;
-}
-
-.discovery-card-action[data-state="done"] {
-  color: #4f7462;
-}
-
-.discovery-card-action[data-state="discarded"] {
-  color: #746b60;
-}
-
-.discovery-card-action:disabled {
-  cursor: default;
-  opacity: 0.82;
 }
 
 .discovery-list-footer {
@@ -7575,48 +7520,14 @@ textarea.editorial-field {
   align-items: center;
 }
 
-.discovery-list-pagination button {
-  width: 44px;
-  height: 44px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 1px solid #8c8275;
-  color: #171717;
-  background: rgba(247, 241, 229, 0.92);
-  cursor: pointer;
-}
-
-.discovery-list-pagination button + span,
-.discovery-list-pagination span + button {
-  border-left: 0;
-}
-
-.discovery-list-pagination button:focus-visible {
-  position: relative;
-  z-index: 1;
-  outline: 3px solid #1768d0;
-  outline-offset: -3px;
-}
-
-.discovery-list-pagination button:disabled {
-  color: #a79b8a;
-  cursor: not-allowed;
-}
-
 .discovery-list-pagination button svg {
   width: 18px;
   height: 18px;
 }
 
-.discovery-list-pagination span {
-  min-height: 44px;
-  display: grid;
-  place-items: center;
-  padding: 0 10px;
-  border: 1px solid #8c8275;
-  color: #5d574f;
-  background: rgba(239, 229, 211, 0.64);
+.discovery-list-pagination > span {
+  text-align: center;
+  color: var(--editorial-muted);
 }
 
 .discovery-candidate-viewport .discovery-inline-empty {
@@ -8918,22 +8829,13 @@ textarea.editorial-field {
 .discovery-focus-heading:focus-visible { outline: 2px solid #1768d0; outline-offset: 3px; }
 .discovery-focus-heading:hover strong { text-decoration: underline; }
 
-.discovery-focus-rail .discovery-focus-add {
-  width: 28px;
-  height: 28px;
-  min-width: 28px;
-  min-height: 28px;
-  padding: 5px;
-  border: 1px solid #c8bba8;
-  border-radius: 0;
-  background: transparent;
-  color: #a84a22;
-  align-self: center;
+.discovery-focus-add {
+  --editorial-quiet-ink: #9f4310;
 }
-.discovery-focus-rail .discovery-focus-add svg { width: 16px; height: 16px; }
-.discovery-focus-rail .discovery-focus-add:hover {
-  border-color: #a84a22;
-  background: #f2e7d5;
+
+.discovery-focus-add svg {
+  width: 18px;
+  height: 18px;
 }
 
 /* Discovery rail: one editorial rhythm, separated by section rules. */
@@ -9005,8 +8907,8 @@ textarea.editorial-field {
   }
 
   .discovery-focus-rail .discovery-focus-summary {
-    grid-template-columns: minmax(0, 1fr) 28px;
-    gap: 14px 8px;
+    grid-template-columns: minmax(0, 1fr) 44px;
+    gap: 8px;
     border: 0;
     padding: 0 10px;
   }
@@ -9169,15 +9071,12 @@ textarea.editorial-field {
 .workflow-rhythm-schedule { display:grid; gap:2px; font:400 14px/1.5 var(--font-body); overflow-wrap:anywhere; }
 .workflow-rhythm-schedule small { color:#756c62; font-size:12px; }
 .workflow-rhythm-actions { display:flex; align-items:center; }
-.workflow-quiet-action { display:inline-flex; align-items:center; justify-content:center; width:44px; height:44px; flex:none; background:transparent; border:0; color:#686055; cursor:pointer; }
-.workflow-quiet-action:hover { background:#eee5d7; color:#a84a22; }
-.workflow-quiet-action:disabled { opacity:.45; cursor:not-allowed; }
 .workflow-more { position:relative; }
 .workflow-more-panel { position:absolute; right:0; top:44px; z-index:60; width:150px; padding:4px; border:1px solid #cfc3b1; background:#fffaf0; box-shadow:0 6px 18px #2d24191a; }
 .workflow-more-panel button { display:flex; align-items:center; gap:10px; width:100%; min-height:44px; padding:8px 12px; border:0; background:transparent; text-align:left; font-size:14px; cursor:pointer; }
 .workflow-more-panel button:hover { background:#eee5d7; }
 .workflow-more-panel .is-danger { color:#a23b2f; border-top:1px solid #ded6c9; }
-.workflow-rhythm-row :focus-visible { outline:2px solid #b34c1c; outline-offset:3px; }
+.workflow-rhythm-row :focus-visible:not(.editorial-quiet-action) { outline:2px solid #b34c1c; outline-offset:3px; }
 .workflow-rhythm-detail .workflow-panel { background:transparent; border:0; box-shadow:none; padding:8px 0 24px; }
 .workflow-rhythm-detail .workflow-panel > div > .mt-6 { border-bottom:1px solid #d8cfc0; padding-bottom:14px; }
 .workflow-rhythm-detail .workflow-panel :is(.bg-slate-50,.bg-white) { background:transparent; box-shadow:none; }

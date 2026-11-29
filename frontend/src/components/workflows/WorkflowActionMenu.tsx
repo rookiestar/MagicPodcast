@@ -53,7 +53,7 @@ export default function WorkflowActionMenu({
     }} onBlur={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget)) setIsOpen(false);
     }}>
-      <button type="button" onClick={() => setIsOpen(!isOpen)} className="workflow-quiet-action" aria-label={`更多操作：${workflow.name}`} aria-expanded={isOpen}>
+      <button type="button" onClick={() => setIsOpen(!isOpen)} className="editorial-quiet-action editorial-quiet-action--icon" title="更多操作" aria-label={`更多操作：${workflow.name}`} aria-expanded={isOpen}>
         <IconDots size={20} aria-hidden="true" />
       </button>
       {isOpen && (

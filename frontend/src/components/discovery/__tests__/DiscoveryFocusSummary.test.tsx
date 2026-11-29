@@ -118,6 +118,35 @@ describe("DiscoveryFocusSummary", () => {
     expect(links[7]).toHaveAttribute("title", "Focus 条目 7");
   });
 
+  it("returns keyboard focus to the opener after dismissing the Focus selector", async () => {
+    renderSummary();
+
+    const trigger = screen.getByRole("button", { name: "从 Inbox 添加到 Focus" });
+    trigger.focus();
+    fireEvent.click(trigger);
+
+    const close = screen.getByRole("button", { name: "关闭" });
+    expect(close).toHaveFocus();
+    const add = await screen.findByRole("button", {
+      name: "将 值得投入的单集 添加到 Focus",
+    });
+    add.focus();
+    fireEvent.keyDown(add, { key: "Tab" });
+    expect(close).toHaveFocus();
+
+    add.focus();
+    fireEvent.click(add);
+    const cancel = screen.getByRole("button", { name: "先不加入" });
+    expect(cancel).toHaveFocus();
+    fireEvent.keyDown(cancel, { key: "Escape" });
+    expect(add).toHaveFocus();
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.keyDown(add, { key: "Escape" });
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("requires explicit confirmation before exceeding the Focus soft limit", async () => {
     apiMocks.getSummary.mockResolvedValue({
       counts: { inbox: 1, focus: 7, someday: 0, done: 0 },
