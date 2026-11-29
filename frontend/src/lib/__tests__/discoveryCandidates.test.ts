@@ -62,6 +62,17 @@ describe("fetchDiscoveryCandidatesWithRetry", () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
+  it("cancels a queued retry when the page leaves", async () => {
+    const controller = new AbortController();
+    const request = vi.fn().mockResolvedValue(errorResponse(503));
+    const result = fetchDiscoveryCandidatesWithRetry(request as typeof fetch, [1000], controller.signal);
+    await Promise.resolve();
+    controller.abort();
+
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it("does not retry a clear client error", async () => {
     const request = vi.fn().mockResolvedValue(errorResponse(404));
 

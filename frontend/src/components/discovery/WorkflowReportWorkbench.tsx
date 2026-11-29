@@ -160,7 +160,6 @@ function EpisodeCover({
 }
 
 const noReports: HomepageReport[] = [];
-
 export function HomepageReportLoading() {
   return (
     <section
@@ -261,11 +260,10 @@ export default function WorkflowReportWorkbench({
           reportDayKey(report.completed_at, timezone) === latestHistoryDay,
       )
     : [];
-  const defaultReports = hasToday
-    ? todayReports
-    : latestReports ?? latestHistoryDayReports.map(
-        (report) => historyDayDetails[report.id] ?? report,
-      );
+  const defaultReports = (hasToday ? todayReports : latestReports ?? latestHistoryDayReports)
+    .map((report) =>
+      report.opening_only || report.metadata_only ? historyDayDetails[report.id] ?? report : report,
+    );
 
   const knownReport = defaultReports.find((report) => report.job_id === requestedJob)
     ?? historyReports.find((report) => report.job_id === requestedJob);
@@ -276,7 +274,9 @@ export default function WorkflowReportWorkbench({
   const activeReport = query.has("report") ? requestedReport ?? null : defaultReports[safeIndex] ?? null;
   const canSwitch = !historySelection && activeIndex >= 0 && defaultReports.length > 1;
   const knownReportId = requestedReport?.id;
-  const needsRequestedDetail = Boolean(requestedJob && (!requestedReport || requestedReport.metadata_only));
+  const needsRequestedDetail = Boolean(
+    requestedJob && (!requestedReport || requestedReport.metadata_only || requestedReport.opening_only),
+  );
   useEffect(() => {
     setHistoryLoadError("");
     if (!requestedJob || !needsRequestedDetail) {
@@ -297,43 +297,46 @@ export default function WorkflowReportWorkbench({
     return () => { active = false; };
   }, [requestedJob, needsRequestedDetail, knownReportId, reportRetry]);
 
+  const defaultBodyId = !requestedJob && activeReport &&
+    (activeReport.opening_only || (!hasToday && activeReport.metadata_only))
+    ? activeReport.id
+    : undefined;
+  const openingOnly = Boolean(activeReport?.opening_only);
   useEffect(() => {
-    if (requestedJob || hasToday || historySelection || !activeReport) {
+    setLatestHistoryLoadError("");
+    if (!defaultBodyId) {
       setLatestHistoryLoading(false);
-      setLatestHistoryLoadError("");
-      return;
-    }
-    if (!activeReport.metadata_only) {
-      setLatestHistoryLoading(false);
-      setLatestHistoryLoadError("");
       return;
     }
 
     let cancelled = false;
     setLatestHistoryLoading(true);
-    setLatestHistoryLoadError("");
-    void fetchHomepageReportDetail(activeReport.id)
-      .then((report) => {
-        if (!cancelled) {
-          setHistoryDayDetails((current) => ({
-            ...current,
-            [report.id]: report,
-          }));
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setLatestHistoryLoadError("最新报告正文加载失败，可从往期重新选择。");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLatestHistoryLoading(false);
-      });
+    const loadBody = () => {
+      void fetchHomepageReportDetail(defaultBodyId)
+        .then((report) => {
+          if (!cancelled) setHistoryDayDetails((current) => ({ ...current, [report.id]: report }));
+        })
+        .catch(() => {
+          if (!cancelled) setLatestHistoryLoadError("报告正文暂时无法完整读取。");
+        })
+        .finally(() => {
+          if (!cancelled) setLatestHistoryLoading(false);
+        });
+    };
+
+    // Keep the opening readable before downloading the remaining body.
+    let followingFrame: number | undefined;
+    const firstFrame = openingOnly ? requestAnimationFrame(() => {
+      followingFrame = requestAnimationFrame(loadBody);
+    }) : undefined;
+    if (!openingOnly) loadBody();
 
     return () => {
       cancelled = true;
+      if (firstFrame !== undefined) cancelAnimationFrame(firstFrame);
+      if (followingFrame !== undefined) cancelAnimationFrame(followingFrame);
     };
-  }, [activeReport, hasToday, historySelection, requestedJob]);
+  }, [defaultBodyId, openingOnly, reportRetry]);
 
   useEffect(() => {
     setExpandedEpisodeIDs(new Set());
@@ -657,9 +660,10 @@ export default function WorkflowReportWorkbench({
       {latestHistoryLoadError && (
         <div className="workflow-report-inline-error" role="alert">
           {latestHistoryLoadError}
+          <button onClick={() => setReportRetry((value) => value + 1)}>重试读取报告</button>
         </div>
       )}
-      {latestHistoryLoading && (
+      {latestHistoryLoading && !openingOnly && (
         <p className="workflow-report-history-loading" role="status">
           正在加载报告正文…
         </p>
@@ -821,7 +825,7 @@ export default function WorkflowReportWorkbench({
               hasEpisodes ? "is-continuation" : ""
             }`}
           >
-            <MarkdownViewer content={previewBodyMarkdown} density="report" />
+            <MarkdownViewer content={previewBodyMarkdown} density="report" openingOnly={openingOnly} />
           </div>
         )}
       </div>

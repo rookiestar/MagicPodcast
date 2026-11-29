@@ -76,6 +76,16 @@ describe("WorkflowReportWorkbench", () => {
     vi.restoreAllMocks();
   });
 
+  it("retains the opening while finishing the default report", async () => {
+    const report = makeReport({ id: 110, workflow_name: "长报告", content: "开篇正文" });
+    fetchDetailMock.mockResolvedValue({ ...report, content: "开篇正文\n\n其余正文" });
+    render(<WorkflowReportWorkbench todayReports={[{ ...report, opening_only: true }]} />);
+
+    expect(screen.getByTestId("markdown-body")).toHaveTextContent("开篇正文");
+    await waitFor(() => expect(screen.getByTestId("markdown-body")).toHaveTextContent("其余正文"));
+    expect(fetchDetailMock).toHaveBeenCalledExactlyOnceWith(report.id);
+  });
+
   it("loads only the selected report body and fetches the directory when the drawer opens", async () => {
     const first = makeReport({ id: 101, workflow_name: "默认报告" });
     const second = makeReport({ id: 102, workflow_name: "第二份报告" });

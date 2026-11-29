@@ -48,10 +48,19 @@ function isRetryableStatus(status: number) {
   return status === 408 || status === 425 || status === 429 || status >= 500;
 }
 
-function wait(delayMs: number) {
+function wait(delayMs: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (delayMs <= 0) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    setTimeout(resolve, delayMs);
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, delayMs);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
   });
 }
 
@@ -198,15 +207,18 @@ export function writeDiscoveryCandidatesCache(
 export async function fetchDiscoveryCandidatesWithRetry(
   request: typeof fetch = fetch,
   retryDelaysMs: readonly number[] = DISCOVERY_RETRY_DELAYS_MS,
+  signal?: AbortSignal,
 ): Promise<DiscoveryCandidate[]> {
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
     try {
+      signal?.throwIfAborted();
+      const timeout = AbortSignal.timeout(DISCOVERY_FETCH_TIMEOUT_MS);
       const response = await request(DISCOVERY_CANDIDATES_PATH, {
         cache: "no-store",
         headers: { Accept: "application/json" },
-        signal: AbortSignal.timeout(DISCOVERY_FETCH_TIMEOUT_MS),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
 
       if (!response.ok) {
@@ -226,12 +238,13 @@ export async function fetchDiscoveryCandidatesWithRetry(
 
       return payload.data;
     } catch (error) {
+      signal?.throwIfAborted();
       lastError = error;
       const retryable =
         !(error instanceof DiscoveryCandidatesRequestError) || error.retryable;
       const hasRetry = attempt < retryDelaysMs.length;
       if (!retryable || !hasRetry) break;
-      await wait(retryDelaysMs[attempt]);
+      await wait(retryDelaysMs[attempt], signal);
     }
   }
 

@@ -32,10 +32,9 @@ const SanitizerVersion = "v12"
 // 避免恢复开发数据时携带待执行的发现和补缺任务。
 const sanitizerSchemaFingerprint = "2c64db1ebfa0caec62f20bca3715e78bba4e452a15fbb8342ea6303e7b953b60"
 
-// 迁移 v36（podcast_history_sync_tasks，#462）新增任务表后按当前 schema 重新
-// 计算的 sanitizer schema-object 契约指纹（v36 的三个显式索引为迁移自有
-// DDL，与 v26 恢复表索引同样不在 baseline 对象集合内）。
-const sanitizerSchemaObjectsFingerprint = "a606e57d5150a28d01b35073a3d1aa8dede1b2b39de47f9b9f6ff977c959e96b"
+// v38 adds the reviewed partial ordering index for recent updates. It
+// indexes existing episode timestamps and does not change the row contract.
+const sanitizerSchemaObjectsFingerprint = "811f5927df23a5e2cf29a50367f72ac75fc4e390f13b8990dcd027000663234b"
 
 var richTextURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 

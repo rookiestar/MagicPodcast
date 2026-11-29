@@ -56,6 +56,7 @@ vi.mock("@/components/layout/PageLayout", () => ({
 }));
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   mutateMock.mockClear();
   window.sessionStorage.clear();
@@ -103,6 +104,41 @@ describe("default page", () => {
         cache: "no-store",
       }),
     );
+  });
+
+  it("includes the opening of the long default report in the initial page", async () => {
+    const opening = "这是一段足够长的报告开篇，首页首次加载时应直接显示这一段原文。";
+    const content = `${opening}\n\n${"其余正文".repeat(1400)}`;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json({
+      success: true,
+      data: url.includes("/discovery/reports") ? { today: [{ id: 1, content }] } : candidates,
+    })));
+
+    const page = await Home();
+    expect(page.props.initialReports.today).toEqual([
+      { id: 1, content: opening, opening_only: true },
+    ]);
+    expect(page.props.initialCandidates).toEqual(candidates);
+  });
+
+  it("bounds how long the recent list waits for a slow report", async () => {
+    vi.useFakeTimers();
+    let completeReport!: (response: Response) => void;
+    const delayedReport = new Promise<Response>((resolve) => { completeReport = resolve; });
+    vi.stubGlobal("fetch", vi.fn((url: string) =>
+      url.includes("/discovery/reports")
+        ? delayedReport
+        : Promise.resolve(Response.json({ success: true, data: candidates })),
+    ));
+
+    const pendingPage = Home();
+    await vi.advanceTimersByTimeAsync(24);
+    const page = await pendingPage;
+    expect(page.props.initialCandidates).toEqual(candidates);
+    expect(page.props.initialReports).toBeInstanceOf(Promise);
+
+    completeReport(Response.json({ success: true, data: { today: [] } }));
+    await expect(page.props.initialReports).resolves.toEqual({ today: [] });
   });
 
   it("keeps recent updates visible if the server report request fails", async () => {

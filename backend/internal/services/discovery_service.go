@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"time"
 
 	episodelabel "magicpodcast/internal/episode"
@@ -56,6 +57,12 @@ func NewDiscoveryService(db *gorm.DB) *DiscoveryService {
 	}
 }
 
+func (s *DiscoveryService) WithContext(ctx context.Context) *DiscoveryService {
+	scoped := *s
+	scoped.db = s.db.WithContext(ctx)
+	return &scoped
+}
+
 func (s *DiscoveryService) ListRecentCandidates(limit int) ([]DiscoveryCandidate, error) {
 	episodes, err := s.listRecentCandidateEpisodes(limit, true)
 	if err != nil {
@@ -79,6 +86,9 @@ func (s *DiscoveryService) ListRecentCandidateSummaries(limit int) ([]DiscoveryC
 
 	candidates := make([]DiscoveryCandidate, 0, len(episodes))
 	for _, episode := range episodes {
+		if ctx := s.db.Statement.Context; ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		candidates = append(candidates, buildDiscoveryCandidateSummary(episode))
 	}
 
@@ -121,13 +131,25 @@ func (s *DiscoveryService) listRecentCandidateEpisodes(
 	var episodes []models.Episode
 	query := s.db.Preload("Podcast")
 	if includeSignals {
-		query = query.Preload("Podcast.Tags").Preload("Tags")
+		query = query.Preload("Podcast.Tags").Preload("Tags").
+			Joins("JOIN podcasts ON podcasts.id = episodes.podcast_id")
+	} else {
+		// Production statistics can favor the soft-delete index plus a sort.
+		// The managed schema provides the recent-order index so the scan
+		// can stop at the requested limit after filtering subscriptions.
+		query = s.db.Table("episodes INDEXED BY "+models.EpisodeDiscoveryRecentIndexName).
+			Joins("CROSS JOIN podcasts ON podcasts.id = episodes.podcast_id").
+			Select("episodes.id", "episodes.podcast_id", "episodes.title", "episodes.episode_no",
+				"episodes.show_notes", "episodes.duration", "episodes.link", "episodes.image_url",
+				"episodes.fetched_at", "episodes.created_at").
+			Preload("Podcast", func(db *gorm.DB) *gorm.DB {
+				return db.Select("id", "title", "author", "custom_cover_url", "cover_url")
+			})
 	}
 	err := query.
-		Joins("JOIN podcasts ON podcasts.id = episodes.podcast_id").
 		Where("podcasts.is_subscribed = ?", true).
 		// 清单独有、尚未被普通同步实际识别的单集不具备候选资格（#378）。
-		Where("episodes.collection_only = ?", false).
+		Where("episodes.collection_only = 0").
 		Where(recencyExpression+" >= julianday(?)", cutoff).
 		Order(recencyExpression + " DESC").
 		Order("episodes.id DESC").

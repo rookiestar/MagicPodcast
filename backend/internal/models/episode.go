@@ -26,6 +26,12 @@ func NormalizeVideoAvailability(value string) string {
 	}
 }
 
+const EpisodeDiscoveryRecentIndexName = "idx_episodes_discovery_recent"
+
+const EpisodeDiscoveryRecentIndexSQL = `CREATE INDEX ` + EpisodeDiscoveryRecentIndexName + `
+	ON episodes (julianday(COALESCE(fetched_at, created_at)) DESC, id DESC)
+	WHERE deleted_at IS NULL AND collection_only = 0`
+
 // Episode 播客单集模型
 type Episode struct {
 	BaseModel

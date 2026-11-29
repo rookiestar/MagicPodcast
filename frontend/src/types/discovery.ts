@@ -112,6 +112,8 @@ export interface HomepageReport {
   report_stats?: import("@/lib/reportStats").ReportStats;
   /** History list rows omit full Markdown (#95). */
   metadata_only?: boolean;
+  /** The initial page includes the opening of a long report. */
+  opening_only?: boolean;
 }
 
 export interface HomepageReportsData {

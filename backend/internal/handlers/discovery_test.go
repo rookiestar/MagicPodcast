@@ -1,6 +1,7 @@
 package handlers_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -161,6 +162,7 @@ func TestDiscoveryHandler_SummaryListAndCandidateDetailSplitHeavyContent(t *test
 		&models.Episode{},
 		&models.EpisodeTriageDecision{},
 	))
+	require.NoError(t, db.Exec(models.EpisodeDiscoveryRecentIndexSQL).Error)
 
 	podcast := models.Podcast{
 		Title:        "按需详情节目",
@@ -225,6 +227,40 @@ func TestDiscoveryHandler_SummaryListAndCandidateDetailSplitHeavyContent(t *test
 	assert.Equal(t, episode.ShowNotes, detailBody.Data.ShowNotes)
 	assert.Len(t, detailBody.Data.PreReads, 4)
 	assert.False(t, detailBody.Data.MetadataOnly)
+}
+
+func TestDiscoveryHandler_CancelStopsRecentRefreshWaitingForSQLite(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "discovery.db")), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	sqlDB.SetMaxOpenConns(1)
+	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.Episode{}))
+	require.NoError(t, db.Exec(models.EpisodeDiscoveryRecentIndexSQL).Error)
+
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	t.Cleanup(func() { _ = tx.Rollback().Error })
+	handler := handlers.NewDiscoveryHandler(services.NewDiscoveryService(db), services.NewTriageService(db))
+	router := gin.New()
+	router.GET("/api/v1/discovery/candidates", handler.ListCandidates)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/discovery/candidates?limit=1000&view=summary", nil).WithContext(ctx)
+	initialWaits := sqlDB.Stats().WaitCount
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		router.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	require.Eventually(t, func() bool { return sqlDB.Stats().WaitCount > initialWaits }, time.Second, time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("cancelled refresh continued waiting for the occupied connection")
+	}
 }
 
 func TestDiscoveryHandler_ListHomepageReports_ReturnsTodayAndDecisions(t *testing.T) {

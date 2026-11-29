@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -204,12 +205,18 @@ func (s *ConsumptionService) QueueSummary() (QueueSummary, error) {
 func (s *ConsumptionService) StatesForEpisodes(
 	episodeIDs []uint,
 ) (map[uint]models.EpisodeTriageDecision, error) {
+	return s.StatesForEpisodesContext(context.Background(), episodeIDs)
+}
+
+func (s *ConsumptionService) StatesForEpisodesContext(
+	ctx context.Context, episodeIDs []uint,
+) (map[uint]models.EpisodeTriageDecision, error) {
 	result := make(map[uint]models.EpisodeTriageDecision, len(episodeIDs))
 	if len(episodeIDs) == 0 {
 		return result, nil
 	}
 	var states []models.EpisodeTriageDecision
-	if err := s.db.Where("episode_id IN ?", episodeIDs).Find(&states).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("episode_id IN ?", episodeIDs).Find(&states).Error; err != nil {
 		return nil, err
 	}
 	for _, state := range states {

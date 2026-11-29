@@ -20,6 +20,7 @@ func setupDiscoveryTestDB(t *testing.T) *gorm.DB {
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.Episode{}, &models.Tag{}))
+	require.NoError(t, db.Exec(models.EpisodeDiscoveryRecentIndexSQL).Error)
 
 	t.Cleanup(func() {
 		sqlDB, _ := db.DB()

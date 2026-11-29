@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useMemo } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { Root } from "mdast";
 import PlainImage from "@/components/ui/PlainImage";
 import {
   getSafeImageSource,
@@ -23,16 +24,46 @@ interface MarkdownViewerProps {
   content: string;
   className?: string;
   density?: RichTextDensity;
+  openingOnly?: boolean;
   renderImage?: (image: {
     src: string;
     alt: string;
   }) => React.ReactNode | undefined;
 }
 
+function remarkOpeningOnly() {
+  return (tree: Root) => {
+    const end = tree.children.findIndex((block) =>
+      block.type !== "heading" &&
+      block.type !== "definition" &&
+      block.type !== "thematicBreak" &&
+      (block.type !== "paragraph" || block.children.some((child) => child.type !== "image")),
+    );
+    if (end === -1) return;
+
+    // Reference links in the opening may be defined at the end of the report.
+    tree.children = [
+      ...tree.children.slice(0, end + 1),
+      ...tree.children.slice(end + 1).filter((block) => block.type === "definition"),
+    ];
+  };
+}
+
+const MarkdownLink: Components["a"] = ({ href, children }) => {
+  const safeHref = sanitizeContentUrl(href);
+  if (!safeHref) return <span>{children}</span>;
+  return (
+    <a href={safeHref} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
+};
+
 export default function MarkdownViewer({
   content,
   className = "",
   density = "reading",
+  openingOnly = false,
   renderImage,
 }: MarkdownViewerProps) {
   // 预处理：提取所有二维码的base64数据并替换为占位符
@@ -59,7 +90,7 @@ export default function MarkdownViewer({
   return (
     <div className={getRichTextClassName(density, className)}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={openingOnly ? [remarkGfm, remarkOpeningOnly] : [remarkGfm]}
         urlTransform={(url) => sanitizeContentUrl(url)}
         components={{
           img: ({ src, alt, ...props }) => {
@@ -120,21 +151,7 @@ export default function MarkdownViewer({
               />
             );
           },
-          a: ({ href, children }) => {
-            const safeHref = sanitizeContentUrl(href);
-            if (!safeHref) {
-              return <span>{children}</span>;
-            }
-            return (
-              <a
-                href={safeHref}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {children}
-              </a>
-            );
-          },
+          a: MarkdownLink,
         }}
       >
         {cleanedContent}

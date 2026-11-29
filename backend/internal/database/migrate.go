@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion = 37
+const CurrentSchemaVersion = 38
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -376,6 +376,17 @@ func migrationRegistry() []Migration {
 			Apply:       func(db *gorm.DB) error { return db.AutoMigrate(&models.PodcastFeedReview{}) },
 			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
 				{Operation: SchemaChangeCreateTable, Table: models.PodcastFeedReview{}.TableName()},
+			}},
+		},
+		{
+			Version:     38,
+			Name:        "discovery-recent-episode-order",
+			Description: "Index the normalized recent-update order for eligible episodes.",
+			Apply: func(db *gorm.DB) error {
+				return db.Exec(models.EpisodeDiscoveryRecentIndexSQL).Error
+			},
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeCreateIndex, Table: "episodes", Object: models.EpisodeDiscoveryRecentIndexName},
 			}},
 		},
 	}
