@@ -8,7 +8,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { IconDownload, IconPlayerStop, IconRefresh } from "@tabler/icons-react";
+import {
+  IconChevronDown,
+  IconDownload,
+  IconPlayerStop,
+  IconRefresh,
+} from "@tabler/icons-react";
 import MarkdownViewer from "@/components/workflows/MarkdownViewer";
 import { getProcessingErrorDetails, processingApi } from "@/lib/api/processing";
 import { type EpisodeRoute, updateQuery } from "@/lib/navigation";
@@ -1692,22 +1697,22 @@ function EpisodeProcessingPanel({
         <details className={styles.processingDiagnostics}>
           <summary>
             <span>运行详情</span>
-            <span>{processingStatusLabel}</span>
+            <span
+              className={styles.processingDiagnosticsStatus}
+              data-status={run?.status ?? audioAsset?.status}
+            >
+              {processingStatusLabel}
+              <IconChevronDown size={16} stroke={1.8} aria-hidden="true" />
+            </span>
           </summary>
           <div className={styles.processingDiagnosticsBody}>
             <dl>
-              <div>
-                <dt>状态</dt>
-                <dd>{processingStatusLabel}</dd>
-              </div>
-              <div>
-                <dt>当前步骤</dt>
-                <dd>
-                  {run?.current_step
-                    ? stepLabels[run.current_step] || run.current_step
-                    : "—"}
-                </dd>
-              </div>
+              {run?.current_step && (
+                <div>
+                  <dt>{run.status === "completed" ? "最后步骤" : "当前步骤"}</dt>
+                  <dd>{stepLabels[run.current_step] || run.current_step}</dd>
+                </div>
+              )}
               <div>
                 <dt>更新时间</dt>
                 <dd>

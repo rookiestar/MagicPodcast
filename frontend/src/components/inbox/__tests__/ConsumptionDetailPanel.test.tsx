@@ -1119,7 +1119,8 @@ describe("ConsumptionDetailPanel", () => {
           expectBefore(within(dialog).getByText("逐字稿正文"), diagnostics!);
           fireEvent.click(within(dialog).getByText("运行详情"));
           expect(diagnostics).toHaveAttribute("open");
-          expect(within(diagnostics!).getByText("状态")).toBeVisible();
+          expect(within(diagnostics!).getByText("已完成")).toBeVisible();
+          expect(within(diagnostics!).getByText("更新时间")).toBeVisible();
         } finally {
           view.unmount();
           Object.defineProperty(window, "innerWidth", {
