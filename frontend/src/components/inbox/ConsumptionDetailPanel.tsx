@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,8 +17,8 @@ import {
   IconChevronDown,
   IconEdit,
   IconExternalLink,
+  IconMessage2Star,
   IconRefresh,
-  IconSparkles,
   IconX,
 } from "@tabler/icons-react";
 import { OriginalEpisodeRecovery } from "@/components/common/OriginalEpisodeRecovery";
@@ -29,7 +30,6 @@ import {
   getConsumptionErrorDetails,
 } from "@/lib/api/consumption";
 import { getErrorMessage } from "@/lib/errorMessage";
-import { acquireDocumentScrollLock } from "@/lib/documentScrollLock";
 import {
   openOriginalEpisodeTab,
   originalEpisodeAccessText,
@@ -76,7 +76,6 @@ interface ConsumptionDetailPanelProps {
     target: ConsumptionQueue,
   ) => Promise<ConsumptionItem | undefined>;
   onRetryQueueMove?: () => void;
-  onCopilotWorkspaceChange?: (isOpen: boolean) => void;
   selectedCopilotProfileID?: EpisodeCopilotProfileID | null;
   onSelectedCopilotProfileIDChange?: (
     profileID: EpisodeCopilotProfileID,
@@ -558,7 +557,6 @@ export default function ConsumptionDetailPanel({
   onItemChange,
   onMove,
   onRetryQueueMove,
-  onCopilotWorkspaceChange,
   selectedCopilotProfileID,
   onSelectedCopilotProfileIDChange,
   rejectedCopilotProfileIDs,
@@ -568,15 +566,13 @@ export default function ConsumptionDetailPanel({
   readFailure,
   onRetryRead,
 }: ConsumptionDetailPanelProps) {
-  const panelRef = useRef<HTMLDivElement>(null);
+  const copilotWorkspaceRef = useRef<HTMLElement>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const copilotTriggerRef = useRef<HTMLButtonElement>(null);
   const copilotReturnRef = useRef<HTMLButtonElement>(null);
-  const copilotRestoreRef = useRef<{
-    detailScrollTop: number;
-    focusedElement: HTMLElement | null;
-  } | null>(null);
+  const wasCopilotOpen = useRef(false);
+  const mobileScrollTop = useRef<number | null>(null);
   const detailTabScrollTopRef = useRef<Partial<Record<DetailTab, number>>>({});
   const showNotesRequestSequence = useRef(0);
   const tabRefs = useRef<Record<DetailTab, HTMLButtonElement | null>>({
@@ -665,8 +661,9 @@ export default function ConsumptionDetailPanel({
   }, [item.episode_id, showNotesStore]);
 
   useEffect(() => {
-    closeButtonRef.current?.focus();
-    return acquireDocumentScrollLock();
+    if (!wasCopilotOpen.current) {
+      closeButtonRef.current?.focus({ preventScroll: true });
+    }
   }, []);
 
   useEffect(() => {
@@ -680,7 +677,7 @@ export default function ConsumptionDetailPanel({
 
   useEffect(() => {
     setLocalCopilotOpen(false);
-    copilotRestoreRef.current = null;
+    mobileScrollTop.current = null;
     detailTabScrollTopRef.current = {};
     setLocalTab("show-notes");
     setProcessingHeader(INITIAL_PROCESSING_HEADER);
@@ -719,39 +716,19 @@ export default function ConsumptionDetailPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.episode_id]);
 
-  const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      if (isCopilotOpen) {
-        closeCopilot();
-      } else if (routeState?.peopleOpen) {
-        updateQuery({ panel: null, person: null });
-      } else {
-        onClose();
-      }
-      return;
-    }
-    if (event.key !== "Tab" || !panelRef.current) return;
-
-    const focusable = Array.from(
-      panelRef.current.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), a[href], summary, select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      ),
-    ).filter(
-      (element) =>
-        !element.closest("[hidden]") &&
-        (element.tagName === "SUMMARY" ||
-          !element.closest("details:not([open])")),
-    );
-    if (focusable.length === 0) return;
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
+  const handlePanelKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing
+    ) return;
+    event.preventDefault();
+    if (routeState?.peopleOpen) {
+      updateQuery({ panel: null, person: null });
+    } else if (isCopilotOpen) {
+      closeCopilot();
+    } else {
+      onClose();
     }
   };
 
@@ -792,7 +769,7 @@ export default function ConsumptionDetailPanel({
   };
 
   const retryQueueMove = () => {
-    panelRef.current
+    detailScrollRef.current
       ?.querySelector<HTMLButtonElement>("[data-queue-switch-trigger]")
       ?.focus({ preventScroll: true });
     onRetryQueueMove?.();
@@ -865,53 +842,50 @@ export default function ConsumptionDetailPanel({
     }
   }, [processingHeader.kind]);
 
-  useEffect(() => {
-    if (routeState?.assistant) copilotReturnRef.current?.focus();
-  }, [routeState?.assistant]);
-
-  const openCopilot = useCallback(() => {
-    if (isCopilotOpen) return;
-    copilotRestoreRef.current = {
-      detailScrollTop: detailScrollRef.current?.scrollTop ?? 0,
-      focusedElement:
-        copilotTriggerRef.current ??
-        (document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null),
-    };
-    onCopilotWorkspaceChange?.(true);
+  const openCopilot = () => {
+    if (isMobileViewport) {
+      mobileScrollTop.current = detailScrollRef.current?.scrollTop ?? 0;
+    }
     setIsCopilotOpen(true);
-  }, [isCopilotOpen, onCopilotWorkspaceChange, setIsCopilotOpen]);
+  };
 
-  const closeCopilot = useCallback(() => {
-    if (!isCopilotOpen) return;
-    setIsCopilotOpen(false);
-    onCopilotWorkspaceChange?.(false);
-  }, [isCopilotOpen, onCopilotWorkspaceChange, setIsCopilotOpen]);
+  const closeCopilot = useCallback(() => setIsCopilotOpen(false), [setIsCopilotOpen]);
 
-  useEffect(() => {
-    const snapshot = copilotRestoreRef.current;
-    if (!snapshot) return;
-    if (detailScrollRef.current) {
-      detailScrollRef.current.scrollTop = snapshot.detailScrollTop;
-    }
-    if (isCopilotOpen) {
+  useLayoutEffect(() => {
+    if (isCopilotOpen && !wasCopilotOpen.current) {
+      const trigger = copilotTriggerRef.current;
+      const workspace = copilotWorkspaceRef.current;
+      if (
+        trigger && workspace?.animate &&
+        !isMobileViewport &&
+        !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ) {
+        const from = trigger.getBoundingClientRect();
+        const to = workspace.getBoundingClientRect();
+        const origin = `${from.left + from.width / 2 - to.left}px ${from.top + from.height / 2 - to.top}px`;
+        workspace.animate(
+          [
+            { transformOrigin: origin, transform: "scale(.94)", opacity: 0 },
+            { transformOrigin: origin, transform: "scale(1)", opacity: 1 },
+          ],
+          { duration: 200, easing: "ease-out" },
+        );
+      }
       copilotReturnRef.current?.focus({ preventScroll: true });
-      return;
+    } else if (!isCopilotOpen && wasCopilotOpen.current) {
+      if (detailScrollRef.current && mobileScrollTop.current !== null) {
+        detailScrollRef.current.scrollTop = mobileScrollTop.current;
+      }
+      mobileScrollTop.current = null;
+      copilotTriggerRef.current?.focus({ preventScroll: true });
     }
-    const restoreTarget =
-      snapshot.focusedElement?.isConnected &&
-      panelRef.current?.contains(snapshot.focusedElement)
-        ? snapshot.focusedElement
-        : (copilotTriggerRef.current ?? closeButtonRef.current);
-    restoreTarget?.focus({ preventScroll: true });
-    copilotRestoreRef.current = null;
-  }, [isCopilotOpen]);
+    wasCopilotOpen.current = isCopilotOpen;
+  }, [isCopilotOpen, isMobileViewport]);
 
   const openCopilotSource = useCallback(
     async (episodeId: number) => {
       if (isMobileViewport) {
-        copilotRestoreRef.current = null;
+        mobileScrollTop.current = null;
         closeCopilot();
       }
       await onOpenSourceEpisode?.(episodeId);
@@ -950,354 +924,329 @@ export default function ConsumptionDetailPanel({
     selectTab(DETAIL_TABS[nextIndex].id, true);
   };
 
+  const showMobileCopilot = isCopilotOpen && isMobileViewport;
+
   return (
-    <div
-      className={`${styles.detailBackdrop} ${
-        isCopilotOpen ? styles.detailBackdropWorkspace : ""
-      }`}
-      onMouseDown={(event) => {
-        if (event.currentTarget === event.target) onClose();
-      }}
+    <main
+      className={styles.episodePage}
+      aria-labelledby={
+        showMobileCopilot ? "episode-copilot-workspace-title" : "consumption-detail-title"
+      }
+      onKeyDown={handlePanelKeyDown}
     >
-      <div
-        ref={panelRef}
-        className={`${styles.detailPanel} ${
-          isCopilotOpen ? styles.detailPanelWorkspace : ""
-        }`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={
-          isCopilotOpen && isMobileViewport
-            ? "episode-copilot-workspace-title"
-            : "consumption-detail-title"
-        }
-        onKeyDown={handlePanelKeyDown}
+      <button
+        ref={closeButtonRef}
+        type="button"
+        className={styles.detailBack}
+        onClick={onClose}
       >
-        <header
-          className={styles.detailHeader}
-          hidden={isCopilotOpen && isMobileViewport}
+        <IconArrowLeft size={18} stroke={1.8} aria-hidden="true" />
+        返回列表
+      </button>
+
+      <div className={styles.detailPanel}>
+        <div
+          ref={detailScrollRef}
+          className={styles.detailScroll}
+          data-detail-scroll=""
+          hidden={showMobileCopilot}
         >
-          <div>
-            <span className={styles.detailKicker}>单集详情</span>
-            <p>{item.podcast_title}</p>
-            {item.collection_sources?.[0] && (
-              <p className={styles.detailCollectionSource}>
-                来自清单{" "}
-                {item.collection_sources[0].collection_id ? <a href={`/collections/${item.collection_sources[0].collection_id}`}>《{item.collection_sources[0].collection_title}》</a> : <span>《{item.collection_sources[0].collection_title}》（本地清单已删除）</span>}
-                {" "}
-                <a
-                  href={item.collection_sources[0].collection_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  打开源站
-                </a>
-              </p>
-            )}
-          </div>
-          <div className={styles.detailHeaderActions}>
-            <button
-              ref={copilotTriggerRef}
-              type="button"
-              className={styles.detailCopilotTrigger}
-              aria-label="单集助手"
-              aria-expanded={isCopilotOpen}
-              aria-controls="episode-copilot-workspace"
-              title="单集助手"
-              hidden={isCopilotOpen}
-              onClick={openCopilot}
-            >
-              <span className={styles.detailCopilotGlyph} aria-hidden="true">
-                <span>AI</span>
-                <IconSparkles size={14} stroke={1.8} />
-              </span>
-            </button>
-            <button
-              ref={closeButtonRef}
-              type="button"
-              className={styles.detailClose}
-              onClick={onClose}
-              aria-label="关闭单集明细"
-              title="关闭"
-            >
-              <IconX size={22} stroke={1.7} aria-hidden="true" />
-            </button>
-          </div>
-        </header>
-
-        <div className={styles.detailWorkspace}>
-          <div
-            ref={detailScrollRef}
-            className={styles.detailScroll}
-            data-detail-scroll=""
-            hidden={isCopilotOpen && isMobileViewport}
-          >
-            <section className={styles.detailHero}>
-              <div className={styles.detailTitleBlock}>
-                <div className={styles.detailMetaLine}>
-                  <span className={styles.detailEpisodeNo}>
-                    {item.episode_no || "EPISODE"}
-                  </span>
-                  <span className={styles.detailByline}>
-                    {item.podcast_author || item.podcast_title}
-                  </span>
-                  <dl className={styles.detailFacts}>
-                    <div>
-                      <dt>时长</dt>
-                      <dd>{formatDuration(item.duration)}</dd>
-                    </div>
-                    <div>
-                      <dt>发布日期</dt>
-                      <dd>{formatPublishedDate(item.published_date)}</dd>
-                    </div>
-                  </dl>
-                </div>
-                <h2 id="consumption-detail-title">{item.episode_title}</h2>
-              </div>
-
-              {isMobileViewport && (
-                <div className={styles.detailHeroActions}>
-                  {originalEpisodeControl}
-                  {queueSwitchMenu}
-                </div>
-              )}
-            </section>
-
-            {queueMoveFailure && (
-              <div className={styles.detailNotice} role="alert">
-                <span>{queueMoveFailure}</span>
-                {onRetryQueueMove && (
-                  <button
-                    type="button"
-                    className={styles.iconButton}
-                    onClick={retryQueueMove}
-                    aria-label={`重试移动 ${item.episode_title}`}
-                    title="重试移动"
+          <header className={styles.detailHeader}>
+            <div>
+              <span className={styles.detailKicker}>单集详情</span>
+              <p>{item.podcast_title}</p>
+              {item.collection_sources?.[0] && (
+                <p className={styles.detailCollectionSource}>
+                  来自清单{" "}
+                  {item.collection_sources[0].collection_id ? <a href={`/collections/${item.collection_sources[0].collection_id}`}>《{item.collection_sources[0].collection_title}》</a> : <span>《{item.collection_sources[0].collection_title}》（本地清单已删除）</span>}
+                  {" "}
+                  <a
+                    href={item.collection_sources[0].collection_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
                   >
-                    <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            )}
+                    打开源站
+                  </a>
+                </p>
+              )}
+            </div>
+          </header>
 
-            {(detailError || readFailure || externalState === "failed") && (
-              <div className={styles.detailNotice} role="alert">
-                <span>
-                  {externalState === "failed"
-                    ? "原节目已打开，但进行中记录未保存。队列没有改变。"
-                    : detailError || readFailure}
+          <section className={styles.detailHero}>
+            <div className={styles.detailTitleBlock}>
+              <div className={styles.detailMetaLine}>
+                <span className={styles.detailEpisodeNo}>
+                  {item.episode_no || "EPISODE"}
                 </span>
-                {readFailure && onRetryRead && (
-                  <button onClick={onRetryRead}>重试读取单集</button>
-                )}
-                {externalState === "failed" && (
-                  <button
-                    type="button"
-                    className={styles.iconButton}
-                    onClick={() => void retryInProgress()}
-                    aria-label="重试保存进行中记录"
-                    title="重试记录"
-                  >
-                    <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
-                  </button>
-                )}
+                <span className={styles.detailByline}>
+                  {item.podcast_author || item.podcast_title}
+                </span>
+                <dl className={styles.detailFacts}>
+                  <div>
+                    <dt>时长</dt>
+                    <dd>{formatDuration(item.duration)}</dd>
+                  </div>
+                  <div>
+                    <dt>发布日期</dt>
+                    <dd>{formatPublishedDate(item.published_date)}</dd>
+                  </div>
+                </dl>
+              </div>
+              <h1 id="consumption-detail-title">{item.episode_title}</h1>
+            </div>
+
+            {isMobileViewport && (
+              <div className={styles.detailHeroActions}>
+                {originalEpisodeControl}
+                {queueSwitchMenu}
               </div>
             )}
+          </section>
 
-            {originalRecovery.plan &&
-              originalRecovery.activeKey === item.episode_id && (
-                <div className={styles.recoverySlot}>
-                  <OriginalEpisodeRecovery
-                    copyError={originalRecovery.copyError}
-                    onRetry={originalRecovery.retry}
-                    onOpenApp={originalRecovery.openApp}
-                    onCopy={() => void originalRecovery.copy()}
-                    onDismiss={originalRecovery.dismiss}
-                  />
-                </div>
-              )}
-
-            {completionNotice && (
-              <div className={styles.completionNotice} role="status">
-                <span>转写已完成</span>
+          {queueMoveFailure && (
+            <div className={styles.detailNotice} role="alert">
+              <span>{queueMoveFailure}</span>
+              {onRetryQueueMove && (
                 <button
                   type="button"
                   className={styles.iconButton}
-                  onClick={() => setCompletionNotice(false)}
-                  aria-label="关闭转写完成提示"
-                  title="关闭提示"
+                  onClick={retryQueueMove}
+                  aria-label={`重试移动 ${item.episode_title}`}
+                  title="重试移动"
                 >
-                  <IconX size={18} stroke={1.8} aria-hidden="true" />
+                  <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
                 </button>
+              )}
+            </div>
+          )}
+
+          {(detailError || readFailure || externalState === "failed") && (
+            <div className={styles.detailNotice} role="alert">
+              <span>
+                {externalState === "failed"
+                  ? "原节目已打开，但进行中记录未保存。队列没有改变。"
+                  : detailError || readFailure}
+              </span>
+              {readFailure && onRetryRead && (
+                <button onClick={onRetryRead}>重试读取单集</button>
+              )}
+              {externalState === "failed" && (
+                <button
+                  type="button"
+                  className={styles.iconButton}
+                  onClick={() => void retryInProgress()}
+                  aria-label="重试保存进行中记录"
+                  title="重试记录"
+                >
+                  <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {originalRecovery.plan &&
+            originalRecovery.activeKey === item.episode_id && (
+              <div className={styles.recoverySlot}>
+                <OriginalEpisodeRecovery
+                  copyError={originalRecovery.copyError}
+                  onRetry={originalRecovery.retry}
+                  onOpenApp={originalRecovery.openApp}
+                  onCopy={() => void originalRecovery.copy()}
+                  onDismiss={originalRecovery.dismiss}
+                />
               </div>
             )}
 
-            <div className={styles.detailNavBar}>
-              <div
-                className={styles.detailTabs}
-                role="tablist"
-                aria-label="单集详情内容"
+          {completionNotice && (
+            <div className={styles.completionNotice} role="status">
+              <span>转写已完成</span>
+              <button
+                type="button"
+                className={styles.iconButton}
+                onClick={() => setCompletionNotice(false)}
+                aria-label="关闭转写完成提示"
+                title="关闭提示"
               >
-                {DETAIL_TABS.map((tab) => {
-                  const transcriptActive =
-                    tab.id === "transcript" &&
-                    processingHeader.kind === "active";
-                  const transcriptFailed =
-                    tab.id === "transcript" &&
-                    processingHeader.kind === "failed";
-                  const transcriptMarked =
-                    transcriptActive || transcriptFailed;
-                  return (
-                    <button
-                      key={tab.id}
-                      ref={(node) => {
-                        tabRefs.current[tab.id] = node;
-                      }}
-                      id={`detail-tab-${tab.id}`}
-                      type="button"
-                      role="tab"
-                      aria-selected={activeTab === tab.id}
-                      aria-controls={`detail-panel-${tab.id}`}
-                      aria-label={
-                        transcriptMarked
-                          ? `转写，${processingHeader.label}`
-                          : undefined
-                      }
-                      tabIndex={activeTab === tab.id ? 0 : -1}
-                      onClick={() => selectTab(tab.id)}
-                      onKeyDown={(event) => handleTabKeyDown(event, tab.id)}
-                    >
-                      {transcriptMarked && (
-                        <span
-                          className={styles.processingArtifactTabDot}
-                          data-state={transcriptFailed ? "failed" : "working"}
-                          aria-hidden="true"
-                        />
-                      )}
-                      {tab.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {!isMobileViewport && (
-                <div className={styles.detailNavActions}>
-                  {originalEpisodeControl}
-                  {queueSwitchMenu}
-                </div>
-              )}
+                <IconX size={18} stroke={1.8} aria-hidden="true" />
+              </button>
             </div>
+          )}
 
-            <section
-              id="detail-panel-show-notes"
-              className={styles.showNotesSection}
-              role="tabpanel"
-              aria-labelledby="detail-tab-show-notes"
-              hidden={activeTab !== "show-notes"}
-              data-copilot-source="show_notes"
-              data-copilot-episode-id={item.episode_id}
+          <div className={styles.detailNavBar}>
+            <div
+              className={styles.detailTabs}
+              role="tablist"
+              aria-label="单集详情内容"
             >
-              {showNotesState.status === "loading" && (
-                <p className={styles.showNotesEmpty} role="status">
-                  正在读取 Show Notes…
-                </p>
-              )}
-              {showNotesState.status === "error" && (
-                <div className={styles.showNotesState} role="alert">
-                  <p className={styles.showNotesEmpty}>
-                    Show Notes 读取失败：{showNotesState.message}
-                  </p>
+              {DETAIL_TABS.map((tab) => {
+                const transcriptActive =
+                  tab.id === "transcript" &&
+                  processingHeader.kind === "active";
+                const transcriptFailed =
+                  tab.id === "transcript" &&
+                  processingHeader.kind === "failed";
+                const transcriptMarked =
+                  transcriptActive || transcriptFailed;
+                return (
                   <button
+                    key={tab.id}
+                    ref={(node) => {
+                      tabRefs.current[tab.id] = node;
+                    }}
+                    id={`detail-tab-${tab.id}`}
                     type="button"
-                    className={styles.iconButton}
-                    onClick={() => void loadShowNotes()}
-                    aria-label="重试读取 Show Notes"
-                    title="重试读取"
+                    role="tab"
+                    aria-selected={activeTab === tab.id}
+                    aria-controls={`detail-panel-${tab.id}`}
+                    aria-label={
+                      transcriptMarked
+                        ? `转写，${processingHeader.label}`
+                        : undefined
+                    }
+                    tabIndex={activeTab === tab.id ? 0 : -1}
+                    onClick={() => selectTab(tab.id)}
+                    onKeyDown={(event) => handleTabKeyDown(event, tab.id)}
                   >
-                    <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
+                    {transcriptMarked && (
+                      <span
+                        className={styles.processingArtifactTabDot}
+                        data-state={transcriptFailed ? "failed" : "working"}
+                        aria-hidden="true"
+                      />
+                    )}
+                    {tab.label}
                   </button>
-                </div>
-              )}
-              {showNotesState.status === "success" && (
-                <ShowNotesDocumentView
-                  document={showNotesState.document}
-                  className={styles.showNotesRichText}
-                  emptyFallback={
-                    <p className={styles.showNotesEmpty}>
-                      该单集暂无 Show Notes。
-                    </p>
-                  }
-                />
-              )}
-            </section>
-
-            <div
-              id="detail-panel-transcript"
-              role="tabpanel"
-              aria-labelledby="detail-tab-transcript"
-              hidden={activeTab !== "transcript"}
-            >
-              <EpisodeProcessingPanel
-                routeState={routeState}
-                routeArtifact={routeState?.artifact}
-                onRouteArtifactChange={
-                  routeState?.tab === "transcript"
-                    ? (artifact, replace) => updateQuery({ tab: "transcript", artifact, ...(artifact !== "transcript" ? { source: null, fragment: null, t: null, panel: null, person: null } : {}) }, replace)
-                    : undefined
-                }
-                item={item}
-                onHeaderStateChange={setProcessingHeader}
-              />
+                );
+              })}
             </div>
 
-            <div
-              id="detail-panel-notes"
-              role="tabpanel"
-              aria-labelledby="detail-tab-notes"
-              hidden={activeTab !== "notes"}
-            >
-              <EpisodeMetadata item={item} onItemChange={onItemChange} />
+            <div className={styles.detailNavActions}>
+              {!isMobileViewport && originalEpisodeControl}
+              {!isMobileViewport && queueSwitchMenu}
+              <button
+                ref={copilotTriggerRef}
+                type="button"
+                className={styles.detailCopilotTrigger}
+                aria-label="单集助手"
+                aria-expanded={isCopilotOpen}
+                aria-controls="episode-copilot-workspace"
+                title="单集助手"
+                onClick={isCopilotOpen ? closeCopilot : openCopilot}
+              >
+                <IconMessage2Star size={22} stroke={1.65} aria-hidden="true" />
+              </button>
             </div>
           </div>
 
-          <aside
-            id="episode-copilot-workspace"
-            className={styles.copilotWorkspace}
-            aria-label={
-              isMobileViewport ? "移动端单集助手" : "单集助手双栏工作台"
-            }
-            hidden={!isCopilotOpen}
+          <section
+            id="detail-panel-show-notes"
+            className={styles.showNotesSection}
+            role="tabpanel"
+            aria-labelledby="detail-tab-show-notes"
+            hidden={activeTab !== "show-notes"}
+            data-copilot-source="show_notes"
+            data-copilot-episode-id={item.episode_id}
           >
-            <header className={styles.copilotWorkspaceHeader}>
-              <div>
-                <h2 id="episode-copilot-workspace-title">单集助手</h2>
-                <p>{item.episode_title}</p>
+            {showNotesState.status === "loading" && (
+              <p className={styles.showNotesEmpty} role="status">
+                正在读取 Show Notes…
+              </p>
+            )}
+            {showNotesState.status === "error" && (
+              <div className={styles.showNotesState} role="alert">
+                <p className={styles.showNotesEmpty}>
+                  Show Notes 读取失败：{showNotesState.message}
+                </p>
+                <button
+                  type="button"
+                  className={styles.iconButton}
+                  onClick={() => void loadShowNotes()}
+                  aria-label="重试读取 Show Notes"
+                  title="重试读取"
+                >
+                  <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
+                </button>
               </div>
-              <button
-                ref={copilotReturnRef}
-                type="button"
-                className={styles.copilotReturn}
-                onClick={closeCopilot}
-              >
-                <IconArrowLeft size={18} stroke={1.8} aria-hidden="true" />
-                {isMobileViewport ? "返回单集" : "关闭助手"}
-              </button>
-            </header>
-            <div className={styles.copilotWorkspaceScroll}>
-              <EpisodeCopilotPanel
-                item={item}
-                routeState={routeState}
-                selectedProfileID={selectedCopilotProfileID}
-                onSelectedProfileIDChange={onSelectedCopilotProfileIDChange}
-                rejectedProfileIDs={rejectedCopilotProfileIDs}
-                onRejectedProfileID={onRejectedCopilotProfileID}
-                onOpenSourceEpisode={openCopilotSource}
-                onManagePeople={() => routeState ? updateQuery({ tab: "transcript", artifact: "transcript", panel: "people", source: null, fragment: null, t: null }) : setActiveTab("transcript")}
+            )}
+            {showNotesState.status === "success" && (
+              <ShowNotesDocumentView
+                document={showNotesState.document}
+                className={styles.showNotesRichText}
+                emptyFallback={
+                  <p className={styles.showNotesEmpty}>
+                    该单集暂无 Show Notes。
+                  </p>
+                }
               />
-            </div>
-          </aside>
+            )}
+          </section>
+
+          <div
+            id="detail-panel-transcript"
+            role="tabpanel"
+            aria-labelledby="detail-tab-transcript"
+            hidden={activeTab !== "transcript"}
+          >
+            <EpisodeProcessingPanel
+              routeState={routeState}
+              routeArtifact={routeState?.artifact}
+              onRouteArtifactChange={
+                routeState?.tab === "transcript"
+                  ? (artifact, replace) => updateQuery({ tab: "transcript", artifact, ...(artifact !== "transcript" ? { source: null, fragment: null, t: null, panel: null, person: null } : {}) }, replace)
+                  : undefined
+              }
+              item={item}
+              onHeaderStateChange={setProcessingHeader}
+            />
+          </div>
+
+          <div
+            id="detail-panel-notes"
+            role="tabpanel"
+            aria-labelledby="detail-tab-notes"
+            hidden={activeTab !== "notes"}
+          >
+            <EpisodeMetadata item={item} onItemChange={onItemChange} />
+          </div>
         </div>
+
+        <aside
+          ref={copilotWorkspaceRef}
+          id="episode-copilot-workspace"
+          className={styles.copilotWorkspace}
+          aria-labelledby="episode-copilot-workspace-title"
+          hidden={!isCopilotOpen}
+        >
+          <header className={styles.copilotWorkspaceHeader}>
+            <div>
+              <h2 id="episode-copilot-workspace-title">本集问答</h2>
+              <p>{item.episode_title}</p>
+            </div>
+            <button
+              ref={copilotReturnRef}
+              type="button"
+              className={styles.copilotReturn}
+              onClick={closeCopilot}
+              aria-label={isMobileViewport ? "返回单集" : "关闭助手"}
+              title={isMobileViewport ? "返回单集" : "关闭助手"}
+            >
+              <IconX size={20} stroke={1.7} aria-hidden="true" />
+            </button>
+          </header>
+          <div className={styles.copilotWorkspaceScroll}>
+            <EpisodeCopilotPanel
+              item={item}
+              routeState={routeState}
+              selectedProfileID={selectedCopilotProfileID}
+              onSelectedProfileIDChange={onSelectedCopilotProfileIDChange}
+              rejectedProfileIDs={rejectedCopilotProfileIDs}
+              onRejectedProfileID={onRejectedCopilotProfileID}
+              onOpenSourceEpisode={openCopilotSource}
+              onManagePeople={() => routeState ? updateQuery({ tab: "transcript", artifact: "transcript", panel: "people", source: null, fragment: null, t: null }) : setActiveTab("transcript")}
+            />
+          </div>
+        </aside>
       </div>
-    </div>
+    </main>
   );
 }
