@@ -53,14 +53,16 @@ func (h *DiscoveryHandler) ListCandidates(c *gin.Context) {
 		limit = parsedLimit
 	}
 
+	ctx := c.Request.Context()
+	service := h.service.WithContext(ctx)
 	view := c.Query("view")
 	var candidates []services.DiscoveryCandidate
 	var err error
 	switch view {
 	case "":
-		candidates, err = h.service.ListRecentCandidates(limit)
+		candidates, err = service.ListRecentCandidates(limit)
 	case "summary":
-		candidates, err = h.service.ListRecentCandidateSummaries(limit)
+		candidates, err = service.ListRecentCandidateSummaries(limit)
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
@@ -69,6 +71,9 @@ func (h *DiscoveryHandler) ListCandidates(c *gin.Context) {
 				"message": "view must be summary when provided",
 			},
 		})
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	if err != nil {
@@ -80,7 +85,10 @@ func (h *DiscoveryHandler) ListCandidates(c *gin.Context) {
 	for index := range candidates {
 		episodeIDs[index] = candidates[index].EpisodeID
 	}
-	decisions, err := h.triageService.DecisionsForEpisodes(episodeIDs)
+	decisions, err := h.consumptionService.StatesForEpisodesContext(ctx, episodeIDs)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		middleware.InternalErrorResponseWithCode(c, "DATABASE_ERROR", "Failed to fetch triage decisions")
 		return

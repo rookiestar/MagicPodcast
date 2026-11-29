@@ -52,6 +52,8 @@ const RichText = dynamic(() => import("@/components/RichText"), {
 interface DiscoveryDeskProps {
   candidates: DiscoveryCandidate[];
   candidatesLoading?: boolean;
+  candidatesIncomplete?: boolean;
+  onRequestFullCandidates?: () => void;
   initialHref?: string;
   reportContent?: ReactNode;
   focusContent?: ReactNode;
@@ -223,6 +225,8 @@ function CandidateCover({
 export default function DiscoveryDesk({
   candidates,
   candidatesLoading = false,
+  candidatesIncomplete = false,
+  onRequestFullCandidates,
   initialHref = "",
   reportContent,
   focusContent,
@@ -240,11 +244,13 @@ export default function DiscoveryDesk({
   const rawPage = singleParam(params, "page");
   const pageParam = positiveID(rawPage);
   const requestedRecentPage = pageParam === null ? 0 : pageParam - 1;
-  const setActiveFilter = (value: RecentFilter) =>
+  const setActiveFilter = (value: RecentFilter) => {
+    if (candidatesIncomplete) onRequestFullCandidates?.();
     updateQuery({
       filter: value === "all" ? null : value,
       page: null,
     });
+  };
   useEffect(() => {
     if (params.has("filter") && !["all", "unread", "uncollected"].includes(filter ?? "")) updateQuery({ filter: null }, true);
   }, [params, filter]);
@@ -417,7 +423,10 @@ export default function DiscoveryDesk({
   }, [candidatesLoading, candidates, appliedCandidates, pageParam, rawPage, safeRecentPage, visibleCandidates.length]);
 
   const setRecentPage = (page: number) => {
-    const nextPage = Math.min(Math.max(page, 0), recentPageCount - 1);
+    if (candidatesIncomplete) onRequestFullCandidates?.();
+    const nextPage = candidatesIncomplete
+      ? Math.max(page, 0)
+      : Math.min(Math.max(page, 0), recentPageCount - 1);
     dispatchRecentPagination({ type: "set-page", page: nextPage });
     updateQuery({ page: nextPage > 0 ? String(nextPage + 1) : null });
   };
@@ -772,7 +781,7 @@ export default function DiscoveryDesk({
               }}
             >
               <span>{label}</span>
-              <strong>{filterCounts[value]}</strong>
+              <strong>{candidatesIncomplete ? "—" : filterCounts[value]}</strong>
             </button>
           ))}
         </div>
@@ -806,7 +815,10 @@ export default function DiscoveryDesk({
             className="discovery-candidate-viewport"
             data-testid="discovery-candidate-viewport"
           >
-            {displayCandidates.length === 0 ? (
+            {candidatesIncomplete && (requestedRecentPage > safeRecentPage ||
+              (activeFilter !== "all" && visibleCandidates.length === 0)) ? (
+              <p className="discovery-inline-empty" role="status">正在加载完整的最近更新…</p>
+            ) : displayCandidates.length === 0 ? (
               <div className="discovery-inline-empty" aria-live="polite">
                 <h3>工作流暂时没有同步到新单集</h3>
                 <p>工作流抓取到的新单集会按系统同步时间显示在这里。</p>
@@ -990,7 +1002,7 @@ export default function DiscoveryDesk({
           </div>
 
           <footer className="discovery-list-footer">
-            <span>共 {String(visibleCandidates.length).padStart(2, "0")} 集</span>
+            <span>{candidatesIncomplete ? "正在读取总数…" : `共 ${String(visibleCandidates.length).padStart(2, "0")} 集`}</span>
             <div
               className="discovery-list-pagination"
               role="group"
@@ -1000,26 +1012,26 @@ export default function DiscoveryDesk({
                 type="button"
                 aria-label="上一页"
                 title="上一页"
-                disabled={safeRecentPage <= 0}
-                onClick={() => setRecentPage(safeRecentPage - 1)}
+                disabled={(candidatesIncomplete ? requestedRecentPage : safeRecentPage) <= 0}
+                onClick={() => setRecentPage((candidatesIncomplete ? requestedRecentPage : safeRecentPage) - 1)}
               >
                 <IconChevronLeft aria-hidden="true" />
               </button>
               <span role="status" aria-live="polite" aria-atomic="true">
                 <span aria-hidden="true">
-                  {safeRecentPage + 1} / {recentPageCount}
+                  {safeRecentPage + 1} / {candidatesIncomplete ? "—" : recentPageCount}
                 </span>
                 <span className="sr-only">
-                  当前筛选{recentFilterLabels[activeFilter]}，共
-                  {visibleCandidates.length} 集，第 {safeRecentPage + 1} 页，共
-                  {recentPageCount} 页，本页显示 {pagedCandidates.length} 集
+                  {candidatesIncomplete
+                    ? "完整页数正在加载"
+                    : `当前筛选${recentFilterLabels[activeFilter]}，共${visibleCandidates.length} 集，第 ${safeRecentPage + 1} 页，共${recentPageCount} 页，本页显示 ${pagedCandidates.length} 集`}
                 </span>
               </span>
               <button
                 type="button"
                 aria-label="下一页"
                 title="下一页"
-                disabled={safeRecentPage >= recentPageCount - 1}
+                disabled={candidatesIncomplete ? requestedRecentPage > safeRecentPage : safeRecentPage >= recentPageCount - 1}
                 onClick={() => setRecentPage(safeRecentPage + 1)}
               >
                 <IconChevronRight aria-hidden="true" />

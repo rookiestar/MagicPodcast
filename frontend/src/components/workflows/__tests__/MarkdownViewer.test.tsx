@@ -36,6 +36,18 @@ describe("MarkdownViewer", () => {
     );
   });
 
+  it("renders the opening with its reference link and then expands in place", () => {
+    const content = "## 开篇\n\n[第一段][source]\n\n第二段\n\n[source]: https://example.com/source";
+    const { rerender } = render(<MarkdownViewer content={content} openingOnly />);
+    const link = screen.getByRole("link", { name: "第一段" });
+    expect(link).toHaveAttribute("href", "https://example.com/source");
+    expect(screen.queryByText("第二段")).toBeNull();
+
+    rerender(<MarkdownViewer content={content} />);
+    expect(screen.getByRole("link", { name: "第一段" })).toBe(link);
+    expect(screen.getByText("第二段")).toBeInTheDocument();
+  });
+
   it("removes raw active HTML and unapproved images while keeping Markdown", () => {
     const { container } = render(
       <MarkdownViewer

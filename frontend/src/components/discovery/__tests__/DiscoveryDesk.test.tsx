@@ -592,6 +592,25 @@ describe("DiscoveryDesk", () => {
     expect(candidate).toHaveAttribute("title", "打开单集工作台");
   });
 
+  it("requests the full list immediately on next page and retains the requested page", async () => {
+    setWindowViewport(1100, 900);
+    const all = makePagedCandidates(14);
+    const requestFull = vi.fn();
+    const view = render(
+      <DiscoveryDesk candidates={all.slice(0, 2)} candidatesLoading
+        candidatesIncomplete onRequestFullCandidates={requestFull} />,
+    );
+    expect(screen.getByText("正在读取总数…")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(requestFull).toHaveBeenCalledOnce();
+    expect(window.location.search).toBe("?page=2");
+    expect(screen.getByText("正在加载完整的最近更新…")).toBeInTheDocument();
+
+    view.rerender(<DiscoveryDesk candidates={all} />);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("第 2 页"));
+    expect(window.location.search).toBe("?page=2");
+  });
+
   it("restores page two at a tall viewport while initial candidates are incomplete", async () => {
     setWindowViewport(1133, 1354);
     window.history.replaceState({}, "", "/discovery?page=2");

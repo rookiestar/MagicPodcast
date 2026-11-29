@@ -12,7 +12,7 @@ import {
 } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { useLocationHref } from "@/lib/navigation";
+import { positiveID, singleParam, useLocationHref } from "@/lib/navigation";
 import DiscoveryDesk from "@/components/discovery/DiscoveryDesk";
 import DiscoveryFocusSummary from "@/components/discovery/DiscoveryFocusSummary";
 import WorkflowReportWorkbench, { HomepageReportLoading } from "@/components/discovery/WorkflowReportWorkbench";
@@ -47,7 +47,7 @@ interface DiscoveryPageClientProps {
 }
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4];
-const discoveryCandidatesFetcher = () => fetchDiscoveryCandidatesWithRetry();
+
 
 function legacyStateFromConsumption(
   state: DiscoveryConsumptionResponse,
@@ -237,18 +237,72 @@ export default function DiscoveryPageClient({
     >
   >(new Map());
 
+  const href = useLocationHref() || initialHref;
+  const params = new URL(href || "/discovery", "http://navigation.local").searchParams;
+  const filter = singleParam(params, "filter");
+  const needsFullList = filter === "unread" || filter === "uncollected" ||
+    (positiveID(singleParam(params, "page")) ?? 0) > 1 ||
+    positiveID(singleParam(params, "episode")) !== null;
+
+  const candidatesRequest = useRef<AbortController | null>(null);
+  const fetchCandidates = useCallback(async () => {
+    candidatesRequest.current?.abort();
+    const controller = new AbortController();
+    candidatesRequest.current = controller;
+    try {
+      return await fetchDiscoveryCandidatesWithRetry(fetch, undefined, controller.signal);
+    } finally {
+      if (candidatesRequest.current === controller) candidatesRequest.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => candidatesRequest.current?.abort(), []);
+
   const { data, error, isLoading, isValidating, mutate } = useSWR<DiscoveryCandidate[]>(
     DISCOVERY_CANDIDATES_PATH,
-    discoveryCandidatesFetcher,
+    fetchCandidates,
     {
-      fallbackData: initialCandidates,
-      revalidateOnMount: true,
+      revalidateOnMount: initialCandidates === undefined,
       revalidateOnFocus: false,
       revalidateOnReconnect: true,
       shouldRetryOnError: false,
       keepPreviousData: true,
     },
   );
+
+  const refreshScheduled = useRef(false);
+  const requestFullCandidates = useCallback(() => {
+    if (refreshScheduled.current) return;
+    refreshScheduled.current = true;
+    if (!candidatesRequest.current) void mutate();
+  }, [mutate]);
+
+  useEffect(() => {
+    // Without a server list, SWR starts immediately to fill the empty page.
+    if (initialCandidates === undefined || refreshScheduled.current) return;
+    if (needsFullList) {
+      requestFullCandidates();
+      return;
+    }
+    let secondFrame: number | undefined;
+    let idle: number | undefined;
+    let timer: number | undefined;
+    const firstFrame = requestAnimationFrame(() => {
+      secondFrame = requestAnimationFrame(() => {
+        if (typeof window.requestIdleCallback === "function") {
+          idle = window.requestIdleCallback(requestFullCandidates, { timeout: 800 });
+        } else {
+          timer = window.setTimeout(requestFullCandidates, 0);
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(firstFrame);
+      if (secondFrame !== undefined) cancelAnimationFrame(secondFrame);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [initialCandidates, needsFullList, requestFullCandidates]);
 
   useEffect(() => {
     if (initialCandidates === undefined) {
@@ -295,7 +349,7 @@ export default function DiscoveryPageClient({
         } else {
           const candidateState =
             consumptionOverrides[episodeID] ??
-            (data ?? cachedCandidates)?.find((candidate) => candidate.episode_id === episodeID);
+            (data ?? initialCandidates ?? cachedCandidates)?.find((candidate) => candidate.episode_id === episodeID);
           const restoringDismissed =
             !removingReportFromInbox &&
             existing?.state !== "shortlisted" &&
@@ -347,7 +401,7 @@ export default function DiscoveryPageClient({
       void request.then(cleanup, cleanup);
       return request;
     },
-    [cachedCandidates, consumptionOverrides, data, mutate],
+    [cachedCandidates, consumptionOverrides, data, initialCandidates, mutate],
   );
 
   const markRead = useCallback(
@@ -403,7 +457,7 @@ export default function DiscoveryPageClient({
   );
 
   const displayCandidates = useMemo(() => {
-    const base = data ?? cachedCandidates;
+    const base = data ?? initialCandidates ?? cachedCandidates;
     if (!base) return undefined;
     if (Object.keys(consumptionOverrides).length === 0) return base;
     return base.map((candidate) => {
@@ -412,7 +466,7 @@ export default function DiscoveryPageClient({
         ? applyConsumptionToCandidate(candidate, override)
         : candidate;
     });
-  }, [data, cachedCandidates, consumptionOverrides]);
+  }, [data, initialCandidates, cachedCandidates, consumptionOverrides]);
 
   const decisionOverrides = useMemo(
     () =>
@@ -427,8 +481,11 @@ export default function DiscoveryPageClient({
 
   const hasCandidates = displayCandidates !== undefined;
   const isUsingCachedCandidates =
-    data === undefined && cachedCandidates !== undefined;
+    data === undefined && initialCandidates === undefined && cachedCandidates !== undefined;
+  const candidatesIncomplete = data === undefined && !isUsingCachedCandidates;
   const retry = () => {
+    if (candidatesRequest.current) return;
+    refreshScheduled.current = true;
     void mutate();
   };
   const refreshMessage = isValidating
@@ -486,10 +543,12 @@ export default function DiscoveryPageClient({
       ) : (
         <DiscoveryDesk
           candidatesLoading={
-            isLoading ||
+            isLoading || candidatesIncomplete ||
             (initialCandidates !== undefined && isValidating) ||
             Boolean(error)
           }
+          candidatesIncomplete={candidatesIncomplete}
+          onRequestFullCandidates={error ? retry : requestFullCandidates}
           initialHref={initialHref}
           candidates={displayCandidates}
           reportContent={reportContent}

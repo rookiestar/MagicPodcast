@@ -62,6 +62,7 @@ func TestSchema24FixtureIsHistoricalSanitizedAndComplete(t *testing.T) {
 		"35:import-task-retry-parent",
 		"36:podcast-history-sync-task",
 		"37:podcast-feed-review",
+		"38:discovery-recent-episode-order",
 	}, migrationNames(status.Pending))
 
 	for table, want := range map[string]int64{
