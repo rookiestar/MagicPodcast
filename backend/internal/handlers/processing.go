@@ -212,7 +212,25 @@ func (h *ProcessingHandler) Retry(c *gin.Context) {
 	if !ok {
 		return
 	}
-	result, err := h.service.RetryProcessingRun(c.Request.Context(), runID)
+	var request struct {
+		Recovery *processing.FeishuRetryResolution `json:"recovery"`
+	}
+	if c.Request.ContentLength != 0 {
+		decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&request) != nil || !errors.Is(decoder.Decode(&struct{}{}), io.EOF) {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"error": gin.H{
+					"code":    "INVALID_PROCESSING_RETRY",
+					"message": "重试请求格式有误。",
+				},
+			})
+			return
+		}
+	}
+	result, err := h.service.RetryProcessingRunWithResolution(c.Request.Context(), runID, request.Recovery)
+	var retryCheckErr *processing.FeishuRetryCheckError
 	switch {
 	case errors.Is(err, processing.ErrRunNotFound):
 		c.JSON(http.StatusNotFound, gin.H{
@@ -229,6 +247,15 @@ func (h *ProcessingHandler) Retry(c *gin.Context) {
 			"error": gin.H{
 				"code":    "PROCESSING_RETRY_UNSAFE",
 				"message": "processing run cannot be retried without risking duplicate external writes",
+			},
+		})
+		return
+	case errors.As(err, &retryCheckErr):
+		c.JSON(http.StatusConflict, gin.H{
+			"success": false,
+			"error": gin.H{
+				"code":    "FEISHU_RETRY_CHECK",
+				"message": retryCheckErr.Message,
 			},
 		})
 		return
@@ -255,7 +282,7 @@ func (h *ProcessingHandler) Retry(c *gin.Context) {
 		return
 	}
 	status := http.StatusCreated
-	if result.ReusedActive {
+	if result.ReusedActive || result.ReusedSuccessful {
 		status = http.StatusOK
 	}
 	c.JSON(status, gin.H{"success": true, "data": result})

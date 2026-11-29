@@ -136,6 +136,7 @@ type larkErrorEnvelope struct {
 	OK    *bool `json:"ok"`
 	Error struct {
 		Type    string          `json:"type"`
+		Subtype string          `json:"subtype"`
 		Code    json.RawMessage `json:"code"`
 		Message string          `json:"message"`
 		Status  string          `json:"status"`
@@ -159,6 +160,16 @@ func classifyLarkCommandError(err error) (error, bool) {
 	}
 
 	envelope, ok := decodeLarkErrorEnvelope(commandErr.stderr)
+	if !ok && bytes.HasPrefix(commandErr.stderr, []byte("Uploading: ")) {
+		_, output, _ := bytes.Cut(commandErr.stderr, []byte("\n"))
+		output = bytes.TrimPrefix(output, []byte("File exceeds 20MB, using multipart upload\n"))
+		// This credential failure occurs before a Drive request is sent. Other
+		// errors after upload progress still need an explicit result check.
+		progressError, decoded := decodeLarkErrorEnvelope(output)
+		if decoded && progressError.Error.Type == "authentication" && progressError.Error.Subtype == "token_missing" {
+			envelope, ok = progressError, true
+		}
+	}
 	if !ok {
 		envelope, ok = decodeLarkErrorEnvelope(commandErr.stdout)
 	}

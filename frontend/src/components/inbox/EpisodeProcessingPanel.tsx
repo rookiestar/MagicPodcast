@@ -19,6 +19,7 @@ import type {
   AudioRecoverySummary,
   EpisodeAudioAsset,
   EpisodeArtifactSet,
+  FeishuRetryResolution,
   KnowledgeDelivery,
   ProcessingRun,
   ProcessingRunDetail,
@@ -222,6 +223,7 @@ function EpisodeProcessingPanel({
   onRouteArtifactChange,
 }: EpisodeProcessingPanelProps) {
   const [detail, setDetail] = useState<ProcessingRunDetail | null>(null);
+  const [feishuRetryError, setFeishuRetryError] = useState<{ runId: number; message: string } | null>(null);
   const [latestLoading, setIsLoading] = useState(true);
   const [sourceVersion, setSourceVersion] = useState<{ key: string; artifact?: EpisodeArtifactSet; error?: string } | null>(null);
   const [sourceRetry, setSourceRetry] = useState(0);
@@ -885,12 +887,15 @@ function EpisodeProcessingPanel({
     minutesResyncErrorCodes.has(run.error_code ?? ""),
   );
 
-  const retryProcessing = useCallback(async () => {
+  const retryProcessing = useCallback(async (recovery?: FeishuRetryResolution) => {
     if (isMutating || !run) return;
     setIsMutating(true);
     setError(null);
+    setFeishuRetryError(null);
     try {
-      const result = await processingApi.retry(run.id);
+      const result = recovery
+        ? await processingApi.retry(run.id, recovery)
+        : await processingApi.retry(run.id);
       if (!result.run) {
         throw new Error("重试请求未返回加工运行");
       }
@@ -898,7 +903,11 @@ function EpisodeProcessingPanel({
       setDetail(await processingApi.getRun(result.run.id));
     } catch (retryError) {
       const failure = getProcessingErrorDetails(retryError);
-      setError(`${failure.code ? `${failure.code}：` : ""}${failure.message}`);
+      if (recovery) {
+        setFeishuRetryError({ runId: run.id, message: failure.message });
+      } else {
+        setError(`${failure.code ? `${failure.code}：` : ""}${failure.message}`);
+      }
     } finally {
       setIsMutating(false);
     }
@@ -1413,6 +1422,11 @@ function EpisodeProcessingPanel({
       <button onClick={() => updateQuery({ source: null, fragment: null, t: null })}>打开当前版本</button>
     </section>;
   }
+  const feishuRetryStep =
+    item.queue_state === "focus" && !historicalSource && externalResultUnknown
+      ? detail?.feishu_retry_step
+      : undefined;
+  const needsMinuteLink = feishuRetryStep === "minutes_upload_intent";
 
   return (
     <section className={styles.processingSection} aria-label="转写内容">
@@ -1521,6 +1535,49 @@ function EpisodeProcessingPanel({
 
       {!currentArtifact && visibleArtifactTabs.length === 0 && (
         <>{processingStateCard}</>
+      )}
+
+      {feishuRetryStep && run && (
+        <details className={styles.feishuRetry} key={run.id}>
+          <summary>核对飞书并继续</summary>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              const existingURL = String(new FormData(event.currentTarget).get("existing_url") ?? "").trim();
+              void retryProcessing(existingURL ? { existing_url: existingURL } : {});
+            }}
+          >
+            <p>
+              {needsMinuteLink
+                ? "请在飞书妙记核对这集。找到对应妙记后，粘贴链接继续。如果妙记可能还在生成，请等它出现。"
+                : "可先查找云空间里的音频。找到对应文件后会沿用它，也可以粘贴文件链接。"}
+            </p>
+            <label>
+              {needsMinuteLink ? "飞书妙记链接" : "飞书音频文件链接（可选）"}
+              <input
+                name="existing_url"
+                type="url"
+                required={needsMinuteLink}
+                maxLength={2048}
+                disabled={isMutating}
+              />
+            </label>
+            {feishuRetryError?.runId === run.id && <p role="alert">{feishuRetryError.message}</p>}
+            <div className={styles.feishuRetryActions}>
+              <button type="submit" className={styles.primaryCommand} disabled={isMutating}>
+                {isMutating ? "正在核对…" : needsMinuteLink ? "复用这条妙记" : "查找并继续"}
+              </button>
+              <button
+                type="button"
+                className={styles.secondaryCommand}
+                disabled={isMutating}
+                onClick={() => void retryProcessing({ confirmed_absent: true })}
+              >
+                确认未创建，继续
+              </button>
+            </div>
+          </form>
+        </details>
       )}
 
       {routeArtifact &&

@@ -366,12 +366,14 @@ func TestFeishuMinutesAdapterKnownAuthFailureReturnsSafeReadyCheckpoint(t *testi
 	runner := &scriptedLarkRunner{
 		steps: []scriptedLarkStep{{
 			err: &larkCommandError{
-				exitCode: 1,
-				stderr: []byte(`{
+				exitCode: 3,
+				stderr: []byte(`Uploading: episode.mp3 (67.0 MB) -> Drive root folder
+File exceeds 20MB, using multipart upload
+{
 					"ok":false,
-					"error":{"type":"auth_required","message":"login required"}
+					"error":{"type":"authentication","subtype":"token_missing","message":"need_user_authorization"}
 				}`),
-				cause: errors.New("exit status 1"),
+				cause: errors.New("exit status 3"),
 			},
 		}},
 	}

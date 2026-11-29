@@ -26,6 +26,7 @@ type Service struct {
 	artifactReader ArtifactReader
 	audioPreparer  AudioPreparer
 	audioRecovery  AudioRecovery
+	feishuRetry    *FeishuMinutesAdapter
 	retryPolicy    RetryPolicy
 	now            func() time.Time
 }
@@ -59,6 +60,12 @@ func WithAudioPreparer(preparer AudioPreparer) ServiceOption {
 func WithAudioRecovery(recovery AudioRecovery) ServiceOption {
 	return func(service *Service) {
 		service.audioRecovery = recovery
+	}
+}
+
+func WithFeishuRetryRecovery(adapter *FeishuMinutesAdapter) ServiceOption {
+	return func(service *Service) {
+		service.feishuRetry = adapter
 	}
 }
 
@@ -618,6 +625,7 @@ type RunDetail struct {
 	CurrentArtifact          *models.EpisodeArtifactSet  `json:"current_artifact,omitempty"`
 	Deliveries               []models.KnowledgeDelivery  `json:"deliveries"`
 	ExternalResultUnresolved bool                        `json:"external_result_unresolved"`
+	FeishuRetryStep          string                      `json:"feishu_retry_step,omitempty"`
 	ActionSuggestion         string                      `json:"action_suggestion,omitempty"`
 }
 
@@ -633,6 +641,15 @@ func (s *Service) GetProcessingRun(ctx context.Context, runID uint) (RunDetail, 
 	)
 	if err != nil {
 		return RunDetail{}, fmt.Errorf("check external processing result: %w", err)
+	}
+	if detail.ExternalResultUnresolved && s.feishuRetry != nil {
+		_, state, retryErr := feishuRetryState(s.db.WithContext(ctx), run)
+		switch {
+		case retryErr == nil:
+			detail.FeishuRetryStep = state.Phase
+		case !errors.Is(retryErr, ErrRetryUnsafe):
+			return RunDetail{}, retryErr
+		}
 	}
 	detail.ActionSuggestion = processingActionSuggestion(
 		run,
@@ -683,7 +700,7 @@ func processingActionSuggestion(
 	case "lark_cli_unavailable":
 		return "请检查生产机上的 lark-cli 安装。"
 	case "lark_auth_expired":
-		return "请在生产机重新完成飞书用户登录后重试。"
+		return "飞书用户授权不可用。重新授权后，可从失败的步骤继续转写。"
 	case "lark_permission_denied":
 		return "请补齐飞书云空间与妙记所需的用户权限后重试。"
 	case "lark_drive_result_unknown", "lark_minutes_result_unknown", "external_result_unknown":
@@ -1227,6 +1244,14 @@ func (s *Service) RetryProcessingRun(
 	ctx context.Context,
 	sourceRunID uint,
 ) (StartResult, error) {
+	return s.RetryProcessingRunWithResolution(ctx, sourceRunID, nil)
+}
+
+func (s *Service) RetryProcessingRunWithResolution(
+	ctx context.Context,
+	sourceRunID uint,
+	resolution *FeishuRetryResolution,
+) (StartResult, error) {
 	source, err := s.getRunModel(ctx, sourceRunID)
 	if err != nil {
 		return StartResult{}, err
@@ -1235,7 +1260,7 @@ func (s *Service) RetryProcessingRun(
 		source.Status != models.ProcessingRunStatusCancelled {
 		return StartResult{}, ErrRetryUnsafe
 	}
-	if strings.Contains(source.ErrorCode, "result_unknown") {
+	if resolution == nil && strings.Contains(source.ErrorCode, "result_unknown") {
 		if source.ErrorCode != cancellationExternalResultUnknown {
 			return StartResult{}, ErrRetryUnsafe
 		}
@@ -1287,9 +1312,30 @@ func (s *Service) RetryProcessingRun(
 	if err != nil {
 		return StartResult{}, err
 	}
-	if processingKey(source.EpisodeID, input.AudioDigest, input.PipelineVersion) !=
-		source.ProcessingKey {
+	key := processingKey(source.EpisodeID, input.AudioDigest, input.PipelineVersion)
+	if input.AudioDigest != source.AudioDigest || (resolution == nil && key != source.ProcessingKey) {
 		return StartResult{}, ErrRetryUnsafe
+	}
+
+	var checkedCheckpoint models.ProcessingCheckpoint
+	var resolvedState []byte
+	if resolution != nil {
+		if s.feishuRetry == nil {
+			return StartResult{}, ErrRetryUnsafe
+		}
+		stored, state, err := feishuRetryState(s.db.WithContext(ctx), source)
+		if err != nil {
+			return StartResult{}, err
+		}
+		state, err = s.feishuRetry.resolveRetry(ctx, source.EpisodeID, state, *resolution)
+		if err != nil {
+			return StartResult{}, err
+		}
+		resolvedState, err = encodeFeishuCheckpoint(state)
+		if err != nil {
+			return StartResult{}, err
+		}
+		checkedCheckpoint = stored
 	}
 
 	now := s.now().UTC()
@@ -1318,6 +1364,19 @@ func (s *Service) RetryProcessingRun(
 		case !errors.Is(activeErr, gorm.ErrRecordNotFound):
 			return activeErr
 		}
+		if resolution != nil {
+			var latest models.EpisodeProcessingRun
+			if err := tx.Where("episode_id = ?", source.EpisodeID).Order("created_at DESC, id DESC").First(&latest).Error; err != nil {
+				return err
+			}
+			if latest.ID != source.ID {
+				if latest.Status == models.ProcessingRunStatusCompleted && latest.PreviousRunID != nil && *latest.PreviousRunID == source.ID {
+					result = StartResult{Run: latest, ReusedSuccessful: true}
+					return nil
+				}
+				return ErrRetryUnsafe
+			}
+		}
 
 		var checkpoint models.ProcessingCheckpoint
 		checkpointErr := tx.
@@ -1328,10 +1387,18 @@ func (s *Service) RetryProcessingRun(
 			if !restartTranscription && !checkpointIsValid(checkpoint) {
 				return ErrRetryUnsafe
 			}
+			if resolution != nil {
+				if checkpoint.ID != checkedCheckpoint.ID || checkpoint.StateHash != checkedCheckpoint.StateHash {
+					return ErrRetryUnsafe
+				}
+				hash := sha256.Sum256(resolvedState)
+				checkpoint.StateJSON = string(resolvedState)
+				checkpoint.StateHash = hex.EncodeToString(hash[:])
+			}
 		case errors.Is(checkpointErr, gorm.ErrRecordNotFound):
-			if !restartTranscription &&
+			if resolution != nil || (!restartTranscription &&
 				!source.ErrorRetryable &&
-				source.Status != models.ProcessingRunStatusCancelled {
+				source.Status != models.ProcessingRunStatusCancelled) {
 				return ErrRetryUnsafe
 			}
 		default:
@@ -1340,9 +1407,9 @@ func (s *Service) RetryProcessingRun(
 
 		retry := models.EpisodeProcessingRun{
 			EpisodeID:       source.EpisodeID,
-			ProcessingKey:   source.ProcessingKey,
-			AudioDigest:     source.AudioDigest,
-			PipelineVersion: source.PipelineVersion,
+			ProcessingKey:   key,
+			AudioDigest:     input.AudioDigest,
+			PipelineVersion: input.PipelineVersion,
 			TriggerSource:   models.ProcessingTriggerManual,
 			Status:          models.ProcessingRunStatusQueued,
 			PreviousRunID:   &source.ID,

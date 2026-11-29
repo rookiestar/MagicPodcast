@@ -57,7 +57,13 @@ export interface ProcessingRunDetail {
   current_artifact?: EpisodeArtifactSet;
   deliveries: KnowledgeDelivery[];
   external_result_unresolved?: boolean;
+  feishu_retry_step?: "drive_upload_intent" | "minutes_upload_intent";
   action_suggestion?: string;
+}
+
+export interface FeishuRetryResolution {
+  existing_url?: string;
+  confirmed_absent?: boolean;
 }
 
 export type KnowledgeDeliveryStatus =
