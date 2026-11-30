@@ -20,7 +20,7 @@ import (
 const (
 	RecentCompletionWindow = 168 * time.Hour
 	RecentCompletionLimit  = 20
-	CompletionUndoWindow   = 15 * time.Second
+	CompletionUndoWindow   = 5 * time.Second
 )
 
 var (
@@ -58,14 +58,42 @@ type completionUndoDecision struct {
 }
 
 type completionUndoPayload struct {
-	Version                 int                    `json:"version"`
-	EpisodeID               uint                   `json:"episode_id"`
-	CompletedAt             time.Time              `json:"completed_at"`
-	ExpiresAt               time.Time              `json:"expires_at"`
-	Original                completionUndoDecision `json:"original"`
-	OriginalBeforeEpisodeID *uint                  `json:"original_before_episode_id,omitempty"`
-	PreviousCompletedAt     *time.Time             `json:"previous_completed_at,omitempty"`
-	ExpectedRevisions       map[string]int64       `json:"expected_revisions"`
+	Version             int                    `json:"version"`
+	EpisodeID           uint                   `json:"episode_id"`
+	CompletedAt         time.Time              `json:"completed_at"`
+	ExpiresAt           time.Time              `json:"expires_at"`
+	Original            completionUndoDecision `json:"original"`
+	PreviousCompletedAt *time.Time             `json:"previous_completed_at,omitempty"`
+	OriginalRevision    int64                  `json:"original_revision,omitempty"`
+}
+
+// Overlapping completions and undos share the order before the first write.
+// Any other change to the queue breaks that chain and invalidates its positions.
+type completionQueueWindow struct {
+	initialRevision int64
+	revision        int64
+	episodeIDs      []uint
+	expiresAt       time.Time
+}
+
+func (window completionQueueWindow) matches(revision int64, now time.Time) bool {
+	return window.revision == revision && now.Before(window.expiresAt)
+}
+
+func (window completionQueueWindow) afterWrite(
+	revision int64,
+	ids []uint,
+	now time.Time,
+	expiresAt time.Time,
+) completionQueueWindow {
+	if !window.matches(revision-1, now) {
+		window = completionQueueWindow{initialRevision: revision - 1, episodeIDs: ids}
+	}
+	window.revision = revision
+	if expiresAt.After(window.expiresAt) {
+		window.expiresAt = expiresAt
+	}
+	return window
 }
 
 func newCompletionUndoKey() []byte {
@@ -103,7 +131,11 @@ func (s *ConsumptionService) completeEpisode(
 	episodeID uint,
 	expectedRevisions map[string]int64,
 ) (completionMutation, error) {
+	s.completionMu.Lock()
+	defer s.completionMu.Unlock()
+
 	var mutation completionMutation
+	nextWindows := make(map[string]completionQueueWindow, 2)
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		current, err := s.ensureState(tx, episodeID)
 		if err != nil {
@@ -111,11 +143,17 @@ func (s *ConsumptionService) completeEpisode(
 		}
 		sourceQueue := queueStateForDecision(current)
 		if expectedRevisions != nil {
+			now := s.now().UTC()
 			if err := validateExpectedRevisions(
 				tx,
 				sourceQueue,
 				models.QueueStateDone,
 				expectedRevisions,
+				func(queue string, expected, actual int64) bool {
+					window := s.completionQueues[queue]
+					return window.matches(actual, now) &&
+						expected >= window.initialRevision && expected < actual
+				},
 			); err != nil {
 				return err
 			}
@@ -124,13 +162,11 @@ func (s *ConsumptionService) completeEpisode(
 		original := snapshotCompletionUndoDecision(current)
 
 		var sourceIDs []uint
-		var originalBeforeEpisodeID *uint
-		if sourceQueue != "" {
+		if sourceQueue != "" && sourceQueue != models.QueueStateDone {
 			sourceIDs, err = queueEpisodeIDs(tx, sourceQueue)
 			if err != nil {
 				return err
 			}
-			originalBeforeEpisodeID = episodeAfter(sourceIDs, episodeID)
 		}
 
 		previousCompletedAt, err := completionTimeForEpisode(tx, episodeID)
@@ -154,14 +190,11 @@ func (s *ConsumptionService) completeEpisode(
 				return err
 			}
 			targetIDs = removeEpisodeID(targetIDs, episodeID)
-			if sourceQueue != "" {
-				sourceIDs = removeEpisodeID(sourceIDs, episodeID)
-			}
 			if err := s.moveDecisionToQueue(tx, current, models.QueueStateDone); err != nil {
 				return err
 			}
 			if sourceQueue != "" {
-				if err := resequenceQueue(tx, sourceQueue, sourceIDs); err != nil {
+				if err := resequenceQueue(tx, sourceQueue, removeEpisodeID(sourceIDs, episodeID)); err != nil {
 					return err
 				}
 			}
@@ -186,20 +219,27 @@ func (s *ConsumptionService) completeEpisode(
 		if err := tx.Where("episode_id = ?", episodeID).First(&decision).Error; err != nil {
 			return err
 		}
-		revisions := make(map[string]int64, len(snapshots.Queues))
-		for queueState, snapshot := range snapshots.Queues {
-			revisions[queueState] = snapshot.Revision
+		expiresAt := s.now().UTC().Add(CompletionUndoWindow)
+		var originalRevision int64
+		for queue, snapshot := range snapshots.Queues {
+			var originalIDs []uint
+			if queue != models.QueueStateDone {
+				originalIDs = sourceIDs
+			}
+			window := s.completionQueues[queue].afterWrite(snapshot.Revision, originalIDs, completedAt, expiresAt)
+			nextWindows[queue] = window
+			if queue != models.QueueStateDone {
+				originalRevision = window.initialRevision
+			}
 		}
-		expiresAt := completedAt.Add(CompletionUndoWindow)
 		token, err := s.signCompletionUndo(completionUndoPayload{
-			Version:                 1,
-			EpisodeID:               episodeID,
-			CompletedAt:             completedAt,
-			ExpiresAt:               expiresAt,
-			Original:                original,
-			OriginalBeforeEpisodeID: originalBeforeEpisodeID,
-			PreviousCompletedAt:     previousCompletedAt,
-			ExpectedRevisions:       revisions,
+			Version:             1,
+			EpisodeID:           episodeID,
+			CompletedAt:         completedAt,
+			ExpiresAt:           expiresAt,
+			Original:            original,
+			PreviousCompletedAt: previousCompletedAt,
+			OriginalRevision:    originalRevision,
 		})
 		if err != nil {
 			return err
@@ -213,6 +253,9 @@ func (s *ConsumptionService) completeEpisode(
 	})
 	if err != nil {
 		return completionMutation{}, err
+	}
+	for queue, window := range nextWindows {
+		s.completionQueues[queue] = window
 	}
 	return mutation, nil
 }
@@ -228,12 +271,16 @@ func (s *ConsumptionService) UndoCompletion(
 	if payload.EpisodeID != episodeID {
 		return QueuePlacementResult{}, ErrInvalidCompletionUndo
 	}
-	if s.now().UTC().After(payload.ExpiresAt) {
-		return QueuePlacementResult{}, ErrCompletionUndoExpired
-	}
+	s.completionMu.Lock()
+	defer s.completionMu.Unlock()
 
 	var result QueuePlacementResult
+	var undoAt time.Time
 	err = s.db.Transaction(func(tx *gorm.DB) error {
+		undoAt = s.now().UTC()
+		if !undoAt.Before(payload.ExpiresAt) {
+			return ErrCompletionUndoExpired
+		}
 		var current models.EpisodeTriageDecision
 		if err := tx.Where("episode_id = ?", episodeID).First(&current).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -251,16 +298,6 @@ func (s *ConsumptionService) UndoCompletion(
 		if currentCompletedAt == nil || !currentCompletedAt.Equal(payload.CompletedAt) {
 			return ErrCompletionUndoConflict
 		}
-		for queueState, expectedRevision := range payload.ExpectedRevisions {
-			actualRevision, err := queueRevision(tx, queueState)
-			if err != nil {
-				return err
-			}
-			if actualRevision != expectedRevision {
-				return ErrCompletionUndoConflict
-			}
-		}
-
 		originalQueue := ""
 		if payload.Original.QueueState != nil {
 			originalQueue = *payload.Original.QueueState
@@ -273,6 +310,14 @@ func (s *ConsumptionService) UndoCompletion(
 
 		var originalQueueIDs []uint
 		if originalQueue != "" && originalQueue != models.QueueStateDone {
+			revision, err := queueRevision(tx, originalQueue)
+			if err != nil {
+				return err
+			}
+			window := s.completionQueues[originalQueue]
+			if !window.matches(revision, undoAt) || window.initialRevision != payload.OriginalRevision {
+				return ErrCompletionUndoConflict
+			}
 			originalQueueIDs, err = queueEpisodeIDs(tx, originalQueue)
 			if err != nil {
 				return err
@@ -280,7 +325,7 @@ func (s *ConsumptionService) UndoCompletion(
 			originalQueueIDs, err = insertEpisodeBefore(
 				originalQueueIDs,
 				episodeID,
-				payload.OriginalBeforeEpisodeID,
+				restoredEpisodeAnchor(window.episodeIDs, originalQueueIDs, episodeID),
 			)
 			if err != nil {
 				return ErrCompletionUndoConflict
@@ -330,6 +375,9 @@ func (s *ConsumptionService) UndoCompletion(
 	})
 	if err != nil {
 		return QueuePlacementResult{}, err
+	}
+	for queue, snapshot := range result.Queues {
+		s.completionQueues[queue] = s.completionQueues[queue].afterWrite(snapshot.Revision, nil, undoAt, payload.ExpiresAt)
 	}
 	return result, nil
 }
@@ -421,13 +469,17 @@ func upsertCompletion(db *gorm.DB, episodeID uint, completedAt time.Time) error 
 	}).Create(&completion).Error
 }
 
-func episodeAfter(episodeIDs []uint, episodeID uint) *uint {
-	for index, candidate := range episodeIDs {
-		if candidate != episodeID || index+1 >= len(episodeIDs) {
-			continue
+func restoredEpisodeAnchor(originalIDs, currentIDs []uint, episodeID uint) *uint {
+	present := make(map[uint]bool, len(currentIDs))
+	for _, id := range currentIDs {
+		present[id] = true
+	}
+	afterEpisode := false
+	for _, id := range originalIDs {
+		if afterEpisode && present[id] {
+			return &id
 		}
-		next := episodeIDs[index+1]
-		return &next
+		afterEpisode = afterEpisode || id == episodeID
 	}
 	return nil
 }

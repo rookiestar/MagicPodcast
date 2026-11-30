@@ -220,7 +220,7 @@ func (s *ConsumptionService) setDismissedState(
 }
 
 // PlaceQueue applies an exact placement using the revisions that were visible
-// to the caller. A revision mismatch leaves all queue data untouched.
+// to the caller. Done also accepts concurrent completion-only changes.
 func (s *ConsumptionService) PlaceQueue(
 	episodeID uint,
 	queueState string,
@@ -248,7 +248,7 @@ func (s *ConsumptionService) PlaceQueue(
 		}
 		sourceQueue := queueStateForDecision(current)
 		affected := affectedQueueStates(sourceQueue, queueState)
-		if err := validateExpectedRevisions(tx, sourceQueue, queueState, options.ExpectedRevisions); err != nil {
+		if err := validateExpectedRevisions(tx, sourceQueue, queueState, options.ExpectedRevisions, nil); err != nil {
 			return err
 		}
 		if err := s.requireFocusAcknowledgement(
@@ -518,6 +518,7 @@ func validateExpectedRevisions(
 	sourceQueue string,
 	targetQueue string,
 	expected map[string]int64,
+	acceptRevision func(queue string, expected, actual int64) bool,
 ) error {
 	queueStates := affectedQueueStates(sourceQueue, targetQueue)
 	allowedQueues := make(map[string]struct{}, len(queueStates))
@@ -541,7 +542,8 @@ func validateExpectedRevisions(
 		if err != nil {
 			return err
 		}
-		if actualRevision != expectedRevision {
+		if actualRevision != expectedRevision &&
+			(acceptRevision == nil || !acceptRevision(queueState, expectedRevision, actualRevision)) {
 			return fmt.Errorf("%w: %s expected=%d actual=%d", ErrQueueOrderConflict, queueState, expectedRevision, actualRevision)
 		}
 	}

@@ -1,13 +1,14 @@
 import {
   act,
   fireEvent,
-  render,
+  render as renderView,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import InboxPageClient from "../InboxPageClient";
+import { CompletionUndoProvider } from "../CompletionUndoProvider";
 import type {
   ConsumptionItem,
   ConsumptionQueue,
@@ -22,6 +23,9 @@ import type {
   ProcessingRunDetail,
 } from "@/types/processing";
 import type { ShowNotesDocument } from "@/types/showNotes";
+
+const render = (view: React.ReactNode) =>
+  renderView(<CompletionUndoProvider>{view}</CompletionUndoProvider>);
 
 const apiMocks = vi.hoisted(() => ({
   getSummary: vi.fn(),
@@ -890,7 +894,7 @@ describe("InboxPageClient", () => {
       completed_at: new Date().toISOString(),
       completion_undo: {
         token: "signed-page-session-token",
-        expires_at: new Date(Date.now() + 15_000).toISOString(),
+        expires_at: new Date(Date.now() + 5_000).toISOString(),
       },
     };
     apiMocks.listQueue.mockImplementation(async (queue: ConsumptionQueue) => ({
@@ -933,9 +937,10 @@ describe("InboxPageClient", () => {
       }),
     );
 
-    expect(
-      await screen.findByText(/《可处理单集》已完成，\d+ 秒内可撤销。/),
-    ).toBeInTheDocument();
+    const notice = await screen.findByRole("complementary", { name: "完成提示" });
+    expect(notice).toHaveTextContent("已移至 Done");
+    expect(notice).toHaveTextContent("可处理单集");
+    expect(notice).not.toHaveTextContent(/\d+ 秒/);
     fireEvent.click(
       screen.getByRole("button", { name: "撤销完成 可处理单集" }),
     );
@@ -961,7 +966,7 @@ describe("InboxPageClient", () => {
       queue_state: "done",
       completion_undo: {
         token: "conflicting-token",
-        expires_at: new Date(Date.now() + 15_000).toISOString(),
+        expires_at: new Date(Date.now() + 5_000).toISOString(),
       },
     };
     apiMocks.setQueue.mockResolvedValue(completedItem);
@@ -989,12 +994,102 @@ describe("InboxPageClient", () => {
 
     expect(
       await screen.findByText(
-        "状态已在另一设备改变，无法撤销；已刷新，请从最近完成重新处理。",
+        "《可处理单集》状态已变更，无法撤销。",
       ),
     ).toBeInTheDocument();
     await waitFor(() =>
       expect(apiMocks.listQueue).toHaveBeenCalledTimes(loadsBeforeUndo + 4),
     );
+  });
+
+  it("expires each Done action independently and leaves the later episode undoable", async () => {
+    const second = { ...inboxItem, episode_id: 102, episode_title: "第二集" };
+    apiMocks.listQueue.mockImplementation(async (queue: ConsumptionQueue) => ({
+      ...queuePayload(queue),
+      items: queue === "inbox" ? [inboxItem, second] : [],
+    }));
+    apiMocks.setQueue.mockImplementation(async (episodeId: number) => ({
+      ...(episodeId === 101 ? inboxItem : second),
+      queue_state: "done",
+      completion_undo: {
+        token: `undo-${episodeId}`,
+        expires_at: new Date(Date.now() + 5000).toISOString(),
+      },
+    }));
+    render(<InboxPageClient />);
+    const firstButton = await screen.findByRole("button", { name: "将 可处理单集 标记完成" });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(firstButton); });
+      await act(async () => { vi.advanceTimersByTime(2000); });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "将 第二集 标记完成" }));
+      });
+      expect(screen.getByRole("button", { name: "撤销完成 可处理单集" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "撤销完成 第二集" })).toBeEnabled();
+
+      await act(async () => { vi.advanceTimersByTime(3000); });
+      expect(screen.queryByRole("button", { name: "撤销完成 可处理单集" })).toBeNull();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "撤销完成 第二集" }));
+      });
+      expect(apiMocks.undoCompletion).toHaveBeenCalledExactlyOnceWith(102, "undo-102");
+      expect(screen.queryByRole("complementary", { name: "完成提示" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps both actions and the latest queue state when their responses arrive out of order", async () => {
+    const second = { ...inboxItem, episode_id: 102, episode_title: "第二集" };
+    const episodes = [inboxItem, second];
+    const completed = episodes.map((item): ConsumptionItem => ({
+      ...item,
+      queue_state: "done",
+      completion_undo: {
+        token: `undo-${item.episode_id}`,
+        expires_at: new Date(Date.now() + 5000).toISOString(),
+      },
+    }));
+    const snapshot = (queue: ConsumptionQueue, revision: number, items: ConsumptionItem[]) => ({
+      ...queuePayload(queue), revision, items,
+    });
+    apiMocks.listQueue.mockImplementation(async (queue: ConsumptionQueue) =>
+      snapshot(queue, 1, queue === "inbox" ? episodes : []),
+    );
+    let resolveFirstCompletion!: (value: ConsumptionItem) => void;
+    apiMocks.setQueue.mockImplementation((id: number) => id === 101
+      ? new Promise<ConsumptionItem>((resolve) => { resolveFirstCompletion = resolve; })
+      : Promise.resolve(completed[1]),
+    );
+    render(<InboxPageClient />);
+    fireEvent.click(await screen.findByRole("button", { name: "将 可处理单集 标记完成" }));
+    fireEvent.click(screen.getByRole("button", { name: "将 第二集 标记完成" }));
+    const undoSecond = await screen.findByRole("button", { name: "撤销完成 第二集" });
+    await act(async () => { resolveFirstCompletion(completed[0]); });
+    const undoFirst = screen.getByRole("button", { name: "撤销完成 可处理单集" });
+
+    let resolveOlderUndo!: (value: { queues: Partial<Record<ConsumptionQueue, ConsumptionQueuePayload>> }) => void;
+    apiMocks.undoCompletion.mockImplementation((id: number) => id === 102
+      ? new Promise((resolve) => { resolveOlderUndo = resolve; })
+      : Promise.resolve({ queues: {
+        inbox: snapshot("inbox", 5, episodes),
+        done: snapshot("done", 5, []),
+      } }),
+    );
+    fireEvent.click(undoSecond);
+    fireEvent.click(undoFirst);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "撤销完成 可处理单集" })).toBeNull());
+    await act(async () => {
+      resolveOlderUndo({ queues: {
+        inbox: snapshot("inbox", 4, [second]),
+        done: snapshot("done", 4, [completed[0]]),
+      } });
+    });
+    expect(apiMocks.undoCompletion.mock.calls).toEqual([[102, "undo-102"], [101, "undo-101"]]);
+    expect(within(queueSection("inbox")).getByText("可处理单集")).toBeInTheDocument();
+    expect(within(queueSection("inbox")).getByText("第二集")).toBeInTheDocument();
+    expect(within(queueSection("done")).queryByText("可处理单集")).toBeNull();
   });
 
   it("uses the canonical server order instead of queue activity timestamps", async () => {
@@ -3259,6 +3354,10 @@ describe("InboxPageClient", () => {
           has_more: false,
         },
       },
+      completion_undo: {
+        token: "drag-undo",
+        expires_at: new Date(Date.now() + 5_000).toISOString(),
+      },
     });
     dragMediaMatches = true;
 
@@ -3287,6 +3386,7 @@ describe("InboxPageClient", () => {
     expect(
       within(queueSection("done")).getByText("可处理单集"),
     ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "撤销完成 可处理单集" })).toBeEnabled();
   });
 
   it("recent completions cannot be reordered but can be dragged out precisely", async () => {

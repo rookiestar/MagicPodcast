@@ -657,6 +657,84 @@ func TestConsumptionService_UndoCompletionRejectsExpiredAndConflictingState(t *t
 	require.Equal(t, models.QueueStateDone, *item.QueueState)
 }
 
+func TestConsumptionService_OverlappingUndoRestoresAdjacentEpisodesInEitherOrder(t *testing.T) {
+	for _, undoFirstCompleted := range []bool{true, false} {
+		t.Run(fmt.Sprintf("undo_first_completed_%t", undoFirstCompleted), func(t *testing.T) {
+			now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
+			service, podcast := setupConsumptionService(t, now)
+			service.now = func() time.Time { return now }
+			var inboxIDs []uint
+			for index := 0; index < 4; index++ {
+				episode := createDiscoveryEpisode(t, service.db, podcast.ID, fmt.Sprint(index), now, nil)
+				_, err := service.SetQueue(episode.ID, models.QueueStateInbox, QueueWriteOptions{})
+				require.NoError(t, err)
+				inboxIDs = append([]uint{episode.ID}, inboxIDs...)
+			}
+			focus := createDiscoveryEpisode(t, service.db, podcast.ID, "Focus", now, nil)
+			_, err := service.SetQueue(focus.ID, models.QueueStateFocus, QueueWriteOptions{})
+			require.NoError(t, err)
+
+			// Complete the right-hand neighbor first to catch incorrect restore
+			// order when the original next episode has also been moved to Done.
+			right, err := service.SetQueueWithResult(inboxIDs[2], models.QueueStateDone, QueueWriteOptions{})
+			require.NoError(t, err)
+			now = now.Add(time.Second)
+			left, err := service.SetQueueWithResult(inboxIDs[1], models.QueueStateDone, QueueWriteOptions{})
+			require.NoError(t, err)
+			_, err = service.SetQueue(focus.ID, models.QueueStateDone, QueueWriteOptions{})
+			require.NoError(t, err)
+
+			firstID, firstToken := inboxIDs[2], right.CompletionUndo.Token
+			secondID, secondToken := inboxIDs[1], left.CompletionUndo.Token
+			if !undoFirstCompleted {
+				firstID, secondID = secondID, firstID
+				firstToken, secondToken = secondToken, firstToken
+			}
+			first, err := service.UndoCompletion(firstID, firstToken)
+			require.NoError(t, err)
+			require.Equal(t, removeEpisodeID(inboxIDs, secondID), consumptionItemIDs(first.Queues[models.QueueStateInbox].Items))
+			result, err := service.UndoCompletion(secondID, secondToken)
+			require.NoError(t, err)
+			require.Equal(t, inboxIDs, consumptionItemIDs(result.Queues[models.QueueStateInbox].Items))
+			require.Equal(t, []uint{focus.ID}, consumptionItemIDs(result.Queues[models.QueueStateDone].Items))
+		})
+	}
+}
+
+func TestConsumptionService_OverlappingDonePlacementsHaveIndependentExpiry(t *testing.T) {
+	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
+	service, podcast := setupConsumptionService(t, now)
+	service.now = func() time.Time { return now }
+	first := createDiscoveryEpisode(t, service.db, podcast.ID, "A", now, nil)
+	second := createDiscoveryEpisode(t, service.db, podcast.ID, "B", now, nil)
+	_, err := service.SetQueue(first.ID, models.QueueStateInbox, QueueWriteOptions{})
+	require.NoError(t, err)
+	_, err = service.SetQueue(second.ID, models.QueueStateInbox, QueueWriteOptions{})
+	require.NoError(t, err)
+	inbox, err := service.ListQueue(models.QueueStateInbox)
+	require.NoError(t, err)
+	done, err := service.ListQueue(models.QueueStateDone)
+	require.NoError(t, err)
+	options := QueuePlacementOptions{ExpectedRevisions: map[string]int64{
+		models.QueueStateInbox: inbox.Revision, models.QueueStateDone: done.Revision,
+	}}
+	completedFirst, err := service.PlaceQueue(first.ID, models.QueueStateDone, options)
+	require.NoError(t, err)
+	require.Equal(t, now.Add(5*time.Second), completedFirst.CompletionUndo.ExpiresAt)
+	now = now.Add(2 * time.Second)
+	completedSecond, err := service.PlaceQueue(second.ID, models.QueueStateDone, options)
+	require.NoError(t, err)
+	require.Equal(t, now.Add(5*time.Second), completedSecond.CompletionUndo.ExpiresAt)
+
+	now = completedFirst.CompletionUndo.ExpiresAt
+	_, err = service.UndoCompletion(first.ID, completedFirst.CompletionUndo.Token)
+	require.ErrorIs(t, err, ErrCompletionUndoExpired)
+	result, err := service.UndoCompletion(second.ID, completedSecond.CompletionUndo.Token)
+	require.NoError(t, err)
+	require.Equal(t, []uint{second.ID}, consumptionItemIDs(result.Queues[models.QueueStateInbox].Items))
+	require.Equal(t, []uint{first.ID}, consumptionItemIDs(result.Queues[models.QueueStateDone].Items))
+}
+
 func TestConsumptionService_ConcurrentCompletionKeepsOneFact(t *testing.T) {
 	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
 	service, podcast := setupConsumptionService(t, now)

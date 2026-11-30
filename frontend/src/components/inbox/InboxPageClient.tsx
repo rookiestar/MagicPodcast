@@ -16,7 +16,6 @@ import {
 } from "@dnd-kit/core";
 import {
   IconAlertTriangle,
-  IconArrowBackUp,
   IconArrowRight,
   IconCircleCheck,
   IconRefresh,
@@ -38,20 +37,18 @@ import PageLayout from "@/components/layout/PageLayout";
 import {
   consumptionApi,
   getConsumptionErrorDetails,
-  isCompletionUndoConflict,
-  isCompletionUndoExpired,
   isQueueOrderConflict,
   requiresFocusConfirmation,
 } from "@/lib/api/consumption";
 import {
   CONSUMPTION_QUEUES,
-  type CompletionUndo,
   type ConsumptionItem,
   type ConsumptionQueue,
   type ConsumptionSummary,
 } from "@/types/consumption";
 import type { EpisodeCopilotProfileID } from "@/types/episodeCopilot";
 import ConsumptionDetailPanel from "./ConsumptionDetailPanel";
+import { useCompletionUndo } from "./CompletionUndoProvider";
 import ConsumptionQueueColumn from "./ConsumptionQueueColumn";
 import FocusLimitDialog from "./FocusLimitDialog";
 import {
@@ -101,13 +98,6 @@ function failedActionMessage(action: FailedAction) {
 interface ActiveQueueDrag {
   item: ConsumptionItem;
   source: ConsumptionQueue;
-}
-
-interface CompletionUndoNotice {
-  episodeId: number;
-  episodeTitle: string;
-  token: string;
-  expiresAt: number;
 }
 
 interface InboxLocateTarget {
@@ -186,7 +176,8 @@ function replaceQueueSnapshots(
   const next = cloneQueues(previous);
   for (const queue of CONSUMPTION_QUEUES) {
     const snapshot = snapshots[queue];
-    if (!snapshot) continue;
+    const revision = previous[queue].revision;
+    if (!snapshot || (revision !== null && snapshot.revision < revision)) continue;
     next[queue] = {
       ...next[queue],
       items: snapshot.items,
@@ -358,9 +349,14 @@ export default function InboxPageClient() {
   const [mobileQueue, setMobileQueue] = useState<ConsumptionQueue>("inbox");
   const [summary, setSummary] = useState<ConsumptionSummary | null>(null);
   const [summaryError, setSummaryError] = useState<string | null>(null);
-  const [busyEpisodes, setBusyEpisodes] = useState<Set<number>>(
-    () => new Set(),
-  );
+  const {
+    busyEpisodes,
+    isEpisodeBusy,
+    beginQueueAction,
+    finishQueueAction,
+    recordQueueChange,
+    subscribe: subscribeToUndo,
+  } = useCompletionUndo();
   const [detailItem, setDetailItem] = useState<ConsumptionItem | null>(null);
   // The choice belongs to this page session, not to a detail panel instance;
   // closing one episode and opening another must not silently reset it.
@@ -382,13 +378,6 @@ export default function InboxPageClient() {
   );
   const [focusPrompt, setFocusPrompt] = useState<FocusPrompt | null>(null);
   const [failedAction, setFailedAction] = useState<FailedAction | null>(null);
-  const [completionUndos, setCompletionUndos] = useState<
-    CompletionUndoNotice[]
-  >([]);
-  const [completionUndoError, setCompletionUndoError] = useState<string | null>(
-    null,
-  );
-  const [undoNow, setUndoNow] = useState(() => Date.now());
   const [announcement, setAnnouncement] = useState("");
   const [dragEnabled, setDragEnabled] = useState(false);
   const [activeDrag, setActiveDrag] = useState<ActiveQueueDrag | null>(null);
@@ -399,8 +388,13 @@ export default function InboxPageClient() {
     null,
   );
   const queuesRef = useRef(queues);
+  const updateQueues = useCallback((update: (current: QueueViewStateMap) => QueueViewStateMap) => {
+    const next = update(queuesRef.current);
+    queuesRef.current = next;
+    setQueues(next);
+    return next;
+  }, []);
   const summaryRef = useRef(summary);
-  const busyEpisodesRef = useRef(new Set<number>());
   const dragSnapshotRef = useRef<QueueViewStateMap | null>(null);
   const queueRequestVersion = useRef<Record<ConsumptionQueue, number>>({
     inbox: 0,
@@ -427,26 +421,8 @@ export default function InboxPageClient() {
   };
 
   useEffect(() => {
-    queuesRef.current = queues;
-  }, [queues]);
-
-  useEffect(() => {
     summaryRef.current = summary;
   }, [summary]);
-
-  useEffect(() => {
-    if (completionUndos.length === 0) return;
-    const pruneExpired = () => {
-      const now = Date.now();
-      setUndoNow(now);
-      setCompletionUndos((current) =>
-        current.filter((notice) => notice.expiresAt > now),
-      );
-    };
-    pruneExpired();
-    const timer = window.setInterval(pruneExpired, 250);
-    return () => window.clearInterval(timer);
-  }, [completionUndos.length]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -582,7 +558,7 @@ export default function InboxPageClient() {
 
   const loadQueue = useCallback(async (queue: ConsumptionQueue) => {
     const requestVersion = ++queueRequestVersion.current[queue];
-    setQueues((previous) => ({
+    updateQueues((previous) => ({
       ...previous,
       [queue]: {
         ...previous[queue],
@@ -595,7 +571,7 @@ export default function InboxPageClient() {
       if (requestVersion !== queueRequestVersion.current[queue]) return;
       const currentRevision = queuesRef.current[queue].revision;
       if (currentRevision !== null && payload.revision < currentRevision) return;
-      setQueues((previous) => ({
+      updateQueues((previous) => ({
         ...previous,
         [queue]: {
           items: payload.items,
@@ -607,7 +583,7 @@ export default function InboxPageClient() {
       }));
     } catch (error) {
       if (requestVersion !== queueRequestVersion.current[queue]) return;
-      setQueues((previous) => ({
+      updateQueues((previous) => ({
         ...previous,
         [queue]: {
           ...previous[queue],
@@ -616,7 +592,7 @@ export default function InboxPageClient() {
         },
       }));
     }
-  }, []);
+  }, [updateQueues]);
 
   const loadSummary = useCallback(async () => {
     const requestVersion = ++summaryRequestVersion.current;
@@ -639,34 +615,11 @@ export default function InboxPageClient() {
   }, [loadQueue, loadSummary]);
 
   const reconcileItem = useCallback((item: ConsumptionItem) => {
-    setQueues((previous) => updateItemAcrossQueues(previous, item));
+    updateQueues((previous) => updateItemAcrossQueues(previous, item));
     setDetailItem((previous) =>
       previous?.episode_id === item.episode_id ? item : previous,
     );
-  }, []);
-
-  const registerCompletionUndo = useCallback(
-    (
-      item: Pick<ConsumptionItem, "episode_id" | "episode_title">,
-      undo?: CompletionUndo,
-    ) => {
-      if (!undo) return;
-      const expiresAt = new Date(undo.expires_at).getTime();
-      if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
-      setCompletionUndoError(null);
-      setUndoNow(Date.now());
-      setCompletionUndos((current) => [
-        ...current.filter((notice) => notice.episodeId !== item.episode_id),
-        {
-          episodeId: item.episode_id,
-          episodeTitle: item.episode_title,
-          token: undo.token,
-          expiresAt,
-        },
-      ]);
-    },
-    [],
-  );
+  }, [updateQueues]);
 
   const performMove = useCallback(
     async (
@@ -674,7 +627,7 @@ export default function InboxPageClient() {
       target: ConsumptionQueue,
       acknowledgeFocusLimit = false,
     ): Promise<ConsumptionItem | undefined> => {
-      if (busyEpisodesRef.current.has(item.episode_id)) return undefined;
+      if (isEpisodeBusy(item.episode_id)) return undefined;
 
       const source = item.queue_state;
       const currentSummary = summaryRef.current;
@@ -696,8 +649,7 @@ export default function InboxPageClient() {
         return undefined;
       }
 
-      busyEpisodesRef.current.add(item.episode_id);
-      setBusyEpisodes(new Set(busyEpisodesRef.current));
+      beginQueueAction(item.episode_id);
       setFailedAction(null);
 
       const optimistic: ConsumptionItem = {
@@ -709,7 +661,7 @@ export default function InboxPageClient() {
         in_progress_at: target === "done" ? undefined : item.in_progress_at,
         attention: "",
       };
-      setQueues((previous) => updateItemAcrossQueues(previous, optimistic));
+      updateQueues((previous) => updateItemAcrossQueues(previous, optimistic));
       setDetailItem((previous) =>
         previous?.episode_id === item.episode_id ? optimistic : previous,
       );
@@ -723,9 +675,7 @@ export default function InboxPageClient() {
         );
         const canonicalItem = { ...canonical, completion_undo: undefined };
         reconcileItem(canonicalItem);
-        if (target === "done") {
-          registerCompletionUndo(canonical, canonical.completion_undo);
-        }
+        recordQueueChange(canonical, canonical.completion_undo);
         setAnnouncement(
           `${item.episode_title} ${target === "done" ? "已完成" : `已移至 ${target}`}。`,
         );
@@ -737,7 +687,7 @@ export default function InboxPageClient() {
         );
         return canonicalItem;
       } catch (error) {
-        setQueues((previous) => updateItemAcrossQueues(previous, item));
+        updateQueues((previous) => updateItemAcrossQueues(previous, item));
         setDetailItem((previous) =>
           previous?.episode_id === item.episode_id ? item : previous,
         );
@@ -767,11 +717,10 @@ export default function InboxPageClient() {
         ]);
         return undefined;
       } finally {
-        busyEpisodesRef.current.delete(item.episode_id);
-        setBusyEpisodes(new Set(busyEpisodesRef.current));
+        finishQueueAction(item.episode_id);
       }
     },
-    [loadQueue, loadSummary, reconcileItem, registerCompletionUndo],
+    [beginQueueAction, finishQueueAction, isEpisodeBusy, loadQueue, loadSummary, reconcileItem, recordQueueChange, updateQueues],
   );
 
   const requestMove = useCallback(
@@ -789,7 +738,7 @@ export default function InboxPageClient() {
       expectedRevisions: Partial<Record<ConsumptionQueue, number>>,
       acknowledgeFocusLimit = false,
     ) => {
-      if (busyEpisodesRef.current.has(item.episode_id)) return;
+      if (isEpisodeBusy(item.episode_id)) return;
       const target = placement.queue;
       if (!hasExpectedRevisions(source, target, expectedRevisions)) {
         setFailedAction({
@@ -821,18 +770,12 @@ export default function InboxPageClient() {
         return;
       }
 
-      busyEpisodesRef.current.add(item.episode_id);
-      setBusyEpisodes(new Set(busyEpisodesRef.current));
+      beginQueueAction(item.episode_id);
       setFailedAction(null);
 
-      const optimistic = previewQueuePlacement(
-        rollback,
-        item,
-        source,
-        placement,
+      const optimistic = updateQueues((previous) =>
+        previewQueuePlacement(previous, item, source, placement),
       );
-      queuesRef.current = optimistic;
-      setQueues(optimistic);
       const optimisticItem = optimistic[target].items.find(
         (candidate) => candidate.episode_id === item.episode_id,
       );
@@ -850,12 +793,7 @@ export default function InboxPageClient() {
           expected_revisions: expectedRevisions,
           acknowledge_focus_limit: acknowledgeFocusLimit,
         });
-        const canonicalQueues = replaceQueueSnapshots(
-          queuesRef.current,
-          result.queues,
-        );
-        queuesRef.current = canonicalQueues;
-        setQueues(canonicalQueues);
+        updateQueues((previous) => replaceQueueSnapshots(previous, result.queues));
         let canonicalItem: ConsumptionItem | undefined;
         for (const snapshot of Object.values(result.queues)) {
           canonicalItem = snapshot?.items.find(
@@ -868,9 +806,7 @@ export default function InboxPageClient() {
             previous?.episode_id === item.episode_id ? canonicalItem : previous,
           );
         }
-        if (target === "done") {
-          registerCompletionUndo(item, result.completion_undo);
-        }
+        recordQueueChange(item, result.completion_undo);
         setAnnouncement(
           `${item.episode_title} ${
             target === "done"
@@ -882,9 +818,9 @@ export default function InboxPageClient() {
         );
         void loadSummary();
       } catch (error) {
-        const restored = cloneQueues(rollback);
-        queuesRef.current = restored;
-        setQueues(restored);
+        const restored = updateQueues((previous) =>
+          target === "done" ? updateItemAcrossQueues(previous, item) : cloneQueues(rollback),
+        );
         const restoredItem = (
           source ? restored[source] : restored[target]
         ).items.find((candidate) => candidate.episode_id === item.episode_id);
@@ -931,11 +867,10 @@ export default function InboxPageClient() {
           loadSummary(),
         ]);
       } finally {
-        busyEpisodesRef.current.delete(item.episode_id);
-        setBusyEpisodes(new Set(busyEpisodesRef.current));
+        finishQueueAction(item.episode_id);
       }
     },
-    [loadQueue, loadSummary, registerCompletionUndo],
+    [beginQueueAction, finishQueueAction, isEpisodeBusy, loadQueue, loadSummary, recordQueueChange, updateQueues],
   );
 
   const retryPlacement = useCallback(
@@ -1016,9 +951,7 @@ export default function InboxPageClient() {
           >
         > = {};
         for (const [queue, payload] of payloads) snapshots[queue] = payload;
-        const freshQueues = replaceQueueSnapshots(queuesRef.current, snapshots);
-        queuesRef.current = freshQueues;
-        setQueues(freshQueues);
+        const freshQueues = updateQueues((previous) => replaceQueueSnapshots(previous, snapshots));
 
         if (!source || latestItem.queue_state !== source) {
           setFailedAction({
@@ -1080,66 +1013,28 @@ export default function InboxPageClient() {
         ]);
       }
     },
-    [loadQueue, loadSummary, performMove, performPlacement],
+    [loadQueue, loadSummary, performMove, performPlacement, updateQueues],
   );
 
-  const undoCompletion = useCallback(
-    async (notice: CompletionUndoNotice) => {
-      if (
-        notice.expiresAt <= Date.now() ||
-        busyEpisodesRef.current.has(notice.episodeId)
-      ) {
-        return;
-      }
-      busyEpisodesRef.current.add(notice.episodeId);
-      setBusyEpisodes(new Set(busyEpisodesRef.current));
-      setCompletionUndoError(null);
-      try {
-        const result = await consumptionApi.undoCompletion(
-          notice.episodeId,
-          notice.token,
-        );
-        const canonicalQueues = replaceQueueSnapshots(
-          queuesRef.current,
-          result.queues,
-        );
-        queuesRef.current = canonicalQueues;
-        setQueues(canonicalQueues);
-        setCompletionUndos((current) =>
-          current.filter((candidate) => candidate.token !== notice.token),
-        );
-        setAnnouncement(`${notice.episodeTitle} 已恢复到完成前的位置。`);
-        void loadSummary();
-        void consumptionApi
-          .getItem(notice.episodeId)
-          .then(reconcileItem)
-          .catch(() => undefined);
-      } catch (error) {
-        setCompletionUndos((current) =>
-          current.filter((candidate) => candidate.token !== notice.token),
-        );
-        if (isCompletionUndoConflict(error)) {
-          setCompletionUndoError(
-            "状态已在另一设备改变，无法撤销；已刷新，请从最近完成重新处理。",
-          );
-          void Promise.allSettled([
-            ...CONSUMPTION_QUEUES.map((queue) => loadQueue(queue)),
-            loadSummary(),
-          ]);
-        } else if (isCompletionUndoExpired(error)) {
-          setCompletionUndoError("15 秒撤销窗口已结束；可从最近完成重新处理。");
-        } else {
-          setCompletionUndoError(
-            `撤销失败：${getConsumptionErrorDetails(error).message}`,
-          );
-        }
-      } finally {
-        busyEpisodesRef.current.delete(notice.episodeId);
-        setBusyEpisodes(new Set(busyEpisodesRef.current));
-      }
-    },
-    [loadQueue, loadSummary, reconcileItem],
-  );
+  useEffect(() => subscribeToUndo(async ({ episodeId, result, restoredItem }) => {
+    if (result) {
+      updateQueues((previous) => replaceQueueSnapshots(previous, result.queues));
+      void loadSummary();
+    } else {
+      void Promise.allSettled([
+        ...CONSUMPTION_QUEUES.map((queue) => loadQueue(queue)),
+        loadSummary(),
+      ]);
+    }
+
+    if (route.id !== episodeId) return;
+    const item = restoredItem ?? await consumptionApi.getItem(episodeId).catch(() => undefined);
+    if (item) {
+      setDetailItem((previous) =>
+        previous?.episode_id === episodeId ? item : previous,
+      );
+    }
+  }), [loadQueue, loadSummary, route.id, subscribeToUndo, updateQueues]);
 
   const resolvePlacementFromDragEvent = useCallback(
     (
@@ -1177,7 +1072,7 @@ export default function InboxPageClient() {
   const handleDragStart = useCallback((event: DragStartEvent) => {
     const activeData = readQueueDragData(event.active.data.current);
     if (activeData?.kind !== "item") return;
-    if (busyEpisodesRef.current.has(activeData.episodeId)) return;
+    if (isEpisodeBusy(activeData.episodeId)) return;
     const snapshot = cloneQueues(queuesRef.current);
     const item = snapshot[activeData.queue].items.find(
       (candidate) => candidate.episode_id === activeData.episodeId,
@@ -1187,7 +1082,7 @@ export default function InboxPageClient() {
     setFailedAction(null);
     setActiveDrag({ item, source: activeData.queue });
     setDragPreview(null);
-  }, []);
+  }, [isEpisodeBusy]);
 
   const handleDragMove = useCallback(
     (event: DragMoveEvent | DragOverEvent) => {
@@ -1338,46 +1233,6 @@ export default function InboxPageClient() {
             </button>
           ))}
         </nav>
-
-        {completionUndos.length > 0 && (
-          <div className={styles.undoStack} aria-label="可撤销的完成操作">
-            {completionUndos.map((notice) => {
-              const secondsLeft = Math.max(
-                1,
-                Math.ceil((notice.expiresAt - undoNow) / 1000),
-              );
-              return (
-                <div
-                  key={notice.token}
-                  className={styles.undoNotice}
-                  role="status"
-                >
-                  <IconCircleCheck size={18} stroke={1.8} aria-hidden="true" />
-                  <span>
-                    《{notice.episodeTitle}》已完成，{secondsLeft} 秒内可撤销。
-                  </span>
-                  <button
-                    type="button"
-                    className={styles.undoButton}
-                    disabled={busyEpisodes.has(notice.episodeId)}
-                    onClick={() => void undoCompletion(notice)}
-                    aria-label={`撤销完成 ${notice.episodeTitle}`}
-                  >
-                    <IconArrowBackUp size={17} stroke={1.8} aria-hidden="true" />
-                    撤销
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {completionUndoError && (
-          <div className={styles.actionError} role="alert">
-            <IconAlertTriangle size={18} stroke={1.8} aria-hidden="true" />
-            <span>{completionUndoError}</span>
-          </div>
-        )}
 
         {summaryError && (
           <div className={styles.summaryError} role="alert">

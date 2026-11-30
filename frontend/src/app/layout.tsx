@@ -7,6 +7,7 @@ import "@fontsource/ibm-plex-mono/latin-500.css";
 import "@fontsource/ibm-plex-mono/latin-600.css";
 import "./globals.css";
 import DeferredEditorialAssets from "@/components/layout/DeferredEditorialAssets";
+import { CompletionUndoProvider } from "@/components/inbox/CompletionUndoProvider";
 import { ToastProvider } from "@/lib/toast";
 import { SearchProvider } from "@/contexts/SearchContext";
 
@@ -48,7 +49,9 @@ export default function RootLayout({
       <body>
         <DeferredEditorialAssets />
         <SearchProvider>
-          <ToastProvider>{children}</ToastProvider>
+          <ToastProvider>
+            <CompletionUndoProvider>{children}</CompletionUndoProvider>
+          </ToastProvider>
         </SearchProvider>
       </body>
     </html>

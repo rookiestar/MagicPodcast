@@ -25,6 +25,7 @@ import {
 } from "@/lib/navigation";
 import type { ConsumptionItem, ConsumptionQueue } from "@/types/consumption";
 import ConsumptionDetailPanel from "./ConsumptionDetailPanel";
+import { useCompletionUndo } from "./CompletionUndoProvider";
 import FocusLimitDialog from "./FocusLimitDialog";
 import styles from "./InboxPage.module.css";
 
@@ -54,7 +55,14 @@ export default function EpisodeDetailPage() {
   const [item, setItem] = useState<ConsumptionItem | null>(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const {
+    busyEpisodes,
+    beginQueueAction,
+    finishQueueAction,
+    recordQueueChange,
+    subscribe: subscribeToUndo,
+  } = useCompletionUndo();
+  const busy = route.id !== null && busyEpisodes.has(route.id);
   const [moveError, setMoveError] = useState("");
   const [focus, setFocus] = useState<{ count: number; limit: number } | null>(
     null,
@@ -86,6 +94,14 @@ export default function EpisodeDetailPage() {
     // Queries only change the view; preserve unsaved inputs and loaded content.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route.id, retry, Boolean(href)]);
+
+  useEffect(() => subscribeToUndo(async ({ episodeId, restoredItem }) => {
+    if (route.id !== episodeId) return;
+    const next = restoredItem ?? await consumptionApi.getItem(episodeId).catch(() => undefined);
+    if (next) {
+      setItem((previous) => previous?.episode_id === episodeId ? next : previous);
+    }
+  }), [route.id, subscribeToUndo]);
 
   const close = () => {
     const from = singleParam(
@@ -133,15 +149,17 @@ export default function EpisodeDetailPage() {
     target: ConsumptionQueue,
     acknowledge = false,
   ) => {
-    setBusy(true);
+    if (!beginQueueAction(current.episode_id)) return undefined;
     setMoveError("");
     try {
       const next = await consumptionApi.setQueue(current.episode_id, target, {
         acknowledgeFocusLimit: acknowledge,
       });
-      setItem(next);
+      const canonical = { ...next, completion_undo: undefined };
+      setItem((previous) => previous?.episode_id === current.episode_id ? canonical : previous);
+      recordQueueChange(next, next.completion_undo);
       setFocus(null);
-      return next;
+      return canonical;
     } catch (reason) {
       const details = getConsumptionErrorDetails(reason);
       if (requiresFocusConfirmation(reason))
@@ -152,7 +170,7 @@ export default function EpisodeDetailPage() {
       else setMoveError(details.message);
       return undefined;
     } finally {
-      setBusy(false);
+      finishQueueAction(current.episode_id);
     }
   };
   return (

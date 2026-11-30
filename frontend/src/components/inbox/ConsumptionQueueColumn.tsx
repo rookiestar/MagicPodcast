@@ -60,7 +60,7 @@ interface ConsumptionQueueColumnProps {
   error: string | null;
   focusLimit: number;
   isFocusOverLimit: boolean;
-  busyEpisodes: Set<number>;
+  busyEpisodes: ReadonlySet<number>;
   onRetry: () => void;
   onOpen: (item: ConsumptionItem, trigger: HTMLButtonElement) => void;
   onMove: (
@@ -555,7 +555,7 @@ function QueueCards({
 }: {
   queue: ConsumptionQueue;
   items: ConsumptionItem[];
-  busyEpisodes: Set<number>;
+  busyEpisodes: ReadonlySet<number>;
   onOpen: (item: ConsumptionItem, trigger: HTMLButtonElement) => void;
   onMove: (
     item: ConsumptionItem,
