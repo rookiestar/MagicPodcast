@@ -1,0 +1,88 @@
+.notice {
+  position: fixed;
+  right: max(20px, env(safe-area-inset-right));
+  bottom: max(20px, env(safe-area-inset-bottom));
+  z-index: 70;
+  width: min(336px, calc(100% - 32px));
+  border: 1px solid #b9c5b7;
+  border-radius: 10px;
+  padding: 10px 12px 6px;
+  background: #fbfcf8;
+  color: #233a2d;
+  box-shadow: 0 8px 28px rgb(23 21 18 / 14%);
+  font-size: 13px;
+}
+
+.heading {
+  padding-inline: 2px;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.list {
+  max-height: min(176px, 32dvh);
+  overflow-y: auto;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-inline: 2px;
+}
+
+.row + .row {
+  border-top: 1px solid rgb(35 58 45 / 12%);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.undo {
+  flex: 0 0 auto;
+  min-height: 44px;
+  min-width: 48px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #31583e;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.undo:hover:not(:disabled) {
+  background: #eef3eb;
+}
+
+.undo:focus-visible {
+  outline: 2px solid #31583e;
+  outline-offset: -2px;
+}
+
+.undo:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.error {
+  padding-block: 6px;
+  color: #842c22;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .notice {
+    inset-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
+    bottom: max(12px, env(safe-area-inset-bottom));
+    width: auto;
+  }
+}

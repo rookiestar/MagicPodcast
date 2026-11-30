@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	episodelabel "magicpodcast/internal/episode"
@@ -83,13 +84,17 @@ type ConsumptionService struct {
 	db      *gorm.DB
 	now     func() time.Time
 	undoKey []byte
+
+	completionMu     sync.Mutex
+	completionQueues map[string]completionQueueWindow
 }
 
 func NewConsumptionService(db *gorm.DB) *ConsumptionService {
 	return &ConsumptionService{
-		db:      db,
-		now:     func() time.Time { return time.Now().UTC() },
-		undoKey: newCompletionUndoKey(),
+		db:               db,
+		now:              func() time.Time { return time.Now().UTC() },
+		undoKey:          newCompletionUndoKey(),
+		completionQueues: make(map[string]completionQueueWindow),
 	}
 }
 

@@ -1,4 +1,4 @@
-import { api, handleResponse } from "./client";
+import { api, handleResponse, inlineApiErrorConfig } from "./client";
 import { mutate } from "swr";
 import type { ApiResponse } from "@/types";
 import type {
@@ -155,6 +155,7 @@ export const consumptionApi = {
     const response = await api.post<ApiResponse<ConsumptionQueuePlacementResult>>(
       `/api/v1/consumption/episodes/${episodeId}/completion/undo`,
       { token },
+      inlineApiErrorConfig,
     );
     const result = handleResponse(response);
     void revalidateConsumptionSummary();

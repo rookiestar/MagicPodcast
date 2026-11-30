@@ -670,60 +670,6 @@
   font-size: 12px;
 }
 
-.undoStack {
-  display: grid;
-  gap: 8px;
-  margin: 0 0 14px;
-}
-
-.undoNotice {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 10px 9px 12px;
-  color: #284a33;
-  border: 1px solid rgba(74, 103, 81, 0.42);
-  background: rgba(74, 103, 81, 0.1);
-  font-size: 12px;
-}
-
-.undoNotice > svg {
-  flex: 0 0 auto;
-}
-
-.undoNotice > span {
-  flex: 1 1 auto;
-}
-
-.undoButton {
-  display: inline-flex;
-  min-height: 36px;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 5px;
-  padding: 0 11px;
-  color: #fff;
-  border: 1px solid #284a33;
-  background: #3f684b;
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 650;
-}
-
-.undoButton:hover:not(:disabled) {
-  background: #284a33;
-}
-
-.undoButton:focus-visible {
-  outline: 2px solid var(--orange);
-  outline-offset: 2px;
-}
-
-.undoButton:disabled {
-  opacity: 0.5;
-  cursor: wait;
-}
-
 .summaryError > svg,
 .actionError > svg {
   flex: 0 0 auto;

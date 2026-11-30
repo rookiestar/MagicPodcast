@@ -1,24 +1,72 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render as renderView, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import EpisodeDetailPage from "../EpisodeDetailPage";
+import { CompletionUndoProvider } from "../CompletionUndoProvider";
 import { navigate } from "@/lib/navigation";
 import type { ConsumptionItem } from "@/types/consumption";
 
-const mocks = vi.hoisted(() => ({ getItem: vi.fn(), markRead: vi.fn(), replace: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  getItem: vi.fn(), markRead: vi.fn(), replace: vi.fn(),
+  setQueue: vi.fn(), undoCompletion: vi.fn(),
+}));
 vi.mock("next/navigation", () => ({ usePathname: () => window.location.pathname, useRouter: () => ({ replace: mocks.replace }) }));
 vi.mock("@/components/layout/PageLayout", () => ({ default: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock("@/lib/api/consumption", () => ({
-  consumptionApi: { getItem: mocks.getItem, markRead: mocks.markRead },
+  consumptionApi: {
+    getItem: mocks.getItem, markRead: mocks.markRead,
+    setQueue: mocks.setQueue, undoCompletion: mocks.undoCompletion,
+  },
   getConsumptionErrorDetails: (error: { status?: number }) => error,
   requiresFocusConfirmation: () => false,
+  isCompletionUndoConflict: () => false,
+  isCompletionUndoExpired: () => false,
 }));
-vi.mock("../ConsumptionDetailPanel", () => ({ default: ({ item, routeState, onClose }: { item: ConsumptionItem; routeState: { tab: string }; onClose: () => void }) => <section aria-label="单集内容">{item.episode_title} · {routeState.tab}<button onClick={onClose}>返回列表</button></section> }));
+vi.mock("../ConsumptionDetailPanel", () => ({
+  default: ({ item, routeState, onClose, onMove }: {
+    item: ConsumptionItem;
+    routeState: { tab: string };
+    onClose: () => void;
+    onMove: (item: ConsumptionItem, target: "done") => void;
+  }) => (
+    <section aria-label="单集内容">
+      {item.episode_title} · {routeState.tab}
+      <button onClick={onClose}>返回列表</button>
+      {item.queue_state === "done" ? <span>Done</span> : (
+        <button onClick={() => onMove(item, "done")}>标记完成</button>
+      )}
+    </section>
+  ),
+}));
 vi.mock("../FocusLimitDialog", () => ({ default: () => null }));
 
 function item(id: number) { return { episode_id: id, episode_title: `单集 ${id}`, queue_state: null }; }
+const render = (view: React.ReactNode) =>
+  renderView(<CompletionUndoProvider>{view}</CompletionUndoProvider>);
 beforeEach(() => { mocks.getItem.mockReset(); mocks.markRead.mockReset(); window.history.replaceState({}, "", "/episodes/42?tab=notes"); });
 
 describe("independent episode page", () => {
+  it("offers the same undo from a direct detail and refreshes the restored episode", async () => {
+    mocks.getItem.mockResolvedValue(item(42));
+    mocks.setQueue.mockResolvedValue({
+      ...item(42),
+      queue_state: "done",
+      completion_undo: {
+        token: "episode-undo",
+        expires_at: new Date(Date.now() + 5_000).toISOString(),
+      },
+    });
+    mocks.undoCompletion.mockResolvedValue({ queues: {} });
+    render(<EpisodeDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "标记完成" }));
+    const undo = await screen.findByRole("button", { name: "撤销完成 单集 42" });
+    expect(screen.getByRole("region", { name: "单集内容" })).toHaveTextContent("Done");
+    fireEvent.click(undo);
+
+    expect(await screen.findByRole("button", { name: "标记完成" })).toBeInTheDocument();
+    expect(mocks.undoCompletion).toHaveBeenCalledWith(42, "episode-undo");
+  });
+
   it("reads an unassigned episode directly by ID and restores the requested tab", async () => {
     mocks.getItem.mockResolvedValue(item(42));
     render(<EpisodeDetailPage />);
