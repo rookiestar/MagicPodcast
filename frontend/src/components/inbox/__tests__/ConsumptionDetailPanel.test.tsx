@@ -558,10 +558,38 @@ describe("ConsumptionDetailPanel", () => {
         name: "当前队列 Focus，打开切换菜单",
       }),
     );
-    fireEvent.click(screen.getByRole("menuitem", { name: "标记完成" }));
+    const done = screen.getByRole("menuitem", { name: "标记完成" });
+    expect(fireEvent.mouseDown(done)).toBe(false);
+    fireEvent.click(done);
 
     await waitFor(() => expect(onMove).toHaveBeenCalledWith(item, "done"));
     expect(apiMocks.markInProgress).not.toHaveBeenCalled();
+  });
+
+  it("keeps Done when an earlier in-progress response arrives after completion", async () => {
+    const staleProgress: ConsumptionItem = {
+      ...item,
+      in_progress_at: "2026-08-11T08:00:00Z",
+    };
+    let resolveProgress!: (value: ConsumptionItem) => void;
+    apiMocks.markInProgress.mockReturnValue(new Promise<ConsumptionItem>((resolve) => {
+      resolveProgress = resolve;
+    }));
+    const onItemChange = vi.fn<OnItemChange>();
+    renderDetail({ onItemChange });
+
+    const web = screen.getByRole("link", { name: "原节目网页" });
+    web.addEventListener("click", (event) => event.preventDefault(), { once: true });
+    fireEvent.click(web);
+    expect(apiMocks.markInProgress).toHaveBeenCalledWith(item.episode_id);
+    fireEvent.click(screen.getByRole("button", { name: /当前队列 Focus/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "标记完成" }));
+    await waitFor(() => expect(onItemChange).toHaveBeenCalledWith(
+      expect.objectContaining({ queue_state: "done" }),
+    ));
+
+    await act(async () => resolveProgress(staleProgress));
+    expect(onItemChange).not.toHaveBeenCalledWith(staleProgress);
   });
 
   it("reuses the existing notes and tags APIs instead of creating parallel metadata", async () => {

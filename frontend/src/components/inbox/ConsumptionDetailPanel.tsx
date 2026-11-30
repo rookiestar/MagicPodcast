@@ -551,6 +551,10 @@ function QueueSwitchMenu({
           className={styles.queueMenuPopup}
           role="menu"
           aria-label="切换至"
+          onMouseDown={(event) => {
+            // Safari can focus the surrounding page and dismiss the menu before click.
+            event.preventDefault();
+          }}
           onKeyDown={handleMenuKeyDown}
         >
           <span className={styles.queueMenuTitle} aria-hidden="true">
@@ -619,6 +623,7 @@ export default function ConsumptionDetailPanel({
   const mobileScrollTop = useRef<number | null>(null);
   const detailTabScrollTopRef = useRef<Partial<Record<DetailTab, number>>>({});
   const showNotesRequestSequence = useRef(0);
+  const queueMoveVersion = useRef(0);
   const tabRefs = useRef<Record<DetailTab, HTMLButtonElement | null>>({
     "show-notes": null,
     transcript: null,
@@ -780,30 +785,24 @@ export default function ConsumptionDetailPanel({
     if (externalState === "saving") return;
     setExternalState("saving");
     setDetailError(null);
+    const version = queueMoveVersion.current;
 
     try {
       const updated = await consumptionApi.markInProgress(item.episode_id);
-      onItemChange(updated);
+      // A response from before a queue move can still contain the old queue.
+      if (version === queueMoveVersion.current) onItemChange(updated);
       setExternalState("idle");
     } catch {
-      setExternalState("failed");
-    }
-  };
-
-  const retryInProgress = async () => {
-    setExternalState("saving");
-    try {
-      const updated = await consumptionApi.markInProgress(item.episode_id);
-      onItemChange(updated);
-      setExternalState("idle");
-    } catch {
-      setExternalState("failed");
+      setExternalState(version === queueMoveVersion.current ? "failed" : "idle");
     }
   };
 
   const moveItem = async (target: ConsumptionQueue) => {
     const updated = await onMove(item, target);
-    if (updated) onItemChange(updated);
+    if (updated) {
+      queueMoveVersion.current += 1;
+      onItemChange(updated);
+    }
     return updated;
   };
 
@@ -1085,7 +1084,7 @@ export default function ConsumptionDetailPanel({
                 <button
                   type="button"
                   className={styles.iconButton}
-                  onClick={() => void retryInProgress()}
+                  onClick={() => void recordOriginalOpen()}
                   aria-label="重试保存进行中记录"
                   title="重试记录"
                 >
