@@ -65,6 +65,8 @@ processing:
     python: "/absolute/path/to/venv-0.147.0/bin/python"
     host_script: "/absolute/path/to/MagicPodcast/backend/internal/codexruntime/runtime_host.py"
     work_root: "/absolute/path/to/magicpodcast/processing/runtime"
+    # 可选。只代理 Codex Runtime 的 HTTPS 连接，例如 "http://127.0.0.1:7890"。
+    https_proxy: ""
   # 定时加工默认关闭。仅显式开启后，才按 Focus 持久顺序选择已有可用音频的单集。
   schedule:
     enabled: false

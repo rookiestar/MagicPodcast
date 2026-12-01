@@ -31,6 +31,7 @@ Processing / Assistant
 - 事件必须携带唯一 execution identity 和连续序号；缺失、冲突、乱序、超限或终态后继续输出均标记 `runtime_protocol_error` 并定向清理。
 - 主机 Codex 登录必须提供受限权限的 `auth.json`；Runtime 可把令牌刷新写回该文件，但不得读取同目录其他配置。
 - Go 只传递 PATH、区域、证书、临时目录和 Codex 认证位置等白名单环境变量；提示词、结果、凭据和完整私有路径不得进入诊断输出。
+- 上游 HTTPS 直连受阻时，可在后端设置 `processing.runtime.https_proxy`（或 `MAGICPODCAST_PROCESSING_RUNTIME_HTTPS_PROXY`），例如 `http://127.0.0.1:7890`。只接受不带凭据的 HTTP(S) 代理地址，仅用于 Codex Runtime 的出站 HTTPS。留空时继续直连，不继承系统或环境代理。配置生效后用完整人物识别请求验证草稿保存和读回。
 - Go Host 默认只保留最近 256 个已终结且进程已关闭的执行；活动执行不淘汰，数据库加工运行仍是长期权威记录。
 
 ## 3. 取消与清理

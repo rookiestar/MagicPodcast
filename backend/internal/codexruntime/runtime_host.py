@@ -761,6 +761,9 @@ def safe_runtime_environment(isolated_home: Path) -> dict[str, str]:
     environment["CODEX_HOME"] = str(isolated_home)
     environment["HOME"] = str(isolated_home)
     environment["XDG_CONFIG_HOME"] = str(isolated_home / "config")
+    proxy = os.environ.get("MAGICPODCAST_CODEX_HTTPS_PROXY")
+    if proxy:
+        environment["https_proxy"] = proxy
     return environment
 
 

@@ -235,6 +235,7 @@ type ProcessingRuntimeConfig struct {
 	Python     string `mapstructure:"python"`
 	HostScript string `mapstructure:"host_script"`
 	WorkRoot   string `mapstructure:"work_root"`
+	HTTPSProxy string `mapstructure:"https_proxy"`
 }
 
 type ProcessingScheduleConfig struct {
@@ -348,6 +349,7 @@ func bindProcessingEnvKeys() {
 		"processing.runtime.python",
 		"processing.runtime.host_script",
 		"processing.runtime.work_root",
+		"processing.runtime.https_proxy",
 		"processing.schedule.enabled",
 		"processing.schedule.cron",
 		"processing.schedule.timezone",

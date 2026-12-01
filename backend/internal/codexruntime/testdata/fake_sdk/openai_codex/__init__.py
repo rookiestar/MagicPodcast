@@ -65,6 +65,11 @@ class CodexConfig:
             raise AssertionError("HOME must be isolated")
         if not (isolated_home / "auth.json").is_symlink():
             raise AssertionError("isolated auth link is missing")
+        proxy_names = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
+        if any(name in os.environ or name.upper() in os.environ for name in proxy_names):
+            raise AssertionError("ambient proxy leaked into the runtime host")
+        if self.env.get("https_proxy", "") != os.environ.get("FAKE_EXPECT_HTTPS_PROXY", ""):
+            raise AssertionError("unexpected Codex SDK HTTPS proxy")
 
 
 class AsyncCodex:
