@@ -4,13 +4,12 @@ import {
   useCallback,
   useMemo,
   useEffect,
-  useId,
   useRef,
   useState,
   type KeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { IconInfoCircle, IconPencil, IconUsers, IconX } from "@tabler/icons-react";
+import { IconPencil, IconUsers, IconX } from "@tabler/icons-react";
 import {
   episodeCopilotApi,
   PersonPreparationFailure,
@@ -29,8 +28,8 @@ import SpeakerRelationReview from "./SpeakerRelationReview";
 import styles from "./TranscriptPeople.module.css";
 
 const preparationStages = [
-  ["read", "读取逐字稿与节目资料"], ["identify", "识别人物与 Speaker 对应"],
-  ["save", "保存待确认草稿"],
+  ["read", "读取节目资料"], ["identify", "匹配人物与发言"],
+  ["save", "保存识别草稿"],
 ] as const;
 
 // Waiting states mirror provider-neutral runtime phases. Heartbeats never
@@ -47,7 +46,6 @@ type PreparationState = {
   stage: string;
   started: number;
   phase: PersonRuntimePhase | "";
-  lastActivityAt: number | null;
   willRetry?: boolean;
 };
 
@@ -66,11 +64,8 @@ function PreparationStatus({ preparation }: { preparation: PreparationState }) {
     update();
     const timer = setInterval(update, 1000);
     return () => clearInterval(timer);
-  }, [preparation]);
+  }, [preparation.started]);
   const elapsed = now === null ? 0 : Math.max(0, Math.floor((now - preparation.started) / 1000));
-  const activityAge = now === null || preparation.lastActivityAt === null
-    ? null
-    : Math.max(0, Math.floor((now - preparation.lastActivityAt) / 1000));
   const index = preparationStages.findIndex(([key]) => key === preparation.stage);
   const identifying = index < 0 || preparation.stage === "identify";
   const status = identifying
@@ -84,11 +79,6 @@ function PreparationStatus({ preparation }: { preparation: PreparationState }) {
       <span className={styles.stepDot} aria-hidden="true">{i < index ? "✓" : ""}</span>
       <div>{title}<small>{i < index ? "已完成" : i === index ? "正在处理" : "等待进行"}</small></div>
     </li>)}</ol>
-    {identifying && index === 1 && <p aria-live="off">
-      {activityAge === null
-        ? "尚未收到识别服务的活动记录。"
-        : `最近收到服务活动 ${activityAge} 秒前。`}
-    </p>}
   </section>;
 }
 
@@ -138,9 +128,6 @@ export function useTranscriptPeople(
   const [editingMatch, setEditingMatch] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
   const [progress, setProgress] = useState<PreparationState | null>(null);
-  const [hintOpen, setHintOpen] = useState(false);
-  const hintOpenAtPointerDown = useRef<boolean | null>(null);
-  const prepareDetailId = useId();
   const [needsReadback, setNeedsReadback] = useState(false);
   const [error, setError] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -253,7 +240,6 @@ export function useTranscriptPeople(
     );
   const close = useCallback(() => {
     setCloseAfterApply(false);
-    setHintOpen(false);
     setOpen(false);
   }, [setOpen]);
   useEffect(() => {
@@ -344,8 +330,7 @@ export function useTranscriptPeople(
     setSaved("");
     panelScroll.current = 0;
     if (panelBodyElement.current) panelBodyElement.current.scrollTop = 0;
-    setHintOpen(false);
-    setProgress({stage: "", started, phase: "", lastActivityAt: null});
+    setProgress({stage: "", started, phase: ""});
     try {
       const value = await episodeCopilotApi.preparePeople(episodeId, controller.signal, (event: PersonPreparationEvent) => {
         if (generation.current !== version || controller.signal.aborted) return;
@@ -359,8 +344,7 @@ export function useTranscriptPeople(
           setProgress((p) => p ? {...p, stage: event.stage!} : null);
         }
         if (event.type === "runtime" && event.runtime) {
-          setProgress((p) => p ? {...p, phase: event.runtime!.phase, willRetry: event.runtime!.will_retry,
-            lastActivityAt: event.runtime!.last_activity_age_ms === undefined ? p.lastActivityAt : performance.now() - event.runtime!.last_activity_age_ms} : null);
+          setProgress((p) => p ? {...p, phase: event.runtime!.phase, willRetry: event.runtime!.will_retry} : null);
         }
       });
       if (generation.current !== version || controller.signal.aborted) return;
@@ -377,7 +361,7 @@ export function useTranscriptPeople(
         await reconcile(version, controller.signal.aborted, people?.draft, failureText);
       }
     } finally {
-      if (generation.current === version) { setBusy(""); setProgress(null); setHintOpen(false); operation.current = false; }
+      if (generation.current === version) { setBusy(""); setProgress(null); operation.current = false; }
     }
   };
   const cancelPreparation = () => {
@@ -587,24 +571,20 @@ export function useTranscriptPeople(
         <section
           ref={panelElement}
           className={styles.panel}
+          data-preparing={!!progress}
           role="dialog"
           aria-modal={!editing}
           aria-label="人物与发言核对"
           onKeyDown={(e) => {
             e.stopPropagation();
-            if (e.key === "Escape") {
-              // 补充说明打开时 Escape 只收说明，避免误关主弹层。
-              if (hintOpen) setHintOpen(false);
-              else close();
-            }
+            if (e.key === "Escape") close();
             trapTab(e);
           }}
         >
           <header>
             <div>
-              <span className={styles.eyebrow}>逐字稿 · 人物管理</span>
               <h3>人物与发言</h3>
-              <p>核对姓名与具体发言，确认后才会生效。</p>
+              <p>核对姓名与发言归属，确认后更新逐字稿。</p>
             </div>
             <button type="button" aria-label="关闭人物核对" onClick={close}>
               <IconX size={18} />
@@ -636,7 +616,7 @@ export function useTranscriptPeople(
             </div>
             {!draft && !busy && <p>识别人物并核对发言，或手动填写姓名。确认后才会更新逐字稿。</p>}
             {!draft && <div className={styles.actions}>
-              <button type="button" disabled={!!busy || dirty || needsReadback || readOnly}
+              <button type="button" className="editorial-btn editorial-btn--primary" disabled={!!busy || dirty || needsReadback || readOnly}
                 onClick={(event) => void prepare(event.timeStamp)}>开始识别</button>
             </div>}
             <p role="status">{progress ? "" : busy || (dirty ? "修改尚未保存" : saved)}</p>
@@ -688,15 +668,20 @@ export function useTranscriptPeople(
                 <span className={styles.avatar}>{String(i + 1).padStart(2, "0")}</span>
                 <div><strong>{speaker}{assignedNames.length ? ` → ${assignedNames.join("、")}` : ""}</strong> <span className={styles.badge}>{allApplied ? "已应用" : assignedNames.length ? "局部已应用" : "姓名待确认"}</span>
                   <p>{group.length} 段发言 · {assignedNames.length ? (allApplied ? "可修改或解除匹配" : `已应用 ${appliedCount} 段，其余 ${group.length - appliedCount} 段待确认`) : "尚无可靠姓名匹配"}</p></div>
-                {editTargets.length ? editTargets.map((a) => (
-                  <button type="button" key={a.id} disabled={!!busy || dirty || !current || readOnly}
-                    onClick={() => {
-                      const target = segments.find((s) => s.order === a.fragment_order);
-                      if (target) editSpeaker(target);
-                    }}>修改「{a.display_name}」{editTargets.some((other) =>
-                      other.person_id !== a.person_id && other.display_name === a.display_name,
-                    ) ? `（片段 ${a.fragment_order}）` : ""}</button>
-                )) : (
+                {editTargets.length ? editTargets.map((a) => {
+                  const duplicate = editTargets.some(other =>
+                    other.person_id !== a.person_id && other.display_name === a.display_name);
+                  const detail = duplicate ? `（片段 ${a.fragment_order}）` : "";
+                  return <span className={styles.editTarget} key={a.id}>
+                    {editTargets.length > 1 && <span>{a.display_name}{detail}</span>}
+                    <button type="button" aria-label={`修改「${a.display_name}」${detail}`}
+                      disabled={!!busy || dirty || !current || readOnly}
+                      onClick={() => {
+                        const target = segments.find((s) => s.order === a.fragment_order);
+                        if (target) editSpeaker(target);
+                      }}>修改</button>
+                  </span>;
+                }) : (
                   <button type="button" disabled={!!busy || dirty || !current || readOnly}
                     onClick={() => editSpeaker(group[0])}>填写姓名</button>
                 )}
@@ -890,36 +875,28 @@ export function useTranscriptPeople(
             </div>
           </div>
           {progress ? <footer className={styles.progressFooter}>
-            <span className={styles.footerHintWrap}
-              onPointerEnter={(e) => { if (e.pointerType === "mouse") setHintOpen(true); }}
-              onPointerLeave={(e) => { if (e.pointerType === "mouse") setHintOpen(false); }}
-            >
-              <button type="button" className={styles.footerHint} aria-expanded={hintOpen}
-                aria-label="可收起，识别继续"
-                aria-describedby={prepareDetailId}
-                onPointerDown={() => { hintOpenAtPointerDown.current = hintOpen; }}
-                onPointerCancel={() => { hintOpenAtPointerDown.current = null; }}
-                onClick={() => {
-                  const wasOpen = hintOpenAtPointerDown.current;
-                  hintOpenAtPointerDown.current = null;
-                  setHintOpen((value) => !(wasOpen ?? value));
-                }}
-                onFocus={() => setHintOpen(true)}
-                onBlur={() => { hintOpenAtPointerDown.current = null; setHintOpen(false); }}
-              >
-                <IconInfoCircle size={15} aria-hidden="true" />
-                <span>可收起<span className={styles.hintExtra}>，识别继续</span></span>
-              </button>
-              <span id={prepareDetailId} role="tooltip" className={styles.footerDetail} hidden={!hintOpen}>
-                已有结果保留，新结果经你确认后生效。
-              </span>
-            </span>
-            <button type="button" className={styles.footerCancel} onClick={cancelPreparation}>取消识别</button>
+            <span>收起后，识别会继续。</span>
+            <button type="button" onClick={cancelPreparation}>取消识别</button>
+            <button type="button" className="editorial-btn editorial-btn--primary" onClick={close}>收起</button>
           </footer> : draft && (
             <footer>
-              <span className={styles.footerSummary}>本次将更新 {selectedCount} 段发言<small>{dirty ? "修改尚未保存" : "草稿已保存"} · 确认将覆盖所选片段的现有归属，未选片段保持原状。</small></span>
-              <button type="button" className={styles.reidentify} disabled={!!busy || dirty || needsReadback || readOnly}
-                onClick={(event) => void prepare(event.timeStamp)}><span aria-hidden="true">↻ </span>重新识别</button>
+              <span className={styles.footerSummary}>本次将更新 {selectedCount} 段发言<small>仅覆盖所选发言的现有归属。</small></span>
+              {!dirty && <button type="button" className={styles.reidentify} disabled={!!busy || needsReadback || readOnly}
+                onClick={(event) => void prepare(event.timeStamp)}>重新识别</button>}
+              {dirty && (
+                <button
+                  type="button"
+                  className={styles.reidentify}
+                  disabled={!!busy || readOnly}
+                  onClick={() => {
+                    setDraft(people?.draft ?? null);
+                    setDirty(false);
+                    setError("");
+                  }}
+                >
+                  放弃修改
+                </button>
+              )}
               <button
                 type="button"
                 disabled={!dirty || !!busy || draftOutdated || readOnly}
@@ -940,18 +917,6 @@ export function useTranscriptPeople(
               >
                 确认并应用
               </button>
-              {dirty && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraft(people?.draft ?? null);
-                    setDirty(false);
-                    setError("");
-                  }}
-                >
-                  放弃本次修改
-                </button>
-              )}
             </footer>
           )}
         </section>
@@ -1021,7 +986,7 @@ export function useTranscriptPeople(
                 <fieldset>
                   <legend>应用范围</legend>
                   {[
-                    ["speaker", "该 Speaker 的全部发言"],
+                    ["speaker", "该说话人的全部发言"],
                     ["fragment", "仅此段"],
                   ].map(([value, label]) => (
                     <label key={value}>
@@ -1036,7 +1001,7 @@ export function useTranscriptPeople(
                     </label>
                   ))}
                 </fieldset>
-                <p>整组修改会覆盖范围内已有归属；仅影响本集。</p>
+                <p>将更新本集 {count} 段发言的归属。</p>
                 {error && (
                   <p role="alert" className={styles.error}>
                     {error}
@@ -1066,7 +1031,7 @@ export function useTranscriptPeople(
                     disabled={!!busy || !editor.name.trim() || !people}
                     onClick={() => void saveManual()}
                   >
-                    确认应用到 {count} 段
+                    确认应用
                   </button>
                 </div>
               </section>
