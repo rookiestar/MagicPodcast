@@ -1,0 +1,253 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "quotes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "show_notes",
+              "transcript",
+              "podcast_title",
+              "podcast_author",
+              "podcast_description",
+              "episode_title"
+            ]
+          },
+          "fragment": {
+            "type": "integer"
+          },
+          "quote": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "fragment",
+          "quote"
+        ]
+      }
+    },
+    "people": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "identity": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "host",
+              "guest",
+              "unknown"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "pending"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "participant",
+              "mentioned_only",
+              "not_person"
+            ]
+          },
+          "presence_basis": {
+            "type": "string",
+            "enum": [
+              "self_introduction",
+              "first_person_identity",
+              "introduced_participant",
+              "interview_role",
+              "uncertain"
+            ]
+          },
+          "name_evidence": {
+            "type": "string"
+          },
+          "presence_evidence": {
+            "type": "string"
+          },
+          "role_evidence": {
+            "type": "string"
+          },
+          "source_names": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "evidence": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "evidence"
+              ]
+            }
+          },
+          "name_type": {
+            "type": "string",
+            "enum": [
+              "canonical",
+              "episode_callname"
+            ]
+          },
+          "identity_anchor": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "distinctive_affiliation",
+                      "public_profile"
+                    ]
+                  },
+                  "evidence": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "kind",
+                  "evidence"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "aliases",
+          "identity",
+          "role",
+          "status",
+          "kind",
+          "presence_basis",
+          "name_evidence",
+          "presence_evidence",
+          "role_evidence",
+          "source_names",
+          "name_type",
+          "identity_anchor"
+        ]
+      },
+      "maxItems": 20
+    },
+    "speakers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "speaker_label": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "person_index": {
+                  "type": "integer"
+                },
+                "level": {
+                  "type": "string",
+                  "enum": [
+                    "direct",
+                    "inferred"
+                  ]
+                },
+                "basis": {
+                  "type": "string",
+                  "enum": [
+                    "self_introduction",
+                    "first_person_identity",
+                    "addressed_response",
+                    "contextual"
+                  ]
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "evidence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "counter_evidence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "person_index",
+                "level",
+                "basis",
+                "reason",
+                "evidence",
+                "counter_evidence"
+              ]
+            }
+          }
+        },
+        "required": [
+          "speaker_label",
+          "reason",
+          "candidates"
+        ]
+      }
+    }
+  },
+  "required": [
+    "quotes",
+    "people",
+    "speakers"
+  ]
+}

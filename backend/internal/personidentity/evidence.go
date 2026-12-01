@@ -12,6 +12,11 @@ type identityEvidence struct {
 	Quote    string `json:"quote"`
 }
 
+type identityNameEvidence struct {
+	Name     string           `json:"name"`
+	Evidence identityEvidence `json:"evidence"`
+}
+
 type identityAnchor struct {
 	Key      string           `json:"key"`
 	Kind     string           `json:"kind"`
@@ -24,24 +29,21 @@ type roleConflict struct {
 }
 
 type identityProposal struct {
-	RoleConflicts    []roleConflict   `json:"role_conflicts,omitempty"`
-	NameType         string           `json:"name_type"`
-	IdentityAnchor   identityAnchor   `json:"identity_anchor"`
-	Name             string           `json:"name"`
-	Aliases          []string         `json:"aliases"`
-	Identity         string           `json:"identity"`
-	Role             string           `json:"role"`
-	Status           string           `json:"status"`
-	Kind             string           `json:"kind"`
-	PresenceBasis    string           `json:"presence_basis"`
-	NameEvidence     identityEvidence `json:"name_evidence"`
-	PresenceEvidence identityEvidence `json:"presence_evidence"`
-	RoleEvidence     identityEvidence `json:"role_evidence"`
-	SourceNames      []struct {
-		Name     string           `json:"name"`
-		Evidence identityEvidence `json:"evidence"`
-	} `json:"source_names"`
-	SpeechBindings []struct {
+	RoleConflicts    []roleConflict         `json:"role_conflicts,omitempty"`
+	NameType         string                 `json:"name_type"`
+	IdentityAnchor   identityAnchor         `json:"identity_anchor"`
+	Name             string                 `json:"name"`
+	Aliases          []string               `json:"aliases"`
+	Identity         string                 `json:"identity"`
+	Role             string                 `json:"role"`
+	Status           string                 `json:"status"`
+	Kind             string                 `json:"kind"`
+	PresenceBasis    string                 `json:"presence_basis"`
+	NameEvidence     identityEvidence       `json:"name_evidence"`
+	PresenceEvidence identityEvidence       `json:"presence_evidence"`
+	RoleEvidence     identityEvidence       `json:"role_evidence"`
+	SourceNames      []identityNameEvidence `json:"source_names"`
+	SpeechBindings   []struct {
 		SpeakerLabel string           `json:"speaker_label"`
 		Evidence     identityEvidence `json:"evidence"`
 		Basis        string           `json:"basis"`

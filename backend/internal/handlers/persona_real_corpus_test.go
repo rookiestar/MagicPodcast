@@ -52,7 +52,7 @@ func TestPersonaRealCorpus(t *testing.T) {
 	_, here, _, _ := runtime.Caller(0)
 	_, err = config.Load(filepath.Join(filepath.Dir(here), "..", "..", "configs", "config.example.yaml"))
 	require.NoError(t, err)
-	python := filepath.Join(os.Getenv("HOME"), ".codex", "venv-openai-codex-0.147.0", "bin", "python")
+	python := filepath.Join(os.Getenv("HOME"), ".codex", "venv-openai-codex-0.172.0", "bin", "python")
 	workRoot := t.TempDir()
 	host, err := codexruntime.NewProcessHost(codexruntime.ProcessHostConfig{Command: []string{python, filepath.Join(filepath.Dir(here), "..", "codexruntime", "runtime_host.py")}, WorkRoot: workRoot, Profiles: codexruntime.DefaultProfiles(), Environment: map[string]string{"PATH": filepath.Dir(python) + string(os.PathListSeparator) + os.Getenv("PATH")}})
 	require.NoError(t, err)
@@ -210,7 +210,7 @@ func TestPersonaPublicWebCapability(t *testing.T) {
 		t.Skip("requires live public web capability")
 	}
 	_, here, _, _ := runtime.Caller(0)
-	python := filepath.Join(os.Getenv("HOME"), ".codex", "venv-openai-codex-0.147.0", "bin", "python")
+	python := filepath.Join(os.Getenv("HOME"), ".codex", "venv-openai-codex-0.172.0", "bin", "python")
 	root := t.TempDir()
 	host, err := codexruntime.NewProcessHost(codexruntime.ProcessHostConfig{Command: []string{python, filepath.Join(filepath.Dir(here), "..", "codexruntime", "runtime_host.py")}, WorkRoot: root, Profiles: codexruntime.DefaultProfiles(), Environment: map[string]string{"PATH": filepath.Dir(python) + string(os.PathListSeparator) + os.Getenv("PATH")}})
 	require.NoError(t, err)

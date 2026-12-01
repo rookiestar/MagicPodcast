@@ -30,27 +30,27 @@ type RelationCandidate struct {
 	Evidence        []identityEvidence `json:"evidence"`
 	CounterEvidence []identityEvidence `json:"counter_evidence"`
 }
-type proposedRelation struct {
-	Speaker    string `json:"speaker_label"`
-	Reason     string `json:"reason"`
-	Candidates []struct {
-		PersonIndex     int                `json:"person_index"`
-		Level           string             `json:"level"`
-		Basis           string             `json:"basis"`
-		Reason          string             `json:"reason"`
-		Evidence        []identityEvidence `json:"evidence"`
-		CounterEvidence []identityEvidence `json:"counter_evidence"`
-	} `json:"candidates"`
+type proposedRelationCandidate struct {
+	PersonIndex     int                `json:"person_index"`
+	Level           string             `json:"level"`
+	Basis           string             `json:"basis"`
+	Reason          string             `json:"reason"`
+	Evidence        []identityEvidence `json:"evidence"`
+	CounterEvidence []identityEvidence `json:"counter_evidence"`
 }
 
-func decodeSpeakerSuggestions(raw json.RawMessage, src EpisodeSources) (Suggestions, error) {
-	var response struct {
-		People   []identityProposal `json:"people"`
-		Speakers []proposedRelation `json:"speakers"`
-	}
-	if err := json.Unmarshal(raw, &response); err != nil {
-		return Suggestions{}, err
-	}
+type proposedRelation struct {
+	Speaker    string                      `json:"speaker_label"`
+	Reason     string                      `json:"reason"`
+	Candidates []proposedRelationCandidate `json:"candidates"`
+}
+
+type speakerResponse struct {
+	People   []identityProposal `json:"people"`
+	Speakers []proposedRelation `json:"speakers"`
+}
+
+func validateSpeakerSuggestions(response speakerResponse, src EpisodeSources) (Suggestions, error) {
 	// Legacy decoder remains the identity evidence validator, not a second speaker
 	// classifier. Direct anchors are supplied from the located relation evidence.
 	segments := map[int]Segment{}

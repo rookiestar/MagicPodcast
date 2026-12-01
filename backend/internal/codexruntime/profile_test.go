@@ -19,21 +19,21 @@ func TestResolveModelProfileMapsAllThreeTiersExactly(t *testing.T) {
 	expected := map[ModelProfileID]ModelProfile{
 		DefaultModelProfileID: {
 			ID:              DefaultModelProfileID,
-			Model:           "gpt-5.6-luna",
-			Effort:          "max",
+			Model:           "gpt-6.2-sol",
+			Effort:          "medium",
 			ServiceTier:     "priority",
 			ServiceTierName: "Fast",
 		},
 		ModelProfileID("quick"): {
 			ID:              ModelProfileID("quick"),
-			Model:           "gpt-5.6-sol",
-			Effort:          "medium",
+			Model:           "gpt-6.2-astra",
+			Effort:          "low",
 			ServiceTier:     "priority",
 			ServiceTierName: "Fast",
 		},
 		ModelProfileID("deep"): {
 			ID:              ModelProfileID("deep"),
-			Model:           "gpt-5.6-sol",
+			Model:           "gpt-6.2-sol",
 			Effort:          "xhigh",
 			ServiceTier:     "",
 			ServiceTierName: "Standard",
@@ -49,7 +49,7 @@ func TestResolveModelProfileMapsAllThreeTiersExactly(t *testing.T) {
 	for _, unknown := range []ModelProfileID{
 		"",
 		"turbo",
-		"gpt-5.6-sol",
+		"gpt-6.2-sol",
 		"medium",
 		"QUICK",
 	} {
@@ -62,7 +62,7 @@ func TestResolveModelProfileMapsAllThreeTiersExactly(t *testing.T) {
 	// effort: only the Fast service tier is dropped.
 	deep, ok := ResolveModelProfile("deep")
 	require.True(t, ok)
-	require.Equal(t, "gpt-5.6-sol", deep.Model)
+	require.Equal(t, "gpt-6.2-sol", deep.Model)
 	require.Equal(t, "xhigh", deep.Effort)
 	require.Empty(t, deep.ServiceTier)
 
@@ -176,8 +176,8 @@ func TestPythonSDKHostCarriesQuickAndDeepProfilesToSDK(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, StatusCompleted, quickFinal.Status)
 	quickObserved := observedTurnParameters(t, quickDir)
-	require.Equal(t, "gpt-5.6-sol", quickObserved.Model)
-	require.Equal(t, "medium", quickObserved.Effort)
+	require.Equal(t, "gpt-6.2-astra", quickObserved.Model)
+	require.Equal(t, "low", quickObserved.Effort)
 	require.Equal(t, "priority", quickObserved.ServiceTier)
 
 	deepDir := newExecutionDir(t, workRoot, "python-deep-")
@@ -198,7 +198,7 @@ func TestPythonSDKHostCarriesQuickAndDeepProfilesToSDK(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, StatusCompleted, deepFinal.Status)
 	deepObserved := observedTurnParameters(t, deepDir)
-	require.Equal(t, "gpt-5.6-sol", deepObserved.Model)
+	require.Equal(t, "gpt-6.2-sol", deepObserved.Model)
 	require.Equal(t, "xhigh", deepObserved.Effort)
 	// Standard is expressed by NOT setting a service tier; the Fast tier is
 	// never silently attached to a standard profile.
@@ -209,7 +209,7 @@ func TestPythonSDKHostReportsProfileUnavailableStably(t *testing.T) {
 	// The fake account only supports sol at medium with a fast tier, so the
 	// deep profile (sol/xhigh/standard) must fail before the turn starts.
 	host, workRoot := newFakeSDKHostForProfiles(t, map[string]string{
-		"FAKE_CODEX_MODEL_CATALOG": `[{"model":"gpt-5.6-sol","efforts":["medium"],"tiers":["priority"]}]`,
+		"FAKE_CODEX_MODEL_CATALOG": `[{"model":"gpt-6.2-sol","efforts":["medium"],"tiers":["priority"]}]`,
 	})
 	deepDir := newExecutionDir(t, workRoot, "python-unsupported-")
 
@@ -264,8 +264,8 @@ func TestPythonSDKHostPrefersRuntimeVersionFailureOverProfileFailure(
 	t *testing.T,
 ) {
 	host, workRoot := newFakeSDKHostForProfiles(t, map[string]string{
-		"FAKE_CODEX_RUNTIME_VERSION": "0.148.0",
-		"FAKE_CODEX_MODEL_CATALOG":   `[{"model":"gpt-5.6-sol","efforts":["medium"],"tiers":["priority"]}]`,
+		"FAKE_CODEX_RUNTIME_VERSION": "0.173.0",
+		"FAKE_CODEX_MODEL_CATALOG":   `[{"model":"gpt-6.2-sol","efforts":["medium"],"tiers":["priority"]}]`,
 	})
 
 	_, err := host.CreateExecution(
@@ -283,7 +283,7 @@ func TestPythonSDKHostPrefersRuntimeVersionFailureOverProfileFailure(
 
 func TestPythonSDKHostRejectsFastDefaultForStandardProfile(t *testing.T) {
 	host, workRoot := newFakeSDKHostForProfiles(t, map[string]string{
-		"FAKE_CODEX_MODEL_CATALOG": `[{"model":"gpt-5.6-sol","efforts":["xhigh"],"tiers":["priority"],"default_tier":"priority"}]`,
+		"FAKE_CODEX_MODEL_CATALOG": `[{"model":"gpt-6.2-sol","efforts":["xhigh"],"tiers":["priority"],"default_tier":"priority"}]`,
 	})
 
 	_, err := host.CreateExecution(
@@ -324,8 +324,8 @@ func TestPythonSDKHostCarriesResolvedBalancedProfileToSDK(t *testing.T) {
 	// contract is observed through the process boundary instead of private
 	// call ordering.
 	observed := observedTurnParameters(t, assistantDir)
-	require.Equal(t, "gpt-5.6-luna", observed.Model)
-	require.Equal(t, "max", observed.Effort)
+	require.Equal(t, "gpt-6.2-sol", observed.Model)
+	require.Equal(t, "medium", observed.Effort)
 	require.Equal(t, "priority", observed.ServiceTier)
 }
 

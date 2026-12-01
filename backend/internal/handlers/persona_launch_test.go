@@ -166,7 +166,7 @@ func TestPersonaIsolatedLaunchAskTwice(t *testing.T) {
 		// Browser acceptance may use the live answer Runtime over the isolated,
 		// declared corpus. The deterministic HTTP assertions above remain separate.
 		if os.Getenv("PERSONA_RUNTIME_E2E") == "1" {
-			python := filepath.Join(os.Getenv("HOME"), ".codex", "venv-openai-codex-0.147.0", "bin", "python")
+			python := filepath.Join(os.Getenv("HOME"), ".codex", "venv-openai-codex-0.172.0", "bin", "python")
 			workRoot := t.TempDir()
 			host, err := codexruntime.NewProcessHost(codexruntime.ProcessHostConfig{
 				Command:  []string{python, filepath.Join(filepath.Dir(sourceFile), "..", "codexruntime", "runtime_host.py")},
@@ -203,7 +203,7 @@ func TestPersonaRuntimeE2E(t *testing.T) {
 	}
 	python := strings.TrimSpace(os.Getenv("PERSONA_RUNTIME_PYTHON"))
 	if python == "" {
-		python = filepath.Join(os.Getenv("HOME"), ".codex", "venv-openai-codex-0.147.0", "bin", "python")
+		python = filepath.Join(os.Getenv("HOME"), ".codex", "venv-openai-codex-0.172.0", "bin", "python")
 	}
 	require.FileExists(t, python)
 	_, sourceFile, _, ok := runtime.Caller(0)

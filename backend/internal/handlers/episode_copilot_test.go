@@ -196,8 +196,8 @@ func TestEpisodeCopilotHandlerExposesProfileMeaningInContext(t *testing.T) {
 			Profiles: []episodecopilot.ProfileDescriptor{
 				{
 					ID:              "balanced",
-					Model:           "gpt-5.6-luna",
-					Effort:          "max",
+					Model:           "gpt-6.2-sol",
+					Effort:          "medium",
 					ServiceTier:     "priority",
 					ServiceTierName: "Fast",
 					Default:         true,
@@ -219,8 +219,8 @@ func TestEpisodeCopilotHandlerExposesProfileMeaningInContext(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	body := response.Body.String()
 	require.Contains(t, body, `"default_profile_id":"balanced"`)
-	require.Contains(t, body, `"model":"gpt-5.6-luna"`)
-	require.Contains(t, body, `"effort":"max"`)
+	require.Contains(t, body, `"model":"gpt-6.2-sol"`)
+	require.Contains(t, body, `"effort":"medium"`)
 	require.Contains(t, body, `"service_tier":"priority"`)
 	require.Contains(t, body, `"service_tier_name":"Fast"`)
 	require.Contains(t, body, `"is_default":true`)

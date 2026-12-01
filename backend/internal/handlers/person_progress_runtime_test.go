@@ -73,7 +73,57 @@ type streamingRuntimeFixture struct {
 	source personidentity.EpisodeSources
 }
 
-var scriptedIdentityResult = json.RawMessage(`{"people": [{"name": "林言", "kind": "participant", "status": "confirmed", "role": "host", "presence_basis": "self_introduction", "name_evidence": {"source": "show_notes", "fragment": 0, "quote": "主播林言"}, "presence_evidence": {"source": "transcript", "fragment": 1, "quote": "我是林言。"}, "role_evidence": {"source": "show_notes", "fragment": 0, "quote": "主播林言"}, "speech_bindings": [{"speaker_label": "A", "basis": "self_introduction", "evidence": {"source": "transcript", "fragment": 1, "quote": "我是林言。"}, "scope": "stable_speaker", "orders": [], "excluded_orders": []}]}], "speakers": [{"speaker_label": "A", "reason": "明确自我介绍", "candidates": [{"person_index": 0, "level": "direct", "basis": "self_introduction", "reason": "明确自我介绍", "evidence": [{"source": "transcript", "fragment": 1, "quote": "我是林言。"}], "counter_evidence": []}]}]}`)
+var scriptedIdentityResult = json.RawMessage(`{
+  "quotes": [
+    {
+      "id": "E1",
+      "source": "show_notes",
+      "fragment": 0,
+      "quote": "主播林言"
+    },
+    {
+      "id": "E2",
+      "source": "transcript",
+      "fragment": 1,
+      "quote": "我是林言。"
+    }
+  ],
+  "people": [
+    {
+      "name": "林言",
+      "kind": "participant",
+      "status": "confirmed",
+      "role": "host",
+      "presence_basis": "self_introduction",
+      "name_evidence": "E1",
+      "presence_evidence": "E2",
+      "role_evidence": "E1",
+      "aliases": [],
+      "identity": "",
+      "source_names": [],
+      "name_type": "canonical",
+      "identity_anchor": null
+    }
+  ],
+  "speakers": [
+    {
+      "speaker_label": "A",
+      "reason": "",
+      "candidates": [
+        {
+          "person_index": 0,
+          "level": "direct",
+          "basis": "self_introduction",
+          "reason": "明确自我介绍",
+          "evidence": [
+            "E2"
+          ],
+          "counter_evidence": []
+        }
+      ]
+    }
+  ]
+}`)
 
 func (f streamingRuntimeFixture) PrepareCurrent(ctx context.Context, _ uint) (personidentity.EpisodePeople, error) {
 	return f.Prepare(ctx, f.source)
