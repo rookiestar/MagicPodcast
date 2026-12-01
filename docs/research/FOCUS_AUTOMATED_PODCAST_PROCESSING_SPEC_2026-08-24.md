@@ -172,7 +172,7 @@ Gemini Notebook Enterprise 失败不影响 ima 包，ima 未自动上传也不�
 - 每个加工运行或助手请求拥有独立 Runtime execution identity、工作目录、取消句柄和事件流。
 - Codex 会话只提供执行能力；数据库中的加工运行才是权威状态。
 - Go Runtime Host 每次执行只启动一个受管 Python Host 进程，并通过版本化、供应商中立的 `stdio` JSONL 通信；不使用 WebSocket。
-- Python Host 固定使用 `openai-codex==0.147.0` 及其配套 CLI Runtime，并显式设置 `CodexConfig(experimental_api=False)`；MagicPodcast 不直接依赖实验性 `codex app-server` 命令。
+- Python Host 使用 [运行手册](../runbooks/CODEX_RUNTIME_HOST.md) 指定的固定版 `openai-codex` 及其配套 CLI Runtime，并显式设置 `CodexConfig(experimental_api=False)`。SDK 负责启动配套 CLI。
 - 批处理采用 SDK 的 `output_schema` 结构化运行语义；Host 持有 Turn 并消费 Stream，以同时提供流式事件和原生 `interrupt`。交互助手复用同一 Runtime Module，不建立第二套协议。
 - 只有 SDK/Runtime 版本、认证、目标工作目录、必需能力均通过，并观察到首个真实 SDK 事件后，执行才进入 `running`；失败统一为 `runtime_unavailable` 或中立失败码。
 - 固定使用 `ApprovalMode.deny_all`；默认只读 sandbox，明确需要写入受管运行目录时才允许 `workspace_write`，永不接受 `full_access`。

@@ -62,7 +62,7 @@ processing:
   external_poll_interval: "30s"
   worker_batch_size: 8
   runtime:
-    python: "/absolute/path/to/venv-0.147.0/bin/python"
+    python: "/absolute/path/to/venv-0.172.0/bin/python"
     host_script: "/absolute/path/to/MagicPodcast/backend/internal/codexruntime/runtime_host.py"
     work_root: "/absolute/path/to/magicpodcast/processing/runtime"
     # 可选。只代理 Codex Runtime 的 HTTPS 连接，例如 "http://127.0.0.1:7890"。

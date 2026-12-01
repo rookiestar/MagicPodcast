@@ -100,6 +100,14 @@ func producerPayload() map[string]any {
 	}
 }
 
+func decodeSpeakerSuggestions(raw json.RawMessage, src EpisodeSources) (Suggestions, error) {
+	var response speakerResponse
+	if err := json.Unmarshal(raw, &response); err != nil {
+		return Suggestions{}, err
+	}
+	return validateSpeakerSuggestions(response, src)
+}
+
 func decodeRelations(t *testing.T, p map[string]any, src EpisodeSources) Suggestions {
 	t.Helper()
 	b, err := json.Marshal(p)

@@ -10,12 +10,12 @@
 Processing / Assistant
   -> provider-neutral Go Runtime Module
   -> one managed Python Host per execution
-  -> openai-codex==0.147.0
-  -> bundled Codex CLI Runtime 0.147.0
+  -> openai-codex==0.172.0
+  -> bundled Codex CLI Runtime 0.172.0
 ```
 
 - Go 与 Python 只通过版本化 `stdio` JSONL 通信，不使用 WebSocket；当前执行帧协议版本为 3。版本 3 在既有执行、事件、取消和结构化结果之外增加结构化 `progress` 帧：Host 把稳定的 SDK Turn、Item、网页搜索、可用推理摘要、Agent 文本与终态通知映射为供应商中立、脱敏、有预算的活动（稳定活动 ID、连续序号、类别、开始/更新/完成/失败状态、长度受限的纯文本、有界公开元数据）；原始 Prompt、思维链、私有备注、受管路径、凭据和未知供应商载荷永不进入 progress。模块对乱序、冲突、超限和终态后事件继续 fail-closed。
-- 助手执行在执行帧上显式携带受控档位目录解析出的模型、推理强度与速度；目录唯一存在于 Go Runtime 模块（`backend/internal/codexruntime/profile.go`），当前固定 `quick = gpt-5.6-sol / medium / Fast`、`balanced = gpt-5.6-luna / max / Fast`（默认）、`deep = gpt-5.6-sol / xhigh / Standard`。Fast 的账号目录 wire ID 当前为 `priority`；Standard 不请求额外 tier，并要求账号目录默认 tier 为空或 `default`，避免继承 Fast。Python Host 通过固定 SDK 逐次设置这些参数，不读取 Mac mini 全局 Codex 配置。执行前 Host 用当前账号模型目录校验模型、推理强度与速度，任一项不支持即返回稳定的 `profile_unavailable` 错误；不做任何近似匹配或换档回退。协议版本或档位不兼容时两侧都必须明确失败。
+- 助手执行在执行帧上显式携带受控档位目录解析出的模型、推理强度与速度；目录唯一存在于 Go Runtime 模块（`backend/internal/codexruntime/profile.go`），当前固定 `quick = gpt-6.2-astra / low / Fast`、`balanced = gpt-6.2-sol / medium / Fast`（默认）、`deep = gpt-6.2-sol / xhigh / Standard`。Fast 的账号目录 wire ID 当前为 `priority`；Standard 不请求额外 tier，并要求账号目录默认 tier 为空或 `default`，避免继承 Fast。Python Host 通过固定 SDK 逐次设置这些参数，不读取 Mac mini 全局 Codex 配置。执行前 Host 用当前账号模型目录校验模型、推理强度与速度，任一项不支持即返回稳定的 `profile_unavailable` 错误；不做任何近似匹配或换档回退。协议版本或档位不兼容时两侧都必须明确失败。
 - 直接 `codex app-server` 命令是实验性能力，不作为生产边界。
 - Python 必须显式使用 `CodexConfig(experimental_api=False)`。
 - 每个执行有独立 identity、受管工作目录、事件流、取消句柄和进程组。
@@ -27,7 +27,7 @@ Processing / Assistant
 - 默认 `read_only`；只有受管写入类型可声明 `workspace_write`；拒绝 `full_access`。
 - 每次执行使用临时 `CODEX_HOME`/`HOME`，只链接主机 `auth.json`；不继承用户配置、MCP、Plugin 或 Skill，结束后删除临时状态。
 - Shell、文件写入、图片、外部工具、Plugin、Skill 和子代理在模型获得工具目录前关闭；助手只可显式声明 `web_search`。`item/started` 检查继续作为纵深防御。
-- SDK 与 CLI Runtime 都必须匹配 `0.147.0`；版本、文件认证、工作目录或必需能力缺失时返回 `runtime_unavailable`。
+- SDK 与 CLI Runtime 都必须匹配 `0.172.0`；版本、文件认证、工作目录或必需能力缺失时返回 `runtime_unavailable`。
 - 事件必须携带唯一 execution identity 和连续序号；缺失、冲突、乱序、超限或终态后继续输出均标记 `runtime_protocol_error` 并定向清理。
 - 主机 Codex 登录必须提供受限权限的 `auth.json`；Runtime 可把令牌刷新写回该文件，但不得读取同目录其他配置。
 - Go 只传递 PATH、区域、证书、临时目录和 Codex 认证位置等白名单环境变量；提示词、结果、凭据和完整私有路径不得进入诊断输出。
@@ -48,8 +48,8 @@ Processing / Assistant
 隔离环境必须使用 Python 3.10+；当前 Mac mini 使用 Python 3.12。
 
 ```bash
-python3.12 -m venv /absolute/path/venv-0.147.0
-/absolute/path/venv-0.147.0/bin/python -m pip install \
+python3.12 -m venv /absolute/path/venv-0.172.0
+/absolute/path/venv-0.172.0/bin/python -m pip install \
   --disable-pip-version-check --no-input \
   -r backend/internal/codexruntime/requirements.txt
 ```
@@ -62,7 +62,7 @@ python3.12 -m venv /absolute/path/venv-0.147.0
 4. Mac mini 脱敏 Smoke；
 5. Spec、ADR 和兼容性说明。
 
-不能在生产环境浮动升级 SDK 或配套 CLI Runtime。
+在新的虚拟环境中安装固定版本。发布时将 `processing.runtime.python` 和 Host 脚本配对切换到同一版本，回退时一起恢复。
 
 ## 5. 脱敏 Smoke
 
@@ -70,7 +70,7 @@ python3.12 -m venv /absolute/path/venv-0.147.0
 
 ```bash
 codex-runtime-smoke \
-  --python /absolute/path/venv-0.147.0/bin/python \
+  --python /absolute/path/venv-0.172.0/bin/python \
   --host-script /absolute/path/runtime_host.py \
   --work-root /absolute/path/smoke-work \
   --evidence /absolute/path/evidence.json \

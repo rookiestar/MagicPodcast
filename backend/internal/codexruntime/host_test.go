@@ -823,8 +823,8 @@ func TestPythonSDKHostUsesStableRestrictedConfiguration(t *testing.T) {
 	require.Equal(t, StatusCompleted, final.Status)
 	require.Equal(
 		t,
-		"sdk/0.147.0;runtime/0.147.0 (Mac OS 26.6.1; arm64) "+
-			"unknown (codex_python_sdk; 0.147.0)",
+		"sdk/0.172.0;runtime/0.172.0 (Mac OS 26.6.1; arm64) "+
+			"unknown (codex_python_sdk; 0.172.0)",
 		final.RuntimeVersion,
 	)
 
@@ -1097,7 +1097,7 @@ func TestPythonSDKHostRejectsMismatchedRuntimeVersion(t *testing.T) {
 	fakeSDK := filepath.Join(packageDir, "testdata", "fake_sdk")
 	workRoot := t.TempDir()
 	environment, _ := fakeSDKEnvironment(t, fakeSDK, map[string]string{
-		"FAKE_CODEX_RUNTIME_VERSION": "0.148.0",
+		"FAKE_CODEX_RUNTIME_VERSION": "0.173.0",
 	})
 	host, err := NewProcessHost(ProcessHostConfig{
 		Command: []string{

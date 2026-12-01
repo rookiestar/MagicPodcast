@@ -27,27 +27,27 @@ type ModelProfile struct {
 
 // modelProfiles is the single technical profile catalog. Entries are fixed at
 // build time so a page can never inject arbitrary models, reasoning efforts,
-// or service tiers. The verified 0.147.0 account catalog exposes the Fast
+// or service tiers. The verified 0.172.0 account catalog exposes the Fast
 // speed tier under the wire ID "priority" with the display name "Fast"
 // ("1.5x speed, increased usage"); Standard is the absent tier.
 var modelProfiles = map[ModelProfileID]ModelProfile{
 	ModelProfileID("quick"): {
 		ID:              ModelProfileID("quick"),
-		Model:           "gpt-5.6-sol",
-		Effort:          "medium",
+		Model:           "gpt-6.2-astra",
+		Effort:          "low",
 		ServiceTier:     "priority",
 		ServiceTierName: "Fast",
 	},
 	DefaultModelProfileID: {
 		ID:              DefaultModelProfileID,
-		Model:           "gpt-5.6-luna",
-		Effort:          "max",
+		Model:           "gpt-6.2-sol",
+		Effort:          "medium",
 		ServiceTier:     "priority",
 		ServiceTierName: "Fast",
 	},
 	ModelProfileID("deep"): {
 		ID:              ModelProfileID("deep"),
-		Model:           "gpt-5.6-sol",
+		Model:           "gpt-6.2-sol",
 		Effort:          "xhigh",
 		ServiceTier:     "",
 		ServiceTierName: "Standard",

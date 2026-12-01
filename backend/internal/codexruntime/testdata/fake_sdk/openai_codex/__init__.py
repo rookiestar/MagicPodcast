@@ -7,7 +7,7 @@ import signal
 from pathlib import Path
 from types import SimpleNamespace
 
-__version__ = "0.147.0"
+__version__ = "0.172.0"
 
 
 class ApprovalMode:
@@ -80,8 +80,8 @@ class AsyncCodex:
                 version=os.environ.get(
                     "FAKE_CODEX_RUNTIME_VERSION",
                     (
-                        "0.147.0 (Mac OS 26.6.1; arm64) "
-                        "unknown (codex_python_sdk; 0.147.0)"
+                        "0.172.0 (Mac OS 26.6.1; arm64) "
+                        "unknown (codex_python_sdk; 0.172.0)"
                     ),
                 )
             )
@@ -138,12 +138,12 @@ def _fake_model_catalog():
     else:
         entries = [
             {
-                "model": "gpt-5.6-luna",
-                "efforts": ["medium", "max"],
+                "model": "gpt-6.2-astra",
+                "efforts": ["low"],
                 "tiers": ["priority"],
             },
             {
-                "model": "gpt-5.6-sol",
+                "model": "gpt-6.2-sol",
                 "efforts": ["medium", "xhigh"],
                 "tiers": ["priority"],
             },
