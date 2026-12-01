@@ -96,7 +96,7 @@ export default function SpeakerRelationReview({ match, candidates, group, disabl
         {[...(candidate.evidence || []).map(e => ({...e, counter: false})), ...(candidate.counter_evidence || []).map(e => ({...e, counter: true}))].map((evidence, index) => <div className={styles.evidencePreview} key={`${candidate.id}:${index}`}>
           <small>{evidence.counter ? "待解决的矛盾" : "支持依据"} · {evidence.source === "transcript" ? `片段 ${evidence.fragment}` : "节目资料"}</small>
           <blockquote>{evidence.quote}</blockquote>
-          {evidence.source === "transcript" && evidence.fragment > 0 && <button type="button" onClick={() => onLocate(evidence.fragment)}>查看原文片段 {evidence.fragment}</button>}
+          {evidence.source === "transcript" && evidence.fragment > 0 && <button type="button" aria-label={`查看原文片段 ${evidence.fragment}`} onClick={() => onLocate(evidence.fragment)}>查看原文</button>}
         </div>)}
       </div>)}
     </details>

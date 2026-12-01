@@ -294,7 +294,7 @@ describe("逐字稿人物确认", () => {
       attributions: applied.attributions.slice(0, 1),
     });
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "确认应用到 1 段" }),
+      within(dialog).getByRole("button", { name: "确认应用" }),
     );
     await waitFor(() =>
       expect(episodeCopilotApi.manualPerson).toHaveBeenCalledWith(
@@ -489,32 +489,20 @@ describe("人物识别进度与恢复", () => {
     fireEvent.click(await screen.findByRole("button", { name: "识别人物" }));
     fireEvent.click(screen.getByRole("button", { name: "开始识别" }));
     await screen.findByText("正在连接识别服务");
-    // A controlled clock replaces sleeps: no fixed waits, no flaky timing.
-    const base = performance.now();
-    let clock = base;
-    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => clock);
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    try {
-      act(() => report({ type: "stage", episode_id: 7, request_id: "a", source_version: "artifact-8", stage: "identify" }));
-      act(() => report({ type: "runtime", episode_id: 7, request_id: "a", source_version: "artifact-8", runtime: { phase: "ready", last_activity_age_ms: 0 } }));
-      expect(screen.getByText("已提交，等待识别结果")).toBeInTheDocument();
-      expect(screen.getByText(/最近收到服务活动 0 秒前/)).toBeInTheDocument();
-      clock = base + 21_000;
-      act(() => { vi.advanceTimersByTime(1000); });
-      const staleActivity = screen.getByText(/最近收到服务活动 \d+ 秒前/);
-      const staleAge = Number(staleActivity.textContent?.match(/(\d+) 秒前/)?.[1]);
-      expect(staleAge).toBeGreaterThanOrEqual(20);
-      expect(staleAge).toBeLessThanOrEqual(21);
-      act(() => report({ type: "heartbeat", episode_id: 7, request_id: "a", source_version: "artifact-8" }));
-      expect(screen.getByText(new RegExp(`最近收到服务活动 ${staleAge} 秒前`))).toBeInTheDocument();
-      act(() => report({ type: "runtime", episode_id: 7, request_id: "a", source_version: "artifact-8", runtime: {phase: "generating", last_activity_age_ms: 0} }));
-      expect(screen.getByText(/最近收到服务活动 0 秒前/)).toBeInTheDocument();
-      expect(screen.queryByText(/正在分析/)).not.toBeInTheDocument();
-    } finally {
-      view.unmount();
-      nowSpy.mockRestore();
-      vi.useRealTimers();
-    }
+    act(() => report({ type: "stage", episode_id: 7, request_id: "a", source_version: "artifact-8", stage: "identify" }));
+    const runtime = (phase: "ready" | "generating" | "reconnecting") => act(() => report({
+      type: "runtime", episode_id: 7, request_id: "a", source_version: "artifact-8",
+      runtime: { phase, last_activity_age_ms: 0 },
+    }));
+    runtime("ready");
+    act(() => report({ type: "heartbeat", episode_id: 7, request_id: "a", source_version: "artifact-8" }));
+    expect(screen.getByText("已提交，等待识别结果")).toBeVisible();
+    runtime("generating");
+    expect(screen.getByText("正在生成建议")).toBeVisible();
+    expect(screen.queryByText(/最近收到服务活动/)).not.toBeInTheDocument();
+    runtime("reconnecting");
+    expect(screen.getByText("连接暂时中断，正在重连")).toBeVisible();
+    view.unmount();
   });
 
   it("blocks retry until uncertain persistence is read back successfully", async () => {
@@ -549,80 +537,19 @@ describe("人物识别进度与恢复", () => {
   });
 });
 
-describe("识别中底栏的按需说明", () => {
-  it("does not retain a hidden tooltip Escape guard after preparation finishes", async () => {
-    let finish!: (value: EpisodePeoplePayload) => void;
-    vi.mocked(episodeCopilotApi.preparePeople).mockImplementation(
-      () => new Promise((resolve) => { finish = resolve; }),
-    );
-    render(<Player />);
-    fireEvent.click(await screen.findByRole("button", { name: "识别人物" }));
-    fireEvent.click(screen.getByRole("button", { name: "开始识别" }));
-    fireEvent.click(screen.getByRole("button", { name: "可收起，识别继续" }));
-    await act(async () => { finish(proposal); });
-    const dialog = screen.getByRole("dialog", { name: "人物与发言核对" });
-    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-    fireEvent.keyDown(dialog, { key: "Escape" });
-    expect(dialog).not.toBeVisible();
-  });
-  it("keeps the top confirmation notice and reveals footer details via hover, tap and keyboard", async () => {
-    vi.mocked(episodeCopilotApi.preparePeople).mockImplementation(
-      () => new Promise(() => {}),
-    );
-    render(<Player />);
-    fireEvent.click(await screen.findByRole("button", { name: "识别人物" }));
-    fireEvent.click(screen.getByRole("button", { name: "开始识别" }));
-    const dialog = screen.getByRole("dialog", { name: "人物与发言核对" });
-    expect(
-      within(dialog).getByText("核对姓名与具体发言，确认后才会生效。"),
-    ).toBeVisible();
-    expect(
-      screen.queryByText(/完成后由你确认/),
-    ).not.toBeInTheDocument();
-    const hint = within(dialog).getByRole("button", {
-      name: "可收起，识别继续",
-    });
-    const detail = within(dialog).getByText(
-      "已有结果保留，新结果经你确认后生效。",
-    );
-    expect(detail).not.toBeVisible();
-    expect(hint).toHaveAttribute("aria-expanded", "false");
-    const zone = hint.closest("span")!;
-    fireEvent.pointerEnter(zone, { pointerType: "touch" });
-    expect(detail).not.toBeVisible();
-    fireEvent.pointerEnter(zone, { pointerType: "mouse" });
-    expect(detail).toBeVisible();
-    expect(hint).toHaveAttribute("aria-expanded", "true");
-    fireEvent.pointerLeave(zone, { pointerType: "mouse" });
-    expect(detail).not.toBeVisible();
-    fireEvent.click(hint);
-    expect(detail).toBeVisible();
-    fireEvent.click(hint);
-    expect(detail).not.toBeVisible();
-    // A held touch must stay open after focus, independent of gesture duration.
-    fireEvent.pointerDown(hint, { pointerType: "touch" });
-    fireEvent.focus(hint);
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
-    fireEvent.click(hint);
-    clock.mockRestore();
-    expect(detail).toBeVisible();
-    fireEvent.pointerDown(hint, { pointerType: "touch" });
-    fireEvent.click(hint);
-    expect(detail).not.toBeVisible();
-    fireEvent.blur(hint);
-    fireEvent.focus(hint);
-    expect(detail).toBeVisible();
-    // Keyboard activation immediately after focus must not be swallowed.
-    fireEvent.click(hint, { detail: 0 });
-    expect(detail).not.toBeVisible();
-    fireEvent.click(hint, { detail: 0 });
-    expect(detail).toBeVisible();
-    fireEvent.keyDown(dialog, { key: "Escape" });
-    expect(detail).not.toBeVisible();
-    expect(dialog).toBeVisible();
-    fireEvent.keyDown(dialog, { key: "Escape" });
-    expect(dialog).not.toBeVisible();
-  });
+it("keeps recognition running when collapsed and opens the finished draft", async () => {
+  let finish!: (value: EpisodePeoplePayload) => void;
+  vi.mocked(episodeCopilotApi.preparePeople).mockImplementation(
+    () => new Promise(resolve => { finish = resolve; }),
+  );
+  render(<Player />);
+  fireEvent.click(await screen.findByRole("button", { name: "识别人物" }));
+  fireEvent.click(screen.getByRole("button", { name: "开始识别" }));
+  fireEvent.click(screen.getByRole("button", { name: "收起" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  await act(async () => { finish(proposal); });
+  fireEvent.click(await screen.findByRole("button", { name: "继续核对" }));
+  expect(screen.getByRole("button", { name: "确认并应用" })).toBeEnabled();
 });
 
 it("cannot apply or edit a current server draft while displaying another source version", async () => {
