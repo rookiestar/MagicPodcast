@@ -596,15 +596,15 @@ describe("ConsumptionDetailPanel", () => {
     renderDetail();
 
     fireEvent.click(screen.getByRole("tab", { name: "笔记" }));
-    expect(await screen.findByText("旧备注")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "编辑单集备注" }));
+    const edit = await screen.findByRole("button", { name: "编辑单集备注" });
+    expect(screen.getByText("旧备注")).toBeVisible();
+    fireEvent.click(edit);
     fireEvent.change(screen.getByRole("textbox", { name: "单集备注" }), {
       target: { value: "新备注" },
     });
     fireEvent.click(screen.getByRole("button", { name: "保存单集备注" }));
-    await waitFor(() =>
-      expect(apiMocks.updateNotes).toHaveBeenCalledWith(201, "新备注"),
-    );
+    expect(await screen.findByText("新备注")).toBeVisible();
+    expect(apiMocks.updateNotes).toHaveBeenCalledWith(201, "新备注");
 
     const trigger = screen.getByRole("button", { name: "选择标签" });
     fireEvent.click(trigger);
