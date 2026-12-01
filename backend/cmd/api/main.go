@@ -155,8 +155,9 @@ func main() {
 					cfg.Processing.Runtime.Python,
 					cfg.Processing.Runtime.HostScript,
 				},
-				WorkRoot: cfg.Processing.Runtime.WorkRoot,
-				Profiles: codexruntime.DefaultProfiles(),
+				WorkRoot:   cfg.Processing.Runtime.WorkRoot,
+				HTTPSProxy: cfg.Processing.Runtime.HTTPSProxy,
+				Profiles:   codexruntime.DefaultProfiles(),
 			},
 		)
 		if err != nil {

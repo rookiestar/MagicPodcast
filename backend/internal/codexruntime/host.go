@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,8 +22,9 @@ import (
 )
 
 const (
-	runtimeHomeEnvironment = "MAGICPODCAST_CODEX_RUNTIME_HOME"
-	runtimeHomePrefix      = "magicpodcast-codex-"
+	runtimeHomeEnvironment  = "MAGICPODCAST_CODEX_RUNTIME_HOME"
+	runtimeProxyEnvironment = "MAGICPODCAST_CODEX_HTTPS_PROXY"
+	runtimeHomePrefix       = "magicpodcast-codex-"
 
 	defaultStartupTimeout   = 20 * time.Second
 	defaultNativeCancelWait = 3 * time.Second
@@ -43,6 +45,7 @@ const (
 type ProcessHostConfig struct {
 	Command               []string
 	WorkRoot              string
+	HTTPSProxy            string
 	Profiles              map[ExecutionKind]Profile
 	Capabilities          map[string]string
 	Environment           map[string]string
@@ -1674,6 +1677,9 @@ func (h *ProcessHost) commandEnvironment() []string {
 	for name, value := range h.config.testEnvironment {
 		environment[name] = value
 	}
+	if h.config.HTTPSProxy != "" {
+		environment[runtimeProxyEnvironment] = h.config.HTTPSProxy
+	}
 	return environmentMap(environment)
 }
 
@@ -1691,6 +1697,19 @@ func (h *ProcessHost) createRuntimeHome() (string, error) {
 func normalizeProcessHostConfig(
 	config ProcessHostConfig,
 ) (ProcessHostConfig, error) {
+	config.HTTPSProxy = strings.TrimSpace(config.HTTPSProxy)
+	if config.HTTPSProxy != "" {
+		proxy, err := url.Parse(config.HTTPSProxy)
+		if err != nil || (proxy.Scheme != "http" && proxy.Scheme != "https") ||
+			proxy.Hostname() == "" || proxy.User != nil ||
+			(proxy.Path != "" && proxy.Path != "/") || proxy.ForceQuery || proxy.RawQuery != "" || proxy.Fragment != "" {
+			return ProcessHostConfig{}, newRuntimeError(
+				ErrorInvalidRequest,
+				"runtime HTTPS proxy must be an HTTP or HTTPS proxy URL without credentials",
+				false,
+			)
+		}
+	}
 	if len(config.Command) == 0 || strings.TrimSpace(config.Command[0]) == "" {
 		return ProcessHostConfig{}, newRuntimeError(
 			ErrorRuntimeUnavailable,

@@ -791,6 +791,8 @@ func TestPythonSDKHostUsesStableRestrictedConfiguration(t *testing.T) {
 	script := filepath.Join(packageDir, "runtime_host.py")
 	fakeSDK := filepath.Join(packageDir, "testdata", "fake_sdk")
 	workRoot := t.TempDir()
+	t.Setenv("https_proxy", "http://127.0.0.1:9999")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9998")
 	environment, isolatedTempRoot := fakeSDKEnvironment(t, fakeSDK, nil)
 	host, err := NewProcessHost(ProcessHostConfig{
 		Command:             []string{python, script},
@@ -971,6 +973,65 @@ func TestProcessHostRejectsEnvironmentOutsideAllowlist(t *testing.T) {
 	})
 	require.Error(t, err)
 	require.Equal(t, ErrorInvalidRequest, ErrorCode(err))
+}
+
+func TestProcessHostRejectsInvalidHTTPSProxy(t *testing.T) {
+	for _, proxy := range []string{
+		"127.0.0.1:7890",
+		"socks5://127.0.0.1:7890",
+		"http://user:secret@127.0.0.1:7890",
+		"http://127.0.0.1:7890/path",
+		"http://127.0.0.1:7890?secret=token",
+	} {
+		_, err := NewProcessHost(ProcessHostConfig{
+			Command:    []string{os.Args[0]},
+			WorkRoot:   t.TempDir(),
+			HTTPSProxy: proxy,
+		})
+		require.Error(t, err)
+		require.Equal(t, ErrorInvalidRequest, ErrorCode(err))
+		require.NotContains(t, err.Error(), proxy)
+	}
+}
+
+func TestPythonSDKHostUsesExplicitHTTPSProxy(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not available")
+	}
+	_, currentFile, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	dir := filepath.Dir(currentFile)
+	workRoot := t.TempDir()
+	const proxy = "http://127.0.0.1:7890"
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9998")
+	environment, _ := fakeSDKEnvironment(t, filepath.Join(dir, "testdata", "fake_sdk"), map[string]string{
+		"FAKE_EXPECT_HTTPS_PROXY": proxy,
+	})
+	host, err := NewProcessHost(ProcessHostConfig{
+		Command:         []string{python, filepath.Join(dir, "runtime_host.py")},
+		WorkRoot:        workRoot,
+		HTTPSProxy:      proxy,
+		testEnvironment: environment,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, closeHost(t, host)) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	running, err := host.CreateExecution(ctx, ExecutionRequest{
+		Kind:             ExecutionKindEpisodeNotes,
+		WorkingDirectory: newExecutionDir(t, workRoot, "proxy-"),
+		Prompt:           "SUCCESS",
+		OutputSchema:     episodeNotesSchema,
+	})
+	require.NoError(t, err)
+	events, err := host.SubscribeExecution(ctx, running.ID)
+	require.NoError(t, err)
+	require.Contains(t, eventTypes(collectEvents(events)), EventOutputDelta)
+	final, err := host.GetExecution(ctx, running.ID)
+	require.NoError(t, err)
+	require.Equal(t, StatusCompleted, final.Status)
 }
 
 func TestProcessHostResolvesRelativeExecutableBeforeExecutionDirectory(
