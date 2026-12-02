@@ -2165,6 +2165,7 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
 }
 
 .copilotAttachment span {
+  white-space: pre-line;
   display: -webkit-box;
   overflow: hidden;
   color: #3b352e;

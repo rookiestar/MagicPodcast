@@ -1,6 +1,7 @@
 package utils
 
 import (
+	stdhtml "html"
 	"regexp"
 	"strings"
 
@@ -43,13 +44,39 @@ func BuildShowNotesDocument(source string) ShowNotesDocument {
 	}
 
 	doc, err := html.Parse(strings.NewReader(source))
-	if err != nil || !containsMarkdownStructure(logicalHTMLText(doc)) {
+	if err != nil || !containsMarkdownStructure(logicalHTMLText(doc, true)) {
 		return ShowNotesDocument{Content: source, Format: ShowNotesFormatHTML}
 	}
 	return ShowNotesDocument{
 		Content: htmlToMarkdownPreservingTextLineBreaks(source),
 		Format:  ShowNotesFormatMarkdown,
 	}
+}
+
+// ShowNotesToMarkdown keeps line breaks in both plain notes and HTML feed descriptions.
+func ShowNotesToMarkdown(source string) string {
+	if !containsHTMLElement(source) {
+		return strings.TrimSpace(source)
+	}
+	return htmlToMarkdownPreservingTextLineBreaks(source)
+}
+
+// ShowNotesPlainText removes markup for compact previews while retaining line breaks.
+func ShowNotesPlainText(source string) string {
+	text := source
+	if strings.Contains(source, "<") {
+		if doc, err := html.Parse(strings.NewReader(source)); err == nil {
+			text = logicalHTMLText(doc, false)
+		}
+	} else {
+		text = stdhtml.UnescapeString(source)
+	}
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimSpace(line)
+	}
+	return strings.TrimSpace(htmlMarkdownBlankLines.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
 }
 
 func containsHTMLElement(source string) bool {
@@ -67,7 +94,7 @@ func containsHTMLElement(source string) bool {
 	}
 }
 
-func logicalHTMLText(root *html.Node) string {
+func logicalHTMLText(root *html.Node, ignoreCode bool) string {
 	var b strings.Builder
 	var walk func(*html.Node)
 	walk = func(node *html.Node) {
@@ -83,7 +110,12 @@ func logicalHTMLText(root *html.Node) string {
 		}
 		if node.Type == html.ElementNode {
 			switch node.Data {
-			case "pre", "code", "script", "style", "head", "title", "noscript", "template":
+			case "pre", "code":
+				if ignoreCode {
+					b.WriteByte('\n')
+					return
+				}
+			case "script", "style", "head", "title", "noscript", "template":
 				b.WriteByte('\n')
 				return
 			case "br", "hr":
@@ -107,7 +139,7 @@ func isHTMLBlock(tag string) bool {
 	switch tag {
 	case "address", "article", "aside", "blockquote", "dd", "div", "dl", "dt",
 		"figcaption", "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6",
-		"header", "li", "main", "nav", "ol", "p", "section", "table", "tbody",
+		"header", "li", "main", "nav", "ol", "p", "pre", "section", "table", "tbody",
 		"td", "tfoot", "th", "thead", "tr", "ul":
 		return true
 	default:

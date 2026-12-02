@@ -301,7 +301,7 @@ func TestDiscoveryService_ListRecentCandidateSummaries_OmitsHeavyContent(t *test
 		time.Date(2026, 7, 29, 8, 0, 0, 0, time.UTC),
 		nil,
 	)
-	episode.ShowNotes = "<p>这是一段用于列表摘要、但不应完整返回的 Show Notes。</p>"
+	episode.ShowNotes = "<p>这是一段用于列表摘要<br>第二行 Show Notes。</p>"
 	require.NoError(t, db.Save(&episode).Error)
 
 	service := NewDiscoveryService(db)
@@ -313,7 +313,7 @@ func TestDiscoveryService_ListRecentCandidateSummaries_OmitsHeavyContent(t *test
 	require.NoError(t, err)
 	require.Len(t, candidates, 1)
 	assert.True(t, candidates[0].MetadataOnly)
-	assert.Contains(t, candidates[0].Excerpt, "这是一段用于列表摘要")
+	assert.Equal(t, "这是一段用于列表摘要\n第二行 Show Notes。", candidates[0].Excerpt)
 	assert.Empty(t, candidates[0].ShowNotes)
 	assert.Empty(t, candidates[0].PreReads)
 	assert.Equal(t, "available", candidates[0].ShowNotesStatus)

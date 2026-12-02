@@ -182,8 +182,8 @@ function candidateExcerpt(candidate: DiscoveryCandidate) {
   if (summary?.trim()) return summary.trim();
 
   const showNotesText = (candidate.show_notes ?? "")
-    .replace(/<[^>]*>/g, " ")
-    .replace(/\s+/g, " ")
+    .replace(/<br\s*\/?>|<\/(?:p|div|li)>/gi, "\n")
+    .replace(/<[^>]*>/g, "")
     .trim();
   return showNotesText || "暂无文字摘要";
 }
@@ -1278,6 +1278,7 @@ export default function DiscoveryDesk({
                     <RichText
                       html={selected.show_notes}
                       className="discovery-show-notes-content"
+                      preserveLineBreaks
                     />
                   ) : (
                     <p className="discovery-show-notes-empty">

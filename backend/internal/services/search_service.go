@@ -372,7 +372,7 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 			PodcastTitle:    r.Episode.PodcastTitle,
 			PodcastCoverURL: r.Episode.PodcastCoverURL,
 			Title:           r.Episode.Title,
-			ShowNotes:       generateSnippet(r.Episode.ShowNotes, keyword),
+			ShowNotes:       generateShowNotesSnippet(r.Episode.ShowNotes, keyword),
 			PublishedDate:   publishedDate,
 			Duration:        r.Episode.Duration,
 			RelevanceScore:  r.RelevanceScore,

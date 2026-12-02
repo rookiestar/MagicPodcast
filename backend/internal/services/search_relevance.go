@@ -215,7 +215,7 @@ func extractMatchedFieldsFromEpisode(title, showNotes, keyword string, cfg confi
 		fields = append(fields, models.MatchedField{
 			Field:   "show_notes",
 			Score:   cfg.Weights.EpisodeContent,
-			Snippet: generateSnippet(showNotes, keyword),
+			Snippet: generateShowNotesSnippet(showNotes, keyword),
 		})
 	}
 

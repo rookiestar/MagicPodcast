@@ -793,7 +793,7 @@ export function useTranscriptPeople(
                   </div>}
                   {personEvidence(match.evidence_locator).filter((e) => e.label === "发言归属依据").slice(0, 1).map((e) =>
                     <div className={styles.evidencePreview} key={e.quote}>
-                      <blockquote>“{e.quote}”</blockquote>
+                      <blockquote className="whitespace-pre-line">“{e.quote}”</blockquote>
                       <span>发言归属依据 · {e.fragment ? `片段 ${e.fragment}` : e.source}</span>
                     </div>)}
                   <EpisodePersonEvidence

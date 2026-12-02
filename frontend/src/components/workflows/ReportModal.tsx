@@ -225,7 +225,7 @@ export default function ReportModal({ isOpen, onClose, jobId, jobStatus }: Repor
                   </div>
                 </div>
               )}
-              <MarkdownViewer content={stripReportSystemMetadata(report.content)} />
+              <MarkdownViewer content={stripReportSystemMetadata(report.content)} preserveLineBreaks />
             </>
           ) : null}
         </div>

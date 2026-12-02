@@ -22,12 +22,18 @@ export function ShowNotesDocumentView({
   if (!document.content.trim()) return <>{emptyFallback}</>;
 
   return document.format === "html" ? (
-    <RichText html={document.content} className={className} density={density} />
+    <RichText
+      html={document.content}
+      className={className}
+      density={density}
+      preserveLineBreaks
+    />
   ) : (
     <MarkdownViewer
       content={document.content}
       className={className}
       density={density}
+      preserveLineBreaks
     />
   );
 }

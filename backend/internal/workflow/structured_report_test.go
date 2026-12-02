@@ -83,7 +83,7 @@ func TestGenerateForJob_PersistsStructuredHomepageSnapshot(t *testing.T) {
 		PodcastID:     podcast.ID,
 		GUID:          "structured-ep-1",
 		Title:         "结构化单集",
-		ShowNotes:     "<p>真实节目上下文</p>",
+		ShowNotes:     "<p>真实节目上下文<br>第二行</p><p>下一段</p>",
 		PublishedDate: now.Add(-30 * time.Second),
 		Duration:      1800,
 	}
@@ -119,7 +119,8 @@ func TestGenerateForJob_PersistsStructuredHomepageSnapshot(t *testing.T) {
 	assert.Equal(t, episode.ID, report.StructuredEpisodes[0].EpisodeID)
 	assert.Equal(t, 1, report.StructuredEpisodes[0].Order)
 	assert.Equal(t, "结构化单集", report.StructuredEpisodes[0].EpisodeTitle)
-	assert.NotEmpty(t, report.Content)
+	assert.Equal(t, "真实节目上下文\n第二行\n\n下一段", report.StructuredEpisodes[0].Context)
+	assert.Contains(t, report.Content, "**节目详情**:\n\n真实节目上下文\n第二行\n\n下一段")
 	assert.Contains(t, report.Content, "结构化单集")
 }
 

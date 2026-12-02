@@ -1,6 +1,10 @@
 package services
 
-import "strings"
+import (
+	"strings"
+
+	"magicpodcast/internal/utils"
+)
 
 const (
 	searchSnippetLength = 150
@@ -80,13 +84,22 @@ func stripHTML(text string) string {
 
 // generateSnippet 生成匹配片段（用于高亮显示）
 func generateSnippet(text, keyword string) string {
-	// Preserve significant whitespace for normalized matching and its source offsets.
-	text = stripHTML(text)
-	if !hasSearchHan(keyword) {
-		text = strings.ReplaceAll(text, "\n", " ")
-		text = strings.ReplaceAll(text, "\r", " ")
-	}
+	return snippetFromText(stripHTML(text), keyword, false)
+}
+
+func generateShowNotesSnippet(notes, keyword string) string {
+	return snippetFromText(utils.ShowNotesPlainText(notes), keyword, true)
+}
+
+func snippetFromText(text, keyword string, preserveLineBreaks bool) string {
 	text = strings.TrimSpace(text)
+	matchText := text
+	if !hasSearchHan(keyword) {
+		matchText = strings.ReplaceAll(strings.ReplaceAll(text, "\n", " "), "\r", " ")
+		if !preserveLineBreaks {
+			text = matchText
+		}
+	}
 
 	textRunes := []rune(text)
 	if len(textRunes) <= searchSnippetLength {
@@ -97,7 +110,7 @@ func generateSnippet(text, keyword string) string {
 	if len(keywordLowerRunes) == 0 {
 		return string(textRunes[:searchSnippetLength]) + "..."
 	}
-	textLowerRunes := []rune(strings.ToLower(text))
+	textLowerRunes := []rune(strings.ToLower(matchText))
 
 	// 查找关键词第一次出现的位置
 	idx := indexRunes(textLowerRunes, keywordLowerRunes)

@@ -49,7 +49,7 @@ export default function EpisodePersonEvidence({ locator, name, onLocate }: {
     <p>本集显示为{name}。转写中的原始称呼保留不变。</p>
     {evidence.length ? evidence.map((row, index) => <div key={`${row.label}-${index}`}>
       <strong>{row.label}</strong> · {row.source}
-      <blockquote>{row.quote}</blockquote>
+      <blockquote className="whitespace-pre-line">{row.quote}</blockquote>
       {row.fragment ? <button type="button" onClick={() => onLocate(row.fragment!)}>查看原文片段 {row.fragment}</button> : null}
     </div>) : <p>当前记录没有可展示的识别依据，请重新识别或核对原文后纠正。</p>}
   </details>;

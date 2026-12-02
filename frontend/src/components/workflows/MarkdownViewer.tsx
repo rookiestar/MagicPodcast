@@ -2,6 +2,7 @@
 
 import React, { useMemo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import type { Root } from "mdast";
 import PlainImage from "@/components/ui/PlainImage";
@@ -25,6 +26,7 @@ interface MarkdownViewerProps {
   className?: string;
   density?: RichTextDensity;
   openingOnly?: boolean;
+  preserveLineBreaks?: boolean;
   renderImage?: (image: {
     src: string;
     alt: string;
@@ -64,6 +66,7 @@ export default function MarkdownViewer({
   className = "",
   density = "reading",
   openingOnly = false,
+  preserveLineBreaks = false,
   renderImage,
 }: MarkdownViewerProps) {
   // 预处理：提取所有二维码的base64数据并替换为占位符
@@ -90,7 +93,11 @@ export default function MarkdownViewer({
   return (
     <div className={getRichTextClassName(density, className)}>
       <ReactMarkdown
-        remarkPlugins={openingOnly ? [remarkGfm, remarkOpeningOnly] : [remarkGfm]}
+        remarkPlugins={[
+          remarkGfm,
+          ...(preserveLineBreaks ? [remarkBreaks] : []),
+          ...(openingOnly ? [remarkOpeningOnly] : []),
+        ]}
         urlTransform={(url) => sanitizeContentUrl(url)}
         components={{
           img: ({ src, alt, ...props }) => {

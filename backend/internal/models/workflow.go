@@ -352,6 +352,26 @@ type ReportEpisode struct {
 	Excerpt string `json:"excerpt,omitempty"`
 }
 
+// ReportEpisodeContext limits the Show Notes excerpt without folding its lines.
+func ReportEpisodeContext(notes string) string {
+	notes = strings.ReplaceAll(strings.ReplaceAll(notes, "\r\n", "\n"), "\r", "\n")
+	return truncateReportEpisodeContext(strings.TrimSpace(notes))
+}
+
+// LegacyReportEpisodeContext reproduces the whitespace folding used by old reports.
+func LegacyReportEpisodeContext(notes string) string {
+	return truncateReportEpisodeContext(strings.Join(strings.Fields(notes), " "))
+}
+
+func truncateReportEpisodeContext(notes string) string {
+	const maxRunes = 280
+	runes := []rune(notes)
+	if len(runes) <= maxRunes {
+		return notes
+	}
+	return string(runes[:maxRunes]) + "…"
+}
+
 // ReportEpisodeList is a JSON column of structured report episodes.
 type ReportEpisodeList []ReportEpisode
 

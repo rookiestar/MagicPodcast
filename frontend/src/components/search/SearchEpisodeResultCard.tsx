@@ -37,7 +37,7 @@ export function SearchEpisodeResultCard({
         {getEpisodeSearchMetadata(episode)}
       </p>
       {snippetToShow ? (
-        <p className="search-result-snippet line-clamp-2">
+        <p className="search-result-snippet line-clamp-2 whitespace-pre-line">
           <SearchHighlightedText text={snippetToShow} keyword={query} />
         </p>
       ) : null}

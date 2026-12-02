@@ -104,7 +104,7 @@ func TestEpisodeHandler_ListByPodcast_SummaryViewUsesShorterShowNotes(t *testing
 	podcast := createEpisodeHandlerPodcast(t, db)
 	publishedDate := time.Date(2026, 5, 16, 12, 0, 0, 0, time.UTC)
 
-	longNotes := "<p>" + strings.Repeat("Long show notes paragraph ", 50) + "</p>"
+	longNotes := "<p>First line<br>" + strings.Repeat("Long show notes paragraph ", 50) + "</p>"
 	episode := createEpisodeHandlerEpisode(t, db, podcast.ID, 1, publishedDate)
 	require.NoError(t, db.Model(&episode).Update("show_notes", longNotes).Error)
 
@@ -124,6 +124,7 @@ func TestEpisodeHandler_ListByPodcast_SummaryViewUsesShorterShowNotes(t *testing
 	require.True(t, ok)
 	assert.LessOrEqual(t, len([]rune(summaryShowNotes)), 323)
 	assert.Contains(t, summaryShowNotes, "...")
+	assert.True(t, strings.HasPrefix(summaryShowNotes, "First line\nLong show notes"))
 
 	request, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/podcasts/%d/episodes?page=1&page_size=1", podcast.ID), nil)
 	response = httptest.NewRecorder()

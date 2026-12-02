@@ -281,8 +281,7 @@ func normalizeMarkdown(s string) string {
 	return out
 }
 
-// stripHTMLToPlainText 是解析失败时的降级路径，与 handlers.episodeShowNotesPreview
-// 保持一致的“去标签 + 反转义 + 折叠空白”语义。
+// stripHTMLToPlainText 是解析失败时的降级路径。
 func stripHTMLToPlainText(s string) string {
 	stripped := htmlMarkdownTagStrip.ReplaceAllString(s, " ")
 	stripped = stdhtml.UnescapeString(stripped)

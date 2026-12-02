@@ -3,6 +3,7 @@ package handlers
 import (
 	"fmt"
 	"html"
+	"regexp"
 	"strings"
 	"time"
 
@@ -437,6 +438,8 @@ func (h *PodcastHandler) BatchGet(c *gin.Context) {
 	}
 	middleware.SuccessResponse(c, responses)
 }
+
+var htmlTagPattern = regexp.MustCompile(`<[^>]+>`)
 
 func truncatePodcastDescription(description string) string {
 	description = strings.TrimSpace(description)

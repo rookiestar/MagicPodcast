@@ -6,6 +6,7 @@ import (
 
 	episodelabel "magicpodcast/internal/episode"
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/utils"
 
 	"gorm.io/gorm"
 )
@@ -183,7 +184,12 @@ func buildDiscoveryCandidate(episode models.Episode, preReadGeneratedAt time.Tim
 
 func buildDiscoveryCandidateSummary(episode models.Episode) DiscoveryCandidate {
 	candidate := buildDiscoveryCandidateMetadata(episode)
-	candidate.Excerpt = compactPreReadText(episode.ShowNotes, 220)
+	notes := utils.ShowNotesPlainText(episode.ShowNotes)
+	runes := []rune(notes)
+	if len(runes) > 220 {
+		notes = string(runes[:220]) + "…"
+	}
+	candidate.Excerpt = notes
 	candidate.MetadataOnly = true
 	return candidate
 }

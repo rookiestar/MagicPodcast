@@ -805,7 +805,7 @@ export default function WorkflowReportWorkbench({
               hasEpisodes ? "is-continuation" : ""
             }`}
           >
-            <MarkdownViewer content={previewBodyMarkdown} density="report" openingOnly={openingOnly} />
+            <MarkdownViewer content={previewBodyMarkdown} density="report" openingOnly={openingOnly} preserveLineBreaks />
           </div>
         )}
       </div>
