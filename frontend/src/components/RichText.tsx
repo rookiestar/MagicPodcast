@@ -12,6 +12,7 @@ interface RichTextProps {
   html: string;
   className?: string;
   density?: RichTextDensity;
+  preserveLineBreaks?: boolean;
 }
 
 const BARE_URL_PATTERN = /https?:\/\/[^\s<>"']+/gi;
@@ -67,6 +68,7 @@ function RichText({
   html,
   className = "",
   density = "reading",
+  preserveLineBreaks = false,
 }: RichTextProps) {
   // 净化HTML，移除危险的标签和属性
   const cleanHtml = useMemo(() => {
@@ -86,7 +88,7 @@ function RichText({
 
     // 如果是纯文本（没有HTML标签），将换行符转换为<br>
     if (!hasHtmlTags) {
-      contentToSanitize = contentToSanitize.replace(/\n/g, "<br>");
+      contentToSanitize = contentToSanitize.replace(/\r\n?|\n/g, "<br>");
     }
 
     const sanitizedHtml = sanitizeRichTextHtml(contentToSanitize);
@@ -96,7 +98,7 @@ function RichText({
 
   return (
     <div
-      className={`rich-text ${getRichTextClassName(density, className)}`}
+      className={`rich-text${preserveLineBreaks ? " rich-text--preserve-line-breaks" : ""} ${getRichTextClassName(density, className)}`}
       dangerouslySetInnerHTML={{ __html: cleanHtml }}
     />
   );

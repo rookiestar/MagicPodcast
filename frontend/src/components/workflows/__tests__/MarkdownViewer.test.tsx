@@ -48,6 +48,16 @@ describe("MarkdownViewer", () => {
     expect(screen.getByText("第二段")).toBeInTheDocument();
   });
 
+  it("preserves single line breaks without losing paragraphs and lists when requested", () => {
+    const content = "开场\n时间轴\n\n- 第一项\n- 第二项";
+    const { container, rerender } = render(<MarkdownViewer content={content} />);
+    expect(container.querySelector("p br")).toBeNull();
+
+    rerender(<MarkdownViewer content={content} preserveLineBreaks />);
+    expect(container.querySelector("p br")).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  });
+
   it("removes raw active HTML and unapproved images while keeping Markdown", () => {
     const { container } = render(
       <MarkdownViewer

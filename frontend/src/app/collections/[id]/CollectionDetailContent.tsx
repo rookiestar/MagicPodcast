@@ -473,6 +473,7 @@ export default function CollectionDetailContent({
                     <RichText
                       html={item.shownotes}
                       className="collection-item-shownotes-body"
+                      preserveLineBreaks
                     />
                   </details>
                 )}

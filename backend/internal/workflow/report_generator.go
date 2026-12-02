@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"magicpodcast/internal/llm"
 	"magicpodcast/internal/models"
@@ -433,7 +432,7 @@ func (rg *ReportGenerator) collectMatchedEpisodes(job *models.Job, timeRangeStar
 			episodeDetails[i] = EpisodeDetail{
 				EpisodeID:     ep.ID,
 				Title:         ep.Title,
-				ShowNotes:     utils.HTMLToMarkdown(ep.ShowNotes),
+				ShowNotes:     utils.ShowNotesToMarkdown(ep.ShowNotes),
 				PublishedDate: ep.PublishedDate,
 				UpdatedDate:   ep.UpdatedDate,
 				EpisodeNo:     ep.EpisodeNo,
@@ -493,29 +492,12 @@ func (rg *ReportGenerator) buildStructuredEpisodes(data []EpisodeReportData) mod
 				Link: ep.Link,
 				// No per-episode report rationale is produced today; leave empty so UI degrades explicitly.
 				Recommendation: "",
-				Context:        contextForReportEpisode(ep.ShowNotes),
+				Context:        models.ReportEpisodeContext(ep.ShowNotes),
 			})
 			order++
 		}
 	}
 	return out
-}
-
-const maxReportEpisodeContextRunes = 280
-
-func contextForReportEpisode(showNotes string) string {
-	text := strings.TrimSpace(showNotes)
-	if text == "" {
-		return ""
-	}
-	// Compact program context; not a report recommendation (#93).
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	text = strings.Join(strings.Fields(text), " ")
-	if utf8.RuneCountInString(text) <= maxReportEpisodeContextRunes {
-		return text
-	}
-	runes := []rune(text)
-	return string(runes[:maxReportEpisodeContextRunes]) + "…"
 }
 
 // generateMarkdown 生成Markdown内容

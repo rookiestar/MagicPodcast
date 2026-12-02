@@ -196,8 +196,9 @@ func TestHomepageReportService_HistoryKeepsPublishSnapshotAndMetadataOnly(t *tes
 
 	// Snapshot published even if workflow later disables publish.
 	report := seedPublishedReport(t, db, "往期快照", "daily", true, models.JobStatusCompleted, yesterday, models.ReportEpisodeList{
-		{EpisodeID: live.ID, Order: 1, EpisodeTitle: "hist", PodcastTitle: "P", Context: "往期上下文"},
+		{EpisodeID: live.ID, Order: 1, EpisodeTitle: "hist", PodcastTitle: "P", Context: "往期上下文 第二行 第三段"},
 	}, "0 0 8 * * 1")
+	require.NoError(t, db.Model(&report).Update("content", "# full markdown\n\n## 📝 单集详情\n\n### 节目名称：P\n\n#### 单集名称：hist\n\n**节目详情**:\n\n往期上下文\n第二行\n\n第三段\n\n---\n\n").Error)
 	require.NoError(t, db.Model(&models.Workflow{}).Where("name = ?", "往期快照").
 		Updates(map[string]interface{}{"publish_to_homepage": false, "report_type": ""}).Error)
 
@@ -216,6 +217,7 @@ func TestHomepageReportService_HistoryKeepsPublishSnapshotAndMetadataOnly(t *tes
 	assert.Equal(t, "weekly", full.ReportType)
 	assert.False(t, full.MetadataOnly)
 	assert.Contains(t, full.Content, "full markdown")
+	assert.Equal(t, "往期上下文\n第二行\n\n第三段", full.Episodes[0].Context)
 }
 
 func TestHomepageReportService_ZeroAndOneAndTwoEpisodes(t *testing.T) {

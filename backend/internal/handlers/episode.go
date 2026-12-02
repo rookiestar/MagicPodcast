@@ -2,8 +2,6 @@ package handlers
 
 import (
 	"errors"
-	"html"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -92,8 +90,6 @@ const (
 	episodeSummaryShowNotesPreviewLimit   = 320
 )
 
-var htmlTagPattern = regexp.MustCompile(`<[^>]+>`)
-
 const episodeListSelectColumns = `
 	id,
 	guid,
@@ -117,9 +113,7 @@ func episodeShowNotesPreview(showNotes string, previewLimit int) string {
 		return ""
 	}
 
-	preview := htmlTagPattern.ReplaceAllString(showNotes, " ")
-	preview = html.UnescapeString(preview)
-	preview = strings.Join(strings.Fields(preview), " ")
+	preview := utils.ShowNotesPlainText(showNotes)
 
 	if utf8.RuneCountInString(preview) <= previewLimit {
 		return preview

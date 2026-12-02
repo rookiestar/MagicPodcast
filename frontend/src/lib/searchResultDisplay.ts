@@ -116,16 +116,18 @@ export function getSearchTextHighlightParts(text: string, keyword: string) {
     return parts.length ? parts : [{ text, highlighted: false }];
   }
 
-  const keywordRegex = new RegExp(`(${escapeSearchKeyword(normalizedKeyword)})`, "gi");
-  const keywordLower = normalizedKeyword.toLowerCase();
-
-  return text
-    .split(keywordRegex)
-    .filter((part) => part.length > 0)
-    .map((part) => ({
-      text: part,
-      highlighted: part.toLowerCase() === keywordLower,
-    }));
+  const keywordRegex = new RegExp(escapeSearchKeyword(normalizedKeyword), "gi");
+  const matchText = text.replace(/[\r\n]/g, " ");
+  const parts: Array<{ text: string; highlighted: boolean }> = [];
+  let cursor = 0;
+  for (const match of matchText.matchAll(keywordRegex)) {
+    const start = match.index;
+    if (start > cursor) parts.push({ text: text.slice(cursor, start), highlighted: false });
+    cursor = start + match[0].length;
+    parts.push({ text: text.slice(start, cursor), highlighted: true });
+  }
+  if (cursor < text.length) parts.push({ text: text.slice(cursor), highlighted: false });
+  return parts;
 }
 
 export function shouldShowPodcastSearchResults(
@@ -196,7 +198,7 @@ export function getEpisodeSearchSnippet(episode: EpisodeSearchResult) {
   const matched = findMatchedSnippet(episode.matched_fields, ["show_notes", "title"]);
   return matched
     ? stripHtml(matched, Number.POSITIVE_INFINITY, true)
-    : stripHtml(episode.show_notes, 180);
+    : stripHtml(episode.show_notes, 180, true);
 }
 
 export function getSearchResultImagePriority(

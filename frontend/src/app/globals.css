@@ -2780,6 +2780,7 @@
   }
 
   .discovery-candidate-excerpt {
+    white-space: pre-line;
     display: -webkit-box;
     overflow: hidden;
     color: #4f4942;
@@ -3599,6 +3600,7 @@
 
   .workflow-report-episode-show-notes {
     margin: 0 0 8px;
+    white-space: pre-line;
   }
 
   .workflow-report-episode-show-notes strong {
@@ -6818,6 +6820,10 @@ textarea.editorial-field {
 }
 
 /* One rich-text renderer with three intentional densities. */
+.rich-text--preserve-line-breaks {
+  white-space: pre-line;
+}
+
 .editorial-rich-text {
   max-width: none;
   color: #403a34;

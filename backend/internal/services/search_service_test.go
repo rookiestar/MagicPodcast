@@ -46,6 +46,11 @@ func TestTextProcessing(t *testing.T) {
 		assert.Contains(t, snippet, "long")
 	})
 
+	t.Run("Show Notes snippets preserve line breaks around a match", func(t *testing.T) {
+		notes := "<p>Opening<br>timecodes &amp; sources</p>"
+		assert.Equal(t, "Opening\ntimecodes & sources", generateShowNotesSnippet(notes, "timecodes"))
+	})
+
 	t.Run("generateSnippet preserves multibyte characters", func(t *testing.T) {
 		longText := strings.Repeat("前置内容", 30) +
 			"四大科技巨头同晚交卷，市场反应却截然不同。谷歌云增速飙升。" +

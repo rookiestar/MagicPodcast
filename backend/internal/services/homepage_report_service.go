@@ -1,6 +1,7 @@
 package services
 
 import (
+	"regexp"
 	"strings"
 	"time"
 
@@ -389,6 +390,10 @@ func (s *HomepageReportService) toHomepageReportFiltered(
 		workflowName = report.Title
 	}
 
+	var formattedContexts map[reportContextKey]string
+	if !metadataOnly {
+		formattedContexts = reportContextsFromMarkdown(report.Content)
+	}
 	episodes := make([]HomepageReportEpisode, 0, len(valid))
 	for _, item := range valid {
 		if _, ok := liveIDs[item.EpisodeID]; !ok {
@@ -403,6 +408,9 @@ func (s *HomepageReportService) toHomepageReportFiltered(
 		if contextText == "" {
 			// Legacy rows stored Show Notes under Excerpt; keep as context only.
 			contextText = strings.TrimSpace(item.Excerpt)
+		}
+		if formatted := formattedContexts[reportContextKey{item.EpisodeTitle, contextText}]; formatted != "" {
+			contextText = formatted
 		}
 		recommendation := strings.TrimSpace(item.Recommendation)
 		episodes = append(episodes, HomepageReportEpisode{
@@ -460,6 +468,47 @@ func (s *HomepageReportService) toHomepageReportFiltered(
 		ReportStats:  report.BuildReportStats(),
 		MetadataOnly: metadataOnly,
 	}
+}
+
+type reportContextKey struct {
+	title   string
+	context string
+}
+
+var reportEpisodeHeading = regexp.MustCompile(`(?m)^(?:### 节目名称：|#### 单集名称：)([^\n]*)$`)
+
+// Older reports flattened the context field but kept the original lines in the
+// same snapshot's Markdown. Match the saved excerpt before restoring its breaks.
+func reportContextsFromMarkdown(markdown string) map[reportContextKey]string {
+	_, details, found := strings.Cut(markdown, "\n## 📝 单集详情\n")
+	if !found {
+		return nil
+	}
+	contexts := make(map[reportContextKey]string)
+	headings := reportEpisodeHeading.FindAllStringSubmatchIndex(details, -1)
+	for i, heading := range headings {
+		if !strings.HasPrefix(details[heading[0]:heading[2]], "#### ") {
+			continue
+		}
+		end := len(details)
+		if i+1 < len(headings) {
+			end = headings[i+1][0]
+		}
+		_, notes, found := strings.Cut(details[heading[1]:end], "\n\n**节目详情**:\n\n")
+		if !found {
+			continue
+		}
+		notes = strings.TrimSuffix(strings.TrimSpace(notes), "\n\n---")
+		key := reportContextKey{details[heading[2]:heading[3]], models.LegacyReportEpisodeContext(notes)}
+		formatted := models.ReportEpisodeContext(notes)
+		if previous, exists := contexts[key]; exists && previous != formatted {
+			// Same title and compacted text with different formatting is ambiguous.
+			contexts[key] = ""
+			continue
+		}
+		contexts[key] = formatted
+	}
+	return contexts
 }
 
 const maxHomepageReportThemeRunes = 64
