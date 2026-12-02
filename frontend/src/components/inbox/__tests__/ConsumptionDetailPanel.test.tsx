@@ -603,7 +603,8 @@ describe("ConsumptionDetailPanel", () => {
       target: { value: "新备注" },
     });
     fireEvent.click(screen.getByRole("button", { name: "保存单集备注" }));
-    expect(await screen.findByText("新备注")).toBeVisible();
+    await screen.findByRole("button", { name: "编辑单集备注" });
+    expect(screen.getByText("新备注")).toBeVisible();
     expect(apiMocks.updateNotes).toHaveBeenCalledWith(201, "新备注");
 
     const trigger = screen.getByRole("button", { name: "选择标签" });
