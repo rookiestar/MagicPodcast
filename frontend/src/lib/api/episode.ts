@@ -3,6 +3,7 @@ import {
   handleResponse,
   handleVoidResponse,
   inlineApiErrorConfig,
+  type ApiRequestConfig,
 } from "./client";
 import { buildPodcastEpisodesCollectionPath } from "@/lib/podcastApiPaths";
 import type { ApiResponse, Episode, Tag } from "@/types";
@@ -79,10 +80,11 @@ export const episodeApi = {
   },
 
   // 为单集添加标签
-  addTag: async (id: number, tagId: number): Promise<void> => {
+  addTag: async (id: number, tagId: number, config?: ApiRequestConfig): Promise<void> => {
     const response = await api.post<ApiResponse<void>>(
       `/api/v1/episodes/${id}/tags`,
       { tag_id: tagId },
+      config,
     );
     handleVoidResponse(response);
   },

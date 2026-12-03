@@ -2884,7 +2884,7 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
   padding: 4px;
 }
 
-.tagOptions button {
+.tagOptions > button[aria-pressed] {
   --editorial-quiet-padding: 0 8px;
   width: 100%;
   justify-content: space-between;
@@ -2906,6 +2906,20 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
   padding: 8px;
   color: var(--editorial-muted);
   font-size: var(--type-secondary-size);
+}
+
+.tagCreate {
+  width: 100%;
+}
+
+.tagCreate[aria-disabled="true"] {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.tagOptions .tagPickerError {
+  color: #712f22;
+  overflow-wrap: anywhere;
 }
 
 .inlineError {

@@ -20,9 +20,11 @@ import {
   IconRefresh,
   IconX,
 } from "@tabler/icons-react";
+import { isAxiosError } from "axios";
 import { OriginalEpisodeActions } from "@/components/common/OriginalEpisodeActions";
 import { ShowNotesDocumentView } from "@/components/common/ShowNotesDocumentView";
 import { episodeApi, tagApi } from "@/lib/api";
+import { inlineApiErrorConfig } from "@/lib/api/client";
 import {
   consumptionApi,
   getConsumptionErrorDetails,
@@ -33,6 +35,7 @@ import {
   planOriginalEpisodeAccess,
 } from "@/lib/originalEpisodeOpen";
 import { createEpisodeShowNotesStore } from "@/lib/episodeShowNotesStore";
+import { pickTagCreationColor } from "@/lib/tagInputState";
 import type { Tag } from "@/types";
 import type { EpisodeCopilotProfileID } from "@/types/episodeCopilot";
 import {
@@ -118,6 +121,8 @@ function EpisodeMetadata({
   const [tags, setTags] = useState<Tag[]>(item.tags ?? []);
   const [allTags, setAllTags] = useState<Tag[]>([]);
   const [tagQuery, setTagQuery] = useState("");
+  const [tagPickerFailure, setTagPickerFailure] = useState<{ tag?: Tag } | null>(null);
+  const tagWriteInFlight = useRef(false);
   const tagSearchRef = useRef<HTMLInputElement>(null);
   const tagPicker = useMenuPopover(tagSearchRef);
   const { dismissMenu } = tagPicker;
@@ -129,6 +134,7 @@ function EpisodeMetadata({
   const [isEditingNotes, setIsEditingNotes] = useState(false);
   const [isSavingNotes, setIsSavingNotes] = useState(false);
   const [isUpdatingTags, setIsUpdatingTags] = useState(false);
+  const [isSubmittingTag, setIsSubmittingTag] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -194,21 +200,32 @@ function EpisodeMetadata({
         const spaceAbove = triggerBounds.top - Math.max(scrollBounds.top, 0);
         setTagPickerAbove(spaceBelow < 280 && spaceAbove > spaceBelow);
       }
-      setTagQuery("");
+      if (!tagPickerFailure && !isSubmittingTag) setTagQuery("");
     }
     tagPicker.toggleMenu();
   };
 
   const selectedTagIds = new Set(tags.map((tag) => tag.id));
   const quickTags = allTags.slice(0, 3).filter((tag) => !selectedTagIds.has(tag.id));
-  const query = tagQuery.trim().toLocaleLowerCase();
+  const tagName = tagQuery.trim();
+  const query = tagName.toLocaleLowerCase();
   // Keep attached tags selectable even if the library changed after loading.
   const tagChoices = [
     ...allTags,
     ...tags.filter((tag) => !allTags.some((entry) => entry.id === tag.id)),
   ];
   const matchingTags = tagChoices.filter((tag) => tag.name.toLocaleLowerCase().includes(query));
-  const writePending = isSavingNotes || isUpdatingTags;
+  const nameTooLong = [...tagName].length > 64;
+  const canSubmitTag = !isLoading && !loadError && (
+    !!tagPickerFailure?.tag || (tagName !== "" && matchingTags.length === 0 && !nameTooLong)
+  );
+  const writePending = isSavingNotes || isUpdatingTags || isSubmittingTag;
+  const tagPickerError = tagPickerFailure && !isSubmittingTag
+    ? (tagPickerFailure.tag ? "添加失败" : "新建失败")
+    : "";
+  const tagEmptyMessage = loadError ? "标签尚未同步"
+    : isLoading ? "加载中…"
+    : nameTooLong ? "最多 64 个字符" : "暂无标签";
 
   const finishEditing = () => {
     restoreEditFocus.current = true;
@@ -216,7 +233,7 @@ function EpisodeMetadata({
   };
 
   const saveNotes = async () => {
-    if (writePending) return;
+    if (writePending || tagWriteInFlight.current) return;
     setIsSavingNotes(true);
     setError("");
     try {
@@ -232,15 +249,17 @@ function EpisodeMetadata({
   };
 
   const toggleTag = async (tag: Tag) => {
-    if (isLoading || writePending) return;
+    if (isLoading || writePending || tagWriteInFlight.current) return;
     const selected = selectedTagIds.has(tag.id);
     const next = selected
       ? tags.filter((entry) => entry.id !== tag.id)
       : [...tags, tag];
 
+    tagWriteInFlight.current = true;
     setTags(next);
     setIsUpdatingTags(true);
     setError("");
+    setTagPickerFailure(null);
     try {
       if (selected) await episodeApi.removeTag(item.episode_id, tag.id);
       else await episodeApi.addTag(item.episode_id, tag.id);
@@ -249,7 +268,64 @@ function EpisodeMetadata({
       setTags(tags);
       setError(`标签更新失败：${getErrorMessage(tagError)}`);
     } finally {
+      tagWriteInFlight.current = false;
       setIsUpdatingTags(false);
+    }
+  };
+
+  const createAndAttachTag = async () => {
+    if (!canSubmitTag || writePending || tagWriteInFlight.current) return;
+    tagWriteInFlight.current = true;
+    setIsSubmittingTag(true);
+    setError("");
+    let tag = tagPickerFailure?.tag;
+    try {
+      tag ??= await tagApi.create({ name: tagName, color: pickTagCreationColor() }, inlineApiErrorConfig)
+        .catch(async (createError: unknown) => {
+          if (!isAxiosError(createError) || createError.response?.status !== 409) throw createError;
+          const refreshed = await tagApi.list({
+            ...inlineApiErrorConfig,
+            headers: { "Cache-Control": "no-cache" },
+          });
+          const existing = refreshed.find((entry) => entry.name === tagName);
+          if (!existing) throw createError;
+          return existing;
+        });
+
+      await episodeApi.addTag(item.episode_id, tag.id, inlineApiErrorConfig);
+      const next = [...tags, tag];
+      setTags(next);
+      onItemChange({ ...latestItem.current, tags: next });
+      if (tagPicker.menuRef.current?.contains(document.activeElement)) {
+        tagSearchRef.current?.focus({ preventScroll: true });
+      }
+      setTagPickerFailure(null);
+      setTagQuery("");
+    } catch {
+      setTagPickerFailure({ tag });
+    } finally {
+      if (tag) {
+        const savedTag = tag;
+        setAllTags((current) => current.some((entry) => entry.id === savedTag.id)
+          ? current
+          : [...current, savedTag]);
+      }
+      tagWriteInFlight.current = false;
+      setIsSubmittingTag(false);
+    }
+  };
+
+  const handleTagPickerKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab") return;
+    const search = tagSearchRef.current;
+    const options = event.currentTarget.querySelectorAll("button");
+    const lastOption = options[options.length - 1];
+    if (event.shiftKey && event.target === search) {
+      event.preventDefault();
+      lastOption?.focus();
+    } else if (!event.shiftKey && (!lastOption || event.target === lastOption)) {
+      event.preventDefault();
+      search?.focus();
     }
   };
 
@@ -260,6 +336,9 @@ function EpisodeMetadata({
       aria-busy={isLoading}
     >
       {error && <div className={styles.inlineError} role="alert">{error}</div>}
+      {!tagPicker.open && tagPickerError && (
+        <div className={styles.inlineError} role="alert">{tagPickerError}</div>
+      )}
       {loadError && (
         <div className={styles.inlineError} role="alert">
           <span>{loadError}</span>
@@ -362,20 +441,40 @@ function EpisodeMetadata({
                 className={styles.tagPopover}
                 data-above={tagPickerAbove}
                 hidden={!tagPicker.open}
+                onKeyDown={handleTagPickerKeyDown}
               >
                 <input
                   ref={tagSearchRef}
                   type="search"
                   value={tagQuery}
-                  aria-label="搜索已有标签"
-                  placeholder="搜索已有标签"
-                  onChange={(event) => setTagQuery(event.target.value)}
+                  aria-label="搜索标签"
+                  placeholder="搜索或新建"
+                  readOnly={isSubmittingTag}
+                  onChange={(event) => {
+                    setTagQuery(event.target.value);
+                    setTagPickerFailure(null);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229 || !canSubmitTag) return;
+                    event.preventDefault();
+                    void createAndAttachTag();
+                  }}
                 />
                 <div
                   className={styles.tagOptions}
-                  style={{ minHeight: Math.min(210, Math.max(1, tagChoices.length) * 44 + 8) }}
+                  style={query ? undefined : { minHeight: Math.min(210, Math.max(1, tagChoices.length) * 44 + 8) }}
                 >
-                  {matchingTags.map((tag) => (
+                  {canSubmitTag ? (
+                    <button
+                      type="button"
+                      className={`editorial-btn editorial-btn--primary ${styles.tagCreate}`}
+                      aria-disabled={writePending}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => void createAndAttachTag()}
+                    >
+                      {isSubmittingTag ? "添加中…" : tagPickerFailure ? "重试" : "新建并添加"}
+                    </button>
+                  ) : matchingTags.map((tag) => (
                     <button
                       type="button"
                       key={tag.id}
@@ -394,13 +493,15 @@ function EpisodeMetadata({
                         : <IconPlus size={16} aria-hidden="true" />}
                     </button>
                   ))}
-                  {matchingTags.length === 0 && (
-                    <p role="status">{query ? "没有匹配的标签" : "暂无可选标签"}</p>
+                  {!canSubmitTag && matchingTags.length === 0 && (
+                    <p role="status">{tagEmptyMessage}</p>
                   )}
+                  {tagPickerError && <p className={styles.tagPickerError} role="alert">{tagPickerError}</p>}
                 </div>
               </div>
             </div>
           </div>
+          <span className="sr-only" role="status">{isSubmittingTag ? "正在添加标签" : ""}</span>
           {isUpdatingTags && <span className="sr-only" role="status">正在更新标签…</span>}
           {tags.length === 0 ? (
             <p className={styles.metadataEmpty}>尚未添加标签</p>
