@@ -388,26 +388,26 @@ func TestServiceCancellationKeepsActivitiesAndTargetsOneExecution(
 	)
 	service, err := NewService(loader, runtime, t.TempDir())
 	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
 
 	events, err := service.Ask(ctx, QuestionRequest{
 		EpisodeID: 55,
 		Question:  "取消时保留什么？",
 	})
 	require.NoError(t, err)
-	require.Eventually(t, func() bool {
-		return len(runtime.Requests()) == 1
-	}, time.Second, 10*time.Millisecond)
-	cancel()
 
 	var sawForwardedActivity bool
 	for event := range events {
 		if event.Type == EventTypeStatus && event.Activity != nil &&
 			event.Activity.ID == "research:a1" {
+			require.NoError(t, ctx.Err())
 			sawForwardedActivity = true
+			cancel()
 		}
 	}
 	require.True(t, sawForwardedActivity)
+	require.Len(t, runtime.Requests(), 1)
 	require.Len(t, runtime.CancelledExecutions(), 1)
 }
 
