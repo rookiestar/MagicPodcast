@@ -1,11 +1,11 @@
 import { api } from "./client";
-import { handleResponse, handleVoidResponse } from "./client";
+import { handleResponse, handleVoidResponse, type ApiRequestConfig } from "./client";
 import type { ApiResponse, Tag } from "@/types";
 
 export const tagApi = {
   // 获取所有标签
-  list: async (): Promise<Tag[]> => {
-    const response = await api.get<ApiResponse<Tag[]>>("/api/v1/tags");
+  list: async (config?: ApiRequestConfig): Promise<Tag[]> => {
+    const response = await api.get<ApiResponse<Tag[]>>("/api/v1/tags", config);
     return handleResponse(response);
   },
 
@@ -16,8 +16,8 @@ export const tagApi = {
   },
 
   // 创建标签
-  create: async (data: { name: string; color?: string }): Promise<Tag> => {
-    const response = await api.post<ApiResponse<Tag>>("/api/v1/tags", data);
+  create: async (data: { name: string; color?: string }, config?: ApiRequestConfig): Promise<Tag> => {
+    const response = await api.post<ApiResponse<Tag>>("/api/v1/tags", data, config);
     return handleResponse(response);
   },
 

@@ -27,6 +27,7 @@ const apiMocks = vi.hoisted(() => ({
   removeTag: vi.fn(),
   getShowNotes: vi.fn(),
   listTags: vi.fn(),
+  createTag: vi.fn(),
   listEpisodeRuns: vi.fn(),
   getLatestAudio: vi.fn(),
   getScheduleStatus: vi.fn(),
@@ -58,6 +59,7 @@ vi.mock("@/lib/api", () => ({
   },
   tagApi: {
     list: apiMocks.listTags,
+    create: apiMocks.createTag,
   },
 }));
 
@@ -609,9 +611,10 @@ describe("ConsumptionDetailPanel", () => {
 
     const trigger = screen.getByRole("button", { name: "选择标签" });
     fireEvent.click(trigger);
-    const search = screen.getByRole("searchbox", { name: "搜索已有标签" });
+    const search = screen.getByRole("searchbox", { name: "搜索标签" });
     expect(search).toHaveFocus();
     fireEvent.change(search, { target: { value: "ai" } });
+    expect(screen.queryByRole("button", { name: /新建并添加/ })).not.toBeInTheDocument();
     const option = screen.getByRole("button", { name: "AI", pressed: false });
     // Safari moves focus outside the picker on mousedown unless it is canceled.
     expect(fireEvent.mouseDown(option)).toBe(false);
@@ -627,6 +630,81 @@ describe("ConsumptionDetailPanel", () => {
     fireEvent.keyDown(search, { key: "Escape" });
     expect(trigger).toHaveFocus();
     expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
+  async function openTagSearch() {
+    fireEvent.click(screen.getByRole("tab", { name: "笔记" }));
+    await screen.findByRole("button", { name: "编辑单集备注" });
+    fireEvent.click(screen.getByRole("button", { name: "选择标签" }));
+    return screen.getByRole("searchbox", { name: "搜索标签" });
+  }
+
+  it("creates and attaches an unmatched tag once, as a single picker action", async () => {
+    const tag = { id: 10, name: "产品思考", color: "#d7681d" };
+    apiMocks.createTag.mockResolvedValueOnce(tag);
+    let finishBinding!: () => void;
+    apiMocks.addTag.mockReturnValueOnce(new Promise<void>((resolve) => { finishBinding = resolve; }));
+    const { onItemChange } = renderDetail();
+    const search = await openTagSearch();
+
+    fireEvent.change(search, { target: { value: "  " } });
+    expect(screen.queryByRole("button", { name: /新建并添加/ })).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: `  ${tag.name}  ` } });
+    const create = screen.getByRole("button", { name: "新建并添加" });
+    expect(screen.queryByText("没有匹配的标签")).not.toBeInTheDocument();
+    expect(fireEvent.mouseDown(create)).toBe(false);
+    fireEvent.click(create);
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(screen.getByRole("button", { name: "添加中…" })).toHaveAttribute("aria-disabled", "true");
+    expect(apiMocks.createTag).toHaveBeenCalledExactlyOnceWith(
+      { name: tag.name, color: expect.stringMatching(/^#[\da-f]{6}$/i) },
+      expect.anything(),
+    );
+    await waitFor(() => expect(apiMocks.addTag).toHaveBeenCalledExactlyOnceWith(201, tag.id, expect.anything()));
+    expect(screen.queryByRole("list", { name: "现有单集标签" })).not.toBeInTheDocument();
+
+    await act(async () => finishBinding());
+    expect(within(screen.getByRole("list", { name: "现有单集标签" })).getByText(tag.name)).toBeVisible();
+    expect(onItemChange).toHaveBeenLastCalledWith(expect.objectContaining({ tags: [tag], notes: "旧备注" }));
+    expect(search).toHaveValue("");
+    expect(search).toHaveFocus();
+    expect(screen.getByRole("button", { name: tag.name, pressed: true })).toBeVisible();
+  });
+
+  it("retries attachment from the same picker action without creating a duplicate", async () => {
+    const tag = { id: 10, name: "访谈方法", color: "#d7681d" };
+    apiMocks.createTag.mockResolvedValueOnce(tag);
+    apiMocks.addTag.mockRejectedValueOnce(new Error("离线"));
+    renderDetail();
+    const search = await openTagSearch();
+    fireEvent.change(search, { target: { value: tag.name } });
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    expect(apiMocks.createTag).not.toHaveBeenCalled();
+    fireEvent.keyDown(search, { key: "Enter" });
+
+    expect(await screen.findByText("添加失败")).toBeVisible();
+    expect(search).toHaveValue(tag.name);
+    expect(screen.queryByRole("list", { name: "现有单集标签" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("button", { name: tag.name, pressed: true })).toBeVisible();
+    expect(apiMocks.addTag).toHaveBeenCalledTimes(2);
+    expect(apiMocks.addTag).toHaveBeenLastCalledWith(201, tag.id, expect.anything());
+    expect(apiMocks.createTag).toHaveBeenCalledTimes(1);
+    expect(search).toHaveValue("");
+  });
+
+  it("reuses a tag that another page created after the picker loaded", async () => {
+    const tag = { id: 10, name: "长期观察", color: "#d7681d" };
+    apiMocks.createTag.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409 } });
+    renderDetail();
+    const search = await openTagSearch();
+    apiMocks.listTags.mockResolvedValueOnce([tag]);
+    fireEvent.change(search, { target: { value: tag.name } });
+    fireEvent.keyDown(search, { key: "Enter" });
+
+    expect(await screen.findByRole("button", { name: tag.name, pressed: true })).toBeVisible();
+    expect(apiMocks.listTags).toHaveBeenLastCalledWith(expect.objectContaining({ headers: { "Cache-Control": "no-cache" } }));
+    expect(apiMocks.addTag).toHaveBeenCalledExactlyOnceWith(201, tag.id, expect.anything());
   });
 
   it("keeps the draft available when saving fails", async () => {
