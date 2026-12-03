@@ -382,6 +382,10 @@ function EpisodeMetadata({
                       className="editorial-quiet-action"
                       aria-pressed={selectedTagIds.has(tag.id)}
                       aria-disabled={writePending}
+                      onMouseDown={(event) => {
+                        // Keep Safari from moving focus out and dismissing the picker before click.
+                        event.preventDefault();
+                      }}
                       onClick={() => void toggleTag(tag)}
                     >
                       <span>{tag.name}</span>

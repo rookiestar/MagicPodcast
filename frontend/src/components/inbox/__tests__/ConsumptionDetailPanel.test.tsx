@@ -613,6 +613,8 @@ describe("ConsumptionDetailPanel", () => {
     expect(search).toHaveFocus();
     fireEvent.change(search, { target: { value: "ai" } });
     const option = screen.getByRole("button", { name: "AI", pressed: false });
+    // Safari moves focus outside the picker on mousedown unless it is canceled.
+    expect(fireEvent.mouseDown(option)).toBe(false);
     fireEvent.click(option);
     await waitFor(() => expect(apiMocks.addTag).toHaveBeenCalledWith(201, 9));
     expect(option).toHaveAttribute("aria-pressed", "true");
