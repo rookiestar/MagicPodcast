@@ -265,8 +265,8 @@ export default function WorkflowReportWorkbench({
           reportDayKey(report.completed_at, timezone) === latestHistoryDay,
       )
     : [];
-  const defaultReports = (hasToday ? todayReports : latestReports ?? latestHistoryDayReports)
-    .map((report) =>
+  const initialDefaultReports = hasToday ? todayReports : latestReports ?? latestHistoryDayReports;
+  const defaultReports = initialDefaultReports.map((report) =>
       report.opening_only || report.metadata_only ? historyDayDetails[report.id] ?? report : report,
     );
 
@@ -529,29 +529,32 @@ export default function WorkflowReportWorkbench({
 
   const hasAvailableReport = defaultReports.length > 0;
   const [openedReportId, setOpenedReportId] = useState<number>();
-  const directOpening = useMemo(
-    () => requestedJob && activeReport && openedReportId !== activeReport.id
-      ? getReportOpening(activeReport)
-      : null,
-    [requestedJob, activeReport, openedReportId],
+  const initialOpening = initialDefaultReports.find(
+    (report) => report.id === activeReport?.id && report.opening_only,
   );
-  const nextPreview = directOpening ?? activeReport;
+  const stagedOpening = useMemo(
+    () => activeReport && openedReportId !== activeReport.id
+      ? initialOpening ?? (requestedJob ? getReportOpening(activeReport) : null)
+      : null,
+    [initialOpening, requestedJob, activeReport, openedReportId],
+  );
+  const nextPreview = stagedOpening ?? activeReport;
   const typography = useReportTypography(
     nextPreview,
     nextPreview ? reportDisplayTitle(nextPreview) : "",
     nextPreview ? reportMarkdown(nextPreview) : "",
   );
   useEffect(() => {
-    if (!directOpening || typography.pending) return;
+    if (!stagedOpening || typography.pending) return;
     let followingFrame: number | undefined;
     const firstFrame = requestAnimationFrame(() => {
-      followingFrame = requestAnimationFrame(() => setOpenedReportId(directOpening.id));
+      followingFrame = requestAnimationFrame(() => setOpenedReportId(stagedOpening.id));
     });
     return () => {
       cancelAnimationFrame(firstFrame);
       if (followingFrame !== undefined) cancelAnimationFrame(followingFrame);
     };
-  }, [directOpening, typography.pending]);
+  }, [stagedOpening, typography.pending]);
 
   if (loading && !hasAvailableReport && !failed && !query.has("report") && !historyOpen) {
     return <HomepageReportLoading />;

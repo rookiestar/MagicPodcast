@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -74,6 +75,7 @@ describe("WorkflowReportWorkbench", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("retains the opening while finishing the default report", async () => {
@@ -84,6 +86,45 @@ describe("WorkflowReportWorkbench", () => {
     expect(screen.getByTestId("markdown-body")).toHaveTextContent("开篇正文");
     await waitFor(() => expect(screen.getByTestId("markdown-body")).toHaveTextContent("其余正文"));
     expect(fetchDetailMock).toHaveBeenCalledExactlyOnceWith(report.id);
+  });
+
+  it("keeps preparing the opening when the full default report arrives first", async () => {
+    let openingReady!: () => void;
+    let remainderReady!: () => void;
+    const openingFont = new Promise<void>((resolve) => { openingReady = resolve; });
+    const remainderFont = new Promise<void>((resolve) => { remainderReady = resolve; });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json([
+      { file: "opening.woff2", range: "U+5F00" }, // 开
+      { file: "remainder.woff2", range: "U+5C3E" }, // 尾
+    ])));
+    vi.stubGlobal("FontFace", class {
+      constructor(readonly family: string, readonly src: string) {}
+      async load() {
+        await (this.src.includes("opening.woff2") ? openingFont : remainderFont);
+        return this;
+      }
+    });
+    Object.defineProperty(document, "fonts", { configurable: true, value: new Set() });
+    try {
+      const report = makeReport({ id: 111, workflow_name: "长报告", content: "开头" });
+      fetchDetailMock.mockResolvedValue({ ...report, content: "开头\n\n结尾" });
+      render(<WorkflowReportWorkbench todayReports={[{ ...report, opening_only: true }]} />);
+      const body = screen.getByTestId("markdown-body");
+      const preview = body.closest(".workflow-report-preview");
+      await waitFor(() => expect(fetchDetailMock).toHaveBeenCalledExactlyOnceWith(report.id));
+      expect(preview).toHaveAttribute("data-font-pending");
+      expect(body).toHaveTextContent("开头");
+      expect(body).not.toHaveTextContent("结尾");
+
+      await act(async () => openingReady());
+      await waitFor(() => expect(preview).not.toHaveAttribute("data-font-pending"));
+      expect(body).not.toHaveTextContent("结尾");
+
+      await act(async () => remainderReady());
+      await waitFor(() => expect(body).toHaveTextContent("结尾"));
+    } finally {
+      Reflect.deleteProperty(document, "fonts");
+    }
   });
 
   it("loads only the selected report body and fetches the directory when the drawer opens", async () => {
