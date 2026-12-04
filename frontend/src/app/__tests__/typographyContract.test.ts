@@ -206,7 +206,7 @@ describe("typography contract", () => {
 
   it("uses only the approved font-family tokens", () => {
     const approvedFamily =
-      /^var\(--font-(?:body|cjk-display|display|display-bold|fixed-cjk-display|fixed-latin-display|latin-display|mono|sans|serif)\)$/;
+      /^var\(--font-(?:body|cjk-display|display|display-bold|fixed-cjk-display|fixed-latin-display|latin-display|mono|report-(?:heading|prose|code)|sans|serif)\)$/;
     const invalidFamilies: string[] = [];
 
     cssRoot.walkDecls((declaration) => {

@@ -70,7 +70,13 @@ module.exports = {
   // API 代理配置 - 兼顾本地开发和域名访问
   async rewrites() {
     const backendUrl = process.env.BACKEND_URL || 'http://127.0.0.1:8080'
-    return { afterFiles: [
+    return { beforeFiles: [
+      {
+        // Font URLs follow the font package version and outlive frontend releases.
+        source: '/_next/static/report-wenkai/:version/:asset',
+        destination: '/fonts/report-wenkai/:version/:asset',
+      },
+    ], afterFiles: [
       {
         // Next 16 的内置处理器仍固定在 /_next/image；本地直连时显式补齐
         // 与生产 Nginx 相同的友好路径转发。

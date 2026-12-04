@@ -1,8 +1,9 @@
 import localFont from "next/font/local";
 import DiscoveryPageClient from "@/components/discovery/DiscoveryPageClient";
 import { resolveApiBaseUrl } from "@/lib/apiBaseUrl";
+import { getReportOpening } from "@/lib/discoveryReportOpening";
 import { INITIAL_DISCOVERY_REPORTS_PATH } from "@/lib/discoveryReports";
-import type { DiscoveryCandidate, HomepageReport, HomepageReportsData } from "@/types/discovery";
+import type { DiscoveryCandidate, HomepageReportsData } from "@/types/discovery";
 
 const INITIAL_CANDIDATE_LIMIT = 5;
 const INITIAL_CANDIDATES_PATH =
@@ -11,29 +12,12 @@ const INITIAL_FETCH_TIMEOUT_MS = 2500;
 const REPORT_HEAD_START_MS = 12;
 const REPORT_JOIN_BUDGET_MS = 12;
 const REPORT_PENDING = Symbol("report pending");
-const LONG_REPORT_LENGTH = 4000;
-const OPENING_LENGTH = 2048;
 
 function withReportOpening(data: HomepageReportsData): HomepageReportsData {
   const group = data.today.length ? "today" : "latest";
   const [report, ...others] = data[group] ?? [];
-  const content = report?.content;
-  if (!content || content.length <= LONG_REPORT_LENGTH) return data;
-
-  const boundary = content.lastIndexOf("\n\n", OPENING_LENGTH);
-  if (boundary < 0) return data;
-
-  const opening = content.slice(0, boundary);
-  // Leave complex openings intact. Link definitions and fenced blocks may
-  // extend beyond the introductory paragraphs.
-  if (/\[[^\]\n]+\](?!\()|^[ \t]{0,3}(?:```|~~~)/m.test(opening)) return data;
-  const hasProse = opening.split(/\n\s*\n/).some((block) =>
-    block.trim().length >= 24 && !/^(?:#|!\[| {4}|\t)/.test(block),
-  );
-  if (!hasProse) return data;
-
-  const preview: HomepageReport = { ...report, content: opening, opening_only: true };
-  return { ...data, [group]: [preview, ...others] };
+  const opening = report && getReportOpening(report);
+  return opening ? { ...data, [group]: [opening, ...others] } : data;
 }
 
 const fixedCjk = localFont({

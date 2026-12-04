@@ -7031,6 +7031,40 @@ textarea.editorial-field {
   font: inherit;
 }
 
+.workflow-report-preview[data-font-pending] {
+  position: relative;
+}
+
+.workflow-report-preview[data-font-pending] > :not(.workflow-report-font-status) {
+  visibility: hidden;
+}
+
+.workflow-report-font-status {
+  position: absolute;
+  inset: 16px 18px auto;
+  margin: 0;
+  color: #5d574f;
+}
+
+.workflow-report-preview {
+  --font-report-heading: var(--report-wenkai, "Newsreader Variable"), "Newsreader Variable", Georgia, "Songti SC", "STKaiti", serif;
+  --font-report-prose: var(--report-wenkai, "IBM Plex Sans Variable"), var(--font-sans);
+  --font-report-code: var(--report-wenkai, "IBM Plex Mono"), var(--font-mono);
+}
+
+.workflow-report-preview .workflow-report-heading,
+.workflow-report-body .editorial-rich-text :is(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--font-report-heading);
+}
+
+.workflow-report-body .editorial-rich-text {
+  font-family: var(--font-report-prose);
+}
+
+.workflow-report-body .editorial-rich-text :is(pre, code) {
+  font-family: var(--font-report-code);
+}
+
 .editorial-rich-text hr {
   margin: 1.6em 0;
   border: 0;
