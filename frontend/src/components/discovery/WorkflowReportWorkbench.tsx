@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
@@ -50,6 +51,8 @@ import {
 } from "@/lib/originalEpisodeOpen";
 import ReportStatsLine from "@/components/reports/ReportStatsLine";
 import { stripReportSystemMetadata } from "@/lib/reportStats";
+import { getReportOpening } from "@/lib/discoveryReportOpening";
+import { useReportTypography } from "./useReportTypography";
 import type {
   DiscoveryConsumptionResponse,
   HomepageReport,
@@ -118,6 +121,10 @@ function stripLeadingMarkdownH1(content: string): string {
   );
   if (!match) return content;
   return content.slice(match[0].length);
+}
+
+function reportMarkdown(report: HomepageReport) {
+  return stripReportSystemMetadata(stripLeadingMarkdownH1(report.content || ""));
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -521,6 +528,30 @@ export default function WorkflowReportWorkbench({
   ) : null;
 
   const hasAvailableReport = defaultReports.length > 0;
+  const [openedReportId, setOpenedReportId] = useState<number>();
+  const directOpening = useMemo(
+    () => requestedJob && activeReport && openedReportId !== activeReport.id
+      ? getReportOpening(activeReport)
+      : null,
+    [requestedJob, activeReport, openedReportId],
+  );
+  const nextPreview = directOpening ?? activeReport;
+  const typography = useReportTypography(
+    nextPreview,
+    nextPreview ? reportDisplayTitle(nextPreview) : "",
+    nextPreview ? reportMarkdown(nextPreview) : "",
+  );
+  useEffect(() => {
+    if (!directOpening || typography.pending) return;
+    let followingFrame: number | undefined;
+    const firstFrame = requestAnimationFrame(() => {
+      followingFrame = requestAnimationFrame(() => setOpenedReportId(directOpening.id));
+    });
+    return () => {
+      cancelAnimationFrame(firstFrame);
+      if (followingFrame !== undefined) cancelAnimationFrame(followingFrame);
+    };
+  }, [directOpening, typography.pending]);
 
   if (loading && !hasAvailableReport && !failed && !query.has("report") && !historyOpen) {
     return <HomepageReportLoading />;
@@ -553,12 +584,11 @@ export default function WorkflowReportWorkbench({
     return <section aria-label="精选报告"><p role={historyLoadError || !requestedJob ? "alert" : "status"}>{!requestedJob ? "报告地址无效，无法定位。" : historyLoadError || "正在读取指定报告…"}</p>{requestedJob && <button onClick={() => setReportRetry((value) => value + 1)}>重试读取报告</button>}<button onClick={clearHistorySelection}>查看默认报告</button>{historyDrawer}</section>;
   }
 
-  const hasEpisodes = activeReport.episodes.length > 0;
-  const reportTitle = reportDisplayTitle(activeReport);
-  const reportMeta = reportCompletionLine(activeReport, timezone);
-  const previewBodyMarkdown = stripReportSystemMetadata(
-    stripLeadingMarkdownH1(activeReport.content || ""),
-  );
+  const previewReport = typography.report ?? activeReport;
+  const hasEpisodes = previewReport.episodes.length > 0;
+  const reportTitle = reportDisplayTitle(previewReport);
+  const reportMeta = reportCompletionLine(previewReport, timezone);
+  const previewBodyMarkdown = reportMarkdown(previewReport);
 
   return (
     <section
@@ -676,18 +706,27 @@ export default function WorkflowReportWorkbench({
         </p>
       )}
 
-      <div id={previewID} className="workflow-report-preview" ref={previewRef}>
+      <div
+        id={previewID}
+        className="workflow-report-preview"
+        ref={previewRef}
+        data-font-pending={typography.pending || undefined}
+        style={typography.fontFamily ? { "--report-wenkai": typography.fontFamily } as CSSProperties : undefined}
+      >
+        {typography.pending && (
+          <p className="workflow-report-font-status" role="status">正在准备报告排版…</p>
+        )}
         <div className="workflow-report-title">
           <h3 className="workflow-report-heading type-section-title">
             {reportTitle}
           </h3>
           <p className="workflow-report-heading-meta type-meta">{reportMeta}</p>
-          <ReportStatsLine stats={activeReport.report_stats} />
+          <ReportStatsLine stats={previewReport.report_stats} />
         </div>
 
         {hasEpisodes && (
           <div className="workflow-report-episodes" aria-label="报告单集">
-            {activeReport.episodes.map((episode) => {
+            {previewReport.episodes.map((episode) => {
               const expanded = expandedEpisodeIDs.has(episode.episode_id);
               const queue = resolveQueue(episode);
               const saving = savingEpisodeID === episode.episode_id;
@@ -805,8 +844,11 @@ export default function WorkflowReportWorkbench({
               hasEpisodes ? "is-continuation" : ""
             }`}
           >
-            <MarkdownViewer content={previewBodyMarkdown} density="report" openingOnly={openingOnly} preserveLineBreaks />
+            <MarkdownViewer content={previewBodyMarkdown} density="report" openingOnly={previewReport.opening_only} preserveLineBreaks />
           </div>
+        )}
+        {previewReport.opening_only && !activeReport.opening_only && (
+          <p className="workflow-report-history-loading" role="status">正在加载其余正文…</p>
         )}
       </div>
 
