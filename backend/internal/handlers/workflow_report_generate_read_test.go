@@ -363,7 +363,8 @@ func TestRebuildStoredReportRepairsTimeZoneWithoutRefetchingOrChangingReportWind
 	outside := inWindow
 	outside.PublishedDate = end.Add(time.Hour).UTC()
 	outside.GUID, outside.Title = "outside-window", "报告窗口外"
-	require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&[]models.Episode{inWindow, tooLate, outside}).Error)
+	fixtures := []models.Episode{inWindow, tooLate, outside}
+	require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&fixtures).Error)
 	report := models.Report{JobID: job.ID, Title: "历史报告", GeneratedAt: generated, TimeRangeStart: start, TimeRangeEnd: end}
 	require.NoError(t, db.Create(&report).Error)
 
@@ -384,4 +385,21 @@ func TestRebuildStoredReportRepairsTimeZoneWithoutRefetchingOrChangingReportWind
 	require.True(t, start.Equal(report.TimeRangeStart))
 	require.True(t, end.Equal(report.TimeRangeEnd))
 	require.True(t, generated.Equal(report.GeneratedAt))
+
+	for _, check := range []struct {
+		id     uint
+		status int
+	}{
+		{id: fixtures[2].ID, status: http.StatusInternalServerError},
+		{id: fixtures[1].ID, status: http.StatusOK},
+	} {
+		recorder := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"confirmation_text":"REBUILD REPORT %d","rebuild_episodes":true,"recovered_episode_ids":[%d]}`, job.ID, check.id)
+		request := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/jobs/%d/regenerate-llm", job.ID), strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(recorder, request)
+		require.Equal(t, check.status, recorder.Code, recorder.Body.String())
+	}
+	require.NoError(t, db.First(&report, report.ID).Error)
+	require.Len(t, report.StructuredEpisodes, 2)
 }

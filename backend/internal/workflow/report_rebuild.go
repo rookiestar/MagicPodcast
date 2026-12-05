@@ -18,13 +18,14 @@ func (rg *ReportGenerator) StoredReportSummaryEpisodes(job *models.Job, report *
 	if start.IsZero() || end.IsZero() {
 		_, start, end, _ = jobEpisodeWindow(job, job.Workflow.RulesConfig.TimeRange)
 	}
-	data, err := rg.collectMatchedEpisodesThrough(job, start, end, report.GeneratedAt)
-	if err != nil || len(report.StructuredEpisodes) == 0 {
+	reportedIDs := storedReportEpisodeIDs(report)
+	data, err := rg.collectMatchedEpisodesThrough(job, start, end, report.GeneratedAt, reportedIDs...)
+	if err != nil || len(reportedIDs) == 0 {
 		return data, err
 	}
 	selected := make(map[uint]bool, len(report.StructuredEpisodes))
-	for _, episode := range report.StructuredEpisodes {
-		selected[episode.EpisodeID] = true
+	for _, id := range reportedIDs {
+		selected[id] = true
 	}
 	for i := range data {
 		data[i].Episodes = slices.DeleteFunc(data[i].Episodes, func(ep EpisodeDetail) bool { return !selected[ep.EpisodeID] })
@@ -33,20 +34,33 @@ func (rg *ReportGenerator) StoredReportSummaryEpisodes(job *models.Job, report *
 }
 
 // RebuildStoredReport corrects an existing report without refetching Feeds, advancing
-// sync state, or including episodes first stored after the original report.
-func (rg *ReportGenerator) RebuildStoredReport(ctx context.Context, job *models.Job, report *models.Report) (bool, error) {
+// sync state, or automatically including episodes first stored after the original report.
+func (rg *ReportGenerator) RebuildStoredReport(ctx context.Context, job *models.Job, report *models.Report, recoveredEpisodes ...uint) (bool, error) {
 	if report.JobID != job.ID || report.GeneratedAt.IsZero() ||
 		(job.Status != models.JobStatusCompleted && job.Status != models.JobStatusPartial) {
 		return false, fmt.Errorf("job %d report is not eligible for a historical rebuild", job.ID)
 	}
-	data, err := rg.collectMatchedEpisodesThrough(job, report.TimeRangeStart, report.TimeRangeEnd, report.GeneratedAt)
+	reportedIDs := storedReportEpisodeIDs(report)
+	includedIDs := append(reportedIDs, recoveredEpisodes...)
+	data, err := rg.collectMatchedEpisodesThrough(job, report.TimeRangeStart, report.TimeRangeEnd, report.GeneratedAt, includedIDs...)
 	if err != nil {
 		return false, err
 	}
 	episodes := rg.buildStructuredEpisodes(data)
+	if len(recoveredEpisodes) > 0 {
+		selected := make(map[uint]bool, len(episodes))
+		for _, episode := range episodes {
+			selected[episode.EpisodeID] = true
+		}
+		for _, id := range recoveredEpisodes {
+			if !selected[id] {
+				return false, fmt.Errorf("episode %d is outside job %d report selection", id, job.ID)
+			}
+		}
+	}
 	oldIDs := make(map[uint]bool, len(report.StructuredEpisodes))
-	for _, episode := range report.StructuredEpisodes {
-		oldIDs[episode.EpisodeID] = true
+	for _, id := range reportedIDs {
+		oldIDs[id] = true
 	}
 	for _, episode := range episodes {
 		delete(oldIDs, episode.EpisodeID)
@@ -117,4 +131,12 @@ func (rg *ReportGenerator) RebuildStoredReport(ctx context.Context, job *models.
 	}
 	*report = draft
 	return true, nil
+}
+
+func storedReportEpisodeIDs(report *models.Report) []uint {
+	ids := make([]uint, 0, len(report.StructuredEpisodes))
+	for _, episode := range report.StructuredEpisodes {
+		ids = append(ids, episode.EpisodeID)
+	}
+	return ids
 }

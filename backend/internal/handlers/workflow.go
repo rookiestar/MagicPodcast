@@ -725,7 +725,8 @@ func (h *WorkflowHandler) RegenerateLLMSummary(c *gin.Context) {
 	jobID := c.Param("id")
 	var request struct {
 		middleware.ConfirmationRequest
-		RebuildEpisodes bool `json:"rebuild_episodes"`
+		RebuildEpisodes     bool   `json:"rebuild_episodes"`
+		RecoveredEpisodeIDs []uint `json:"recovered_episode_ids"`
 	}
 	_ = c.ShouldBindJSON(&request)
 
@@ -767,7 +768,7 @@ func (h *WorkflowHandler) RegenerateLLMSummary(c *gin.Context) {
 
 	generator := workflow.NewReportGenerator(db, h.summarizer)
 	if request.RebuildEpisodes {
-		updated, err := generator.RebuildStoredReport(c.Request.Context(), &job, &report)
+		updated, err := generator.RebuildStoredReport(c.Request.Context(), &job, &report, request.RecoveredEpisodeIDs...)
 		if err != nil {
 			logger.Errorf("Failed to rebuild stored report [JobID=%s]: %v", jobID, err)
 			middleware.InternalErrorResponseWithCode(c, "REPORT_REBUILD_FAILED", "报告重建失败，原报告已保留")

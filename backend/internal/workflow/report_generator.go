@@ -306,7 +306,7 @@ func (rg *ReportGenerator) collectMatchedEpisodes(job *models.Job, timeRangeStar
 	return rg.collectMatchedEpisodesThrough(job, timeRangeStart, timeRangeEnd, time.Time{})
 }
 
-func (rg *ReportGenerator) collectMatchedEpisodesThrough(job *models.Job, timeRangeStart, timeRangeEnd, storedAt time.Time) ([]EpisodeReportData, error) {
+func (rg *ReportGenerator) collectMatchedEpisodesThrough(job *models.Job, timeRangeStart, timeRangeEnd, storedAt time.Time, recoveredEpisodes ...uint) ([]EpisodeReportData, error) {
 	// 从JobExecution中获取成功处理的podcast IDs
 	var executions []models.JobExecution
 	if err := rg.db.Where("job_id = ? AND status = ?", job.ID, models.ExecutionStatusSuccess).Find(&executions).Error; err != nil {
@@ -337,7 +337,11 @@ func (rg *ReportGenerator) collectMatchedEpisodesThrough(job *models.Job, timeRa
 		Where("podcast_id IN ?", podcastIDs).
 		Order("podcast_id, " + workflowEpisodeTime + " DESC, id DESC")
 	if !storedAt.IsZero() {
-		query = query.Where("julianday(episodes.created_at) <= julianday(?)", storedAt)
+		if len(recoveredEpisodes) > 0 {
+			query = query.Where("(julianday(episodes.created_at) <= julianday(?) OR episodes.id IN ?)", storedAt, recoveredEpisodes)
+		} else {
+			query = query.Where("julianday(episodes.created_at) <= julianday(?)", storedAt)
+		}
 	}
 
 	if err := query.Find(&allEpisodes).Error; err != nil {
