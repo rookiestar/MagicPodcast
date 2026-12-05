@@ -79,6 +79,17 @@ type EpisodeProcessingRun struct {
 
 func (EpisodeProcessingRun) TableName() string { return "episode_processing_runs" }
 
+// ProcessingRunEvent contains public step metadata only; adapter state stays private.
+type ProcessingRunEvent struct {
+	ID         uint      `json:"id" gorm:"primaryKey"`
+	RunID      uint      `json:"-"`
+	OccurredAt time.Time `json:"occurred_at"`
+	Step       string    `json:"step"`
+	Kind       string    `json:"kind"`
+	Attempt    int       `json:"attempt,omitempty"`
+	ErrorCode  string    `json:"error_code,omitempty"`
+}
+
 // ProcessingCheckpoint stores opaque adapter state for restart-safe polling.
 // StateJSON is intentionally excluded from API serialization.
 type ProcessingCheckpoint struct {

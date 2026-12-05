@@ -1059,17 +1059,55 @@ func (e *Engine) upsertCheckpoint(
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	return db.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "run_id"}, {Name: "step"}},
-		DoUpdates: clause.Assignments(map[string]any{
-			"adapter":         adapter,
-			"adapter_version": adapterVersion,
-			"status":          status,
-			"state_json":      string(state),
-			"state_hash":      checkpoint.StateHash,
-			"updated_at":      now,
-		}),
-	}).Create(&checkpoint).Error
+	save := func(tx *gorm.DB) error {
+		return tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "run_id"}, {Name: "step"}},
+			DoUpdates: clause.Assignments(map[string]any{
+				"adapter":         adapter,
+				"adapter_version": adapterVersion,
+				"status":          status,
+				"state_json":      string(state),
+				"state_hash":      checkpoint.StateHash,
+				"updated_at":      now,
+			}),
+		}).Create(&checkpoint).Error
+	}
+	if adapter != feishuMinutesAdapterName {
+		return save(db)
+	}
+	phase := publicFeishuPhase(state)
+	if phase == "" {
+		return save(db)
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		// Start with a write so competing checkpoint writers serialize before
+		// testing the previous phase. Both writes roll back together.
+		if err := tx.Exec(`INSERT INTO processing_run_events (run_id, occurred_at, step, kind)
+			SELECT ?, ?, ?, 'milestone' WHERE NOT EXISTS (
+				SELECT 1 FROM processing_checkpoints WHERE run_id = ? AND step = ?
+				AND CASE WHEN json_valid(state_json) THEN json_extract(state_json, '$.phase') END = ?)`,
+			runID, now, phase, runID, step, phase).Error; err != nil {
+			return err
+		}
+		return save(tx)
+	})
+}
+
+// A checkpoint may contain private remote identifiers. Only expose named milestones.
+func publicFeishuPhase(state []byte) string {
+	var checkpoint struct {
+		Phase string `json:"phase"`
+	}
+	if json.Unmarshal(state, &checkpoint) != nil {
+		return ""
+	}
+	switch checkpoint.Phase {
+	case feishuPhaseDriveReady, feishuPhaseDriveIntent, feishuPhaseDriveUploaded,
+		feishuPhaseMinutesReady, feishuPhaseMinutesIntent, feishuPhaseMinutesCreated,
+		feishuPhaseMinutesEnrichment, feishuPhaseTranscriptStored:
+		return checkpoint.Phase
+	}
+	return ""
 }
 
 func (e *Engine) loadCheckpoint(

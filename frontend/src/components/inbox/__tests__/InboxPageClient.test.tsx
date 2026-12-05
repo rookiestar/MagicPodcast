@@ -1979,7 +1979,7 @@ describe("InboxPageClient", () => {
     ).toBeVisible();
     expect(within(dialog).queryByText("本集核心结论")).not.toBeInTheDocument();
     expect(
-      within(dialog).queryByText("飞书妙记 · 内容由 AI 生成，可能不准确"),
+      within(dialog).queryByText("飞书妙记 AI 生成，可能有误"),
     ).not.toBeInTheDocument();
     expect(
       within(dialog).queryByRole("heading", { name: "纪要" }),
@@ -2111,7 +2111,7 @@ describe("InboxPageClient", () => {
     fireEvent.click(minutesTab);
     expect(minutesTab).toHaveAttribute("aria-selected", "true");
     expect(
-      within(dialog).getByText("飞书妙记 · 内容由 AI 生成，可能不准确"),
+      within(dialog).getByText("飞书妙记 AI 生成，可能有误"),
     ).toBeVisible();
     expect(within(dialog).getByText("本集核心结论")).toBeVisible();
     expect(within(dialog).getByText("采用方案 A")).toBeVisible();
@@ -2317,11 +2317,8 @@ describe("InboxPageClient", () => {
     );
     expect(await within(dialog).findByText("上一成功纪要")).toBeVisible();
     expect(
-      within(dialog).getAllByText("等待飞书智能纪要").length,
-    ).toBeGreaterThan(0);
-    expect(
       within(dialog).getByText(
-        "正在等待飞书智能纪要完整后发布，当前仍可阅读上一成功版本。",
+        "等待飞书智能纪要",
       ),
     ).toBeVisible();
     expect(within(dialog).getByText("继续观察")).toBeVisible();
@@ -2337,7 +2334,7 @@ describe("InboxPageClient", () => {
 
     expect(
       await within(dialog).findByText(
-        "正在读取纪要，暂时显示上一成功内容…",
+        "正在读取纪要…",
         {},
         { timeout: 8000 },
       ),
@@ -2449,7 +2446,7 @@ describe("InboxPageClient", () => {
       "true",
     );
     expect(
-      await within(dialog).findByRole("heading", { name: "总结" }),
+      await within(dialog).findByRole("heading", { name: "单集纪要" }),
     ).toBeVisible();
     expect(within(dialog).getByText("只有总结")).toBeVisible();
     expect(
@@ -2494,11 +2491,7 @@ describe("InboxPageClient", () => {
     expect(
       (await within(dialog).findAllByText("等待飞书智能纪要")).length,
     ).toBeGreaterThan(0);
-    expect(
-      within(dialog).getByText(
-        "核心转写已就绪，正在只读等待飞书智能纪要完整。",
-      ),
-    ).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "运行日志" })).toHaveAttribute("aria-expanded", "false");
     expect(within(dialog).queryByText("完整纪要")).not.toBeInTheDocument();
   });
 
@@ -2850,6 +2843,7 @@ describe("InboxPageClient", () => {
     });
     fireEvent.click(await within(dialog).findByRole("tab", { name: "转写" }));
 
+    fireEvent.click(await within(dialog).findByRole("button", { name: "运行日志" }));
     expect(
       await within(dialog).findByRole("button", { name: "重新转写" }),
     ).toBeEnabled();
@@ -3129,7 +3123,7 @@ describe("InboxPageClient", () => {
     expect(
       within(dialog).queryByText("智能纪要同步失败"),
     ).not.toBeInTheDocument();
-    expect(within(dialog).getByText("上一成功版本")).toBeVisible();
+    expect(within(dialog).queryByText("上一成功版本")).not.toBeInTheDocument();
     expect(
       within(dialog).getByText(
         "这是旧版纪要；重新转写后可获得妙记纪要和同步逐字稿。",

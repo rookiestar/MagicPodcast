@@ -144,10 +144,9 @@ async function openProcessingDiagnostics() {
     await Promise.resolve();
     await Promise.resolve();
   });
-  const summary = screen.getByText("运行详情").closest("summary");
-  if (!summary) throw new Error("processing diagnostics summary not found");
-  if (!summary.parentElement?.hasAttribute("open")) {
-    fireEvent.click(summary);
+  const toggle = screen.getByRole("button", { name: "运行日志" });
+  if (toggle.getAttribute("aria-expanded") === "false") {
+    fireEvent.click(toggle);
   }
 }
 
@@ -219,7 +218,7 @@ describe("EpisodeProcessingPanel", () => {
     expect(screen.queryByText("自动加工")).not.toBeInTheDocument();
     expect(screen.getByText("正在读取转写内容")).toBeVisible();
     expect(screen.queryByRole("tab", { name: "纪要" })).not.toBeInTheDocument();
-    expect(screen.queryByText("运行详情")).not.toBeInTheDocument();
+    expect(screen.queryByText("运行日志")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "开始转写" }),
     ).not.toBeInTheDocument();
@@ -249,7 +248,7 @@ describe("EpisodeProcessingPanel", () => {
       );
     apiMocks.getRun.mockResolvedValue(detail());
     const { rerender } = render(<EpisodeProcessingPanel item={item} />);
-    expect(await screen.findByText("上一成功版本")).toBeVisible();
+    expect(await screen.findByText(/这是旧版纪要/)).toBeVisible();
 
     rerender(
       <EpisodeProcessingPanel
@@ -257,7 +256,7 @@ describe("EpisodeProcessingPanel", () => {
       />,
     );
 
-    expect(screen.queryByText("上一成功版本")).not.toBeInTheDocument();
+    expect(screen.queryByText(/这是旧版纪要/)).not.toBeInTheDocument();
     expect(screen.getByText("正在读取转写内容")).toBeVisible();
     await act(async () => {
       resolveSecond([]);
@@ -592,7 +591,7 @@ describe("EpisodeProcessingPanel", () => {
       ),
     );
     expect(screen.getByRole("button", { name: "开始转写" })).toBeEnabled();
-    expect(screen.queryByText("运行详情")).not.toBeInTheDocument();
+    expect(screen.queryByText("运行日志")).not.toBeInTheDocument();
 
     rejectSchedule(new Error("定时网络超时"));
     await openProcessingDiagnostics();
@@ -648,7 +647,7 @@ describe("EpisodeProcessingPanel", () => {
 
     expect(screen.getAllByText("等待飞书转写").length).toBeGreaterThan(0);
     expect(screen.getByText(/自动重试：.*已尝试 2\/3 次/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "取消" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "取消任务" })).toBeEnabled();
   });
 
   it("shows the previous successful artifact and retries from a safe checkpoint", async () => {
@@ -671,10 +670,8 @@ describe("EpisodeProcessingPanel", () => {
     });
     const { container } = renderWithPrimaryAction();
 
-    expect(await screen.findByText("上一成功版本")).toBeVisible();
-    expect(
-      screen.getByText("这是旧版纪要；重新转写后可获得妙记纪要和同步逐字稿。"),
-    ).toBeVisible();
+    expect(await screen.findByText(/这是旧版纪要/)).toBeVisible();
+    expect(screen.queryByText("上一成功版本")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "逐字稿" }));
     expect(await screen.findByText("# 规范逐字稿")).toBeVisible();
     expect(
@@ -1227,7 +1224,7 @@ describe("EpisodeProcessingPanel", () => {
       );
       expect(screen.getByText("# 上一成功纪要")).toBeVisible();
       expect(
-        screen.getByText("正在读取纪要，暂时显示上一成功内容…"),
+        screen.getByText("正在读取纪要…"),
       ).toBeVisible();
 
       await act(async () => {
@@ -1450,9 +1447,9 @@ describe("EpisodeProcessingPanel", () => {
     await openProcessingDiagnostics();
 
     expect(screen.getAllByText("等待准备音频").length).toBeGreaterThan(0);
-    expect(screen.getByText("准备与校验音频")).toBeVisible();
-    expect(screen.getByText("音频就绪后会自动提交飞书妙记。")).toBeVisible();
-    expect(screen.getByRole("button", { name: "取消" })).toBeEnabled();
+    expect(screen.getByText("正在准备音频")).toBeVisible();
+    expect(screen.queryByText("你可以继续阅读 Show Notes。")).toBeNull();
+    expect(screen.getByRole("button", { name: "取消任务" })).toBeEnabled();
     expect(apiMocks.start).toHaveBeenCalledWith(item.episode_id);
     expect(apiMocks.getRun).toHaveBeenCalledWith(pendingRun.id);
   });
@@ -1689,5 +1686,25 @@ describe("EpisodeProcessingPanel", () => {
       await screen.findByRole("button", { name: "已排队" }),
     ).toBeDisabled();
     expect(screen.getByText("正文段落")).toBeVisible();
+  });
+
+  it("opens a failed run at its newest event and preserves distinct attempts", async () => {
+    const events = [
+      { id: 7, kind: "created", step: "", occurred_at: failedRun.created_at },
+      { id: 9, kind: "failed", step: "transcription", occurred_at: failedRun.updated_at, error_code: "result_unknown" },
+      { id: 8, kind: "started", step: "transcription", occurred_at: "2026-08-24T08:03:10Z", attempt: 2 },
+    ];
+    apiMocks.listEpisodeRuns.mockResolvedValue([failedRun]);
+    apiMocks.getRun.mockResolvedValue({ ...detail(), events });
+    render(<EpisodeProcessingPanel item={item} />);
+    const list = await screen.findByRole("list", { name: "运行步骤，最新在前" });
+    expect([...list.querySelectorAll("time")].map(time => time.dateTime)).toEqual([
+      events[1].occurred_at, events[2].occurred_at, events[0].occurred_at,
+    ]);
+    expect(list).toHaveTextContent("result_unknown");
+    expect(list).toHaveTextContent("第 2 次尝试");
+    const toggle = screen.getByRole("button", { name: "运行日志" });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
   });
 });

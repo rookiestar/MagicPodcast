@@ -51,7 +51,17 @@ export interface EpisodeArtifactCapabilities {
   legacy_episode_notes: boolean;
 }
 
+export interface ProcessingRunEvent {
+  id: number;
+  occurred_at: string;
+  step: string;
+  kind: string;
+  attempt?: number;
+  error_code?: string;
+}
+
 export interface ProcessingRunDetail {
+  events?: ProcessingRunEvent[];
   run: ProcessingRun;
   artifact?: EpisodeArtifactSet;
   current_artifact?: EpisodeArtifactSet;

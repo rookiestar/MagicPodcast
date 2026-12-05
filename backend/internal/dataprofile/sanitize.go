@@ -30,11 +30,13 @@ const SanitizerVersion = "v12"
 // sanitizer 契约指纹。
 // v37 新增的 podcast_feed_reviews 是后台任务状态。快照移除该表的行，
 // 避免恢复开发数据时携带待执行的发现和补缺任务。
-const sanitizerSchemaFingerprint = "2c64db1ebfa0caec62f20bca3715e78bba4e452a15fbb8342ea6303e7b953b60"
+// v39 snapshots discard processing events with their parent runs.
+const sanitizerSchemaFingerprint = "6ba473d45a0f3b68ccd05d35872bdd9eb5188e47e80a7dbc958afab940e6bacd"
 
 // v38 adds the reviewed partial ordering index for recent updates. It
-// indexes existing episode timestamps and does not change the row contract.
-const sanitizerSchemaObjectsFingerprint = "811f5927df23a5e2cf29a50367f72ac75fc4e390f13b8990dcd027000663234b"
+// indexes existing episode timestamps. v39 adds the event lookup index and
+// two triggers scoped to processing run creation and state transitions.
+const sanitizerSchemaObjectsFingerprint = "d760e53d5c7e1bfd5b597078561385698da74d33f6402d2cca1f9e079f25b952"
 
 var richTextURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 
@@ -117,6 +119,7 @@ func SanitizeSnapshot(db *sql.DB) error {
 		"DELETE FROM people",
 		"DELETE FROM episode_audio_assets",
 		"DELETE FROM knowledge_deliveries",
+		"DELETE FROM processing_run_events",
 		"DELETE FROM processing_checkpoints",
 		"DELETE FROM processing_schedule_items",
 		"DELETE FROM episode_artifact_audio_recoveries",
@@ -201,6 +204,7 @@ func VerifySanitizedSnapshot(db *sql.DB) error {
 		{"SELECT COUNT(*) FROM feed_snapshots", "durable feed bodies"},
 		{"SELECT COUNT(*) FROM episode_audio_assets", "managed episode audio paths and sources"},
 		{"SELECT COUNT(*) FROM knowledge_deliveries", "knowledge delivery identities"},
+		{"SELECT COUNT(*) FROM processing_run_events", "processing run events"},
 		{"SELECT COUNT(*) FROM processing_checkpoints", "processing provider checkpoints"},
 		{"SELECT COUNT(*) FROM processing_schedule_items", "processing schedule candidate history"},
 		{"SELECT COUNT(*) FROM episode_artifact_audio_recoveries", "audio recovery state"},

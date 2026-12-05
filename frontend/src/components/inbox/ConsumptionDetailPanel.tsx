@@ -1249,14 +1249,9 @@ export default function ConsumptionDetailPanel({
                     onClick={() => selectTab(tab.id)}
                     onKeyDown={(event) => handleTabKeyDown(event, tab.id)}
                   >
-                    {transcriptMarked && (
-                      <span
-                        className={styles.processingArtifactTabDot}
-                        data-state={transcriptFailed ? "failed" : "working"}
-                        aria-hidden="true"
-                      />
-                    )}
+
                     {tab.label}
+                    {transcriptMarked && activeTab !== tab.id && <small>{processingHeader.label}</small>}
                   </button>
                 );
               })}

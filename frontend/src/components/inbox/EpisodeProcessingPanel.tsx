@@ -11,7 +11,7 @@ import {
 import {
   IconChevronDown,
   IconDownload,
-  IconPlayerStop,
+  IconClock,
   IconRefresh,
 } from "@tabler/icons-react";
 import MarkdownViewer from "@/components/workflows/MarkdownViewer";
@@ -31,6 +31,7 @@ import type {
   ProcessingScheduleStatus,
 } from "@/types/processing";
 import styles from "./InboxPage.module.css";
+import ProcessingEventLog, { stepLabels } from "./ProcessingEventLog";
 import MinutesSummaryView from "./MinutesSummaryView";
 import TranscriptAudioPlayer, {
   DEFAULT_TRANSCRIPT_PLAYBACK_RATE,
@@ -95,14 +96,6 @@ const statusLabels: Record<ProcessingRun["status"], string> = {
   completed: "已完成",
   failed: "加工失败",
   cancelled: "已取消",
-};
-
-const stepLabels: Record<string, string> = {
-  audio_prepare: "准备与校验音频",
-  transcription: "飞书妙记转写",
-  minutes_enrichment: "等待飞书智能纪要",
-  episode_notes: "Codex 生成单集纪要",
-  artifact_publish: "发布本地产物",
 };
 
 const minutesResyncErrorCodes = new Set([
@@ -249,6 +242,7 @@ function EpisodeProcessingPanel({
     });
     return () => { active = false; };
   }, [item.episode_id, routeState?.hasReference, routeState?.sourceID, routeState?.referenceInvalid, referenceKey, sourceRetry, knownSource]);
+  const [logPreference, setLogPreference] = useState<{key: string; open: boolean} | null>(null);
   const [isMutating, setIsMutating] = useState(false);
   const [isRecoveringAudio, setIsRecoveringAudio] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -829,7 +823,7 @@ function EpisodeProcessingPanel({
   const artifactTabStateDescription = (tab: ArtifactTab) => {
     switch (artifactTabState(tab)) {
       case "updating":
-        return "正在生成新版，当前展示上一成功版本";
+        return "正在更新";
       case "pending":
         return currentArtifact && isReadingArtifact ? "正在读取" : "生成中";
       case "failed":
@@ -1089,66 +1083,45 @@ function EpisodeProcessingPanel({
           : run?.status === "completed"
             ? "completed"
             : "idle";
-  const processingStateTitle = isMutating
-    ? run?.status === "failed" || run?.status === "cancelled"
-      ? isMinutesResyncFailure
-        ? "正在重新同步智能纪要"
-        : "正在重试转写"
-      : "正在发起转写"
-    : isLoading
-      ? "正在读取转写内容"
-      : error && !run && !audioAsset
-        ? "转写信息暂时不可用"
-        : run?.status === "failed"
-          ? isMinutesResyncFailure
-            ? "智能纪要同步失败"
-            : "转写失败"
-          : run?.status === "cancelled"
-            ? "转写已取消"
-            : run?.current_step === "minutes_enrichment"
-              ? "等待飞书智能纪要"
-              : run?.status === "waiting_external"
-                ? "飞书妙记转写中"
-                : audioPreparing
-                  ? "正在准备音频"
-                  : isActive(run)
-                    ? "转写进行中"
-                    : run?.status === "completed"
-                      ? "转写已完成"
-                      : audioAsset?.status === "failed"
-                        ? "音频准备失败"
-                        : audioAsset?.status === "ready"
-                          ? "音频已就绪"
-                          : canStart
-                            ? "把这期节目，变成可回看的文字"
-                            : "加入 Focus 后可开始转写";
-  const processingStateDescription = isMutating
-    ? isMinutesResyncFailure
-      ? "正在续取同一条妙记，不会重新上传音频或创建妙记。"
-      : "正在创建飞书妙记任务…"
-    : isLoading
-      ? "正在同步最近一次运行。"
-      : error && !run && !audioAsset
-        ? "请重试读取，Show Notes 与笔记不受影响。"
-        : run?.status === "failed" || run?.status === "cancelled"
-          ? detail?.action_suggestion || run.error_message || "可重新发起转写。"
-          : run?.current_step === "minutes_enrichment"
-            ? "核心转写已就绪，正在只读等待飞书智能纪要完整。"
-            : run?.status === "waiting_external"
-              ? "飞书妙记正在生成纪要与逐字稿。"
-              : audioPreparing
-                ? "音频就绪后会自动提交飞书妙记。"
-                : isActive(run)
-                  ? "任务在后台继续，可随时返回查看。"
-                  : run?.status === "completed"
-                    ? "暂未发现可阅读的转写产物。"
-                    : audioAsset?.status === "failed"
-                      ? audioAsset.error_message || "请检查音频来源后重试。"
-                      : audioAsset?.status === "ready"
-                        ? "正在等待创建转写任务。"
-                        : canStart
-                          ? "生成总结、纪要与逐字稿"
-                          : "开始转写后，纪要与逐字稿会显示在这里。";
+  function stateTitle() {
+    if (isMutating) {
+      if (runActive) return "正在取消转写";
+      if (isMinutesResyncFailure) return "正在重新同步智能纪要";
+      return runTerminalUnsuccessful ? "正在重试转写" : "正在发起转写";
+    }
+    if (isLoading) return "正在读取转写内容";
+    if (error && !run && !audioAsset) return "转写信息暂时不可用";
+    if (run?.status === "failed") return isMinutesResyncFailure ? "智能纪要同步失败" : "转写失败";
+    if (run?.status === "cancelled") return "转写已取消";
+    if (run?.status === "completed") return "转写已完成";
+    if (audioPreparing) return "正在准备音频";
+    if (run?.status === "queued") return "转写已排队";
+    if (isActive(run)) {
+      if (run.current_step === "transcription" || !run.current_step && run.status === "waiting_external") {
+        return "飞书妙记转写中";
+      }
+      return stepLabels[run.current_step] || "转写进行中";
+    }
+    if (audioAsset?.status === "failed") return "音频准备失败";
+    if (audioAsset?.status === "ready") return "音频已就绪";
+    return canStart ? "把这期节目，变成可回看的文字" : "加入 Focus 后可开始转写";
+  }
+  const processingStateTitle = stateTitle();
+  const processingStateDescription = isLoading
+    ? "正在同步最近一次运行。"
+    : error && !run && !audioAsset
+      ? "请重试读取。"
+      : runTerminalUnsuccessful
+        ? detail?.action_suggestion || run?.error_message || "可重新发起转写。"
+        : run?.status === "completed"
+          ? "暂未发现可阅读的转写产物。"
+          : audioAsset?.status === "failed"
+            ? audioAsset.error_message || "请检查音频来源后重试。"
+            : audioAsset?.status === "ready"
+              ? "正在等待创建转写任务。"
+              : canStart
+                ? "生成总结、纪要与逐字稿"
+                : "开始转写后，纪要与逐字稿会显示在这里。";
 
   // The start command lives in the body (#314) and stays quiet while the
   // processing status itself is unreadable or still loading.
@@ -1171,15 +1144,12 @@ function EpisodeProcessingPanel({
       data-state={processingStateKind}
       role={isLoading || isActive(run) || isMutating ? "status" : undefined}
     >
-      <span className={styles.processingStateDot} aria-hidden="true" />
       <div className={styles.processingStateCopy}>
-        <strong>{processingStateTitle}</strong>
-        <p>{processingStateDescription}</p>
-        {(audioPreparing || isActive(run)) && (
-          <p className={styles.processingStateHint}>
-            你可以继续阅读 Show Notes。
-          </p>
-        )}
+        <strong>
+          {processingStateKind === "active" && <IconClock size={16} aria-hidden="true" />}
+          {processingStateTitle}
+        </strong>
+        {processingStateKind !== "active" && <p>{processingStateDescription}</p>}
       </div>
       {!currentArtifact && canStartFromCard && (
         <button
@@ -1202,17 +1172,6 @@ function EpisodeProcessingPanel({
           {cardRetryCommand.label}
         </button>
       )}
-      {run && isActive(run) && (
-        <button
-          type="button"
-          className={styles.secondaryCommand}
-          disabled={isMutating}
-          onClick={() => void mutateRun(() => processingApi.cancel(run.id))}
-        >
-          <IconPlayerStop size={18} stroke={1.8} aria-hidden="true" />
-          取消
-        </button>
-      )}
     </div>
   );
 
@@ -1226,6 +1185,13 @@ function EpisodeProcessingPanel({
     return `正在生成新版${label}，尚无可读内容。`;
   };
 
+  const artifactUpdatedAt =
+    selectedArtifactContent?.artifactSetId === currentArtifact?.id
+      ? currentArtifact?.created_at
+      : undefined;
+  const showMinutesByline =
+    renderedArtifactTab === "minutes" &&
+    selectedArtifactContent?.content.kind === "minutes_summary";
   const artifactPanelContent = (
     <>
       {currentArtifact &&
@@ -1236,20 +1202,11 @@ function EpisodeProcessingPanel({
           </div>
         )}
 
-      {!currentArtifact && processingStateCard}
-
       {currentArtifact &&
         selectedArtifactContent &&
-        (runActive ||
-          (!artifactContentMatchesSelection && isReadingArtifact)) && (
+        !runActive && !artifactContentMatchesSelection && isReadingArtifact && (
           <div className={styles.processingHint} role="status">
-            {runActive
-              ? `正在生成新版${artifactTabLabel(
-                  renderedArtifactTab ?? activeArtifactTab,
-                )}，当前展示上一成功版本。`
-              : `正在读取${artifactTabLabel(
-                  renderedArtifactTab ?? activeArtifactTab,
-                )}，暂时显示上一成功内容…`}
+            正在读取{artifactTabLabel(renderedArtifactTab ?? activeArtifactTab)}…
           </div>
         )}
 
@@ -1410,6 +1367,7 @@ function EpisodeProcessingPanel({
               visualItems={selectedArtifactContent.content.visual_items}
               inlineImages={selectedArtifactContent.content.inline_images}
               mode={renderedArtifactTab === "summary" ? "visual" : "minutes"}
+              updatedAt={artifactUpdatedAt}
             />
           ) : (
             <MarkdownViewer content={selectedArtifactContent.content.content} />
@@ -1433,307 +1391,137 @@ function EpisodeProcessingPanel({
       : undefined;
   const needsMinuteLink = feishuRetryStep === "minutes_upload_intent";
 
-  return (
-    <section className={styles.processingSection} aria-label="转写内容">
-      {historicalSource && <p role="status">正在查看引用的历史转写；人物管理只适用于当前版本。<button onClick={() => updateQuery({ source: null, fragment: null, t: null })}>打开当前版本</button></p>}
-      {routeState?.peopleOpen && !transcriptAvailable && !isLoading && <p role="status">当前没有可供人物核对的逐字稿；打开链接不会自动转写。</p>}
-      {error && (
-        <div className={styles.inlineError} role="alert">
-          <span>{error}</span>
-          <button
-            type="button"
-            className={styles.iconButton}
-            disabled={isLoading || isReadingArtifact}
-            onClick={() => void retryCurrentRead()}
-            aria-label={
-              canRetryArtifactRead
-                ? `重试读取${artifactTabLabel(
-                    renderedArtifactTab ?? activeArtifactTab,
-                  )}`
-                : "重试读取加工状态"
-            }
-            title="重试"
-          >
-            <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
-      {currentArtifact && isActive(run) && (
+  const artifactSwitcher = (
+    visibleArtifactTabs.length > 0 && (
+      <div
+        className={styles.processingArtifactTabs}
+        role="tablist"
+        aria-label="转写产物"
+      >
+        {visibleArtifactTabs.map((tab) => {
+          const selected = renderedArtifactTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              ref={(node) => {
+                artifactTabRefs.current[tab.id] = node;
+              }}
+              id={`processing-artifact-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls={`processing-artifact-panel-${tab.id}`}
+              aria-describedby={`processing-artifact-tab-state-${tab.id}`}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => {
+                artifactTabWasUserSelected.current = true;
+                setActiveArtifactTab(tab.id);
+                onRouteArtifactChange?.(tab.id);
+              }}
+              onKeyDown={(event) =>
+                handleArtifactTabKeyDown(event, tab.id)
+              }
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+    )
+  );
+  const failed = run?.status === "failed" || audioAsset?.status === "failed";
+  const logKey = `${item.episode_id}:${run?.id ?? "audio"}:${failed}`;
+  const logOpen = logPreference?.key === logKey ? logPreference.open : failed;
+  const logID = `processing-log-${item.episode_id}`;
+  const standaloneState = !currentArtifact && !processingUnderway;
+  const toolsArea = (
+    <div className={styles.processingControls}>
+      {standaloneState && processingStateCard}
+      {currentArtifact && runTerminalUnsuccessful && (
         <div className={styles.processingRunNotice} role="status">
-          <span className={styles.processingStateDot} aria-hidden="true" />
           <span>
             <strong>{processingStateTitle}</strong>
-            <small>
-              {run.current_step === "minutes_enrichment"
-                ? "正在等待飞书智能纪要完整后发布，当前仍可阅读上一成功版本。"
-                : "当前仍可阅读上一成功版本。"}
-            </small>
+            <small>{isMutating && isMinutesResyncFailure
+              ? "正在续取同一条妙记，不会重新上传音频或创建妙记。"
+              : detail?.action_suggestion || run?.error_message}</small>
           </span>
-          <button
-            type="button"
-            className={styles.secondaryCommand}
-            disabled={isMutating}
-            onClick={() => void mutateRun(() => processingApi.cancel(run.id))}
-          >
-            <IconPlayerStop size={18} stroke={1.8} aria-hidden="true" />
-            取消
-          </button>
+          {cardRetryCommand && (
+            <button type="button" className={styles.processingAction} disabled={isMutating}
+              onClick={() => void cardRetryCommand.run()}>
+              <IconRefresh size={16} aria-hidden="true" />
+              {isMutating ? (isMinutesResyncFailure ? "正在同步…" : "正在重试…") : cardRetryCommand.label}
+            </button>
+          )}
         </div>
       )}
-
-      {currentArtifact &&
-        (run?.status === "failed" || run?.status === "cancelled") && (
-          <div className={styles.processingRunNotice} role="status">
-            <span className={styles.processingStateDot} aria-hidden="true" />
-            <span>
-              <strong>
-                {isMutating && isMinutesResyncFailure
-                  ? "正在重新同步智能纪要"
-                  : run.status === "cancelled"
-                    ? "转写已取消"
-                    : isMinutesResyncFailure
-                      ? "智能纪要同步失败"
-                      : "转写失败"}
-              </strong>
-              <small>
-                {isMutating && isMinutesResyncFailure
-                  ? "正在续取同一条妙记，不会重新上传音频或创建妙记。"
-                  : detail?.action_suggestion || "上一成功版本仍可阅读。"}
-              </small>
-            </span>
-            {canRetry && minutesResyncErrorCodes.has(run.error_code ?? "") && (
-              <button
-                type="button"
-                className={styles.secondaryCommand}
-                disabled={isMutating}
-                onClick={() => void retryProcessing()}
-              >
-                <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
-                {isMutating ? "正在同步…" : "重新同步"}
-              </button>
-            )}
-            {canRetry && !minutesResyncErrorCodes.has(run.error_code ?? "") && (
-              <button
-                type="button"
-                className={styles.secondaryCommand}
-                disabled={isMutating}
-                onClick={() => void retryProcessing()}
-              >
-                <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
-                {isMutating ? "正在重试…" : "重试转写"}
-              </button>
-            )}
-            {canReprocessLegacy && (
-              <button
-                type="button"
-                className={styles.secondaryCommand}
-                disabled={isMutating}
-                onClick={() => void startProcessing()}
-              >
-                <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
-                {isMutating ? "正在发起…" : "重新转写"}
-              </button>
-            )}
-          </div>
-        )}
-
-      {!currentArtifact && visibleArtifactTabs.length === 0 && (
-        <>{processingStateCard}</>
-      )}
-
-      {feishuRetryStep && run && (
-        <details className={styles.feishuRetry} key={run.id}>
-          <summary>核对飞书并继续</summary>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              const existingURL = String(new FormData(event.currentTarget).get("existing_url") ?? "").trim();
-              void retryProcessing(existingURL ? { existing_url: existingURL } : {});
-            }}
-          >
-            <p>
-              {needsMinuteLink
-                ? "请在飞书妙记核对这集。找到对应妙记后，粘贴链接继续。如果妙记可能还在生成，请等它出现。"
-                : "可先查找云空间里的音频。找到对应文件后会沿用它，也可以粘贴文件链接。"}
-            </p>
-            <label>
-              {needsMinuteLink ? "飞书妙记链接" : "飞书音频文件链接（可选）"}
-              <input
-                name="existing_url"
-                type="url"
-                required={needsMinuteLink}
-                maxLength={2048}
-                disabled={isMutating}
-              />
-            </label>
-            {feishuRetryError?.runId === run.id && <p role="alert">{feishuRetryError.message}</p>}
-            <div className={styles.feishuRetryActions}>
-              <button type="submit" className="editorial-btn editorial-btn--primary" disabled={isMutating}>
-                {isMutating ? "正在核对…" : needsMinuteLink ? "复用这条妙记" : "查找并继续"}
-              </button>
-              <button
-                type="button"
-                className={styles.secondaryCommand}
-                disabled={isMutating}
-                onClick={() => void retryProcessing({ confirmed_absent: true })}
-              >
-                确认未创建，继续
-              </button>
-            </div>
-          </form>
-        </details>
-      )}
-
-      {routeArtifact &&
-        !isLoading &&
-        !visibleArtifactTabs.some((tab) => tab.id === routeArtifact) && (
-          <p role="status">请求的{artifactTabLabel(routeArtifact)}尚不可用。</p>
-        )}
-      {(currentArtifact || visibleArtifactTabs.length > 0) && (
-        <div className={styles.processingSummary}>
-          <div className={styles.processingArtifactHeader}>
-            {currentArtifact && (
-              <div className={styles.processingArtifactMeta}>
-                {summaryKind && (
-                  <span>
-                    {summaryKind === "minutes_summary"
-                      ? "飞书智能纪要"
-                      : "旧版纪要"}
-                  </span>
-                )}
-                <span>
-                  {historicalSource ? "引用的历史版本" : run?.id === currentArtifact.run_id
-                    ? "当前版本"
-                    : "上一成功版本"}
-                </span>
-                <time dateTime={currentArtifact.created_at}>
-                  更新于 {formatUpdatedAt(currentArtifact.created_at)}
-                </time>
-                {currentArtifact.capabilities.legacy_episode_notes && (
-                  <span className={styles.processingHint}>
-                    这是旧版纪要；重新转写后可获得妙记纪要和同步逐字稿。
-                  </span>
-                )}
-              </div>
-            )}
-            {visibleArtifactTabs.length > 0 && (
-              <div
-                className={styles.processingArtifactTabs}
-                role="tablist"
-                aria-label="转写产物"
-              >
-                {visibleArtifactTabs.map((tab) => {
-                  const selected = renderedArtifactTab === tab.id;
-                  const state = artifactTabState(tab.id);
-                  return (
-                    <button
-                      key={tab.id}
-                      ref={(node) => {
-                        artifactTabRefs.current[tab.id] = node;
-                      }}
-                      id={`processing-artifact-tab-${tab.id}`}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      aria-controls={`processing-artifact-panel-${tab.id}`}
-                      aria-describedby={`processing-artifact-tab-state-${tab.id}`}
-                      tabIndex={selected ? 0 : -1}
-                      onClick={() => {
-                        artifactTabWasUserSelected.current = true;
-                        setActiveArtifactTab(tab.id);
-                        onRouteArtifactChange?.(tab.id);
-                      }}
-                      onKeyDown={(event) =>
-                        handleArtifactTabKeyDown(event, tab.id)
-                      }
-                    >
-                      {state !== "ready" && (
-                        <span
-                          className={styles.processingArtifactTabDot}
-                          data-state={
-                            state === "failed" ? "failed" : "working"
-                          }
-                          aria-hidden="true"
-                        />
-                      )}
-                      {tab.label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="sr-only">
-            {visibleArtifactTabs.map((tab) => (
-              <span key={tab.id} id={`processing-artifact-tab-state-${tab.id}`}>
-                {`${tab.label}，${artifactTabStateDescription(tab.id)}`}
+      {(artifactSwitcher || showRunDetails || (!currentArtifact && !standaloneState)) && (
+        <div
+          className={styles.processingToolbar}
+          data-has-tabs={Boolean(artifactSwitcher)}
+        >
+          {artifactSwitcher}
+          <div className={styles.processingToolbarStatus}>
+            {!currentArtifact && !standaloneState && processingStateCard}
+            {currentArtifact && runActive && (
+              <span className={styles.processingUpdate} role="status">
+                <IconClock size={16} aria-hidden="true" />
+                {isMutating || !selectedArtifactContent || historicalSource
+                  ? processingStateTitle
+                  : run?.current_step === "minutes_enrichment"
+                    ? "等待飞书智能纪要"
+                    : "正在更新"}
               </span>
-            ))}
+            )}
           </div>
-          <span className="sr-only" role="status" aria-label="转写产物状态">
-            {artifactStateAnnouncement}
-          </span>
-
-          {visibleArtifactTabs.map((tab) => (
-            <div
-              key={tab.id}
-              id={`processing-artifact-panel-${tab.id}`}
-              className={styles.processingArtifactPanel}
-              role="tabpanel"
-              aria-labelledby={`processing-artifact-tab-${tab.id}`}
-              aria-busy={renderedArtifactTab === tab.id && showArtifactSkeleton}
-              tabIndex={0}
-              hidden={renderedArtifactTab !== tab.id}
-            >
-              {renderedArtifactTab === tab.id && artifactPanelContent}
-            </div>
-          ))}
+          <div className={styles.processingToolbarActions}>
+            {showRunDetails && (
+              <div className={styles.processingActions}>
+                {run && isActive(run) && (
+                  <button
+                    type="button"
+                    className={styles.processingAction}
+                    disabled={isMutating}
+                    onClick={() => void mutateRun(() => processingApi.cancel(run.id))}
+                  >
+                    取消任务
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={styles.processingAction}
+                  aria-expanded={logOpen}
+                  aria-controls={logID}
+                  onClick={() => setLogPreference({ key: logKey, open: !logOpen })}
+                >
+                  运行日志 <IconChevronDown size={15} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
-
       {showRunDetails && (
-        <details className={styles.processingDiagnostics}>
-          <summary>
-            <span>运行详情</span>
-            <span
-              className={styles.processingDiagnosticsStatus}
-              data-status={run?.status ?? audioAsset?.status}
-            >
-              {processingStatusLabel}
-              <IconChevronDown size={16} stroke={1.8} aria-hidden="true" />
-            </span>
-          </summary>
-          <div className={styles.processingDiagnosticsBody}>
-            <dl>
-              {run?.current_step && (
-                <div>
-                  <dt>{run.status === "completed" ? "最后步骤" : "当前步骤"}</dt>
-                  <dd>{stepLabels[run.current_step] || run.current_step}</dd>
-                </div>
-              )}
-              <div>
-                <dt>更新时间</dt>
-                <dd>
-                  {formatUpdatedAt(run?.updated_at || audioAsset?.updated_at)}
-                </dd>
+        <div id={logID} hidden={!logOpen} className={styles.processingDiagnosticsBody} aria-label="运行日志" role="region">
+          {logOpen && <>
+            <ProcessingEventLog detail={detail} audio={audioAsset} />
+            {!detail?.events?.length && (
+              <div className={styles.processingLegacyStatus}>
+                最近状态 · <span>{processingStatusLabel}</span>
+                {run?.current_step && ` · ${stepLabels[run.current_step] || run.current_step}`}
               </div>
-              {(scheduleStatus?.enabled ||
-                scheduleError ||
-                latestScheduleRun) && (
-                <div>
-                  <dt>定时计划</dt>
-                  <dd>{scheduleSummary}</dd>
-                </div>
-              )}
+            )}
+            {(scheduleStatus?.enabled || latestScheduleRun || scheduleError) && <dl>
+              <div>
+                <dt>定时计划</dt>
+                <dd>{scheduleSummary}</dd>
+              </div>
               {scheduleStatus?.enabled && (
                 <div>
                   <dt>下次计划</dt>
                   <dd>{formatUpdatedAt(scheduleStatus.next_run_at)}</dd>
                 </div>
               )}
-            </dl>
+            </dl>}
 
             {/* Completed runs keep their low-frequency maintenance command in
                 the run details; the reading flow stays quiet (#314). Without a
@@ -1846,9 +1634,134 @@ function EpisodeProcessingPanel({
                 </div>
               </div>
             )}
-          </div>
+          </>}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <section className={styles.processingSection} aria-label="转写内容">
+      {historicalSource && <p role="status">正在查看引用的历史转写；人物管理只适用于当前版本。<button onClick={() => updateQuery({ source: null, fragment: null, t: null })}>打开当前版本</button></p>}
+      {routeState?.peopleOpen && !transcriptAvailable && !isLoading && <p role="status">当前没有可供人物核对的逐字稿；打开链接不会自动转写。</p>}
+      {error && (
+        <div className={styles.inlineError} role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            className={styles.iconButton}
+            disabled={isLoading || isReadingArtifact}
+            onClick={() => void retryCurrentRead()}
+            aria-label={
+              canRetryArtifactRead
+                ? `重试读取${artifactTabLabel(
+                    renderedArtifactTab ?? activeArtifactTab,
+                  )}`
+                : "重试读取加工状态"
+            }
+            title="重试"
+          >
+            <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {feishuRetryStep && run && (
+        <details className={styles.feishuRetry} key={run.id}>
+          <summary>核对飞书并继续</summary>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              const existingURL = String(new FormData(event.currentTarget).get("existing_url") ?? "").trim();
+              void retryProcessing(existingURL ? { existing_url: existingURL } : {});
+            }}
+          >
+            <p>
+              {needsMinuteLink
+                ? "请在飞书妙记核对这集。找到对应妙记后，粘贴链接继续。如果妙记可能还在生成，请等它出现。"
+                : "可先查找云空间里的音频。找到对应文件后会沿用它，也可以粘贴文件链接。"}
+            </p>
+            <label>
+              {needsMinuteLink ? "飞书妙记链接" : "飞书音频文件链接（可选）"}
+              <input
+                name="existing_url"
+                type="url"
+                required={needsMinuteLink}
+                maxLength={2048}
+                disabled={isMutating}
+              />
+            </label>
+            {feishuRetryError?.runId === run.id && <p role="alert">{feishuRetryError.message}</p>}
+            <div className={styles.feishuRetryActions}>
+              <button type="submit" className="editorial-btn editorial-btn--primary" disabled={isMutating}>
+                {isMutating ? "正在核对…" : needsMinuteLink ? "复用这条妙记" : "查找并继续"}
+              </button>
+              <button
+                type="button"
+                className={styles.secondaryCommand}
+                disabled={isMutating}
+                onClick={() => void retryProcessing({ confirmed_absent: true })}
+              >
+                确认未创建，继续
+              </button>
+            </div>
+          </form>
         </details>
       )}
+
+      {routeArtifact &&
+        !isLoading &&
+        !visibleArtifactTabs.some((tab) => tab.id === routeArtifact) && (
+          <p role="status">请求的{artifactTabLabel(routeArtifact)}尚不可用。</p>
+        )}
+      {toolsArea}
+      {(currentArtifact || visibleArtifactTabs.length > 0) && (
+        <div className={styles.processingSummary} data-after-controls={Boolean(artifactSwitcher)}>
+          {currentArtifact && !showMinutesByline &&
+            (artifactUpdatedAt || renderedArtifactTab === "summary" ||
+              currentArtifact.capabilities.legacy_episode_notes) && (
+            <div className={styles.processingArtifactMeta}>
+              {renderedArtifactTab === "summary" && <span>飞书智能纪要</span>}
+              {artifactUpdatedAt && (
+                <time dateTime={artifactUpdatedAt}>
+                  更新于 {formatUpdatedAt(artifactUpdatedAt)}
+                </time>
+              )}
+              {currentArtifact.capabilities.legacy_episode_notes && (
+                <span className={styles.processingHint}>
+                  这是旧版纪要；重新转写后可获得妙记纪要和同步逐字稿。
+                </span>
+              )}
+            </div>
+          )}
+          <div className="sr-only">
+            {visibleArtifactTabs.map((tab) => (
+              <span key={tab.id} id={`processing-artifact-tab-state-${tab.id}`}>
+                {`${tab.label}，${artifactTabStateDescription(tab.id)}`}
+              </span>
+            ))}
+          </div>
+          <span className="sr-only" role="status" aria-label="转写产物状态">
+            {artifactStateAnnouncement}
+          </span>
+
+          {visibleArtifactTabs.map((tab) => (
+            <div
+              key={tab.id}
+              id={`processing-artifact-panel-${tab.id}`}
+              className={styles.processingArtifactPanel}
+              role="tabpanel"
+              aria-labelledby={`processing-artifact-tab-${tab.id}`}
+              aria-busy={renderedArtifactTab === tab.id && showArtifactSkeleton}
+              tabIndex={0}
+              hidden={renderedArtifactTab !== tab.id}
+            >
+              {renderedArtifactTab === tab.id && artifactPanelContent}
+            </div>
+          ))}
+        </div>
+      )}
+
     </section>
   );
 }

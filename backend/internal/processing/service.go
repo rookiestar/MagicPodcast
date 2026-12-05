@@ -620,6 +620,7 @@ func (s *Service) requireFocusedEpisode(ctx context.Context, episodeID uint) err
 }
 
 type RunDetail struct {
+	Events                   []models.ProcessingRunEvent `json:"events"`
 	Run                      models.EpisodeProcessingRun `json:"run"`
 	Artifact                 *models.EpisodeArtifactSet  `json:"artifact,omitempty"`
 	CurrentArtifact          *models.EpisodeArtifactSet  `json:"current_artifact,omitempty"`
@@ -635,6 +636,10 @@ func (s *Service) GetProcessingRun(ctx context.Context, runID uint) (RunDetail, 
 		return RunDetail{}, err
 	}
 	detail := RunDetail{Run: run, Deliveries: []models.KnowledgeDelivery{}}
+	if err := s.db.WithContext(ctx).Where("run_id = ?", runID).
+		Order("occurred_at DESC, id DESC").Find(&detail.Events).Error; err != nil {
+		return RunDetail{}, fmt.Errorf("read processing events: %w", err)
+	}
 	detail.ExternalResultUnresolved, err = externalResultUnresolved(
 		s.db.WithContext(ctx),
 		run,
