@@ -328,38 +328,36 @@ export default function CollectionDetailContent({
         }}
       />
 
-      <div className="collection-toolbar">
-        <div
-          className="podcast-subscription-filter collection-status-filters"
-          role="group"
-          aria-label="收录状态筛选"
-        >
-          {ADOPTED_FILTERS.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              className={filter === option.value ? "is-active" : ""}
-              aria-pressed={filter === option.value}
-              onClick={() => {
-                setFilter(option.value);
-                const next = new URLSearchParams(params.toString());
-                next.set("filter", option.value);
-                router.push(`/collections/${collectionID}?${next}`, {
-                  scroll: false,
-                });
-              }}
-            >
-              <span>{option.label}</span>
-              <strong>
-                {option.value === "all"
-                  ? data.item_count
-                  : option.value === "adopted"
-                    ? data.adopted_count
-                    : data.item_count - data.adopted_count}
-              </strong>
-            </button>
-          ))}
-        </div>
+      <div
+        className="editorial-tabs collection-status-filters"
+        role="group"
+        aria-label="收录状态筛选"
+      >
+        {ADOPTED_FILTERS.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            className="editorial-tab"
+            aria-pressed={filter === option.value}
+            onClick={() => {
+              setFilter(option.value);
+              const next = new URLSearchParams(params.toString());
+              next.set("filter", option.value);
+              router.push(`/collections/${collectionID}?${next}`, {
+                scroll: false,
+              });
+            }}
+          >
+            <span>{option.label}</span>
+            <span className="collection-filter-count">
+              {option.value === "all"
+                ? data.item_count
+                : option.value === "adopted"
+                  ? data.adopted_count
+                  : data.item_count - data.adopted_count}
+            </span>
+          </button>
+        ))}
       </div>
 
       {visibleItems.length === 0 ? (
