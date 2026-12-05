@@ -334,7 +334,6 @@
 .dragHandle:focus-visible,
 .iconButton:focus-visible,
 .secondaryCommand:focus-visible,
-.queueMenuPopup button:focus-visible,
 .detailTabs button:focus-visible,
 .processingArtifactTabs button:focus-visible,
 .confirmSecondary:focus-visible,
@@ -940,17 +939,22 @@
   font-weight: 600;
 }
 
+.queueMenuTrigger[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
 .queueMenuPopup {
   position: absolute;
   z-index: 8;
   top: calc(100% + 7px);
   right: 0;
   display: grid;
-  width: 180px;
-  padding: 4px 0 6px;
-  border: 1px solid var(--ink);
-  background: var(--paper);
-  box-shadow: 0 8px 20px rgba(23, 21, 18, 0.16);
+  width: 156px;
+  padding: 5px;
+  border: 1px solid var(--editorial-rule);
+  border-radius: 8px;
+  background: var(--paper-card);
+  box-shadow: 0 6px 18px rgb(23 21 18 / 10%);
 }
 
 .queueMenuTitle {
@@ -966,15 +970,31 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 44px;
-  padding: 0 12px;
+  min-height: 36px;
+  padding: 0 9px;
   color: var(--ink);
   border: 0;
+  border-radius: 4px;
   background: transparent;
   cursor: pointer;
-  font-size: 12px;
-  font-weight: 600;
+  font: 550 var(--type-secondary-size) / var(--type-secondary-leading) var(--font-sans);
   text-align: left;
+}
+
+.queueMenuPopup button[role="menuitem"] svg {
+  flex: none;
+  color: var(--editorial-muted);
+}
+
+.queueMenuPopup button[role="menuitem"]:focus-visible {
+  outline: 2px solid var(--editorial-focus);
+  outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+  .queueMenuPopup button[role="menuitem"] {
+    min-height: 44px;
+  }
 }
 
 .queueMenuPopup button[role="menuitem"]:hover:not(:disabled) {
@@ -989,8 +1009,8 @@
 
 .queueMenuSeparator {
   height: 1px;
-  margin: 5px 12px;
-  background: var(--rule);
+  margin: 3px 5px;
+  background: var(--editorial-rule);
 }
 
 .commandStatus {
@@ -1029,10 +1049,6 @@
   align-items: center;
   border-block: 1px solid var(--rule);
   background: var(--paper-card);
-}
-
-.detailNavBar:has([aria-selected="true"][id="detail-tab-transcript"]) {
-  border-color: transparent;
 }
 
 .detailTabs small {

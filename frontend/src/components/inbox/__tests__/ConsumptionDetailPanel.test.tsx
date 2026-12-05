@@ -313,7 +313,7 @@ describe("ConsumptionDetailPanel", () => {
     expect(tabs[1]).toHaveAttribute("aria-selected", "true");
     // The unstarted state keeps its body command without auto-starting.
     expect(
-      screen.getByText("把这期节目，变成可回看的文字"),
+      screen.getByText("尚未转写"),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "开始转写" })).toBeVisible();
 
@@ -362,9 +362,9 @@ describe("ConsumptionDetailPanel", () => {
 
     fireEvent.click(await screen.findByRole("tab", { name: "转写" }));
     expect(
-      await screen.findByText("把这期节目，变成可回看的文字"),
+      await screen.findByText("尚未转写"),
     ).toBeVisible();
-    expect(screen.getByText("生成总结、纪要与逐字稿")).toBeVisible();
+    expect(screen.getByText("转写完成后可查看纪要和逐字稿。")).toBeVisible();
     expect(screen.getByRole("button", { name: "开始转写" })).toBeEnabled();
     expect(screen.queryByText("可开始飞书妙记转写")).not.toBeInTheDocument();
   });
@@ -374,7 +374,7 @@ describe("ConsumptionDetailPanel", () => {
 
     fireEvent.click(await screen.findByRole("tab", { name: "转写" }));
     expect(
-      await screen.findByText("加入 Focus 后可开始转写"),
+      await screen.findByText("在队列菜单中选择 Focus，再点「开始转写」。"),
     ).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "开始转写" }),
@@ -1346,7 +1346,7 @@ describe("ConsumptionDetailPanel", () => {
       // Opening the transcript tab never starts processing by itself.
       const dialog = await openTranscriptArea();
       expect(
-        await within(dialog).findByText("把这期节目，变成可回看的文字"),
+        await within(dialog).findByText("尚未转写"),
       ).toBeVisible();
       fireEvent.click(
         within(dialog).getByRole("button", { name: "开始转写" }),

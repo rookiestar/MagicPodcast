@@ -13,10 +13,8 @@ import {
 import {
   IconArrowLeft,
   IconCheck,
-  IconCircleCheck,
   IconChevronDown,
   IconEdit,
-  IconMessage2Star,
   IconPlus,
   IconRefresh,
   IconX,
@@ -60,6 +58,7 @@ import EpisodeCopilotPanel from "./EpisodeCopilotPanel";
 import EpisodeProcessingPanel, {
   type EpisodeProcessingHeaderState,
 } from "./EpisodeProcessingPanel";
+import QueueIcon from "./QueueIcon";
 import styles from "./InboxPage.module.css";
 import { useMenuPopover } from "./useMenuPopover";
 
@@ -663,9 +662,6 @@ function QueueSwitchMenu({
           }}
           onKeyDown={handleMenuKeyDown}
         >
-          <span className={styles.queueMenuTitle} aria-hidden="true">
-            切换至
-          </span>
           {targetQueues.map((queue) => (
             <button
               key={queue}
@@ -674,6 +670,7 @@ function QueueSwitchMenu({
               disabled={busy}
               onClick={() => void move(queue)}
             >
+              <QueueIcon queue={queue} size={16} />
               {QUEUE_PRESENTATION[queue].label}
             </button>
           ))}
@@ -686,7 +683,7 @@ function QueueSwitchMenu({
                 disabled={busy}
                 onClick={() => void move("done")}
               >
-                <IconCircleCheck size={17} stroke={1.8} aria-hidden="true" />
+                <QueueIcon queue="done" size={16} />
                 标记完成
               </button>
             </>
@@ -1076,7 +1073,16 @@ export default function ConsumptionDetailPanel({
       title="单集助手"
       onClick={isCopilotOpen ? closeCopilot : openCopilot}
     >
-      <IconMessage2Star size={22} stroke={1.65} aria-hidden="true" />
+      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          d="M4.4 12.1 8.1 5.9A3.8 3.8 0 0 1 11.4 4h4.7a3.8 3.8 0 0 1 3.2 5.9l-.9 1.4h-4l1.9-3.1a.6.6 0 0 0-.5-.9h-4.4a.6.6 0 0 0-.5.3l-3.8 6.3Z"
+          fill="var(--orange-dark)"
+        />
+        <path
+          d="m19.6 11.9-3.7 6.2a3.8 3.8 0 0 1-3.3 1.9H7.9a3.8 3.8 0 0 1-3.2-5.9l.9-1.4h4l-1.9 3.1a.6.6 0 0 0 .5.9h4.4a.6.6 0 0 0 .5-.3l3.8-6.3Z"
+          fill="var(--ink-soft)"
+        />
+      </svg>
     </button>
   );
 

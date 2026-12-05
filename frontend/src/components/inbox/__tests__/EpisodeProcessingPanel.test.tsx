@@ -228,7 +228,7 @@ describe("EpisodeProcessingPanel", () => {
     });
     await waitFor(() =>
       expect(
-        screen.getByText("把这期节目，变成可回看的文字"),
+        screen.getByText("尚未转写"),
       ).toBeVisible(),
     );
     expect(screen.getByRole("button", { name: "开始转写" })).toBeEnabled();
@@ -261,7 +261,7 @@ describe("EpisodeProcessingPanel", () => {
     await act(async () => {
       resolveSecond([]);
     });
-    await waitFor(() => expect(screen.getByText("把这期节目，变成可回看的文字")).toBeVisible());
+    await waitFor(() => expect(screen.getByText("尚未转写")).toBeVisible());
   });
 
   it("ignores a stale processing response after switching episodes", async () => {
@@ -290,7 +290,7 @@ describe("EpisodeProcessingPanel", () => {
     });
 
     expect(apiMocks.getRun).not.toHaveBeenCalled();
-    expect(screen.getByText("把这期节目，变成可回看的文字")).toBeVisible();
+    expect(screen.getByText("尚未转写")).toBeVisible();
   });
 
   it("reports status failures without hiding the panel controls", async () => {
@@ -312,7 +312,7 @@ describe("EpisodeProcessingPanel", () => {
     ).toBeEnabled();
 
     fireEvent.click(screen.getByRole("button", { name: "重试读取加工状态" }));
-    expect(await screen.findByText("把这期节目，变成可回看的文字")).toBeVisible();
+    expect(await screen.findByText("尚未转写")).toBeVisible();
     expect(
       screen.queryByText("加工状态读取失败，单集内容不受影响：网络超时"),
     ).not.toBeInTheDocument();
@@ -1441,7 +1441,7 @@ describe("EpisodeProcessingPanel", () => {
     });
 
     renderWithPrimaryAction();
-    expect(await screen.findByText("把这期节目，变成可回看的文字")).toBeVisible();
+    expect(await screen.findByText("尚未转写")).toBeVisible();
 
     fireEvent.click(await screen.findByRole("button", { name: "开始转写" }));
     await openProcessingDiagnostics();
@@ -1472,7 +1472,7 @@ describe("EpisodeProcessingPanel", () => {
     });
     renderWithPrimaryAction();
 
-    expect(await screen.findByText("把这期节目，变成可回看的文字")).toBeVisible();
+    expect(await screen.findByText("尚未转写")).toBeVisible();
     fireEvent.click(await screen.findByRole("button", { name: "开始转写" }));
 
     expect(await screen.findByRole("tab", { name: "总结" })).toBeVisible();
