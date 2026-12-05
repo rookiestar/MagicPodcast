@@ -1,3 +1,4 @@
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import type { RefObject } from "react";
 import type { LogEntry, SyncLogFilter, SyncStats } from "@/lib/syncLogState";
 import SyncLogEntryRow from "./SyncLogEntryRow";
@@ -55,9 +56,9 @@ export default function SyncLogPanel({
       <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-50">
+            <EditorialTitle as="h3" className="text-lg font-semibold text-slate-900 dark:text-slate-50">
               {title}
-            </h3>
+            </EditorialTitle>
             {isRunning && (
               <span className="inline-flex items-center rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
                 进行中

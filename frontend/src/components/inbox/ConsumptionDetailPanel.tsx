@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   useCallback,
   useEffect,
@@ -1121,7 +1122,7 @@ export default function ConsumptionDetailPanel({
         >
           <header className={styles.detailHero}>
             <p className={styles.detailSeries}>{item.podcast_title}</p>
-            <h1 id="consumption-detail-title" className={styles.detailTitle}>
+            <EditorialTitle as="h1" id="consumption-detail-title" className={styles.detailTitle}>
               {titleDetail ? (
                 <>
                   {episodeTitle}
@@ -1130,7 +1131,7 @@ export default function ConsumptionDetailPanel({
                   </span>
                 </>
               ) : item.episode_title}
-            </h1>
+            </EditorialTitle>
             <div className={styles.detailMetaLine}>
               {item.episode_no && <span>{item.episode_no}</span>}
               {item.podcast_author && item.podcast_author !== item.podcast_title && (

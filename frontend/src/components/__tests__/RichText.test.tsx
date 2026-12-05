@@ -60,7 +60,7 @@ describe("RichText", () => {
     expect(container.querySelector("script")).toBeNull();
     expect(container.querySelector("iframe")).toBeNull();
     expect(container.querySelector("[onerror]")).toBeNull();
-    expect(container.querySelector("[style]")).toBeNull();
+    expect(container.querySelector(".rich-text [style]")).toBeNull();
     expect(container.querySelector('img[src*="evil.example"]')).toBeNull();
     const approvedImage = container.querySelector("img");
     const optimizerUrl = new URL(

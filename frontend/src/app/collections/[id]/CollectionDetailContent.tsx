@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import { useMemo, useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -407,14 +408,14 @@ export default function CollectionDetailContent({
                       sizes="64px"
                     />
                   </div>
-                  <h3 className="collection-item-title">
+                  <EditorialTitle as="h3" className="collection-item-title">
                     <Link
                       href={`/collections/${collectionID}?item=${item.id}`}
                       onClick={() => setSelectedItemID(item.id)}
                     >
                       {item.episode_title}
                     </Link>
-                  </h3>
+                  </EditorialTitle>
                   <span
                     className={`collection-item-state ${
                       item.adopted_episode_id ? "is-adopted" : ""

@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ImportNewPodcast,
@@ -121,12 +122,12 @@ export default function AppendToWorkflowDialog({
         className="w-full max-w-lg overflow-hidden rounded-none bg-white shadow-2xl outline-none sm:rounded-lg dark:bg-slate-800"
       >
         <div className="workflow-modal-header border-b border-slate-200 p-4 dark:border-slate-700">
-          <h2
+          <EditorialTitle as="h2"
             id="append-to-workflow-title"
             className="type-section-title text-slate-900 dark:text-slate-100"
           >
             添加到工作流
-          </h2>
+          </EditorialTitle>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
             已选 {selected.length} 档
           </p>

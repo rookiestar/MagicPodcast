@@ -47,6 +47,9 @@ export default function RootLayout({
   return (
     <html lang="zh-CN" className={fixedLatin.variable}>
       <body>
+        <noscript>
+          <style>{"[data-editorial-title-pending], [data-editorial-html-headings='pending'] :is(h1,h2,h3,h4,h5,h6) { visibility: visible; }"}</style>
+        </noscript>
         <DeferredEditorialAssets />
         <SearchProvider>
           <ToastProvider>

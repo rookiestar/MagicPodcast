@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   useCallback,
   useEffect,
@@ -288,12 +289,12 @@ function ConsumptionCard({
             {item.podcast_title}
             {item.episode_no ? ` · ${item.episode_no}` : ""}
           </span>
-          <span
+          <EditorialTitle as="span"
             className={styles.episodeTitle}
             data-editorial-display-text="true"
           >
             {item.episode_title}
-          </span>
+          </EditorialTitle>
           <span className={styles.cardMeta}>
             {formatDuration(item.duration)}
             <span aria-hidden="true">·</span>
@@ -653,7 +654,7 @@ export default function ConsumptionQueueColumn({
           <span className={styles.queueIcon}>
             <QueueIcon queue={queue} />
           </span>
-          <h2 id={`consumption-queue-${queue}`}>{presentation.label}</h2>
+          <EditorialTitle as="h2" id={`consumption-queue-${queue}`}>{presentation.label}</EditorialTitle>
         </div>
         <div className={styles.queueHeaderActions}>
           {queue === "done" && (

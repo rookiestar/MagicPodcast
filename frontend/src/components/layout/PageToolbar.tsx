@@ -3,6 +3,7 @@
 import { IconArrowLeft } from "@tabler/icons-react";
 import React from "react";
 import Link from "next/link";
+import EditorialTitle from "./EditorialTitle";
 
 /**
  * 面包屑项
@@ -32,6 +33,7 @@ export interface PageToolbarProps {
   breadcrumbs?: BreadcrumbItem[];
   /** 页面标题 */
   title?: React.ReactNode;
+  prepareTitle?: boolean;
   /** 页面描述 */
   description?: string;
   /** 移动端标题下方的轻量描述 */
@@ -60,6 +62,7 @@ export interface PageToolbarProps {
 export default function PageToolbar({
   breadcrumbs,
   title,
+  prepareTitle = true,
   description,
   mobileDescription,
   actions,
@@ -68,6 +71,8 @@ export default function PageToolbar({
   sticky = true,
   className = "",
 }: PageToolbarProps) {
+  const ToolbarTitle = prepareTitle ? EditorialTitle : "h1";
+  const titleTag = prepareTitle ? { as: "h1" as const } : {};
   const toolbarStyles = sticky
     ? "sticky top-16 md:top-16 z-40 bg-white border-b border-slate-200"
     : "bg-transparent";
@@ -100,12 +105,12 @@ export default function PageToolbar({
               {(title || mobileDescription) && (
                 <div className="page-toolbar-mobile-copy min-w-0">
                   {title && (
-                    <h1
+                    <ToolbarTitle {...titleTag}
                       className="editorial-section-title min-w-0 text-base font-semibold text-slate-800 truncate"
                       data-editorial-display-text="true"
                     >
                       {title}
-                    </h1>
+                    </ToolbarTitle>
                   )}
                   {mobileDescription && (
                     <p className="page-toolbar-mobile-description truncate">
@@ -184,12 +189,12 @@ export default function PageToolbar({
                 {(title || description) && (
                   <div className="page-toolbar-title-group editorial-title-group flex flex-col">
                     {title && (
-                      <h1
+                      <ToolbarTitle {...titleTag}
                         className="editorial-section-title text-xl font-semibold text-slate-800"
                         data-editorial-display-text="true"
                       >
                         {title}
-                      </h1>
+                      </ToolbarTitle>
                     )}
                     {description && (
                       <p className="page-toolbar-description text-sm text-slate-600">

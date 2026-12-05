@@ -1,3 +1,4 @@
+import { fixedCjk } from "../fixedCjk";
 import { positiveID } from "@/lib/navigationParams";
 import { PODCAST_SORT_OPTIONS } from "@/lib/podcastListState";
 import PodcastsContent from "./PodcastsContent";
@@ -50,5 +51,5 @@ export default async function PodcastsPage({ searchParams }: {
   }
   const path = buildPodcastListPath({ page: 1, page_size: INITIAL_PODCAST_PAGE_SIZE, sort_by: sort, view: "summary", tag_id: tags });
   const initialPage = await loadInitialPodcastPage(path);
-  return <PodcastsContent initialPage={initialPage} initialHref={`/podcasts${query.size ? `?${query}` : ""}`} initialScope={`${sort}:${tags.join(",")}`} />;
+  return <PodcastsContent headingFontClassName={fixedCjk.variable} initialPage={initialPage} initialHref={`/podcasts${query.size ? `?${query}` : ""}`} initialScope={`${sort}:${tags.join(",")}`} />;
 }

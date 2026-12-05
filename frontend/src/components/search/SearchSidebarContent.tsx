@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   IconAlertTriangle,
   IconClock,
@@ -141,9 +142,9 @@ export function SearchSidebarContent({
                 searchType,
                 results.episodes.length,
               ) && (
-                <h3 className="search-results-heading">
+                <EditorialTitle as="h3" className="search-results-heading">
                   节目 <span>{results.podcasts.length}</span>
-                </h3>
+                </EditorialTitle>
               )}
               <div className="search-podcast-results">
                 {visiblePodcasts.map((podcast, index) => (
@@ -182,9 +183,9 @@ export function SearchSidebarContent({
               ) && (
                 <>
                   <div className="search-results-divider" />
-                  <h3 className="search-results-heading">
+                  <EditorialTitle as="h3" className="search-results-heading">
                     单集 <span>{results.episodes.length}</span>
-                  </h3>
+                  </EditorialTitle>
                 </>
               )}
               <div className="search-episode-results">

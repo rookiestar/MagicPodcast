@@ -6,7 +6,8 @@ import { api } from '@/lib/api/client'
 import { workflowApi } from '@/lib/api'
 import { requestTypedConfirmation } from '@/lib/confirmation'
 import { toast } from '@/lib/toast'
-import MarkdownViewer from './MarkdownViewer'
+import EditorialTitle from '@/components/layout/EditorialTitle'
+import ReportReadingContent from '@/components/reports/ReportReadingContent'
 import ReportStatsLine from '@/components/reports/ReportStatsLine'
 import { stripReportSystemMetadata, type ReportStats } from '@/lib/reportStats'
 
@@ -128,9 +129,9 @@ export default function ReportModal({ isOpen, onClose, jobId, jobStatus }: Repor
           <div className="report-modal-heading">
             <div className="report-modal-title-row">
               <span className="editorial-modal-kicker">工作流报告</span>
-              <h2 id="report-modal-title" className="text-xl font-semibold text-slate-900 dark:text-slate-50">
+              <EditorialTitle as="h2" id="report-modal-title" className="text-xl font-semibold text-slate-900 dark:text-slate-50">
                 执行报告
-              </h2>
+              </EditorialTitle>
             </div>
             {report && (
               <>
@@ -225,7 +226,7 @@ export default function ReportModal({ isOpen, onClose, jobId, jobStatus }: Repor
                   </div>
                 </div>
               )}
-              <MarkdownViewer content={stripReportSystemMetadata(report.content)} preserveLineBreaks />
+              <ReportReadingContent key={report.id} id={report.id} content={stripReportSystemMetadata(report.content)} />
             </>
           ) : null}
         </div>

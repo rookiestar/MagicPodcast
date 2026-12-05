@@ -1,4 +1,5 @@
 "use client";
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import WorkflowActionMenu from "@/components/workflows/WorkflowActionMenu";
 import { formatWorkflowSchedule } from "@/components/workflows/workflowFormConstants";
 
@@ -648,9 +649,9 @@ function WorkflowDetailContent() {
           {requestedJobId && loadingJobId === requestedJobId && !visibleJobs.some((job)=>job.id===requestedJobId) && <p role="status">正在定位执行记录…</p>}
           {activeTab === "jobs" && (
             <div>
-              <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-50 mb-4">
+              <EditorialTitle as="h2" className="text-xl font-semibold text-slate-900 dark:text-slate-50 mb-4">
                 执行历史
-              </h2>
+              </EditorialTitle>
               {jobsLoading && visibleJobs.length === 0 ? (
                 <div className="text-center py-8 text-slate-500 dark:text-slate-400">
                   正在加载执行历史...
@@ -1098,9 +1099,9 @@ function WorkflowDetailContent() {
 
           {activeTab === "config" && (
             <div>
-              <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-50 mb-4">
+              <EditorialTitle as="h2" className="text-xl font-semibold text-slate-900 dark:text-slate-50 mb-4">
                 配置预览
-              </h2>
+              </EditorialTitle>
               <div className="space-y-4">
                 <section className="workflow-config-schedule">
                   <h3>调度配置</h3>

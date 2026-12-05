@@ -40,12 +40,13 @@ import {
 } from "@/lib/podcastListScrollState";
 
 interface PodcastsContentProps {
+  headingFontClassName?: string;
   initialPage?: PodcastListPage<Podcast>;
   initialHref?: string;
   initialScope?: string;
 }
 
-export default function PodcastsContent({ initialPage, initialHref, initialScope = "recent_update:" }: PodcastsContentProps) {
+export default function PodcastsContent({ headingFontClassName = "", initialPage, initialHref, initialScope = "recent_update:" }: PodcastsContentProps) {
   const [showAllTags, setShowAllTags] = useState(false);
   const pendingScrollRestoreRef = useRef<PodcastListScrollSnapshot | null>(
     null,
@@ -185,7 +186,7 @@ export default function PodcastsContent({ initialPage, initialHref, initialScope
 
   return (
     <PageLayout
-      rootClassName="editorial-page-shell podcast-library-shell"
+      rootClassName={`editorial-page-shell podcast-library-shell ${headingFontClassName}`}
       className="podcast-library-page"
       onSearchClick={openSearch}
       toolbar={{

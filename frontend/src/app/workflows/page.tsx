@@ -1,4 +1,5 @@
 "use client";
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import { formatWorkflowSchedule } from "@/components/workflows/workflowFormConstants";
 
 import { useEffect, useState, useRef, useMemo } from "react";
@@ -219,7 +220,7 @@ export default function WorkflowsPage() {
               if (!members.length) return null;
               return (
                 <section className="workflow-rhythm-group" key={group} aria-label={`${group}工作流`}>
-                  <h2>{group}<span>{members.length} 个工作流</span></h2>
+                  <EditorialTitle as="h2">{group}<span>{members.length} 个工作流</span></EditorialTitle>
                   <ul>
                     {members.map((workflow) => (
                       <li key={workflow.id} className="workflow-rhythm-row">
@@ -229,7 +230,7 @@ export default function WorkflowsPage() {
                           prefetchType="workflow"
                           className="workflow-rhythm-name"
                         >
-                          <h3>{workflow.name}</h3>
+                          <EditorialTitle as="h3">{workflow.name}</EditorialTitle>
                           <p>{getScopeTypeLabel(workflow)}{workflow.description && ` · ${workflow.description}`}</p>
                         </PrefetchLink>
                         <WorkflowStatusBadge isEnabled={workflow.is_enabled} size="sm" />

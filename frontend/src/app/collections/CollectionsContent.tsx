@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import { useMemo, useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -160,7 +161,7 @@ export default function CollectionsContent() {
                   href={`/collections/${collection.id}`}
                   className="collection-card-title"
                 >
-                  {collection.title}
+                  <EditorialTitle>{collection.title}</EditorialTitle>
                 </Link>
                 {collection.description && (
                   <p className="collection-card-description">

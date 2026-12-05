@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   Fragment,
   useCallback,
@@ -924,9 +925,9 @@ export default function DiscoveryDesk({
                                 {formatCandidateDate(candidate.candidate_time)}
                               </span>
                             </span>
-                            <strong data-editorial-display-text="true">
+                            <EditorialTitle as="strong" data-editorial-display-text="true">
                               {candidate.episode_title}
-                            </strong>
+                            </EditorialTitle>
                             <span
                               className="discovery-candidate-excerpt"
                               data-testid={`candidate-excerpt-${candidate.episode_id}`}
@@ -1064,7 +1065,7 @@ export default function DiscoveryDesk({
             <header className="discovery-preview-heading">
               <div className="discovery-preview-identity">
                 <span>{selected.podcast_title}</span>
-                <h2 id="discovery-preview-title">{selected.episode_title}</h2>
+                <EditorialTitle as="h2" id="discovery-preview-title">{selected.episode_title}</EditorialTitle>
                 <small>
                   {formatCandidateEpisodeMeta(
                     selected.episode_no,

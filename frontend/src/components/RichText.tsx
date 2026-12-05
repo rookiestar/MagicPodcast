@@ -1,6 +1,7 @@
 "use client";
 
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEditorialTitleFonts } from "@/components/layout/EditorialTitle";
 import { sanitizeRichTextHtml } from "@/lib/contentSanitizer";
 import { optimizeHtmlImageSources } from "@/lib/imageOptimization";
 import {
@@ -18,6 +19,7 @@ interface RichTextProps {
 const BARE_URL_PATTERN = /https?:\/\/[^\s<>"']+/gi;
 const TRAILING_URL_PUNCTUATION = /[.,;:!?，。；：！？、]+$/;
 const AUTOLINK_BLOCKED_TAGS = new Set(["a", "code", "pre"]);
+const headingSelector = "h1, h2, h3, h4, h5, h6";
 
 function linkifyText(text: string) {
   return text.replace(BARE_URL_PATTERN, (match) => {
@@ -96,9 +98,23 @@ function RichText({
     return optimizeHtmlImageSources(sanitizeRichTextHtml(linkedHtml));
   }, [html]);
 
+  const container = useRef<HTMLDivElement>(null);
+  const hasHeadings = /<h[1-6][\s>]/i.test(cleanHtml);
+  const [headings, setHeadings] = useState<{ html: string; text: string }>();
+  const headingFonts = useEditorialTitleFonts(headings?.html === cleanHtml ? headings.text : "");
+  useEffect(() => {
+    if (!hasHeadings || !container.current) return;
+    const text = Array.from(container.current.querySelectorAll(headingSelector), (heading) => heading.textContent).join("\n");
+    setHeadings({ html: cleanHtml, text });
+  }, [cleanHtml, hasHeadings]);
+  const headingsPending = hasHeadings && (headings?.html !== cleanHtml || headingFonts.pending);
+
   return (
     <div
+      ref={container}
       className={`rich-text${preserveLineBreaks ? " rich-text--preserve-line-breaks" : ""} ${getRichTextClassName(density, className)}`}
+      data-editorial-html-headings={hasHeadings ? (headingsPending ? "pending" : "ready") : undefined}
+      style={hasHeadings ? { "--font-editorial-html-heading": headingFonts.family } as CSSProperties : undefined}
       dangerouslySetInnerHTML={{ __html: cleanHtml }}
     />
   );

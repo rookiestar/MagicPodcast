@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import PodcastCover from "@/components/podcasts/PodcastCover";
 import { SearchHighlightedText } from "@/components/search/SearchHighlightedText";
 import {
@@ -38,12 +39,12 @@ export function SearchPodcastResultCard({
         />
       </div>
       <div className="search-result-copy">
-        <h3
+        <EditorialTitle as="h3" text={podcast.title}
           className="search-result-title line-clamp-1"
           data-editorial-display-text="true"
         >
           <SearchHighlightedText text={podcast.title} keyword={query} />
-        </h3>
+        </EditorialTitle>
         <p className="search-result-meta">
           {podcast.author} · {podcast.episode_count} 集
         </p>

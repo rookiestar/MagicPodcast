@@ -10,8 +10,18 @@ module.exports = () => ({
   AtRule: {
     "font-face": (face) => {
       const family = face.nodes.find((node) => node.prop === "font-family");
-      if (!editorialFamilies.has(family?.value.replace(/^['"]|['"]$/g, ""))) {
+      const familyName = family?.value.replace(/^['"]|['"]$/g, "");
+      if (!editorialFamilies.has(familyName)) {
         return;
+      }
+
+      // Prepared editorial headings wait for this face before applying it. A separate
+      // family avoids the optional face's first-paint cutoff elsewhere.
+      if (familyName === "Newsreader Variable") {
+        const reportFace = face.cloneAfter();
+        reportFace.walkDecls("font-family", (declaration) => {
+          declaration.value = '"Report Newsreader"';
+        });
       }
 
       // Keep the package's source URLs, weights, and character ranges intact.
