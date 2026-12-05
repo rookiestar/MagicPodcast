@@ -3,9 +3,11 @@ import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { SWRConfig } from "swr";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConsumptionSummary } from "@/types/consumption";
 
-const { fetchSummariesMock, pushMock } = vi.hoisted(() => ({
+const { fetchSummariesMock, consumptionSummaryMock, pushMock } = vi.hoisted(() => ({
   fetchSummariesMock: vi.fn(),
+  consumptionSummaryMock: vi.fn<() => Promise<ConsumptionSummary>>(),
   pushMock: vi.fn(),
 }));
 
@@ -20,6 +22,14 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/contexts/SearchContext", () => ({
   useSearch: () => ({ openSearch: vi.fn(), closeSearch: vi.fn(), isSearchOpen: false }),
 }));
+
+vi.mock("@/lib/api/consumption", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/consumption")>();
+  return {
+    ...actual,
+    consumptionApi: { ...actual.consumptionApi, getSummary: consumptionSummaryMock },
+  };
+});
 
 vi.mock("@/lib/collections", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/collections")>();
@@ -60,12 +70,18 @@ describe("CollectionsContent", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     fetchSummariesMock.mockResolvedValue([makeSummary()]);
+    consumptionSummaryMock.mockResolvedValue({
+      counts: { inbox: 3, focus: 0, someday: 0, done: 0 },
+      focus_limit: 7,
+      focus_over_limit: false,
+    });
   });
 
   it("renders saved collections without author metadata", async () => {
     renderCollections(<CollectionsContent />);
 
     expect(await screen.findAllByRole("link", { name: "穿透半导体迷雾" })).not.toHaveLength(0);
+    expect(await screen.findByTitle("3 项待处理")).toHaveTextContent("3");
     expect(screen.queryByText(/作者：小宇宙领航员/)).not.toBeInTheDocument();
     expect(screen.getByText(/已读取 8 集/)).toBeInTheDocument();
     expect(screen.getByText(/已收录 0 集/)).toBeInTheDocument();
