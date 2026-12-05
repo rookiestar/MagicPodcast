@@ -47,7 +47,9 @@ func TestFetchXiaoyuzhouPublicList(t *testing.T) {
 		response.Body = io.NopCloser(strings.NewReader(body))
 		return response, nil
 	})
-	result, err := fetcher.FetchXiaoyuzhouPublicList(t.Context(), publicListTestID)
+	recorder := &AttemptCollector{}
+	ctx := WithAttemptRecorder(t.Context(), recorder.Record)
+	result, err := fetcher.FetchXiaoyuzhouPublicList(ctx, publicListTestID)
 	require.NoError(t, err)
 	require.Equal(t, AccessSourceAlternative, result.Access.SourceType)
 	require.Len(t, result.Feed.Items, 2)
@@ -55,6 +57,8 @@ func TestFetchXiaoyuzhouPublicList(t *testing.T) {
 	require.Equal(t, "3457", result.Feed.Items[0].ITunesExt.Duration)
 	require.Equal(t, XiaoyuzhouCoProductionGUID(publicListTestID, "6b0747fad234c4df10071d7a"), result.Feed.Items[1].GUID)
 	require.Empty(t, result.RawContent)
+	require.Len(t, recorder.Outcomes(), 1)
+	require.Equal(t, result.Access, recorder.Outcomes()[0])
 
 	_, err = parseXiaoyuzhouPublicList([]byte(body), "6543750424e7ad2107e8b0b5")
 	require.Error(t, err)
@@ -63,6 +67,9 @@ func TestFetchXiaoyuzhouPublicList(t *testing.T) {
 
 	blocked = true
 	fetcher.robotsGate = NewRobotsGate(fetcher.httpConfig.UserAgent, fetcher.fetchRobotsTXT)
-	_, err = fetcher.FetchXiaoyuzhouPublicList(t.Context(), publicListTestID)
+	_, err = fetcher.FetchXiaoyuzhouPublicList(ctx, publicListTestID)
 	require.ErrorContains(t, err, "robots.txt")
+	require.Len(t, recorder.Outcomes(), 2)
+	require.Equal(t, ErrorCategoryPolicyRejected, recorder.Outcomes()[1].ErrorCategory)
+	require.Nil(t, recorder.Outcomes()[1].HTTPStatus)
 }

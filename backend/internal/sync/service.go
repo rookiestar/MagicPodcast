@@ -133,6 +133,7 @@ type EpisodeSyncConfig struct {
 	UpdateExisting        bool            // 是否更新已存在的episode
 	DeleteMissing         bool            // 是否删除feed中不存在的episode（谨慎使用）
 	TimeRangeDays         *int            // 时间范围（天数），仅在增量模式下使用
+	TimeRangeEnd          *time.Time      // 固定工作流的增量范围，等待期间不移动下界
 
 	UsePublicEpisodeList  bool // 周期同步可使用小宇宙公开页面的近期列表
 	preservePrimaryCursor bool // 近期列表不能证明原 RSS 历史已覆盖

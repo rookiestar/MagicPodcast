@@ -723,11 +723,13 @@ func (h *WorkflowHandler) GetJobReport(c *gin.Context) {
 func (h *WorkflowHandler) RegenerateLLMSummary(c *gin.Context) {
 	db := database.GetDB()
 	jobID := c.Param("id")
-	var confirmation middleware.ConfirmationRequest
-	_ = c.ShouldBindJSON(&confirmation)
+	var request struct {
+		middleware.ConfirmationRequest
+		RebuildEpisodes bool `json:"rebuild_episodes"`
+	}
+	_ = c.ShouldBindJSON(&request)
 
-	// 检查summarizer是否可用
-	if h.summarizer == nil {
+	if h.summarizer == nil && !request.RebuildEpisodes {
 		middleware.ServiceUnavailableResponse(c, "LLM_NOT_CONFIGURED", "LLM服务未配置，请先配置LLM相关设置")
 		return
 	}
@@ -753,65 +755,33 @@ func (h *WorkflowHandler) RegenerateLLMSummary(c *gin.Context) {
 		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "Failed to fetch report")
 		return
 	}
-	if !middleware.RequireConfirmationText(
-		c,
-		confirmation.ConfirmationText,
-		fmt.Sprintf("REGENERATE LLM %s", jobID),
-		fmt.Sprintf("为报告 %q 再次调用 LLM 并覆盖摘要内容，可能产生费用", report.Title),
-	) {
+	confirmationText := fmt.Sprintf("REGENERATE LLM %s", jobID)
+	impact := fmt.Sprintf("为报告 %q 再次调用 LLM 并覆盖摘要内容，可能产生费用", report.Title)
+	if request.RebuildEpisodes {
+		confirmationText = fmt.Sprintf("REBUILD REPORT %s", jobID)
+		impact = fmt.Sprintf("按原有时间窗口核对报告 %q 的单集并重建报告，可能产生摘要费用", report.Title)
+	}
+	if !middleware.RequireConfirmationText(c, request.ConfirmationText, confirmationText, impact) {
 		return
 	}
 
-	// 3. 获取JobExecutions以重建EpisodeReportData
-	var executions []models.JobExecution
-	if err := db.Where("job_id = ?", jobID).Find(&executions).Error; err != nil {
-		logger.Errorf("Failed to fetch job executions: %v", err)
-		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "Failed to fetch job executions")
+	generator := workflow.NewReportGenerator(db, h.summarizer)
+	if request.RebuildEpisodes {
+		updated, err := generator.RebuildStoredReport(c.Request.Context(), &job, &report)
+		if err != nil {
+			logger.Errorf("Failed to rebuild stored report [JobID=%s]: %v", jobID, err)
+			middleware.InternalErrorResponseWithCode(c, "REPORT_REBUILD_FAILED", "报告重建失败，原报告已保留")
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "updated": updated, "data": workflowReportResponse(&report)})
 		return
 	}
 
-	// 4. 构建EpisodeReportData（从executions重建）
-	reportData := make([]workflow.EpisodeReportData, 0, len(executions))
-	for _, exec := range executions {
-		// 只处理成功的execution
-		if exec.Status != models.ExecutionStatusSuccess {
-			continue
-		}
-
-		// 获取该execution的episodes
-		var episodes []models.Episode
-		if err := db.Where("podcast_id = ? AND published_date >= ? AND published_date <= ?",
-			exec.PodcastID,
-			report.TimeRangeStart,
-			report.TimeRangeEnd,
-		).Find(&episodes).Error; err != nil {
-			logger.Errorf("Failed to fetch episodes for podcast %d: %v", exec.PodcastID, err)
-			continue
-		}
-
-		// 转换为workflow.EpisodeDetail格式
-		episodeDetails := make([]workflow.EpisodeDetail, 0, len(episodes))
-		for _, ep := range episodes {
-			detail := workflow.EpisodeDetail{
-				Title:         ep.Title,
-				ShowNotes:     ep.ShowNotes,
-				PublishedDate: ep.PublishedDate,
-				UpdatedDate:   &ep.UpdatedAt,
-				EpisodeNo:     ep.EpisodeNo,
-				Link:          ep.Link,
-				XYZID:         "", // Episode模型没有XYZID字段
-				QRCode:        "", // 不需要二维码信息
-				QRCodeError:   false,
-			}
-			episodeDetails = append(episodeDetails, detail)
-		}
-
-		reportData = append(reportData, workflow.EpisodeReportData{
-			PodcastID:      *exec.PodcastID,
-			PodcastTitle:   exec.PodcastTitle,
-			PodcastFeedURL: exec.PodcastFeedURL,
-			Episodes:       episodeDetails,
-		})
+	reportData, err := generator.StoredReportSummaryEpisodes(&job, &report)
+	if err != nil {
+		logger.Errorf("Failed to read report episodes [JobID=%s]: %v", jobID, err)
+		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "读取报告单集失败")
+		return
 	}
 
 	if len(reportData) == 0 {

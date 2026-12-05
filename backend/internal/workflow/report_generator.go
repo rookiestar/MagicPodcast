@@ -119,34 +119,7 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 		return nil, fmt.Errorf("获取工作流配置失败: %w", err)
 	}
 
-	// 2. 计算扫描时间窗口
-	var timeRangeMode utils.TimeRangeMode
-	var timeRangeDays int
-	var triggeredAt time.Time
-
-	// 判断触发模式：根据job的triggered_by字段判断
-	if job.TriggeredBy == "cron" {
-		timeRangeMode = utils.TimeRangeModeDaily
-		timeRangeDays = workflow.RulesConfig.TimeRange // 使用配置的时间范围
-		// Cron模式：使用Job.StartTime作为实际触发时间
-		if job.StartTime != nil {
-			triggeredAt = *job.StartTime
-		} else {
-			triggeredAt = job.CreatedAt // Fallback to CreatedAt
-			logger.Infof("⚠️  [JobID=%d] StartTime为nil，使用CreatedAt作为触发时间", job.ID)
-		}
-	} else {
-		timeRangeMode = utils.TimeRangeModeManual
-		timeRangeDays = workflow.RulesConfig.TimeRange
-		triggeredAt = job.CreatedAt // Manual模式：使用CreatedAt
-	}
-
-	// 调用时间窗口计算工具
-	timeRangeStart, timeRangeEnd, err := utils.GetTimeRangeWindow(
-		timeRangeMode,
-		timeRangeDays,
-		triggeredAt,
-	)
+	timeRangeMode, timeRangeStart, timeRangeEnd, err := jobEpisodeWindow(job, workflow.RulesConfig.TimeRange)
 	if err != nil {
 		return nil, fmt.Errorf("计算时间范围失败: %w", err)
 	}
@@ -170,27 +143,7 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 		draft.LLMError = models.LLMErrorDisabled
 	} else {
 		logger.Infof("🤖 开始生成LLM摘要 [JobID=%d]", job.ID)
-		options := llm.SummaryOptions{
-			Model:       workflow.RulesConfig.LLMModel,
-			Temperature: workflow.RulesConfig.LLMTemperature,
-			MaxTokens:   workflow.RulesConfig.LLMMaxTokens,
-			MaxEpisodes: workflow.RulesConfig.LLMMaxEpisodes,
-		}
-		if options.Temperature == 0 {
-			options.Temperature = 0.7
-		}
-		if options.MaxEpisodes == 0 {
-			options.MaxEpisodes = 20
-		}
-
-		llmReportData := ConvertToLLMReportData(reportData)
-		result, err := rg.summarizer.GenerateForReport(
-			ctx,
-			llmReportData,
-			workflow.Name,
-			workflow.RulesConfig.LLMUserPrompt,
-			options,
-		)
+		result, err := rg.summarize(ctx, &workflow, reportData)
 		ApplyLLMOutcome(draft, result, err, false)
 		if err != nil {
 			logger.Warnf("LLM摘要生成失败 [JobID=%d]: %v", job.ID, err)
@@ -269,14 +222,34 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 	return report, nil
 }
 
+func (rg *ReportGenerator) summarize(ctx context.Context, workflow *models.Workflow, data []EpisodeReportData) (*llm.SummaryResult, error) {
+	options := llm.SummaryOptions{
+		Model:       workflow.RulesConfig.LLMModel,
+		Temperature: workflow.RulesConfig.LLMTemperature,
+		MaxTokens:   workflow.RulesConfig.LLMMaxTokens,
+		MaxEpisodes: workflow.RulesConfig.LLMMaxEpisodes,
+	}
+	if options.Temperature == 0 {
+		options.Temperature = 0.7
+	}
+	if options.MaxEpisodes == 0 {
+		options.MaxEpisodes = 20
+	}
+	return rg.summarizer.GenerateForReport(ctx, ConvertToLLMReportData(data), workflow.Name, workflow.RulesConfig.LLMUserPrompt, options)
+}
+
 func (rg *ReportGenerator) feedCoverage(job *models.Job) FeedCoverageSummary {
 	coverage := FeedCoverageSummary{}
 	if job == nil || rg == nil || rg.db == nil {
 		return coverage
 	}
 	coverage.Total = job.PodcastsProcessed
+	var executions []models.JobExecution
+	if err := rg.db.Where("job_id = ?", job.ID).Find(&executions).Error; err != nil {
+		return coverage
+	}
 	if attempts, err := ListFeedAttempts(rg.db, job.ID); err == nil && len(attempts) > 0 {
-		summary := BuildRootCauseSummary(attempts)
+		summary := BuildRootCauseSummary(IncludeRecordedPublicFallbacks(attempts, executions))
 		coverage.Total = summary.TotalFeeds
 		coverage.Attempted = summary.AttemptedFeeds
 		coverage.Successes = summary.FinalSuccesses
@@ -289,10 +262,6 @@ func (rg *ReportGenerator) feedCoverage(job *models.Job) FeedCoverageSummary {
 		return coverage
 	}
 
-	var executions []models.JobExecution
-	if err := rg.db.Where("job_id = ?", job.ID).Find(&executions).Error; err != nil {
-		return coverage
-	}
 	coverage.Attempted = len(executions)
 	for _, execution := range executions {
 		switch execution.Status {
@@ -309,8 +278,35 @@ func (rg *ReportGenerator) feedCoverage(job *models.Job) FeedCoverageSummary {
 	return coverage
 }
 
+// SQLite stores legacy episode timestamps with their original offsets. Compare
+// the instants instead of ordering the formatted timestamp strings.
+const workflowEpisodeTime = "julianday(COALESCE(updated_date, published_date))"
+
+func workflowEpisodesInWindow(db *gorm.DB, start, end time.Time) *gorm.DB {
+	return db.Model(&models.Episode{}).
+		Where("episodes.collection_only = ?", false).
+		Where(workflowEpisodeTime+" BETWEEN julianday(?) AND julianday(?)", start, end)
+}
+
+func jobEpisodeWindow(job *models.Job, days int) (utils.TimeRangeMode, time.Time, time.Time, error) {
+	mode := utils.TimeRangeModeManual
+	triggeredAt := job.CreatedAt
+	if job.TriggeredBy == "cron" || job.TriggeredBy == "cron-catchup" {
+		mode = utils.TimeRangeModeDaily
+		if job.StartTime != nil {
+			triggeredAt = *job.StartTime
+		}
+	}
+	start, end, err := utils.GetTimeRangeWindow(mode, days, triggeredAt)
+	return mode, start, end, err
+}
+
 // collectMatchedEpisodes 收集在时间窗口内匹配的episodes（优化N+1查询）
 func (rg *ReportGenerator) collectMatchedEpisodes(job *models.Job, timeRangeStart, timeRangeEnd time.Time) ([]EpisodeReportData, error) {
+	return rg.collectMatchedEpisodesThrough(job, timeRangeStart, timeRangeEnd, time.Time{})
+}
+
+func (rg *ReportGenerator) collectMatchedEpisodesThrough(job *models.Job, timeRangeStart, timeRangeEnd, storedAt time.Time) ([]EpisodeReportData, error) {
 	// 从JobExecution中获取成功处理的podcast IDs
 	var executions []models.JobExecution
 	if err := rg.db.Where("job_id = ? AND status = ?", job.ID, models.ExecutionStatusSuccess).Find(&executions).Error; err != nil {
@@ -337,14 +333,12 @@ func (rg *ReportGenerator) collectMatchedEpisodes(job *models.Job, timeRangeStar
 
 	// 批量查询所有相关的 episodes（优化 N+1 查询）
 	var allEpisodes []models.Episode
-	query := rg.db.Where("podcast_id IN ?", podcastIDs)
-	// 清单独有、尚未被普通同步实际识别的单集不进入日报候选（#378）。
-	query = query.Where("episodes.collection_only = ?", false)
-	query = query.Where(`
-		COALESCE(updated_date, published_date) >= ? AND
-		COALESCE(updated_date, published_date) <= ?
-	`, timeRangeStart, timeRangeEnd)
-	query = query.Order("podcast_id, COALESCE(updated_date, published_date) DESC")
+	query := workflowEpisodesInWindow(rg.db, timeRangeStart, timeRangeEnd).
+		Where("podcast_id IN ?", podcastIDs).
+		Order("podcast_id, " + workflowEpisodeTime + " DESC, id DESC")
+	if !storedAt.IsZero() {
+		query = query.Where("julianday(episodes.created_at) <= julianday(?)", storedAt)
+	}
 
 	if err := query.Find(&allEpisodes).Error; err != nil {
 		return nil, err

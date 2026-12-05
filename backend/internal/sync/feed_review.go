@@ -343,10 +343,13 @@ func (s *Service) observeAlternative(ctx context.Context, id uint, address strin
 	}
 }
 
-func (s *Service) primaryProbeDue(id uint) bool {
+func (s *Service) primaryProbePlan(id uint) (due, repeatedlyDenied bool) {
 	var row models.PodcastFeedReview
-	return !s.feedReviewsEnabled || s.db.First(&row, id).Error != nil ||
-		row.PrimaryProbeAfter == nil || !row.PrimaryProbeAfter.After(time.Now().UTC())
+	if !s.feedReviewsEnabled || s.db.First(&row, id).Error != nil {
+		return true, false
+	}
+	due = row.PrimaryProbeAfter == nil || !row.PrimaryProbeAfter.After(time.Now().UTC())
+	return due, row.PrimaryDenials >= 2
 }
 
 func (s *Service) observePrimary(ctx context.Context, id uint, result *feed.FetchResult, fetchErr error) {

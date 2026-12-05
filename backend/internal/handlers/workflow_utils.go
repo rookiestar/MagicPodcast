@@ -235,6 +235,7 @@ func (h *WorkflowHandler) toJobResponse(job *models.Job) dto.JobResponse {
 	// Feed attempt causal chain + root-cause summary (#39).
 	db := database.GetDB()
 	if attempts, err := workflow.ListFeedAttempts(db, job.ID); err == nil && len(attempts) > 0 {
+		attempts = workflow.IncludeRecordedPublicFallbacks(attempts, job.Executions)
 		resp.FeedAttempts = make([]dto.FeedAttemptResponse, 0, len(attempts))
 		for _, a := range attempts {
 			a = workflow.SanitizeAttemptForAPI(a)

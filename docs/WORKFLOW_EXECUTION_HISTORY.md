@@ -22,7 +22,9 @@
 | `GET` | `/api/v1/workflows/:id/jobs?page=1&page_size=10&view=summary` | 获取工作流执行历史摘要 |
 | `GET` | `/api/v1/jobs/:id` | 按需获取单个任务详情和 `executions` |
 | `GET` | `/api/v1/jobs/:id/report` | 获取已完成任务的执行报告 |
-| `POST` | `/api/v1/jobs/:id/report/regenerate-summary` | 重新生成报告里的 AI 摘要 |
+| `POST` | `/api/v1/jobs/:id/regenerate-llm` | 重新生成报告里的 AI 摘要 |
+
+历史报告漏选已入库单集时，可在同一入口提交 `rebuild_episodes: true` 和对应任务的确认文本 `REBUILD REPORT <任务 ID>`。重建按原报告的时间窗口和生成时间核对数据库，更新报告和匹配数；已启用 AI 的报告会重新生成摘要。若无法保留已有单集或摘要生成失败，原报告继续使用。
 
 ## 维护边界
 

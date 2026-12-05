@@ -342,3 +342,46 @@ func TestRegenerateIncompleteThenFailureDoesNotPromoteSummary(t *testing.T) {
 	require.Equal(t, models.AIStatusIncomplete, body["report_stats"].(map[string]any)["ai_status"])
 	require.Equal(t, "半份", body["llm_summary"])
 }
+
+func TestRebuildStoredReportRepairsTimeZoneWithoutRefetchingOrChangingReportWindow(t *testing.T) {
+	db, router := setupReportAPI(t, nil)
+	job := seedReportJob(t, db, false)
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+	end := time.Date(2026, 12, 5, 7, 30, 0, 0, loc)
+	start := end.AddDate(0, 0, -1)
+	generated := end.Add(time.Minute)
+	var execution models.JobExecution
+	require.NoError(t, db.Where("job_id = ?", job.ID).First(&execution).Error)
+	inWindow := models.Episode{
+		BaseModel: models.BaseModel{CreatedAt: generated.Add(-time.Second)},
+		PodcastID: *execution.PodcastID, GUID: "episode-854", Title: "本应进日报的单集",
+		PublishedDate: time.Date(2026, 12, 4, 6, 53, 6, 0, time.UTC),
+	}
+	tooLate := inWindow
+	tooLate.CreatedAt = generated.Add(time.Minute)
+	tooLate.GUID, tooLate.Title = "not-stored-yet", "报告生成后才入库"
+	outside := inWindow
+	outside.PublishedDate = end.Add(time.Hour).UTC()
+	outside.GUID, outside.Title = "outside-window", "报告窗口外"
+	require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&[]models.Episode{inWindow, tooLate, outside}).Error)
+	report := models.Report{JobID: job.ID, Title: "历史报告", GeneratedAt: generated, TimeRangeStart: start, TimeRangeEnd: end}
+	require.NoError(t, db.Create(&report).Error)
+
+	for _, updated := range []bool{true, false} {
+		recorder := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"confirmation_text":"REBUILD REPORT %d","rebuild_episodes":true}`, job.ID)
+		request := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/jobs/%d/regenerate-llm", job.ID), strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		var response struct{ Updated bool }
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+		require.Equal(t, updated, response.Updated)
+	}
+	require.NoError(t, db.First(&report, report.ID).Error)
+	require.Len(t, report.StructuredEpisodes, 1)
+	require.Equal(t, inWindow.Title, report.StructuredEpisodes[0].EpisodeTitle)
+	require.True(t, start.Equal(report.TimeRangeStart))
+	require.True(t, end.Equal(report.TimeRangeEnd))
+	require.True(t, generated.Equal(report.GeneratedAt))
+}

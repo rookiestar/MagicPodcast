@@ -241,3 +241,13 @@ func TestIncrementalRangeModesStayIndependent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, repeat.Created)
 }
+
+func TestWorkflowRangeRechecksThePreviousRunBoundary(t *testing.T) {
+	end := time.Date(2026, 12, 5, 6, 0, 0, 16000000, time.FixedZone("Asia/Shanghai", 8*3600))
+	days := 1
+	config := EpisodeSyncConfig{TimeRangeDays: &days, TimeRangeEnd: &end}
+	baseline := incrementalEpisodeBaseline(&models.Podcast{}, config)
+	boundaryEpisode := time.Date(2026, 12, 4, 6, 0, 0, 0, end.Location())
+	require.True(t, boundaryEpisode.After(baseline))
+	require.Equal(t, end.AddDate(0, 0, -1).Add(-time.Minute), baseline)
+}
