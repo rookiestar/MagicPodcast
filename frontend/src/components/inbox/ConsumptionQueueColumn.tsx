@@ -23,12 +23,10 @@ import {
   IconAlertTriangle,
   IconArrowRight,
   IconArrowsExchange,
-  IconBookmarkPlus,
   IconCircleCheck,
   IconClock,
   IconGripVertical,
   IconRefresh,
-  IconTargetArrow,
 } from "@tabler/icons-react";
 import PlainImage from "@/components/ui/PlainImage";
 import { getOptimizedImageUrl } from "@/lib/imageOptimization";
@@ -50,6 +48,7 @@ import {
   type QueueDragData,
   type QueuePlacementPreview,
 } from "./drag";
+import QueueIcon from "./QueueIcon";
 import styles from "./InboxPage.module.css";
 
 interface ConsumptionQueueColumnProps {
@@ -70,26 +69,6 @@ interface ConsumptionQueueColumnProps {
   ) => Promise<ConsumptionItem | undefined>;
   dragEnabled: boolean;
   dragPreview: QueuePlacementPreview | null;
-}
-
-function QueueIcon({
-  queue,
-  size = 18,
-}: {
-  queue: ConsumptionQueue;
-  size?: number;
-}) {
-  const common = { size, stroke: 1.8, "aria-hidden": true } as const;
-  switch (queue) {
-    case "inbox":
-      return <IconBookmarkPlus {...common} />;
-    case "focus":
-      return <IconTargetArrow {...common} />;
-    case "someday":
-      return <IconClock {...common} />;
-    case "done":
-      return <IconCircleCheck {...common} />;
-  }
 }
 
 function ConsumptionCard({

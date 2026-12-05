@@ -1104,7 +1104,7 @@ function EpisodeProcessingPanel({
     }
     if (audioAsset?.status === "failed") return "音频准备失败";
     if (audioAsset?.status === "ready") return "音频已就绪";
-    return canStart ? "把这期节目，变成可回看的文字" : "加入 Focus 后可开始转写";
+    return "尚未转写";
   }
   const processingStateTitle = stateTitle();
   const processingStateDescription = isLoading
@@ -1120,8 +1120,8 @@ function EpisodeProcessingPanel({
             : audioAsset?.status === "ready"
               ? "正在等待创建转写任务。"
               : canStart
-                ? "生成总结、纪要与逐字稿"
-                : "开始转写后，纪要与逐字稿会显示在这里。";
+                ? "转写完成后可查看纪要和逐字稿。"
+                : "在队列菜单中选择 Focus，再点「开始转写」。";
 
   // The start command lives in the body (#314) and stays quiet while the
   // processing status itself is unreadable or still loading.
