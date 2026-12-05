@@ -149,7 +149,7 @@ export default function SearchSidebar({ isOpen, onClose, standalone = false }: S
         role={standalone ? "main" : "dialog"}
         aria-modal={standalone ? undefined : true}
         aria-labelledby="search-workbench-title"
-        style={standalone ? { width: "100%", maxWidth: "var(--page-max-width)", left: 0, marginInline: "auto" } : undefined}
+        style={standalone ? { width: "100%", maxWidth: 1380, left: 0, marginInline: "auto" } : undefined}
         tabIndex={-1}
         className={`search-workbench fixed right-0 top-0 z-[60] flex h-full w-full flex-col ${
           isOpen
