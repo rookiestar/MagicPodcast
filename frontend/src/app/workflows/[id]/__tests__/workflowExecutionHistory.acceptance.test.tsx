@@ -305,6 +305,41 @@ describe("工作流执行历史可见等待验收 (#34)", () => {
       "2026-12-04T06:17:43+08:00", "2026-12-04T06:17:32+08:00",
     ]);
   });
+
+  it("counts a successful fetch separately from a later sync failure", async () => {
+    const job = makeJob(904, {
+      status: "failed",
+      podcasts_processed: 2,
+      error_count: 2,
+      executions: [
+        { id: 14, podcast_id: 104, podcast_title: "写回失败的节目", status: "failed", error_message: "写回播客汇总失败", episodes_created: 0 },
+        { id: 15, podcast_id: 105, podcast_title: "旧版同步记录", status: "failed", feed_source_type: "primary", feed_error_category: "none", episodes_created: 0 },
+      ],
+      feed_attempts: [
+        { id: 21, podcast_id: 104, attempt_no: 1, source_type: "primary", attempted_at: "2026-12-04T06:17:32+08:00", error_category: "access_denied", is_final_result: false },
+        { id: 22, podcast_id: 104, attempt_no: 2, source_type: "alternative", attempted_at: "2026-12-04T06:17:43+08:00", error_category: "none", is_final_result: true },
+      ],
+    });
+    const controller: ApiController = {
+      workflowDelayMs: 0, jobsDelayMs: 0, jobsFail: false,
+      jobsByPage: new Map([[1, [job]]]), totalPages: 1, batchGetCalls: 0,
+      calls: [], jobDetails: { 904: job },
+    };
+    window.history.replaceState({}, "", `/workflows/${WORKFLOW_ID}?tab=jobs&job=904`);
+    installApi(controller);
+    installBatchGet(controller);
+    renderDetail();
+
+    const overview = await screen.findByRole("region", { name: "抓取总览" });
+    expect(overview).toHaveTextContent("2 个节目2 个成功0 个失败");
+    expect(within(overview).getByText("抓取后同步失败 2 个")).toBeVisible();
+    const logs = screen.getByRole("region", { name: "节目日志" });
+    expect(within(logs).getAllByText("同步失败", { exact: true })).toHaveLength(2);
+    expect(within(logs).getByText("原地址被拒绝 · 备用来源成功")).toBeVisible();
+    expect(within(logs).getByText("写回播客汇总失败")).toBeInTheDocument();
+    expect(within(logs).queryByText("抓取失败", { exact: true })).not.toBeInTheDocument();
+  });
+
   it("rejects an execution that belongs to another workflow", async () => {
     const controller:ApiController={workflowDelayMs:0,jobsDelayMs:0,jobsFail:false,jobsByPage:new Map([[1,[]]]),totalPages:1,batchGetCalls:0,calls:[],jobDetails:{902:makeJob(902,{workflow_id:999,executions:[]})}};
     window.history.replaceState({},"",`/workflows/${WORKFLOW_ID}/reports/902`);

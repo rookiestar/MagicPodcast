@@ -24,6 +24,7 @@ const outcomes = {
 } as const;
 
 type Outcome = keyof typeof outcomes;
+type PodcastResult = { outcome: Outcome; syncFailed: boolean };
 
 const categoryLabels: Readonly<Record<string, string>> = {
   access_denied: "访问被拒绝",
@@ -86,15 +87,20 @@ function classifyExecution(execution: Execution, finalAttempt?: Attempt): Outcom
 
   switch (execution.status) {
     case "failed":
+    case "success": {
+      const observedCategory = finalAttempt?.error_category;
+      const category = observedCategory && observedCategory !== "not_observed"
+        ? observedCategory
+        : execution.feed_error_category;
+      if (execution.status === "failed" && category !== "none") return "failed";
+
+      const source = observedCategory === "none" ? finalAttempt?.source_type : execution.feed_source_type;
+      return source === "alternative" ? "alternative" : "success";
+    }
     case "pending":
     case "running":
     case "skipped":
       return execution.status;
-    case "success":
-      return execution.feed_source_type === "alternative" ||
-        (finalAttempt?.error_category === "none" && finalAttempt.source_type === "alternative")
-        ? "alternative"
-        : "success";
     default:
       return "unknown";
   }
@@ -149,7 +155,7 @@ function formatDuration(duration: number) {
 
 function LogMetrics({ job, entries }: {
   job: Job;
-  entries: { outcome: Outcome }[];
+  entries: PodcastResult[];
 }) {
   const summary = job.root_cause_summary;
   const counts: Partial<Record<Outcome, number>> = {};
@@ -161,6 +167,7 @@ function LogMetrics({ job, entries }: {
   const completed = hasEntries ? primary + alternative : summary?.final_successes ?? 0;
   const failed = hasEntries ? counts.failed ?? 0 : summary?.final_failures ?? job.error_count;
   const unattempted = hasEntries ? counts.unattempted ?? 0 : summary?.unattempted_feeds ?? 0;
+  const syncFailed = entries.filter((entry) => entry.syncFailed).length;
   const total = hasEntries ? entries.length : summary?.total_feeds ?? job.podcasts_processed;
   const diagnosticCounts = [
     ["异常尝试", summary?.upstream_root_causes],
@@ -182,6 +189,7 @@ function LogMetrics({ job, entries }: {
       <p className={`${styles.metrics} ${styles.secondary}`}>
         {hasOutcomes && <span>原始来源成功 {primary}</span>}
         {hasOutcomes && <span>备用来源成功 {alternative}</span>}
+        {syncFailed > 0 && <span className={styles.failure}>抓取后同步失败 {syncFailed} 个</span>}
         {job.episodes_found !== job.episodes_created && <span>发现 {job.episodes_found} 集</span>}
         <span>新增 {job.episodes_created} 集</span>
         <span>报告匹配 {job.episodes_matched} 集</span>
@@ -212,22 +220,22 @@ function LogMetrics({ job, entries }: {
   );
 }
 
-function PodcastLog({ execution, attempts, outcome }: {
+function PodcastLog({ execution, attempts, outcome, syncFailed }: {
   execution: Execution;
   attempts: Attempt[];
-  outcome: Outcome;
-}) {
-  const status = outcomes[outcome];
+} & PodcastResult) {
+  const status = syncFailed ? { label: "同步失败", tone: "failure" } as const : outcomes[outcome];
   const title = execution.podcast_title || "未知节目";
   const finalAttempt = attempts.find((attempt) => attempt.is_final_result);
   const originalDenied = attempts.some((attempt) =>
     attempt.source_type === "primary" && deniedCategories.has(attempt.error_category),
   );
-  const detail = outcome === "failed"
+  const sourceNote = outcome === "alternative" && originalDenied ? "原地址被拒绝" : "";
+  const detail = [sourceNote, syncFailed ? outcomes[outcome].label : `新增 ${execution.episodes_created} 集`]
+    .filter(Boolean).join(" · ");
+  const statusDetail = outcome === "failed"
     ? describeFailure(execution, finalAttempt)
-    : outcome === "unattempted"
-      ? categoryLabels.unattempted
-      : [outcome === "alternative" && originalDenied ? "原地址被拒绝" : "", `新增 ${execution.episodes_created} 集`].filter(Boolean).join(" · ");
+    : outcome === "unattempted" ? categoryLabels.unattempted : detail;
   const technicalFields = [
     ["订阅地址", execution.podcast_feed_url],
     ["本次来源地址", execution.feed_source_url],
@@ -255,7 +263,7 @@ function PodcastLog({ execution, attempts, outcome }: {
         <IconChevronRight size={16} stroke={1.7} aria-hidden="true" className={styles.chevron} />
         <span className={styles.podcastLabel}>
           <strong>{title}</strong>
-          <span className={outcome === "failed" ? styles.failure : styles.secondary}>{detail}</span>
+          <span className={outcome === "failed" ? styles.failure : styles.secondary}>{statusDetail}</span>
         </span>
         <span className={`${styles.status} ${styles[status.tone]}`}>{status.label}</span>
       </summary>
@@ -339,9 +347,10 @@ export default function JobExecutionDetails({ job }: { job: Job }) {
   const entries = (job.executions ?? []).map((execution) => {
     const attempts = execution.podcast_id == null ? [] : attemptsByPodcast.get(execution.podcast_id) ?? [];
     const outcome = classifyExecution(execution, attempts.find((attempt) => attempt.is_final_result));
-    return { execution, attempts, outcome };
+    const syncFailed = execution.status === "failed" && (outcome === "success" || outcome === "alternative");
+    return { execution, attempts, outcome, syncFailed };
   });
-  entries.sort((a, b) => outcomes[a.outcome].order - outcomes[b.outcome].order);
+  entries.sort((a, b) => Number(b.syncFailed) - Number(a.syncFailed) || outcomes[a.outcome].order - outcomes[b.outcome].order);
 
   return (
     <div className={styles.details}>
@@ -349,8 +358,8 @@ export default function JobExecutionDetails({ job }: { job: Job }) {
       <section aria-labelledby={`job-${job.id}-podcast-logs`} className={styles.podcastLogs}>
         <h4 id={`job-${job.id}-podcast-logs`}>节目日志</h4>
         {entries.length > 0
-          ? entries.map(({ execution, attempts, outcome }) => (
-            <PodcastLog key={execution.id} execution={execution} attempts={attempts} outcome={outcome} />
+          ? entries.map((entry) => (
+            <PodcastLog key={entry.execution.id} {...entry} />
           ))
           : <p className={styles.secondary}>暂无节目执行记录</p>}
       </section>
