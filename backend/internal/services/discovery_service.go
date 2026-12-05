@@ -125,7 +125,7 @@ func (s *DiscoveryService) listRecentCandidateEpisodes(
 		limit = maxDiscoveryCandidateLimit
 	}
 	cutoff := s.now().UTC().Add(-discoveryRecentWindow)
-	recencyExpression := "julianday(COALESCE(episodes.fetched_at, episodes.created_at))"
+	cutoffMillis := cutoff.Round(time.Millisecond).UnixMilli()
 
 	// Discovery only reads episodes already persisted by configured workflows.
 	// It must not trigger or broaden podcast synchronization.
@@ -151,8 +151,8 @@ func (s *DiscoveryService) listRecentCandidateEpisodes(
 		Where("podcasts.is_subscribed = ?", true).
 		// 清单独有、尚未被普通同步实际识别的单集不具备候选资格（#378）。
 		Where("episodes.collection_only = 0").
-		Where(recencyExpression+" >= julianday(?)", cutoff).
-		Order(recencyExpression + " DESC").
+		Where("episodes.discovery_recent_ms >= ?", cutoffMillis).
+		Order("episodes.discovery_recent_ms DESC").
 		Order("episodes.id DESC").
 		Limit(limit).
 		Find(&episodes).Error

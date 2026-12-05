@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"magicpodcast/internal/database"
 	"magicpodcast/internal/handlers"
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/services"
@@ -24,7 +25,7 @@ import (
 func TestDiscoveryHandler_ListCandidates_ReturnsRecentLibraryEpisodes(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:discovery_handler?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.Episode{}, &models.EpisodeTriageDecision{}))
+	require.NoError(t, database.ApplyMigrations(db))
 
 	podcast := models.Podcast{
 		Title:        "真实个人库节目",
@@ -78,7 +79,7 @@ func TestDiscoveryHandler_ListCandidates_ReturnsRecentLibraryEpisodes(t *testing
 func TestDiscoveryHandler_ListCandidates_ExcludesUnsubscribedPodcasts(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:discovery_handler_subscriptions?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.Episode{}, &models.EpisodeTriageDecision{}))
+	require.NoError(t, database.ApplyMigrations(db))
 
 	subscribed := models.Podcast{
 		Title:        "已订阅节目",
@@ -157,12 +158,7 @@ func TestDiscoveryHandler_ListCandidates_RejectsInvalidLimit(t *testing.T) {
 func TestDiscoveryHandler_SummaryListAndCandidateDetailSplitHeavyContent(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:discovery_handler_summary?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(
-		&models.Podcast{},
-		&models.Episode{},
-		&models.EpisodeTriageDecision{},
-	))
-	require.NoError(t, db.Exec(models.EpisodeDiscoveryRecentIndexSQL).Error)
+	require.NoError(t, database.ApplyMigrations(db))
 
 	podcast := models.Podcast{
 		Title:        "按需详情节目",
@@ -236,8 +232,7 @@ func TestDiscoveryHandler_CancelStopsRecentRefreshWaitingForSQLite(t *testing.T)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.Episode{}))
-	require.NoError(t, db.Exec(models.EpisodeDiscoveryRecentIndexSQL).Error)
+	require.NoError(t, database.ApplyMigrations(db))
 
 	tx := db.Begin()
 	require.NoError(t, tx.Error)

@@ -48,7 +48,7 @@ if [ "${1:-}" = --status ]; then
 fi
 [ "$#" -eq 0 ] || { echo 'Usage: backup-db.sh [--status backup.db[.gz]]' >&2; exit 2; }
 
-if ! command -v sqlite3 >/dev/null 2>&1; then
+if ! sqlite_command -version >/dev/null 2>&1; then
   echo "sqlite3 is required but was not found." >&2
   exit 1
 fi
@@ -119,11 +119,11 @@ echo "Creating backup..."
 echo "  source: magicpodcast_sqlite"
 echo "  target: $(basename "$backup_file")"
 
-sqlite3 "$DB_PATH" ".timeout 5000" ".backup '$tmp_file'"
+sqlite_command "$DB_PATH" ".timeout 5000" ".backup '$tmp_file'"
 mv "$tmp_file" "$backup_file"
 
 record_status validating
-sqlite3 "$backup_file" "PRAGMA journal_mode=DELETE;" >/dev/null
+sqlite_command "$backup_file" "PRAGMA journal_mode=DELETE;" >/dev/null
 "$PROJECT_DIR/scripts/verify-db.sh" "$backup_file" >/dev/null
 rm -f "$backup_file-wal" "$backup_file-shm"
 

@@ -31,12 +31,14 @@ const SanitizerVersion = "v12"
 // v37 新增的 podcast_feed_reviews 是后台任务状态。快照移除该表的行，
 // 避免恢复开发数据时携带待执行的发现和补缺任务。
 // v39 snapshots discard processing events with their parent runs.
-const sanitizerSchemaFingerprint = "6ba473d45a0f3b68ccd05d35872bdd9eb5188e47e80a7dbc958afab940e6bacd"
+// v40 adds a derived integer recency key from retained episode timestamps.
+const sanitizerSchemaFingerprint = "0c0d06b437566184fd6c2dfdc1516a55c6b02669467acc085f96d7019dfd9ac7"
 
 // v38 adds the reviewed partial ordering index for recent updates. It
 // indexes existing episode timestamps. v39 adds the event lookup index and
 // two triggers scoped to processing run creation and state transitions.
-const sanitizerSchemaObjectsFingerprint = "d760e53d5c7e1bfd5b597078561385698da74d33f6402d2cca1f9e079f25b952"
+// v40 replaces the expression index and adds triggers for the integer key.
+const sanitizerSchemaObjectsFingerprint = "fa7ee1292c6f2c26189b6508db4ebd2e20d0549a1326cad1a3f2d64f17e11e92"
 
 var richTextURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 

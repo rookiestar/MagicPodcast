@@ -23,6 +23,8 @@ MagicPodcast 的本地 SQLite 数据库已经承载了播客、单集、标签�
 ./scripts/install-backup-agent.sh
 ```
 
+备份和校验可通过 `MAGICPODCAST_SQLITE_BIN` 指定 SQLite。未设置时，脚本优先使用 `backend/data/tools/sqlite3`，然后使用系统命令。恢复较早的备份时可选用生成该备份的应用所用版本，以兼容旧版发现页的表达式索引。
+
 也可以通过环境变量指定路径：
 
 ```bash

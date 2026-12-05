@@ -9,7 +9,7 @@ INPUT_PATH="${1:-$PROJECT_DIR/backend/data/magicpodcast.db}"
 DB_PATH="$INPUT_PATH"
 TEMP_DB=""
 
-if ! command -v sqlite3 >/dev/null 2>&1; then
+if ! sqlite_command -version >/dev/null 2>&1; then
   echo "sqlite3 is required but was not found." >&2
   exit 1
 fi
