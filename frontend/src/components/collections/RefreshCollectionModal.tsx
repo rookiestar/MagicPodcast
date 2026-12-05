@@ -181,7 +181,7 @@ export default function RefreshCollectionModal({
           {error && !loading && !preview && (
             <button
               type="button"
-              className="collection-btn-secondary"
+              className="editorial-quiet-action"
               onClick={() => setAttempt((value) => value + 1)}
             >
               重新刷新
@@ -288,7 +288,7 @@ export default function RefreshCollectionModal({
         <div className="editorial-modal-footer editorial-modal-actions">
           <button
             type="button"
-            className="collection-btn-secondary"
+            className="editorial-quiet-action"
             onClick={close}
             disabled={applying}
           >
