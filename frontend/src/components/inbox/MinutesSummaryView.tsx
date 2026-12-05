@@ -92,7 +92,16 @@ type LightboxGesture =
       origin: LightboxPan;
     };
 
+const minutesUpdateTime = new Intl.DateTimeFormat("zh-CN", {
+  month: "long",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
 interface MinutesSummaryViewProps {
+  updatedAt?: string;
   artifactSetId: number;
   content: string;
   mode?: "minutes" | "visual";
@@ -109,6 +118,7 @@ export default function MinutesSummaryView({
   artifactSetId,
   content,
   mode = "minutes",
+  updatedAt,
   keywords = [],
   decisions = [],
   quotes = [],
@@ -117,6 +127,10 @@ export default function MinutesSummaryView({
   visualItems = [],
   inlineImages = [],
 }: MinutesSummaryViewProps) {
+  const updated = updatedAt ? new Date(updatedAt) : null;
+  const updateLabel = updated && Number.isFinite(updated.getTime())
+    ? minutesUpdateTime.format(updated)
+    : null;
   const visibleKeywords = keywords.map((item) => item.trim()).filter(Boolean);
   const visibleDecisions = decisions.map((item) => item.trim()).filter(Boolean);
   const visibleQuotes = quotes.filter((item) => item.quote.trim());
@@ -396,10 +410,22 @@ export default function MinutesSummaryView({
         </section>
       ) : (
         <>
-          <header className={styles.minutesMasthead}>
-            <p className={styles.minutesAiNotice} role="note">
-              飞书妙记 · 内容由 AI 生成，可能不准确
-            </p>
+          <section
+            className={styles.minutesSection}
+            aria-labelledby={`${titleId}-summary`}
+          >
+            <header className={styles.minutesMasthead}>
+              <h2
+                id={`${titleId}-summary`}
+                className={styles.minutesSummaryTitle}
+              >
+                单集纪要
+              </h2>
+              <p className={styles.minutesAiNotice} role="note">
+                <span>飞书妙记 AI 生成，可能有误</span>
+                {updateLabel && <time dateTime={updatedAt}>{updateLabel} 更新</time>}
+              </p>
+            </header>
             {visibleKeywords.length > 0 && (
               <div className={styles.minutesKeywords}>
                 <span aria-hidden="true">关键词</span>
@@ -410,17 +436,6 @@ export default function MinutesSummaryView({
                 </ul>
               </div>
             )}
-          </header>
-          <section
-            className={styles.minutesSection}
-            aria-labelledby={`${titleId}-summary`}
-          >
-            <h2
-              id={`${titleId}-summary`}
-              className={styles.minutesSummaryTitle}
-            >
-              总结
-            </h2>
             <MarkdownViewer
               content={minutesContent}
               renderImage={isVisualMode ? undefined : renderInlineImage}

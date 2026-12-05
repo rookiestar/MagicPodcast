@@ -1112,3 +1112,54 @@ func newProcessingServiceWithResolver(
 	)
 	return NewService(db, allOptions...), resolver
 }
+
+func TestRunJournalPersistsStepTimesAcrossReadsAndRetries(t *testing.T) {
+	db := openProcessingTestDB(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 4, 15, 23, 9, 0, time.UTC)
+	service := newProcessingService(db, WithClock(func() time.Time { return now }))
+	run := startProcessingRun(t, service, createProcessingEpisode(t, db, true, "journal").ID)
+	engine := &Engine{service: service}
+	now = now.Add(time.Second)
+	_, err := engine.beginQueuedAttempt(ctx, run.ID)
+	require.NoError(t, err)
+
+	// Distinct phases in one clock tick survive a later poll and a new service.
+	phaseTime := now.Add(10 * time.Second)
+	now = phaseTime
+	save := func(phase string) {
+		state, err := json.Marshal(map[string]string{"phase": phase, "file_token": "private-test-value"})
+		require.NoError(t, err)
+		require.NoError(t, engine.saveCheckpoint(ctx, run.ID, StepTranscription, feishuMinutesAdapterName, "v1", ExternalProgressWaiting, state))
+	}
+	save(feishuPhaseDriveIntent)
+	save(feishuPhaseDriveUploaded)
+	now = now.Add(time.Second)
+	save(feishuPhaseDriveUploaded)
+	retry, err := engine.handleStepError(ctx, run.ID, NewAdapterError("temporary", "temporary failure", true), nil, "")
+	require.NoError(t, err)
+	require.NotNil(t, retry.NextAttemptAt)
+	now = retry.NextAttemptAt.Add(time.Second)
+	_, err = engine.beginQueuedAttempt(ctx, run.ID)
+	require.NoError(t, err)
+	_, err = engine.handleStepError(ctx, run.ID, NewAdapterError("permanent", "cannot continue", false), nil, "")
+	require.NoError(t, err)
+
+	loaded, err := newProcessingService(db).GetProcessingRun(ctx, run.ID)
+	require.NoError(t, err)
+	require.Len(t, loaded.Events, 7)
+	want := []string{"failed", "started", "retry_scheduled", "milestone", "milestone", "started", "created"}
+	for i, kind := range want {
+		require.Equal(t, kind, loaded.Events[i].Kind)
+	}
+	require.Equal(t, StepTranscription, loaded.Events[0].Step)
+	require.Equal(t, "permanent", loaded.Events[0].ErrorCode)
+	require.Equal(t, 2, loaded.Events[1].Attempt)
+	require.Equal(t, "temporary", loaded.Events[2].ErrorCode)
+	require.Equal(t, feishuPhaseDriveUploaded, loaded.Events[3].Step)
+	require.Equal(t, phaseTime, loaded.Events[3].OccurredAt.UTC())
+	require.Equal(t, feishuPhaseDriveIntent, loaded.Events[4].Step)
+	public, err := json.Marshal(loaded.Events)
+	require.NoError(t, err)
+	require.NotContains(t, string(public), "private-test-value")
+}
