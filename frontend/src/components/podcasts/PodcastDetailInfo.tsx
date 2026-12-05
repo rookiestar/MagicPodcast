@@ -1,6 +1,7 @@
 "use client";
 
-import { IconExternalLink, IconFlame } from "@tabler/icons-react";
+import { IconExternalLink, IconFlame, IconPlus } from "@tabler/icons-react";
+import EditorialTitle, { pageTitleFontWaitMs } from "@/components/layout/EditorialTitle";
 import {
   formatPodcastDetailMetaLine,
   getPodcastDetailInfoCoverUrl,
@@ -9,6 +10,7 @@ import {
   shouldShowPodcastWebsiteLink,
 } from "@/lib/podcastDetailDisplay";
 import { getPodcastCardEpisodeCountText } from "@/lib/podcastCardDisplay";
+import { formatDate, isValidDisplayDate } from "@/lib/timeUtils";
 import type { Podcast, Tag } from "@/types";
 import { PodcastDescription } from "./PodcastDescription";
 import PodcastCover from "./PodcastCover";
@@ -29,225 +31,106 @@ interface PodcastDetailInfoProps {
   onTagsChange: (tags: Tag[]) => void;
 }
 
-function PodcastDetailSourceLinks({ podcast }: { podcast: Podcast }) {
-  const showWebsiteLink = shouldShowPodcastWebsiteLink(podcast.link);
-  const showPopularityBadge = shouldShowPodcastPopularityBadge(
-    podcast.popularity_score,
-  );
-
-  if (!showWebsiteLink && !showPopularityBadge) {
-    return null;
-  }
-
-  return (
-    <div className="podcast-reading-links">
-      {showWebsiteLink && (
-        <a
-          href={podcast.link}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="podcast-reading-source-link"
-        >
-          节目官网
-          <IconExternalLink aria-hidden="true" stroke={1.7} />
-        </a>
-      )}
-      {showPopularityBadge && (
-        <span className="podcast-reading-popularity">
-          <IconFlame aria-hidden="true" stroke={1.7} />
-          热度 {podcast.popularity_score}/10
-        </span>
-      )}
-    </div>
-  );
-}
-
-function PodcastDetailManagement({
+export default function PodcastDetailInfo({
+  podcast,
   tags,
   notes,
   isEditingNotes,
   isSavingNotes,
   isUpdatingTags,
-  textareaRows,
-  readOnlyClassName,
   onNotesChange,
   onEditNotes,
   onSaveNotes,
   onCancelNotesEdit,
   onTagsChange,
-}: Omit<PodcastDetailInfoProps, "podcast"> & {
-  textareaRows: number;
-  readOnlyClassName: string;
-}) {
+}: PodcastDetailInfoProps) {
+  const oldestEpisodeDate = isValidDisplayDate(podcast.oldest_episode_date)
+    ? formatDate(podcast.oldest_episode_date)
+    : null;
+  const showPopularity = shouldShowPodcastPopularityBadge(podcast.popularity_score);
+  const showWebsite = shouldShowPodcastWebsiteLink(podcast.link);
+
   return (
-    <>
-      <div className="podcast-tag-controls text-sm">
-        <span className="podcast-management-label">标签</span>
-        <div className="mt-2">
+    <article className="podcast-reading-hero" aria-label={podcast.title}>
+      <div className="podcast-reading-copy">
+        <figure className="podcast-reading-cover">
+          <PodcastCover
+            coverUrl={getPodcastDetailInfoCoverUrl(podcast)}
+            title={podcast.title}
+            priority="high"
+            sizes="(max-width: 767px) 72px, 96px"
+          />
+        </figure>
+        <header className="podcast-reading-heading">
+          <EditorialTitle as="h1" fontWaitMs={pageTitleFontWaitMs} className="type-section-title">
+            {podcast.title}
+          </EditorialTitle>
+          <p className="podcast-reading-meta type-secondary">
+            {formatPodcastDetailMetaLine(
+              podcast.author,
+              podcast.episode_count,
+              podcast.newest_episode_date,
+              getPodcastCardEpisodeCountText(podcast),
+              getPodcastDetailUpdateText(podcast),
+            )}
+          </p>
+          {(oldestEpisodeDate || showPopularity || showWebsite) && (
+            <div className="podcast-reading-facts type-secondary">
+              {oldestEpisodeDate && <span>最早单集 {oldestEpisodeDate}</span>}
+              {(showPopularity || showWebsite) && (
+                <div className="podcast-reading-fact-actions">
+                  {showPopularity && (
+                    <span className="podcast-reading-popularity type-label">
+                      <IconFlame size={16} aria-hidden="true" stroke={1.7} />
+                      热度 {podcast.popularity_score}/10
+                    </span>
+                  )}
+                  {showWebsite && (
+                    <a
+                      href={podcast.link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="editorial-quiet-action type-label"
+                    >
+                      节目官网
+                      <IconExternalLink size={15} aria-hidden="true" stroke={1.7} />
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </header>
+
+        <PodcastDescription description={podcast.description} />
+      </div>
+
+      <div className="podcast-reading-management" role="region" aria-label="标签与备注">
+        <div className="podcast-reading-tags">
+          <p className="podcast-tag-heading type-label">标签</p>
           <PodcastTagPicker
             tags={tags}
             isUpdatingTags={isUpdatingTags}
             onTagsChange={onTagsChange}
           />
         </div>
-      </div>
-      <PodcastNotesEditor
-        notes={notes}
-        isEditingNotes={isEditingNotes}
-        isSavingNotes={isSavingNotes}
-        textareaRows={textareaRows}
-        editButtonClassName="podcast-management-link"
-        saveButtonClassName="editorial-btn editorial-btn--primary"
-        cancelButtonClassName="podcast-management-secondary"
-        readOnlyClassName={readOnlyClassName}
-        emptyClassName="podcast-notes-empty"
-        onNotesChange={onNotesChange}
-        onEditNotes={onEditNotes}
-        onSaveNotes={onSaveNotes}
-        onCancelNotesEdit={onCancelNotesEdit}
-      />
-    </>
-  );
-}
-
-export function MobilePodcastDetailInfo({
-  podcast,
-  tags,
-  notes,
-  isEditingNotes,
-  isSavingNotes,
-  isUpdatingTags,
-  onNotesChange,
-  onEditNotes,
-  onSaveNotes,
-  onCancelNotesEdit,
-  onTagsChange,
-}: PodcastDetailInfoProps) {
-  const coverUrl = getPodcastDetailInfoCoverUrl(podcast);
-
-  return (
-    <article
-      className="podcast-reading-mobile md:hidden"
-      aria-label={podcast.title}
-    >
-      <header className="podcast-reading-mobile-header">
-        <div className="podcast-reading-mobile-cover">
-          <PodcastCover
-            coverUrl={coverUrl}
-            title={podcast.title}
-            priority="low"
-            sizes="96px"
-          />
-        </div>
-        <div className="min-w-0 flex-1">
-          <h1>{podcast.title}</h1>
-          <p className="podcast-reading-meta">
-            {formatPodcastDetailMetaLine(
-              podcast.author,
-              podcast.episode_count,
-              podcast.newest_episode_date,
-                getPodcastCardEpisodeCountText(podcast),
-                getPodcastDetailUpdateText(podcast),
-            )}
-          </p>
-        </div>
-      </header>
-
-      <PodcastDetailSourceLinks podcast={podcast} />
-      <PodcastDescription description={podcast.description} />
-
-      <div
-        className="podcast-reading-mobile-management"
-        role="region"
-        aria-label="节目管理"
-      >
-        <PodcastDetailManagement
-          tags={tags}
+        <PodcastNotesEditor
           notes={notes}
           isEditingNotes={isEditingNotes}
           isSavingNotes={isSavingNotes}
-          isUpdatingTags={isUpdatingTags}
           textareaRows={3}
+          editButtonClassName="editorial-quiet-action type-label"
+          saveButtonClassName="editorial-btn editorial-btn--primary"
+          cancelButtonClassName="editorial-btn editorial-btn--ghost"
           readOnlyClassName="podcast-notes-readonly"
+          emptyClassName="editorial-quiet-action editorial-quiet-action--icon podcast-add-action"
+          addButtonContent={<IconPlus stroke={2.2} aria-hidden="true" />}
           onNotesChange={onNotesChange}
           onEditNotes={onEditNotes}
           onSaveNotes={onSaveNotes}
           onCancelNotesEdit={onCancelNotesEdit}
-          onTagsChange={onTagsChange}
         />
       </div>
-    </article>
-  );
-}
-
-export function DesktopPodcastDetailInfo({
-  podcast,
-  tags,
-  notes,
-  isEditingNotes,
-  isSavingNotes,
-  isUpdatingTags,
-  onNotesChange,
-  onEditNotes,
-  onSaveNotes,
-  onCancelNotesEdit,
-  onTagsChange,
-}: PodcastDetailInfoProps) {
-  const coverUrl = getPodcastDetailInfoCoverUrl(podcast);
-
-  return (
-    <article
-      className="podcast-reading-hero hidden md:grid"
-      aria-label={podcast.title}
-    >
-      <section className="podcast-reading-copy">
-        <header className="podcast-reading-heading">
-          <figure className="podcast-reading-cover">
-            <PodcastCover
-              coverUrl={coverUrl}
-              title={podcast.title}
-              priority="low"
-              sizes="96px"
-            />
-          </figure>
-          <div className="podcast-reading-heading-copy">
-            <h1>{podcast.title}</h1>
-            <p className="podcast-reading-meta">
-              {formatPodcastDetailMetaLine(
-                podcast.author,
-                podcast.episode_count,
-                podcast.newest_episode_date,
-                getPodcastCardEpisodeCountText(podcast),
-                getPodcastDetailUpdateText(podcast),
-              )}
-            </p>
-          </div>
-        </header>
-
-        <PodcastDetailSourceLinks podcast={podcast} />
-        <PodcastDescription description={podcast.description} />
-      </section>
-
-      <aside
-        className="podcast-reading-management"
-        role="region"
-        aria-label="标签与备注"
-      >
-        <PodcastDetailManagement
-          tags={tags}
-          notes={notes}
-          isEditingNotes={isEditingNotes}
-          isSavingNotes={isSavingNotes}
-          isUpdatingTags={isUpdatingTags}
-          textareaRows={4}
-          readOnlyClassName="podcast-notes-readonly"
-          onNotesChange={onNotesChange}
-          onEditNotes={onEditNotes}
-          onSaveNotes={onSaveNotes}
-          onCancelNotesEdit={onCancelNotesEdit}
-          onTagsChange={onTagsChange}
-        />
-      </aside>
     </article>
   );
 }

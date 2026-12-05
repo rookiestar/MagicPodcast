@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { IconArrowLeft } from "@tabler/icons-react";
 import { positiveID, singleParam } from "@/lib/navigation";
 import { useParams, useSearchParams } from "next/navigation";
 import { useCallback } from "react";
@@ -20,9 +22,7 @@ import { getPodcastSyncControl } from "@/lib/podcastSyncControl";
 import {
   canAutoLoadMorePodcastEpisodes,
   getPodcastDetailCoverUrl,
-  getPodcastDetailDescription,
   getPodcastDetailErrorMessage,
-  getPodcastDetailTitle,
   parsePodcastDetailId,
 } from "@/lib/podcastDetailState";
 import PageLayout from "@/components/layout/PageLayout";
@@ -145,14 +145,15 @@ export default function PodcastDetailPage() {
     <PageLayout
       rootClassName="editorial-page-shell"
       className="podcast-detail-page"
-      toolbar={{
-        breadcrumbs: [{ label: "返回列表", href: backUrl }],
-        title: getPodcastDetailTitle(podcast),
-        description: getPodcastDetailDescription(podcast, episodes.length),
-        className: "editorial-page-toolbar",
-      }}
     >
-      <div className="podcast-detail-content py-6">
+      <main className="podcast-detail-content">
+        <nav aria-label="返回播客列表" className="podcast-detail-back">
+          <Link href={backUrl} prefetch={false} className="editorial-quiet-action type-label">
+            <IconArrowLeft size={17} aria-hidden="true" />
+            返回列表
+          </Link>
+        </nav>
+        {podcastLoading && <p className="type-secondary" role="status">正在加载节目…</p>}
         {searchParams.has("episode_id") && !positiveID(targetEpisodeId) && <p role="alert">单集卡片地址无效，无法定位。</p>}
         <PodcastDetailContent
           onQueueChange={updateEpisodeQueue}
@@ -179,7 +180,7 @@ export default function PodcastDetailPage() {
           onRetryEpisodes={retryEpisodes}
           syncControl={syncControl}
         />
-      </div>
+      </main>
     </PageLayout>
   );
 }

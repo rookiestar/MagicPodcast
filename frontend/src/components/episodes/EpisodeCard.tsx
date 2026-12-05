@@ -1,6 +1,5 @@
 "use client";
 
-import EditorialTitle from "@/components/layout/EditorialTitle";
 import EpisodeQueueMenu from "./EpisodeQueueMenu";
 import EpisodeLink from "./EpisodeLink";
 import { IconBrandYoutube, IconPlayerPlay } from "@tabler/icons-react";
@@ -49,7 +48,13 @@ function EpisodeCard({
 }: EpisodeCardProps) {
   const durationLabel = formatEpisodeDuration(episode.duration);
   const fileSizeLabel = formatEpisodeFileSize(episode.enclosure_length);
+  const titleNumber = episode.title.trimStart().match(/^#?(\d+)\s*[.．、:：]/u)?.[1];
   const episodeNumberLabel = formatEpisodeNumber(episode.episode_no);
+  const notes = episode.show_notes ?? "";
+  const summary = notes.trimStart()
+    .replace(/^【([^】]+)】\s*(?=\1[：:])/u, "")
+    .replace(/\s+/gu, " ")
+    .trim();
   const originalAccess = planOriginalEpisodeAccess(episode.link);
   const originalOpenUrl =
     originalAccess.state === "openable" ? originalAccess.openUrl : null;
@@ -59,7 +64,7 @@ function EpisodeCard({
     originalOpenUrl,
   );
   const showNotes = shouldShowEpisodeShowNotes(
-    episode.show_notes,
+    notes,
     episode.has_show_notes,
   );
   const showNotesState = useEpisodeShowNotes(
@@ -68,109 +73,49 @@ function EpisodeCard({
     showNotesStore,
   );
   return (
-    <div className="podcast-episode-card">
-      {/* Content */}
-      <div className="podcast-episode-card-inner">
-        {/* Title with Thumbnail */}
-        <div className="flex items-start gap-2 sm:gap-3 mb-3">
-          <EpisodeThumbnail
-            episode={episode}
-            podcastCover={podcastCover}
-            index={index}
-            priority={priority}
-          />
-
-          {/* Title, Meta Info and Play Button */}
-          <div className="flex-1 min-w-0">
-            {/* Title with Play Button */}
-            <div className="podcast-episode-card-heading">
-              <EpisodeLink
-                episodeID={episode.id}
-                source="podcast"
-                href={`/episodes/${episode.id}?from=podcast`}
-                className="podcast-episode-title line-clamp-2"
-                data-editorial-display-text="true"
-              >
-                <EditorialTitle>{episode.title}</EditorialTitle>
-              </EpisodeLink>
-
-              <div className="podcast-episode-actions">
-                <EpisodeQueueMenu
-                  key={episode.id}
-                  episode={episode}
-                  onQueueChange={onQueueChange}
-                  activeFocusEpisodeId={activeFocusEpisodeId}
-                  onFocusPromptChange={onFocusPromptChange}
-                />
-                {showPlayButton && (
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      window.open(episode.medium_url, "_blank");
-                    }}
-                    className="podcast-episode-play"
-                    aria-label="听音频"
-                    title="听音频"
-                  >
-                    <IconPlayerPlay aria-hidden="true" stroke={1.8} />
-                  </button>
-                )}
-                {videoAction.show && (
-                  <a
-                    href={videoAction.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="podcast-episode-video"
-                    aria-label="看视频"
-                    title="看视频"
-                  >
-                    <IconBrandYoutube aria-hidden="true" stroke={1.8} />
-                  </a>
-                )}
-              </div>
-            </div>
-
-            {/* Meta Info */}
-            <div className="podcast-episode-meta">
-              {episodeNumberLabel && (
-                <span className="podcast-episode-number">
-                  {episodeNumberLabel}
-                </span>
-              )}
-              <span>{formatDate(episode.published_date)}</span>
-              {durationLabel && (
-                <>
-                  <span aria-hidden="true">/</span>
-                  <span>{durationLabel}</span>
-                </>
-              )}
-              {fileSizeLabel && (
-                <>
-                  <span aria-hidden="true">/</span>
-                  <span>{fileSizeLabel}</span>
-                </>
-              )}
-              {originalAccess.state !== "openable" && (
-                <>
-                  <span aria-hidden="true">/</span>
-                  <span
-                    className="podcast-episode-original-state"
-                    data-original-access={originalAccess.state}
-                  >
-                    {originalEpisodeAccessText(originalAccess)}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
+    <article className="podcast-episode-card">
+      <EpisodeThumbnail
+        episode={episode}
+        podcastCover={podcastCover}
+        index={index}
+        priority={priority}
+      />
+      <div className="podcast-episode-copy">
+        <h3 className="type-reading">
+          <EpisodeLink
+            episodeID={episode.id}
+            source="podcast"
+            href={`/episodes/${episode.id}?from=podcast`}
+            className="podcast-episode-title"
+            title={episode.title}
+          >
+            {episode.title}
+          </EpisodeLink>
+        </h3>
+        <div className="podcast-episode-meta type-secondary">
+          {episodeNumberLabel && (!titleNumber || episodeNumberLabel !== `#${titleNumber}`) && (
+            <span>{episodeNumberLabel}</span>
+          )}
+          <span>{formatDate(episode.published_date)}</span>
+          {durationLabel && <span>{durationLabel}</span>}
+          {fileSizeLabel && <span>{fileSizeLabel}</span>}
+          {originalAccess.state !== "openable" && (
+            <span data-original-access={originalAccess.state}>
+              {originalEpisodeAccessText(originalAccess)}
+            </span>
+          )}
         </div>
-
-        {/* Show Notes */}
+        {showNotes && summary && (
+          <p className="podcast-episode-show-notes-preview type-secondary">
+            {summary}
+          </p>
+        )}
+      </div>
+      <div className="podcast-episode-actions">
         {showNotes && (
           <EpisodeShowNotes
             title={episode.title}
-            summary={episode.show_notes}
+            summary={notes}
             isExpanded={showNotesState.isExpanded}
             status={showNotesState.status}
             document={showNotesState.document}
@@ -178,11 +123,43 @@ function EpisodeCard({
             onRetry={() => void showNotesState.retry()}
           />
         )}
-        {originalAccess.state === "openable" && (
-          <OriginalEpisodeActions access={originalAccess} />
-        )}
+        <div className="podcast-episode-media-actions">
+          <EpisodeQueueMenu
+            key={episode.id}
+            episode={episode}
+            onQueueChange={onQueueChange}
+            activeFocusEpisodeId={activeFocusEpisodeId}
+            onFocusPromptChange={onFocusPromptChange}
+          />
+          {showPlayButton && (
+            <button
+              type="button"
+              onClick={() => window.open(episode.medium_url, "_blank")}
+              className="editorial-quiet-action editorial-quiet-action--icon"
+              aria-label="听音频"
+              title="听音频"
+            >
+              <IconPlayerPlay size={19} aria-hidden="true" stroke={1.8} />
+            </button>
+          )}
+          {videoAction.show && (
+            <a
+              href={videoAction.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="editorial-quiet-action editorial-quiet-action--icon"
+              aria-label="看视频"
+              title="看视频"
+            >
+              <IconBrandYoutube size={19} aria-hidden="true" stroke={1.8} />
+            </a>
+          )}
+          {originalAccess.state === "openable" && (
+            <OriginalEpisodeActions access={originalAccess} />
+          )}
+        </div>
       </div>
-    </div>
+    </article>
   );
 }
 

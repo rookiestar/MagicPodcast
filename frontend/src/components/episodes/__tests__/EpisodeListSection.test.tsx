@@ -89,7 +89,7 @@ describe("EpisodeListSection", () => {
       />,
     );
 
-    expect(screen.getByText("单集列表 (218 集)")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "单集列表 218 集" })).toBeInTheDocument();
     expect(screen.getAllByTestId("episode-card")).toHaveLength(2);
     expect(screen.getByText("Episode 1")).toBeInTheDocument();
     expect(container.querySelector("#episode-1")).toHaveStyle({

@@ -136,10 +136,7 @@ describe("EpisodeCard", () => {
       "href",
       "/episodes/1?from=podcast",
     );
-    expect(screen.getByRole("link", { name: "单集标题" })).toHaveAttribute(
-      "data-editorial-display-text",
-      "true",
-    );
+    expect(screen.getByRole("heading", { name: "单集标题", level: 3 })).toBeVisible();
     expect(screen.getByText("#12")).toBeInTheDocument();
     expect(screen.getByText("1小时1分1秒")).toBeInTheDocument();
     expect(screen.getByText("2.3 MB")).toBeInTheDocument();
@@ -155,6 +152,17 @@ describe("EpisodeCard", () => {
       "_blank",
     );
     openSpy.mockRestore();
+  });
+
+  it("keeps the preview compact when the source repeats the episode number and host heading", () => {
+    render(<TestEpisodeCard episode={makeEpisode({
+      title: "12. 单集标题",
+      show_notes: "【本期主播】\n\n本期主播：甲、乙\n\n【本期简介】\n\n摘要。",
+    })} />);
+
+    expect(screen.queryByText("#12")).not.toBeInTheDocument();
+    expect(screen.getByText("本期主播：甲、乙 【本期简介】 摘要。")).toBeVisible();
+    expect(screen.getByRole("button", { name: "阅读简介" })).toBeVisible();
   });
 
   it("shows 看视频 only for available episodes and opens the page instead of HLS", () => {

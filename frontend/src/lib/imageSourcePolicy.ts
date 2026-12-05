@@ -42,6 +42,7 @@ export const APPROVED_IMAGE_HOSTS = [
   "jsftwafp1d.feishu.cn",
   "justpodmedia.com",
   "lexfridman.com",
+  "media-one.wavpub.com",
   "media.redcircle.com",
   "media.smfm2016.com",
   "media.wavpub.com",

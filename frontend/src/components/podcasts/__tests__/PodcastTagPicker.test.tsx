@@ -49,7 +49,7 @@ describe("PodcastTagPicker", () => {
     );
 
     expect(screen.getByText("科技")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "＋ 添加标签" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "添加标签" })).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: "添加标签" })).not.toBeInTheDocument();
   });
 
@@ -59,7 +59,7 @@ describe("PodcastTagPicker", () => {
       <PodcastTagPicker tags={selected} onTagsChange={onTagsChange} />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "＋ 添加标签" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加标签" }));
     const search = screen.getByPlaceholderText("搜索标签");
     expect(screen.getByRole("option", { name: /科技/ })).toHaveAttribute(
       "aria-selected",
@@ -89,7 +89,7 @@ describe("PodcastTagPicker", () => {
     fireEvent.click(screen.getByRole("button", { name: "删除标签 科技" }));
     expect(onTagsChange).toHaveBeenCalledWith([]);
 
-    fireEvent.click(screen.getByRole("button", { name: "＋ 添加标签" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加标签" }));
     fireEvent.click(screen.getByRole("option", { name: /科技/ }));
     expect(onTagsChange).toHaveBeenLastCalledWith([]);
   });
@@ -100,7 +100,7 @@ describe("PodcastTagPicker", () => {
       <PodcastTagPicker tags={[]} onTagsChange={onTagsChange} />,
     );
 
-    const add = screen.getByRole("button", { name: "＋ 添加标签" });
+    const add = screen.getByRole("button", { name: "添加标签" });
     fireEvent.click(add);
     const search = screen.getByPlaceholderText("搜索标签");
     fireEvent.keyDown(search, { key: "ArrowDown" });
@@ -119,7 +119,7 @@ describe("PodcastTagPicker", () => {
     const onTagsChange = vi.fn();
     render(<PodcastTagPicker tags={selected} onTagsChange={onTagsChange} />);
 
-    const add = screen.getByRole("button", { name: "＋ 添加标签" });
+    const add = screen.getByRole("button", { name: "添加标签" });
     await user.click(add);
     const search = screen.getByPlaceholderText("搜索标签");
     await waitFor(() => expect(search).toHaveFocus());
@@ -144,7 +144,7 @@ describe("PodcastTagPicker", () => {
       />,
     );
 
-    expect(screen.getByRole("button", { name: "＋ 添加标签" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "添加标签" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "删除标签 科技" })).toBeDisabled();
   });
 

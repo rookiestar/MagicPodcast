@@ -7,11 +7,13 @@ import {
 } from "../imageSourcePolicy";
 
 describe("imageSourcePolicy", () => {
-  it("proxies an approved image host through the same-origin backend", () => {
-    expect(
-      getSafeImageSource("https://i.typlog.com/cover.jpg"),
-    ).toBe("/images/proxy?url=https%3A%2F%2Fi.typlog.com%2Fcover.jpg");
-  });
+  it.each(["i.typlog.com", "media-one.wavpub.com"])(
+    "proxies images from %s through the same-origin backend",
+    (host) => {
+      const cover = `https://${host}/cover.jpg`;
+      expect(getSafeImageSource(cover)).toBe(`/images/proxy?url=${encodeURIComponent(cover)}`);
+    },
+  );
 
   it("rejects unreviewed hosts, userinfo, ports, and protocol-relative URLs", () => {
     expect(isApprovedRemoteImageUrl("https://evil.example/cover.jpg")).toBe(

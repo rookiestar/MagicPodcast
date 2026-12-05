@@ -60,10 +60,13 @@ describe("episode list action queue flow", () => {
   it.each(["inbox", "focus", "someday"] as const)("adds an uncollected episode to %s and reads it back on remount", async (target) => {
     vi.mocked(consumptionApi.setQueue).mockResolvedValue(canonical(target));
     const view = render(<Harness />);
+    const uncollected = await screen.findByRole("button", { name: "加入队列，单集 1，打开队列菜单" });
+    expect(uncollected.querySelector("[data-queue-status]")).toBeNull();
     await openMenu();
     const label = { inbox: "Inbox", focus: "Focus", someday: "Someday" }[target];
     fireEvent.click(screen.getByRole("menuitem", { name: label }));
-    expect(await screen.findByRole("button", { name: `${label}，单集 1，打开队列菜单` })).toBeVisible();
+    const updatedTrigger = await screen.findByRole("button", { name: `${label}，单集 1，打开队列菜单` });
+    expect(updatedTrigger.querySelector(`[data-queue-status="${target}"]`)).toHaveTextContent(label);
     expect(consumptionApi.setQueue).toHaveBeenCalledWith(1, target, { acknowledgeFocusLimit: false });
     view.unmount();
     vi.mocked(episodeApi.listByPodcast).mockResolvedValue(page([episode(1, target)]));
@@ -89,7 +92,7 @@ describe("episode list action queue flow", () => {
     expect(await screen.findByRole("button", { name: "Someday，单集 2，打开队列菜单" })).toBeVisible();
     await act(async () => reject(new Error("暂时无法保存")));
     expect(screen.getByRole("alert")).toHaveTextContent("暂时无法保存");
-    expect(trigger).toHaveTextContent("Inbox");
+    expect(trigger.querySelector('[data-queue-status="inbox"]')).toHaveTextContent("Inbox");
     fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "重试" }));
     expect(await screen.findByRole("button", { name: "Someday，单集 1，打开队列菜单" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Someday，单集 2，打开队列菜单" })).toBeVisible();
@@ -123,6 +126,8 @@ describe("episode list action queue flow", () => {
     vi.mocked(consumptionApi.setQueue).mockResolvedValue(canonical("inbox"));
     render(<Harness />);
     await openMenu("Done");
+    expect(screen.getByRole("button", { name: "Done，单集 1，打开队列菜单" })
+      .querySelector('[data-queue-status="done"]')).toHaveTextContent("Done");
     expect(screen.getByRole("menu", { name: "重新处理，加入" })).toBeVisible();
     expect(screen.queryByRole("menuitem", { name: /Done|完成/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("menuitem", { name: "Inbox" }));

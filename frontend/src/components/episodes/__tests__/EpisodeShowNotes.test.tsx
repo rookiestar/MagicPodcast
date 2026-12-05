@@ -10,14 +10,13 @@ function Reader({ status = "success" }: { status?: "success" | "loading" | "erro
     onToggle={() => setOpen(v => !v)} onRetry={() => {}} />;
 }
 describe("EpisodeShowNotes reader", () => {
-  it("keeps the card summary and opens a named modal only on request", () => {
+  it("opens a named modal only on request", () => {
     render(<Reader />);
-    fireEvent.mouseEnter(screen.getByText("三行摘要"));
+    fireEvent.mouseEnter(screen.getByRole("button", {name:"阅读简介"}));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", {name:"阅读简介"}));
     const dialog = screen.getByRole("dialog", {name:"测试单集"});
     expect(within(dialog).getByText("全文末段")).toBeVisible();
-    expect(screen.getByText("三行摘要")).toBeVisible();
     expect(screen.getByRole("button", {name:"关闭简介"})).toHaveFocus();
     fireEvent.keyDown(screen.getByRole("button", {name:"关闭简介"}), {key:"Tab", shiftKey:true});
     expect(screen.getByRole("region", {name:"完整 Show Notes"})).toHaveFocus();

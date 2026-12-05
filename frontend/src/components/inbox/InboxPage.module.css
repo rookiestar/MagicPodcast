@@ -950,7 +950,22 @@
   font-weight: 600;
 }
 
-.queueMenuTrigger[aria-expanded="true"] svg {
+.episodeQueueStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  color: var(--queue-accent);
+  background-color: color-mix(in srgb, var(--queue-accent) 12%, var(--editorial-surface));
+  white-space: nowrap;
+}
+
+.episodeQueueStatus[data-queue-status="focus"] {
+  color: var(--orange-dark);
+}
+
+.queueMenuTrigger[aria-expanded="true"] > svg {
   transform: rotate(180deg);
 }
 
