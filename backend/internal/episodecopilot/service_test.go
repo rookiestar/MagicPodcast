@@ -779,3 +779,22 @@ func (f *fakeRuntime) CancelledExecutions() []codexruntime.ExecutionID {
 	defer f.mu.Unlock()
 	return append([]codexruntime.ExecutionID(nil), f.cancelled...)
 }
+
+func TestPreviousTurnIsUsedOnlyInToolFreeAnswer(t *testing.T) {
+	request := QuestionRequest{
+		EpisodeID: 1,
+		Question:  "请举个例子",
+		PreviousTurn: &PreviousTurn{
+			Question: "什么是权限收窄？",
+			Answer:   "上一轮示例内容",
+		},
+	}
+	normalized, err := normalizeQuestionRequest(request)
+	require.NoError(t, err)
+	require.NotContains(t, buildResearchPrompt(normalized, EpisodeContext{}), request.PreviousTurn.Answer)
+	require.Contains(t, buildAnswerPrompt(normalized, EpisodeContext{}, researchResult{}), request.PreviousTurn.Answer)
+
+	request.PreviousTurn.Answer = strings.Repeat("例", maxPreviousAnswerRunes+1)
+	_, err = normalizeQuestionRequest(request)
+	require.ErrorIs(t, err, ErrInvalidQuestion)
+}

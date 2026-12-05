@@ -54,6 +54,7 @@ import {
   updateQuery,
   useUnsavedNavigation,
 } from "@/lib/navigation";
+import EpisodeCopilotMark from "./EpisodeCopilotMark";
 import EpisodeCopilotPanel from "./EpisodeCopilotPanel";
 import EpisodeProcessingPanel, {
   type EpisodeProcessingHeaderState,
@@ -716,8 +717,9 @@ export default function ConsumptionDetailPanel({
   readFailure,
   onRetryRead,
 }: ConsumptionDetailPanelProps) {
-  const copilotWorkspaceRef = useRef<HTMLElement>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
+  const showNotesSectionRef = useRef<HTMLElement>(null);
+  const [showNotesLocation, setShowNotesLocation] = useState<{ timestamp?: string } | null>(null);
   const pageRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const copilotTriggerRef = useRef<HTMLButtonElement>(null);
@@ -734,7 +736,9 @@ export default function ConsumptionDetailPanel({
   });
   const [isMobileViewport, setIsMobileViewport] = useState(false);
   const [localCopilotOpen, setLocalCopilotOpen] = useState(false);
+  const [returnToConversation, setReturnToConversation] = useState(false);
   const isCopilotOpen = routeState?.assistant ?? localCopilotOpen;
+  const showMobileCopilot = isCopilotOpen && isMobileViewport;
   const setIsCopilotOpen = useCallback((open: boolean) => {
     if (routeState) updateQuery({ assistant: open ? "1" : null });
     else setLocalCopilotOpen(open);
@@ -830,6 +834,8 @@ export default function ConsumptionDetailPanel({
   useEffect(() => {
     setLocalCopilotOpen(false);
     mobileScrollTop.current = null;
+    setShowNotesLocation(null);
+    setReturnToConversation(false);
     detailTabScrollTopRef.current = {};
     setLocalTab("show-notes");
     setProcessingHeader(INITIAL_PROCESSING_HEADER);
@@ -976,6 +982,7 @@ export default function ConsumptionDetailPanel({
   }, [processingHeader.kind]);
 
   const openCopilot = () => {
+    setReturnToConversation(false);
     if (isMobileViewport) {
       mobileScrollTop.current = detailScrollRef.current?.scrollTop ?? 0;
     }
@@ -986,24 +993,6 @@ export default function ConsumptionDetailPanel({
 
   useLayoutEffect(() => {
     if (isCopilotOpen && !wasCopilotOpen.current) {
-      const trigger = copilotTriggerRef.current;
-      const workspace = copilotWorkspaceRef.current;
-      if (
-        trigger && workspace?.animate &&
-        !isMobileViewport &&
-        !window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      ) {
-        const from = trigger.getBoundingClientRect();
-        const to = workspace.getBoundingClientRect();
-        const origin = `${from.left + from.width / 2 - to.left}px ${from.top + from.height / 2 - to.top}px`;
-        workspace.animate(
-          [
-            { transformOrigin: origin, transform: "scale(.94)", opacity: 0 },
-            { transformOrigin: origin, transform: "scale(1)", opacity: 1 },
-          ],
-          { duration: 200, easing: "ease-out" },
-        );
-      }
       copilotReturnRef.current?.focus({ preventScroll: true });
     } else if (!isCopilotOpen && wasCopilotOpen.current) {
       if (detailScrollRef.current && mobileScrollTop.current !== null) {
@@ -1013,7 +1002,34 @@ export default function ConsumptionDetailPanel({
       copilotTriggerRef.current?.focus({ preventScroll: true });
     }
     wasCopilotOpen.current = isCopilotOpen;
-  }, [isCopilotOpen, isMobileViewport]);
+  }, [isCopilotOpen]);
+
+  useEffect(() => {
+    if (
+      !showNotesLocation || showMobileCopilot || activeTab !== "show-notes" ||
+      loadedShowNotes.episodeId !== item.episode_id || loadedShowNotes.status === "loading"
+    ) return;
+    const section = showNotesSectionRef.current;
+    if (!section) return;
+    const timestamp = showNotesLocation.timestamp;
+    const matches = timestamp
+      ? Array.from(section.querySelectorAll<HTMLElement>("p, li, h2, h3, h4")).filter((node) => {
+          if (node.querySelector("p, li, h2, h3, h4")) return false;
+          return node.textContent?.trim().match(/^\[?((?:\d{1,2}:)?\d{1,2}:[0-5]\d)(?![\d:])/u)?.[1] === timestamp;
+        })
+      : [];
+    const target = matches.length === 1 ? matches[0] : section;
+    const scroller = detailScrollRef.current;
+    if (scroller) {
+      const stickyHeight = scroller.querySelector<HTMLElement>('[role="tablist"]')?.offsetHeight ?? 0;
+      scroller.scrollTop += target.getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top - stickyHeight - 22;
+    }
+    if (target !== section) target.dataset.copilotHighlight = "";
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    return () => { delete target.dataset.copilotHighlight; };
+  }, [activeTab, item.episode_id, loadedShowNotes, showMobileCopilot, showNotesLocation]);
 
   const openCopilotSource = useCallback(
     async (episodeId: number) => {
@@ -1062,31 +1078,25 @@ export default function ConsumptionDetailPanel({
     ? titleDetails[0].trim()
     : "";
 
+  const showConversationReturn = isMobileViewport && returnToConversation;
+  const copilotLabel = showConversationReturn ? "返回对话" : "单集助手";
   const copilotButton = (
     <button
       ref={copilotTriggerRef}
       type="button"
-      className="editorial-quiet-action editorial-quiet-action--icon"
-      aria-label="单集助手"
+      className={showConversationReturn
+        ? "editorial-quiet-action"
+        : "editorial-quiet-action editorial-quiet-action--icon"}
+      aria-label={copilotLabel}
       aria-expanded={isCopilotOpen}
       aria-controls="episode-copilot-workspace"
-      title="单集助手"
+      title={copilotLabel}
       onClick={isCopilotOpen ? closeCopilot : openCopilot}
     >
-      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-        <path
-          d="M4.4 12.1 8.1 5.9A3.8 3.8 0 0 1 11.4 4h4.7a3.8 3.8 0 0 1 3.2 5.9l-.9 1.4h-4l1.9-3.1a.6.6 0 0 0-.5-.9h-4.4a.6.6 0 0 0-.5.3l-3.8 6.3Z"
-          fill="var(--orange-dark)"
-        />
-        <path
-          d="m19.6 11.9-3.7 6.2a3.8 3.8 0 0 1-3.3 1.9H7.9a3.8 3.8 0 0 1-3.2-5.9l.9-1.4h4l-1.9 3.1a.6.6 0 0 0 .5.9h4.4a.6.6 0 0 0 .5-.3l3.8-6.3Z"
-          fill="var(--ink-soft)"
-        />
-      </svg>
+      <EpisodeCopilotMark />
+      {showConversationReturn && <span>{copilotLabel}</span>}
     </button>
   );
-
-  const showMobileCopilot = isCopilotOpen && isMobileViewport;
 
   return (
     <main
@@ -1274,6 +1284,7 @@ export default function ConsumptionDetailPanel({
           </div>
 
           <section
+            ref={showNotesSectionRef}
             id="detail-panel-show-notes"
             className={styles.showNotesSection}
             role="tabpanel"
@@ -1351,17 +1362,16 @@ export default function ConsumptionDetailPanel({
         </div>
 
         <aside
-          ref={copilotWorkspaceRef}
           id="episode-copilot-workspace"
           className={styles.copilotWorkspace}
           aria-labelledby="episode-copilot-workspace-title"
           hidden={!isCopilotOpen}
         >
           <header className={styles.copilotWorkspaceHeader}>
-            <div>
-              <h2 id="episode-copilot-workspace-title">本集问答</h2>
-              <p>{item.episode_title}</p>
-            </div>
+            <h2 id="episode-copilot-workspace-title">
+              <EpisodeCopilotMark size={25} />
+              单集助手
+            </h2>
             <button
               ref={copilotReturnRef}
               type="button"
@@ -1382,7 +1392,45 @@ export default function ConsumptionDetailPanel({
               rejectedProfileIDs={rejectedCopilotProfileIDs}
               onRejectedProfileID={onRejectedCopilotProfileID}
               onOpenSourceEpisode={openCopilotSource}
-              onManagePeople={() => routeState ? updateQuery({ tab: "transcript", artifact: "transcript", panel: "people", source: null, fragment: null, t: null }) : setActiveTab("transcript")}
+              onOpenEpisodeMaterial={(source, location) => {
+                if (isMobileViewport) {
+                  mobileScrollTop.current = null;
+                  setReturnToConversation(true);
+                }
+                if (source === "show_notes") {
+                  setShowNotesLocation(location && "timestamp" in location ? location : {});
+                }
+                const fragment = location && "sourceVersion" in location ? location : null;
+                const tab = source === "show_notes" ? "show-notes" : "transcript";
+                if (routeState) {
+                  updateQuery({
+                    tab: tab === "show-notes" ? null : tab,
+                    artifact: tab === "transcript" ? "transcript" : null,
+                    source: fragment?.sourceVersion ?? null,
+                    fragment: fragment ? String(fragment.fragmentOrder) : null,
+                    t: null,
+                    panel: null,
+                    person: null,
+                    ...(isMobileViewport ? { assistant: null } : {}),
+                  });
+                } else {
+                  if (isMobileViewport) closeCopilot();
+                  setActiveTab(tab);
+                }
+              }}
+              onManagePeople={() => {
+                if (isMobileViewport) mobileScrollTop.current = null;
+                if (routeState) {
+                  updateQuery({
+                    tab: "transcript", artifact: "transcript", panel: "people",
+                    source: null, fragment: null, t: null,
+                    ...(isMobileViewport ? { assistant: null } : {}),
+                  });
+                } else {
+                  if (isMobileViewport) closeCopilot();
+                  setActiveTab("transcript");
+                }
+              }}
             />
           </div>
         </aside>

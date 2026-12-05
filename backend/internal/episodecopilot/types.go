@@ -24,6 +24,11 @@ const (
 	SelectionSourceTranscript SelectionSource = "transcript"
 )
 
+type PreviousTurn struct {
+	Question string `json:"question"`
+	Answer   string `json:"answer"`
+}
+
 type QuestionRequest struct {
 	EpisodeID          uint
 	Question           string
@@ -36,6 +41,8 @@ type QuestionRequest struct {
 	// TargetPersonID is a structured episode participant id. Zero keeps the
 	// ordinary current-episode question path. A free-text @ name is ignored.
 	TargetPersonID uint
+	// PreviousTurn gives ordinary follow-ups context in the tool-free answer.
+	PreviousTurn *PreviousTurn
 }
 
 // ProfileDescriptor exposes the technical meaning of one runtime profile. The

@@ -36,6 +36,7 @@ type episodeCopilotQuestionBody struct {
 	IncludePrivateNote bool                           `json:"include_private_note"`
 	ProfileID          string                         `json:"profile_id"`
 	TargetPersonID     uint                           `json:"target_person_id"`
+	PreviousTurn       *episodecopilot.PreviousTurn   `json:"previous_turn"`
 }
 
 func (h *EpisodeCopilotHandler) Context(c *gin.Context) {
@@ -90,6 +91,7 @@ func (h *EpisodeCopilotHandler) Ask(c *gin.Context) {
 			IncludePrivateNote: body.IncludePrivateNote,
 			ProfileID:          body.ProfileID,
 			TargetPersonID:     body.TargetPersonID,
+			PreviousTurn:       body.PreviousTurn,
 		},
 	)
 	if err != nil {

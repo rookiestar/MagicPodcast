@@ -244,6 +244,7 @@ export default function EpisodeCopilotActivityCard({
     : run.activities.slice(-runningActivityLimit);
   const hiddenCount = run.activities.length - visibleActivities.length;
 
+  const finishedDuration = run.finish?.totalMs;
   const outcomeLabel =
     outcome === "running"
       ? "运行中"
@@ -258,13 +259,15 @@ export default function EpisodeCopilotActivityCard({
       className={styles.card}
       aria-label="助手执行活动"
       data-outcome={outcome}
+      data-expanded={expanded}
+      data-degraded={run.degradedResearch || undefined}
     >
       <span className={styles.srOnly} role="status" aria-live="polite">
         {run.announcement ?? ""}
       </span>
 
       <header className={styles.cardHeader}>
-        <span className={styles.kicker}>RUNTIME ACTIVITY</span>
+        <span className={styles.kicker}>回答进度</span>
         <span className={styles.outcomeLabel} data-outcome={outcome}>
           {outcome === "failed" ? (
             <IconAlertTriangle size={14} stroke={1.8} aria-hidden="true" />
@@ -277,14 +280,19 @@ export default function EpisodeCopilotActivityCard({
           )}
           {outcomeLabel}
         </span>
-        <span className={styles.totalWait}>
-          已等待 {formatDuration(now - run.startedAt)}
-        </span>
+        {outcome === "running" ? (
+          <span className={styles.totalWait}>已等待 {formatDuration(now - run.startedAt)}</span>
+        ) : finishedDuration !== undefined && (
+          <span className={styles.totalWait}>
+            用时 {finishedDuration < 1000 ? `${finishedDuration} 毫秒` : formatDuration(finishedDuration)}
+          </span>
+        )}
         {outcome !== "running" ? (
           <button
             type="button"
             className={styles.toggleButton}
             aria-expanded={expanded}
+            aria-label={expanded ? "收起执行详情" : "展开执行详情"}
             onClick={() => setUserExpanded(!expanded)}
           >
             {expanded ? (
@@ -292,7 +300,8 @@ export default function EpisodeCopilotActivityCard({
             ) : (
               <IconChevronDown size={15} stroke={1.8} aria-hidden="true" />
             )}
-            {expanded ? "收起执行详情" : "展开执行详情"}
+            <span className={styles.fullToggleLabel}>{expanded ? "收起执行详情" : "展开执行详情"}</span>
+            <span className={styles.shortToggleLabel}>{expanded ? "收起" : "详情"}</span>
           </button>
         ) : null}
       </header>
@@ -313,16 +322,18 @@ export default function EpisodeCopilotActivityCard({
         </p>
       ) : null}
 
-      <ol className={styles.stageList}>
-        {run.stages.map((stage, index) => (
-          <StageRow
-            key={stage.id}
-            stage={stage}
-            isCurrent={index === currentIndex}
-            now={now}
-          />
-        ))}
-      </ol>
+      {(outcome !== "completed" || expanded) && (
+        <ol className={styles.stageList}>
+          {run.stages.map((stage, index) => (
+            <StageRow
+              key={stage.id}
+              stage={stage}
+              isCurrent={index === currentIndex}
+              now={now}
+            />
+          ))}
+        </ol>
+      )}
 
       {outcome === "running" ? (
         <p className={styles.currentLine}>

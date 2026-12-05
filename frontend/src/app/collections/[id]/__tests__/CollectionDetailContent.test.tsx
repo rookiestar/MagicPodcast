@@ -3,10 +3,12 @@ import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { SWRConfig } from "swr";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConsumptionSummary } from "@/types/consumption";
 
-const { detailMock, adoptMock } = vi.hoisted(() => ({
+const { detailMock, adoptMock, consumptionSummaryMock } = vi.hoisted(() => ({
   detailMock: vi.fn(),
   adoptMock: vi.fn(),
+  consumptionSummaryMock: vi.fn<() => Promise<ConsumptionSummary>>(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -24,6 +26,14 @@ vi.mock("@/contexts/SearchContext", () => ({
     isSearchOpen: false,
   }),
 }));
+
+vi.mock("@/lib/api/consumption", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/consumption")>();
+  return {
+    ...actual,
+    consumptionApi: { ...actual.consumptionApi, getSummary: consumptionSummaryMock },
+  };
+});
 
 vi.mock("@/lib/collections", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/collections")>();
@@ -119,6 +129,11 @@ describe("CollectionDetailContent", () => {
     vi.clearAllMocks();
     vi.resetAllMocks();
     detailMock.mockResolvedValue(makeDetail());
+    consumptionSummaryMock.mockResolvedValue({
+      counts: { inbox: 3, focus: 0, someday: 0, done: 0 },
+      focus_limit: 7,
+      focus_over_limit: false,
+    });
   });
 
   it("preserves original order, recommendations and real adopted states", async () => {
@@ -126,6 +141,7 @@ describe("CollectionDetailContent", () => {
 
     // 标题同时出现在工具栏与文档流中，等待任一出现即可。
     await screen.findAllByText("穿透半导体迷雾");
+    expect(await screen.findByTitle("3 项待处理")).toHaveTextContent("3");
     expect(screen.queryByText(/作者：小宇宙领航员/)).not.toBeInTheDocument();
     expect(screen.getAllByText(/已读取 2 集/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/已收录 1 集/).length).toBeGreaterThan(0);
