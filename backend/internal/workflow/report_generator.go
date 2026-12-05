@@ -302,11 +302,11 @@ func jobEpisodeWindow(job *models.Job, days int) (utils.TimeRangeMode, time.Time
 }
 
 // collectMatchedEpisodes 收集在时间窗口内匹配的episodes（优化N+1查询）
-func (rg *ReportGenerator) collectMatchedEpisodes(job *models.Job, timeRangeStart, timeRangeEnd time.Time) ([]EpisodeReportData, error) {
-	return rg.collectMatchedEpisodesThrough(job, timeRangeStart, timeRangeEnd, time.Time{})
+func (rg *ReportGenerator) collectMatchedEpisodes(job *models.Job, start, end time.Time) ([]EpisodeReportData, error) {
+	return rg.collectReportEpisodes(job, workflowEpisodesInWindow(rg.db, start, end))
 }
 
-func (rg *ReportGenerator) collectMatchedEpisodesThrough(job *models.Job, timeRangeStart, timeRangeEnd, storedAt time.Time, recoveredEpisodes ...uint) ([]EpisodeReportData, error) {
+func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *gorm.DB) ([]EpisodeReportData, error) {
 	// 从JobExecution中获取成功处理的podcast IDs
 	var executions []models.JobExecution
 	if err := rg.db.Where("job_id = ? AND status = ?", job.ID, models.ExecutionStatusSuccess).Find(&executions).Error; err != nil {
@@ -333,16 +333,8 @@ func (rg *ReportGenerator) collectMatchedEpisodesThrough(job *models.Job, timeRa
 
 	// 批量查询所有相关的 episodes（优化 N+1 查询）
 	var allEpisodes []models.Episode
-	query := workflowEpisodesInWindow(rg.db, timeRangeStart, timeRangeEnd).
-		Where("podcast_id IN ?", podcastIDs).
+	query := episodeQuery.Where("podcast_id IN ?", podcastIDs).
 		Order("podcast_id, " + workflowEpisodeTime + " DESC, id DESC")
-	if !storedAt.IsZero() {
-		if len(recoveredEpisodes) > 0 {
-			query = query.Where("(julianday(episodes.created_at) <= julianday(?) OR episodes.id IN ?)", storedAt, recoveredEpisodes)
-		} else {
-			query = query.Where("julianday(episodes.created_at) <= julianday(?)", storedAt)
-		}
-	}
 
 	if err := query.Find(&allEpisodes).Error; err != nil {
 		return nil, err

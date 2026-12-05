@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"magicpodcast/internal/models"
@@ -14,23 +13,20 @@ import (
 // StoredReportSummaryEpisodes reads the original episode selection for a summary
 // refresh. Reports written before structured episodes existed use their saved window.
 func (rg *ReportGenerator) StoredReportSummaryEpisodes(job *models.Job, report *models.Report) ([]EpisodeReportData, error) {
+	reportedIDs := storedReportEpisodeIDs(report)
+	if len(reportedIDs) > 0 {
+		query := rg.db.Model(&models.Episode{}).Where("episodes.id IN ?", reportedIDs)
+		return rg.collectReportEpisodes(job, query)
+	}
 	start, end := report.TimeRangeStart, report.TimeRangeEnd
 	if start.IsZero() || end.IsZero() {
 		_, start, end, _ = jobEpisodeWindow(job, job.Workflow.RulesConfig.TimeRange)
 	}
-	reportedIDs := storedReportEpisodeIDs(report)
-	data, err := rg.collectMatchedEpisodesThrough(job, start, end, report.GeneratedAt, reportedIDs...)
-	if err != nil || len(reportedIDs) == 0 {
-		return data, err
+	query := workflowEpisodesInWindow(rg.db, start, end)
+	if !report.GeneratedAt.IsZero() {
+		query = query.Where("julianday(episodes.created_at) <= julianday(?)", report.GeneratedAt)
 	}
-	selected := make(map[uint]bool, len(report.StructuredEpisodes))
-	for _, id := range reportedIDs {
-		selected[id] = true
-	}
-	for i := range data {
-		data[i].Episodes = slices.DeleteFunc(data[i].Episodes, func(ep EpisodeDetail) bool { return !selected[ep.EpisodeID] })
-	}
-	return slices.DeleteFunc(data, func(podcast EpisodeReportData) bool { return len(podcast.Episodes) == 0 }), nil
+	return rg.collectReportEpisodes(job, query)
 }
 
 // RebuildStoredReport corrects an existing report without refetching Feeds, advancing
@@ -41,8 +37,18 @@ func (rg *ReportGenerator) RebuildStoredReport(ctx context.Context, job *models.
 		return false, fmt.Errorf("job %d report is not eligible for a historical rebuild", job.ID)
 	}
 	reportedIDs := storedReportEpisodeIDs(report)
-	includedIDs := append(reportedIDs, recoveredEpisodes...)
-	data, err := rg.collectMatchedEpisodesThrough(job, report.TimeRangeStart, report.TimeRangeEnd, report.GeneratedAt, includedIDs...)
+	window := rg.db.Where(workflowEpisodeTime+" BETWEEN julianday(?) AND julianday(?)", report.TimeRangeStart, report.TimeRangeEnd)
+	if len(recoveredEpisodes) > 0 {
+		window = window.Where("(julianday(episodes.created_at) <= julianday(?) OR episodes.id IN ?)", report.GeneratedAt, recoveredEpisodes)
+	} else {
+		window = window.Where("julianday(episodes.created_at) <= julianday(?)", report.GeneratedAt)
+	}
+	selection := rg.db.Where(window)
+	if len(reportedIDs) > 0 {
+		selection = selection.Or("episodes.id IN ?", reportedIDs)
+	}
+	query := rg.db.Model(&models.Episode{}).Where("episodes.collection_only = ?", false).Where(selection)
+	data, err := rg.collectReportEpisodes(job, query)
 	if err != nil {
 		return false, err
 	}
@@ -107,7 +113,14 @@ func (rg *ReportGenerator) RebuildStoredReport(ctx context.Context, job *models.
 	draft.PodcastsCount = len(data)
 
 	err = rg.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		update := tx.Model(&draft).Where("updated_at = ?", report.UpdatedAt).
+		var current models.Report
+		if err := tx.Select("updated_at").First(&current, report.ID).Error; err != nil {
+			return err
+		}
+		if !current.UpdatedAt.Equal(report.UpdatedAt) {
+			return fmt.Errorf("job %d report changed during rebuild", job.ID)
+		}
+		update := tx.Model(&draft).
 			Select("Content", "Summary", "StructuredEpisodes", "FileSize", "EpisodesCount", "MatchedCount",
 				"PodcastsCount", "LLMSummary", "LLMModelUsed", "LLMTokensUsed", "LLMError", "UpdatedAt").
 			Updates(&draft)

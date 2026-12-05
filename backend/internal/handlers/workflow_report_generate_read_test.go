@@ -403,3 +403,27 @@ func TestRebuildStoredReportRepairsTimeZoneWithoutRefetchingOrChangingReportWind
 	require.NoError(t, db.First(&report, report.ID).Error)
 	require.Len(t, report.StructuredEpisodes, 2)
 }
+
+func TestRegenerateSummaryUsesSavedEpisodesAfterFeedTimestampChanges(t *testing.T) {
+	stub := &reportSummarizerStub{result: &llm.SummaryResult{Summary: "重新生成的摘要", TokensUsed: 10}}
+	db, router := setupReportAPI(t, stub)
+	job := seedReportJob(t, db, true)
+	var episode models.Episode
+	require.NoError(t, db.First(&episode).Error)
+	end := *job.StartTime
+	report := models.Report{
+		JobID: job.ID, Title: "已有日报", GeneratedAt: time.Now(),
+		TimeRangeStart: end.AddDate(0, 0, -1), TimeRangeEnd: end,
+		MatchedCount: 1, StructuredEpisodes: models.ReportEpisodeList{{EpisodeID: episode.ID, PodcastID: episode.PodcastID}},
+	}
+	require.NoError(t, db.Create(&report).Error)
+	require.NoError(t, db.Model(&episode).Update("updated_date", end.Add(time.Hour)).Error)
+
+	recorder := httptest.NewRecorder()
+	body := fmt.Sprintf(`{"confirmation_text":"REGENERATE LLM %d"}`, job.ID)
+	request := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/jobs/%d/regenerate-llm", job.ID), strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	require.Equal(t, "重新生成的摘要", getReportJSON(t, router, job.ID)["llm_summary"])
+}
