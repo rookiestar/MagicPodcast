@@ -104,17 +104,18 @@ describe("tags page editorial chrome (#53)", () => {
     expect(screen.getByRole("button", { name: "创建第一个标签" })).toBeTruthy();
   });
 
-  it("uses the editorial primary button for 新建 and a segmented sort control", async () => {
+  it("uses the editorial primary button for 新建 and underlined sort choices", async () => {
     render(<TagsPage />);
     await settleAsyncEffects();
 
     const createBtn = screen.getByRole("button", { name: "新建" });
     expect(createBtn.className).toContain("editorial-btn--primary");
 
-    const segmented = document.querySelector(".editorial-segmented");
-    expect(segmented).toBeTruthy();
+    const sortTabs = document.querySelector(".tag-toolbar-sort .editorial-tabs");
     const popularity = screen.getByRole("button", { name: "热度" });
     const alphabetical = screen.getByRole("button", { name: "字母" });
+    expect(sortTabs).toContainElement(popularity);
+    expect(sortTabs).toContainElement(alphabetical);
     // default sort is popularity → active
     expect(popularity.getAttribute("aria-pressed")).toBe("true");
     expect(alphabetical.getAttribute("aria-pressed")).toBe("false");

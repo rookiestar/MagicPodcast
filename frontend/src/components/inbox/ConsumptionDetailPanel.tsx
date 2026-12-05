@@ -1380,7 +1380,9 @@ export default function ConsumptionDetailPanel({
               aria-label={isMobileViewport ? "返回单集" : "关闭助手"}
               title={isMobileViewport ? "返回单集" : "关闭助手"}
             >
-              <IconX size={20} stroke={1.7} aria-hidden="true" />
+              {isMobileViewport
+                ? <IconArrowLeft size={20} stroke={1.7} aria-hidden="true" />
+                : <IconX size={20} stroke={1.7} aria-hidden="true" />}
             </button>
           </header>
           <div className={styles.copilotWorkspaceScroll}>

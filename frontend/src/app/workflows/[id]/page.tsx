@@ -335,6 +335,25 @@ function WorkflowDetailContent() {
     );
   }
 
+  const configPodcastRows = activeTab === "config" && !isLoadingConfigPodcasts
+    ? configPodcasts.map((podcast, index) => (
+        <li key={podcast.id}>
+          <Link href={`/podcasts/${podcast.id}`} prefetch={false}>
+            <div className={styles.configPodcastCover} aria-hidden="true">
+              <PodcastCover
+                coverUrl={getEffectiveCoverUrl(podcast.custom_cover_url, podcast.cover_url)}
+                title={podcast.title}
+                index={index}
+                priority="low"
+                sizes="32px"
+              />
+            </div>
+            <span>{podcast.title}</span>
+          </Link>
+        </li>
+      ))
+    : [];
+
   return (
     <PageLayout
       rootClassName="editorial-page-shell rhythm-page-shell"
@@ -814,66 +833,54 @@ function WorkflowDetailContent() {
 
           {activeTab === "config" && (
             <div>
-              <EditorialTitle as="h2" className="text-xl font-semibold text-slate-900 dark:text-slate-50 mb-4">
+              <h2 className="sr-only">
                 配置预览
-              </EditorialTitle>
+              </h2>
               <div className="space-y-4">
                 <section className="workflow-config-schedule">
-                  <h3>调度配置</h3>
+                  <h3>定时规则</h3>
                   <p>{formatWorkflowSchedule(workflow.schedule)}</p>
-                  <code>{workflow.schedule}</code>
-                </section>
-                <div>
-                  <h3 className="text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                    范围配置
-                  </h3>
-                  {workflow.scope_type === "specific_podcasts" ? (
-                    <div className="bg-slate-50 dark:bg-slate-900 rounded-lg p-4">
-                      {isLoadingConfigPodcasts ? (
-                        <div className="text-sm text-slate-500 dark:text-slate-400">
-                          正在加载完整节目列表...
-                        </div>
-                      ) : configPodcasts.length > 0 ? (
-                        <div className="flex flex-wrap gap-2">
-                          {configPodcasts.map((podcast, index) => {
-                            const effectiveCover = getEffectiveCoverUrl(podcast.custom_cover_url, podcast.cover_url);
-                            return (
-                              <Link
-                                key={podcast.id}
-                                href={`/podcasts/${podcast.id}`}
-                                prefetch={false}
-                                className="text-sm px-3 py-2 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-blue-400 dark:hover:border-blue-500 hover:shadow-sm transition-all"
-                              >
-                                <div className="flex items-center gap-2">
-                                  <div className="w-8 h-8 rounded overflow-hidden flex-shrink-0">
-                                    <PodcastCover
-                                      coverUrl={effectiveCover}
-                                      title={podcast.title}
-                                      index={index}
-                                      priority="low"
-                                      sizes="32px"
-                                    />
-                                  </div>
-                                  <span className="font-medium">
-                                    {podcast.title}
-                                  </span>
-                                </div>
-                              </Link>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <pre className="text-sm overflow-x-auto">
-                          {JSON.stringify(workflow.scope_config, null, 2)}
-                        </pre>
-                      )}
-                    </div>
-                  ) : (
-                    <pre className="bg-slate-100 dark:bg-slate-900 rounded-lg p-4 text-sm overflow-x-auto">
-                      {JSON.stringify(workflow.scope_config, null, 2)}
-                    </pre>
+                  {workflow.stats?.next_execution && (
+                    <time dateTime={workflow.stats.next_execution}>
+                      下次执行 · {new Date(workflow.stats.next_execution).toLocaleString("zh-CN")}
+                    </time>
                   )}
-                </div>
+                </section>
+                <section className={styles.configScope}>
+                  <h3>抓取范围</h3>
+                  {workflow.scope_type === "specific_podcasts" && (
+                    <>
+                      <p>指定节目 <strong>{scopePodcastIds.length}</strong> 个</p>
+                      {isLoadingConfigPodcasts && <p role="status">正在读取节目名称…</p>}
+                      {!isLoadingConfigPodcasts && configPodcastRows.length === 0 && scopePodcastIds.length > 0 && (
+                        <p>暂无可显示的节目名称，可展开查看原始配置。</p>
+                      )}
+                      {configPodcastRows.length > 0 && (
+                        <ul className={styles.configPodcastList}>{configPodcastRows.slice(0, 3)}</ul>
+                      )}
+                      {configPodcastRows.length > 3 && (
+                        <details className={styles.configDisclosure}>
+                          <summary>
+                            查看全部 {configPodcastRows.length} 个节目
+                            <IconChevronDown size={16} aria-hidden="true" />
+                          </summary>
+                          <ul className={styles.configPodcastList}>{configPodcastRows.slice(3)}</ul>
+                        </details>
+                      )}
+                    </>
+                  )}
+                  {workflow.scope_type === "all_subscribed" && <p>全部已关注节目</p>}
+                  {workflow.scope_type === "custom_sources" && (
+                    <p>自定义来源 <strong>{workflow.scope_config?.custom_urls?.length ?? 0}</strong> 个</p>
+                  )}
+                </section>
+                <details className={styles.configDisclosure}>
+                  <summary>
+                    原始配置
+                    <IconChevronDown size={16} aria-hidden="true" />
+                  </summary>
+                  <pre>{workflow.schedule}{"\n"}{JSON.stringify(workflow.scope_config, null, 2)}</pre>
+                </details>
                 <div>
                   <h3 className="text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
                     规则配置

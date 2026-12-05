@@ -219,6 +219,19 @@ describe("ImportOpmlPanel task banner", () => {
     finished_at: "2026-09-14T00:01:00Z",
   };
 
+  it("puts the new file picker before a collapsed previous result", () => {
+    renderPanel(false, { lastTask: completedTask });
+    const summary = screen.getByText(/上次导入记录 · 已完成/);
+    const history = summary.closest("details");
+    const picker = screen.getByLabelText("选择 OPML 文件");
+
+    expect(history).not.toHaveAttribute("open");
+    expect(picker.compareDocumentPosition(history!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    fireEvent.click(summary);
+    expect(history).toHaveAttribute("open");
+    expect(screen.getByText(/来源文件「subs\.opml」/)).toBeVisible();
+  });
+
   it("offers retry only for failed/pending entries of a completed task", () => {
     renderPanel(false, { lastTask: completedTask, taskEntries: [{ title: "pending", feed_url: "a", outcome: "pending" }] });
 
