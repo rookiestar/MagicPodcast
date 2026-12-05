@@ -8431,7 +8431,26 @@ textarea.editorial-field {
 
 /* Collection detail. */
 .collection-detail-description { margin: 16px 0 0; font-size: 15px; color: var(--editorial-muted); }
-.collection-status-filters button strong { margin-left: 6px; font-variant-numeric: tabular-nums; }
+/* Status views share a baseline with the episode list. */
+.collection-status-filters {
+  margin-top: 12px;
+  border-bottom: 1px solid var(--editorial-rule);
+}
+
+.collection-status-filters .editorial-tab {
+  margin-bottom: -1px;
+  padding-inline: 12px;
+  border-bottom-width: 2px;
+  white-space: nowrap;
+}
+
+.collection-filter-count {
+  color: var(--editorial-muted);
+  font: 500 var(--type-label-size)/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.collection-status-filters + .collection-item-list { border-top: 0; }
 .collection-item { grid-template-columns: 2ch 48px minmax(0,1fr) auto; }
 .collection-item-index { font: 500 13px/1.4 var(--font-mono); color: var(--editorial-muted); text-align: end; }
 .collection-item-cover { width: 48px; height: 48px; }
