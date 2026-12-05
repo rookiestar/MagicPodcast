@@ -48,6 +48,7 @@ export interface EpisodeCopilotQuestion {
   include_private_note: boolean;
   profile_id: EpisodeCopilotProfileID;
   target_person_id?: number;
+  previous_turn?: { question: string; answer: string };
 }
 
 export type EpisodeCopilotEventType =

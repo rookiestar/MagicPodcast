@@ -186,7 +186,7 @@ async function openDetailAndCopilot() {
   const dialog = await screen.findByRole("main", { name: item.episode_title });
   fireEvent.click(within(dialog).getByRole("button", { name: "单集助手" }));
   const workspace = await within(dialog).findByRole("complementary", {
-    name: "本集问答",
+    name: "单集助手",
   });
   return { dialog, workspace };
 }
@@ -319,33 +319,25 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
     // First visit: identity stays, welcome + three fixed quick questions and
     // the always-visible composer appear.
     expect(
-      await within(workspace).findByText("你好，我是这一集的单集助手。"),
+      await within(workspace).findByText("这期节目，想聊点什么？"),
     ).toBeInTheDocument();
     const suggestions = within(workspace).getByRole("group", {
       name: "快捷问题",
     });
     expect(
-      within(suggestions).getByRole("button", { name: "总结这期节目的核心观点" }),
+      within(suggestions).getByRole("button", { name: "用三句话总结这期节目" }),
     ).toBeInTheDocument();
     expect(
-      within(suggestions).getByRole("button", { name: "解释这期内容的关键转折" }),
+      within(suggestions).getByRole("button", { name: "这期节目最值得关注的观点是什么？" }),
     ).toBeInTheDocument();
     expect(
-      within(suggestions).getByRole("button", { name: "列出提到的工具与人物" }),
+      within(suggestions).getByRole("button", { name: "从哪一段开始听最合适？" }),
     ).toBeInTheDocument();
     expect(
       within(workspace).getByRole("textbox", { name: "向单集助手提问" }),
     ).toBeInTheDocument();
-    expect(
-      within(workspace).getByText("只读回答 · 不会修改你的内容"),
-    ).toBeInTheDocument();
-
-    // No successful transcript: the degradation stays explicit and quiet.
-    expect(
-      within(workspace).getByText(
-        "当前无成功逐字稿，将明确降级为 Show Notes。",
-      ),
-    ).toBeInTheDocument();
+    expect(within(workspace).queryByText("这期还没有逐字稿，可根据 Show Notes 提问。"))
+      .not.toBeInTheDocument();
 
     // Tier contract: default balanced, task hints, recommended marker, and
     // the technical section one interaction below the surface.
@@ -380,13 +372,13 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
     // Context menu: availability plus the per-question private note
     // authorization, defaulting to off.
     fireEvent.click(
-      within(workspace).getByRole("button", { name: "查看本次回答上下文" }),
+      within(workspace).getByRole("button", { name: "本集资料" }),
     );
     const contextMenu = within(workspace).getByRole("group", {
       name: "本次回答上下文",
     });
     expect(
-      within(contextMenu).getByText("当前无成功逐字稿，将明确降级为 Show Notes。"),
+      within(contextMenu).getByText("这期还没有逐字稿，可根据 Show Notes 提问。"),
     ).toBeInTheDocument();
     const privateNote = within(contextMenu).getByRole("checkbox", {
       name: /本次包含我的私有备注/,
@@ -417,14 +409,13 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
       name: "助手执行活动",
     });
     const answer = await within(workspace).findByText("权限确实按次收窄。");
-    // The activity card keeps its stable seat between the user's question
-    // and the assistant answer.
+    // The completed answer comes first, with run details available below it.
     expect(
-      questionMessage.compareDocumentPosition(card) &
+      questionMessage.compareDocumentPosition(answer) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      card.compareDocumentPosition(answer) &
+      answer.compareDocumentPosition(card) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
@@ -449,7 +440,7 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
       await within(workspace).findByText(/已验证公开来源 2 个/),
     ).toBeInTheDocument();
     expect(
-      within(workspace).getByText("首字 420ms · 完成 1980ms · 快速"),
+      within(workspace).getByText(/档位 快速 · 首字 420ms · 总耗时 1980ms/),
     ).toBeInTheDocument();
     fireEvent.click(within(workspace).getByRole("button", { name: "复制" }));
     await waitFor(() =>
@@ -470,7 +461,7 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
     );
     fireEvent.click(within(dialog).getByRole("button", { name: "单集助手" }));
     const reopened = await within(dialog).findByRole("complementary", {
-      name: "本集问答",
+      name: "单集助手",
     });
     expect(
       await within(reopened).findByText("为什么需要按次收窄权限？", {
@@ -484,11 +475,11 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
 
   it("submits a quick question exactly once as an ordinary question", async () => {
     const { workspace } = await openDetailAndCopilot();
-    await within(workspace).findByText("你好，我是这一集的单集助手。");
+    await within(workspace).findByText("这期节目，想聊点什么？");
 
     fireEvent.click(
       within(workspace).getByRole("button", {
-        name: "解释这期内容的关键转折",
+        name: "这期节目最值得关注的观点是什么？",
       }),
     );
 
@@ -498,7 +489,7 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
     expect(apiMocks.askCopilot).toHaveBeenCalledWith(
       item.episode_id,
       expect.objectContaining({
-        question: "解释这期内容的关键转折",
+        question: "这期节目最值得关注的观点是什么？",
         selection: "",
         selection_source: "",
         include_private_note: false,
@@ -668,7 +659,7 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
     );
     fireEvent.click(within(dialog).getByRole("button", { name: "单集助手" }));
     const reopened = await within(dialog).findByRole("complementary", {
-      name: "本集问答",
+      name: "单集助手",
     });
     expect(
       await within(reopened).findByText("失败后还能继续吗？", {
@@ -780,7 +771,7 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
 
   it("regenerates from the completed request and ignores a later tier switch", async () => {
     const { workspace } = await openDetailAndCopilot();
-    await within(workspace).findByText("你好，我是这一集的单集助手。");
+    await within(workspace).findByText("这期节目，想聊点什么？");
     fireEvent.change(
       within(workspace).getByRole("textbox", { name: "向单集助手提问" }),
       { target: { value: "换一版回答" } },
@@ -844,16 +835,16 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
           within(detailDialog).getByRole("button", { name: "单集助手" }),
         );
         const mobileDialog = await screen.findByRole("main", {
-          name: "本集问答",
+          name: "单集助手",
         });
         const workspace = within(mobileDialog).getByRole("complementary", {
-          name: "本集问答",
+          name: "单集助手",
         });
 
         // This jsdom test covers the narrow-screen branch and interaction
         // contract; browser evidence covers actual CSS sizing and overflow.
         expect(
-          await within(workspace).findByText("你好，我是这一集的单集助手。"),
+          await within(workspace).findByText("这期节目，想聊点什么？"),
         ).toBeInTheDocument();
         expect(
           within(workspace).getByRole("group", { name: "快捷问题" }),
@@ -877,7 +868,7 @@ describe("EpisodeCopilotChat user flow (real Focus Detail seam)", () => {
         );
         expect(
           within(workspace).getByRole("button", {
-            name: "查看本次回答上下文",
+            name: "本集资料",
           }),
         ).toBeInTheDocument();
 

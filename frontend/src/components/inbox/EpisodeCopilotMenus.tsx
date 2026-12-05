@@ -147,6 +147,7 @@ interface ContextMenuProps {
   includePrivateNote: boolean;
   isActive: boolean;
   onTogglePrivateNote: (include: boolean) => void;
+  onManagePeople?: () => void;
   onKeyDown: KeyboardEventHandler<HTMLDivElement>;
 }
 
@@ -157,6 +158,7 @@ export function EpisodeCopilotContextMenu({
   includePrivateNote,
   isActive,
   onTogglePrivateNote,
+  onManagePeople,
   onKeyDown,
 }: ContextMenuProps) {
   return (
@@ -183,13 +185,21 @@ export function EpisodeCopilotContextMenu({
       </ul>
       {!scope.transcript_available && scope.show_notes_available && (
         <p className={styles.copilotMenuHint}>
-          当前无成功逐字稿，将明确降级为 Show Notes。
+          这期还没有逐字稿，可根据 Show Notes 提问。
         </p>
       )}
       {!scope.transcript_available && !scope.show_notes_available && (
         <p className={styles.copilotMenuHint}>
-          当前无可用 Show Notes 或逐字稿；回答将仅参考单集信息与公开资料。
+          这期暂无 Show Notes 或逐字稿，回答会参考单集信息和公开资料。
         </p>
+      )}
+      {scope.people?.length ? (
+        <p className={styles.copilotMenuHint}>在输入框键入 @ 可以选择本集人物。</p>
+      ) : null}
+      {scope.transcript_available && onManagePeople && (
+        <button type="button" data-menu-item="" className={styles.copilotCorrectionToggle} onClick={onManagePeople}>
+          到逐字稿确认人物
+        </button>
       )}
       {scope.private_note_available ? (
         <label className={styles.copilotContextPrivate}>

@@ -1,10 +1,4 @@
-/* Runtime activity card: quiet paper surface inside the conversation —
-   1px ink rule, mono micro labels, and a restrained orange accent. Status is
-   carried by icon + word + structure, so color is only ever a secondary
-   channel. The chat-first copilot shell (#306) takes visual precedence over
-   the earlier grid-and-square description; the activity contract is
-   unchanged. */
-
+/* Keep execution details legible without competing with the chat. */
 .card {
   position: relative;
   margin-top: 14px;
@@ -20,12 +14,16 @@
   gap: 6px 12px;
 }
 
+.card[data-outcome="completed"] {
+  margin-top: 0;
+  border-color: var(--copilot-rule, #e5e2dd);
+  border-radius: 8px;
+  background: #fbfaf8;
+}
+
 .kicker {
-  color: var(--orange-dark);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  color: var(--ink-soft);
+  font: 600 12px/1.4 var(--font-sans);
 }
 
 .outcomeLabel {
@@ -288,13 +286,67 @@
   border: 0;
 }
 
-@media (max-width: 720px) {
-  .card {
-    padding: 10px 11px 11px 14px;
+.shortToggleLabel {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .card,
+  .card[data-outcome="completed"] {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .cardHeader {
+    position: relative;
+    gap: 8px;
+  }
+
+  .kicker,
+  .fullToggleLabel,
+  .card[data-outcome="completed"][data-expanded="false"]:not([data-degraded]) .summaryLine,
+  .card[data-outcome="completed"][data-expanded="false"] .mergedLine {
+    display: none;
+  }
+
+  .outcomeLabel[data-outcome],
+  .totalWait,
+  .toggleButton {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    font: 400 13px/1.5 var(--font-sans);
+    letter-spacing: normal;
   }
 
   .totalWait {
-    margin-left: 0;
+    margin: 0;
+    color: var(--ink-soft);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .toggleButton {
+    min-height: 44px;
+    margin-left: auto;
+    flex-direction: row-reverse;
+    color: var(--ink-soft);
+  }
+
+  .toggleButton::after {
+    position: absolute;
+    inset: 0;
+    content: "";
+  }
+
+  .toggleButton:hover {
+    color: var(--ink);
+    background: transparent;
+  }
+
+  .shortToggleLabel {
+    display: inline;
   }
 }
 

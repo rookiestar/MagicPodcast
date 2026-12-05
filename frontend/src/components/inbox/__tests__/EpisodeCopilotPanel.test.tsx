@@ -129,7 +129,7 @@ async function chooseProfile(name: string | RegExp) {
 
 async function openContextMenu() {
   fireEvent.click(
-    screen.getByRole("button", { name: "查看本次回答上下文" }),
+    screen.getByRole("button", { name: "本集资料" }),
   );
   return screen.findByRole("group", { name: "本次回答上下文" });
 }
@@ -208,18 +208,18 @@ describe("EpisodeCopilotPanel", () => {
     render(<EpisodeCopilotPanel item={item} />);
 
     expect(
-      await screen.findByText("你好，我是这一集的单集助手。"),
+      await screen.findByText("这期节目，想聊点什么？"),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("group", { name: "快捷问题" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "总结这期节目的核心观点" }))
+    expect(screen.getByRole("button", { name: "用三句话总结这期节目" }))
       .toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "向单集助手提问" }))
       .toBeInTheDocument();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "总结这期节目的核心观点" }),
+      screen.getByRole("button", { name: "用三句话总结这期节目" }),
     );
 
     await waitFor(() =>
@@ -228,7 +228,7 @@ describe("EpisodeCopilotPanel", () => {
     expect(episodeCopilotApi.ask).toHaveBeenCalledWith(
       201,
       expect.objectContaining({
-        question: "总结这期节目的核心观点",
+        question: "用三句话总结这期节目",
         selection: "",
         selection_source: "",
         include_private_note: false,
@@ -237,9 +237,9 @@ describe("EpisodeCopilotPanel", () => {
       expect.any(Function),
       expect.any(AbortSignal),
     );
-    // The question becomes the user message; the draft keeps the text.
+    // The question moves into the conversation and the next draft starts empty.
     expect(
-      await screen.findByText("总结这期节目的核心观点", { selector: "p" }),
+      await screen.findByText("用三句话总结这期节目", { selector: "p" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("group", { name: "快捷问题" }),
@@ -247,6 +247,31 @@ describe("EpisodeCopilotPanel", () => {
     expect(
       await screen.findByText("权限应按次收窄。"),
     ).toBeInTheDocument();
+  });
+
+  it.each([false, true])("keeps the conversation while excluding private-note replies from follow-up context (private: %s)", async (privateNote) => {
+    render(<EpisodeCopilotPanel item={item} />);
+    const composer = await screen.findByRole("textbox", { name: "向单集助手提问" });
+    if (privateNote) {
+      const context = await openContextMenu();
+      fireEvent.click(within(context).getByRole("checkbox", { name: /本次包含我的私有备注/ }));
+      fireEvent.keyDown(context, { key: "Escape" });
+    }
+    fireEvent.change(composer, { target: { value: "先解释权限" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await screen.findByText("权限应按次收窄。");
+    expect(composer).toHaveValue("");
+    fireEvent.change(composer, { target: { value: "举个例子" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() => expect(episodeCopilotApi.ask).toHaveBeenCalledTimes(2));
+
+    const followUp = vi.mocked(episodeCopilotApi.ask).mock.calls[1][1];
+    expect(followUp).toMatchObject({ question: "举个例子", include_private_note: false });
+    expect(followUp.previous_turn).toEqual(privateNote ? undefined : {
+      question: "先解释权限", answer: "## 回答\n\n权限应按次收窄。",
+    });
+    expect(screen.getByText("先解释权限")).toBeVisible();
+    expect(screen.getAllByText("权限应按次收窄。")).toHaveLength(2);
   });
 
   it("describes a transcript-only context without claiming Show Notes", async () => {
@@ -258,13 +283,10 @@ describe("EpisodeCopilotPanel", () => {
 
     render(<EpisodeCopilotPanel item={item} />);
 
-    expect(
-      await screen.findByText(
-        "我已读取本集逐字稿，围绕这一集提问即可。",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/我已读取本集 Show Notes/))
-      .not.toBeInTheDocument();
+    await screen.findByRole("textbox", { name: "向单集助手提问" });
+    const context = await openContextMenu();
+    expect(within(context).getByText("Show Notes").closest("li")).toHaveTextContent("不可用");
+    expect(within(context).getByText("逐字稿").closest("li")).toHaveTextContent("可用");
   });
 
   it("captures current-episode Show Notes selection and streams a sourced answer", async () => {
@@ -280,7 +302,7 @@ describe("EpisodeCopilotPanel", () => {
       </StrictMode>,
     );
 
-    await screen.findByText("当前无成功逐字稿，将明确降级为 Show Notes。");
+    await screen.findByRole("textbox", { name: "向单集助手提问" });
     mockSelectionCapture();
 
     expect(await screen.findByText("已选 Show Notes")).toBeInTheDocument();
@@ -315,7 +337,7 @@ describe("EpisodeCopilotPanel", () => {
       ),
     );
     expect(await screen.findByText("权限应按次收窄。")).toBeInTheDocument();
-    expect(screen.getByText("首字 120ms · 完成 420ms")).toBeInTheDocument();
+    expect(screen.getByText(/首字 120ms · 总耗时 420ms/)).toBeInTheDocument();
     const reopenedMenu = await openContextMenu();
     expect(
       within(reopenedMenu).getByRole("checkbox", {
@@ -405,7 +427,7 @@ describe("EpisodeCopilotPanel", () => {
       );
 
     render(<EpisodeCopilotPanel item={item} />);
-    await screen.findByText("当前无成功逐字稿，将明确降级为 Show Notes。");
+    await screen.findByRole("textbox", { name: "向单集助手提问" });
     await chooseProfile(/快速/);
     const trigger = screen.getByTestId("copilot-profiles");
     expect(trigger).toHaveAttribute("aria-label", "回答档位：快速");
@@ -437,7 +459,7 @@ describe("EpisodeCopilotPanel", () => {
       releaseAnswer?.();
     });
     expect(
-      await screen.findByText("首字 60ms · 完成 180ms · 快速"),
+      await screen.findByText("档位 快速 · 首字 60ms · 总耗时 180ms"),
     ).toBeInTheDocument();
     expect(trigger).toBeEnabled();
 
@@ -447,7 +469,7 @@ describe("EpisodeCopilotPanel", () => {
     expect(trigger).toHaveAttribute("aria-label", "回答档位：深度");
     expect(
       screen.getByRole("button", { name: "提问" }),
-    ).toBeEnabled();
+    ).toBeDisabled();
   });
 
   it("supports copy and regenerate without adopting a later-chosen tier", async () => {
@@ -475,7 +497,7 @@ describe("EpisodeCopilotPanel", () => {
     );
 
     render(<EpisodeCopilotPanel item={item} />);
-    await screen.findByText("当前无成功逐字稿，将明确降级为 Show Notes。");
+    await screen.findByRole("textbox", { name: "向单集助手提问" });
     fireEvent.change(screen.getByRole("textbox", { name: "向单集助手提问" }), {
       target: { value: "第一版问题" },
     });
@@ -578,7 +600,7 @@ describe("EpisodeCopilotPanel", () => {
       });
 
     render(<EpisodeCopilotPanel item={item} />);
-    await screen.findByText("当前无成功逐字稿，将明确降级为 Show Notes。");
+    await screen.findByRole("textbox", { name: "向单集助手提问" });
     await chooseProfile(/快速/);
     fireEvent.change(screen.getByRole("textbox", { name: "向单集助手提问" }), {
       target: { value: "先快速，再换深度" },
@@ -802,7 +824,7 @@ describe("EpisodeCopilotPanel", () => {
         <EpisodeCopilotPanel item={item} />
       </StrictMode>,
     );
-    await screen.findByText("当前无成功逐字稿，将明确降级为 Show Notes。");
+    await screen.findByRole("textbox", { name: "向单集助手提问" });
     mockSelectionCapture();
 
     const question = screen.getByRole("textbox", {
@@ -944,7 +966,7 @@ describe("EpisodeCopilotPanel", () => {
         <EpisodeCopilotPanel item={item} />
       </>,
     );
-    await screen.findByText("当前无成功逐字稿，将明确降级为 Show Notes。");
+    await screen.findByRole("textbox", { name: "向单集助手提问" });
     fireEvent.change(screen.getByRole("textbox", { name: "向单集助手提问" }), {
       target: { value: "慢请求测试" },
     });
@@ -990,7 +1012,7 @@ describe("EpisodeCopilotPanel", () => {
       screen.getByRole("button", { name: "重试读取助手上下文" }),
     );
     expect(
-      await screen.findByText("你好，我是这一集的单集助手。"),
+      await screen.findByText("这期节目，想聊点什么？"),
     ).toBeInTheDocument();
   });
 
@@ -1094,7 +1116,8 @@ describe("EpisodeCopilotPanel", () => {
     render(<EpisodeCopilotPanel item={item} onManagePeople={onManagePeople}/>);
     const composer=await screen.findByRole("textbox",{name:"向单集助手提问"});
     fireEvent.change(composer,{target:{value:"如何安排工作？"}});
-    fireEvent.click(screen.getByRole("button",{name:"到逐字稿确认人物"}));
+    const context = await openContextMenu();
+    fireEvent.click(within(context).getByRole("button",{name:"到逐字稿确认人物"}));
     expect(onManagePeople).toHaveBeenCalledOnce();
     expect(composer).toHaveValue("如何安排工作？");
     expect(screen.queryByRole("button",{name:"识别本集人物"})).not.toBeInTheDocument();
@@ -1118,11 +1141,12 @@ describe("EpisodeCopilotPanel", () => {
 
   it("does not generate suggestions when Copilot is opened", async () => {
     copilotMocks.getContext.mockResolvedValue({...scopeForEpisode(201),transcript_available:true});
-    render(<EpisodeCopilotPanel item={item}/>);
+    render(<EpisodeCopilotPanel item={item} onManagePeople={vi.fn()} />);
     await screen.findByRole("textbox",{name:"向单集助手提问"});
+    const context = await openContextMenu();
     expect(copilotMocks.preparePeople).not.toHaveBeenCalled();
     expect(screen.queryByRole("button",{name:"纠正发言归属"})).not.toBeInTheDocument();
-    expect(screen.getByRole("button",{name:"到逐字稿确认人物"})).toBeInTheDocument();
+    expect(within(context).getByRole("button",{name:"到逐字稿确认人物"})).toBeInTheDocument();
   });
 
   it("does not submit while IME is composing", async () => {

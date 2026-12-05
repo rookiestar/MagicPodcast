@@ -8,14 +8,16 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import {
+  IconArrowUp,
+  IconArrowUpRight,
   IconChevronDown,
   IconCopy,
-  IconPlayerStop,
-  IconPlus,
+  IconFileText,
+  IconHeadphones,
+  IconListDetails,
+  IconMessageCircle,
+  IconPlayerStopFilled,
   IconRefresh,
-  IconScale,
-  IconSend,
-  IconShieldCheck,
   IconSparkles,
   IconX,
 } from "@tabler/icons-react";
@@ -34,6 +36,7 @@ import type {
   EpisodeCopilotStreamEvent,
   EpisodePersonCandidate,
 } from "@/types/episodeCopilot";
+import EpisodeCopilotMark from "./EpisodeCopilotMark";
 import EpisodeCopilotActivityCard from "./EpisodeCopilotActivityCard";
 import {
   applyAnswerDelta,
@@ -68,6 +71,10 @@ interface EpisodeCopilotPanelProps {
   rejectedProfileIDs?: ReadonlySet<EpisodeCopilotProfileID>;
   onRejectedProfileID?: (profileID: EpisodeCopilotProfileID) => void;
   onManagePeople?: () => void;
+  onOpenEpisodeMaterial?: (
+    source: EpisodeCopilotSelectionSource,
+    location?: { sourceVersion: string; fragmentOrder: number } | { timestamp: string },
+  ) => void;
   onOpenSourceEpisode?: (episodeId: number) => void | Promise<void>;
 }
 
@@ -88,10 +95,16 @@ const slowResponseThresholdMS = 2500;
 const maxSelectionCharacters = 12_000;
 // Fixed local product copy; never a per-episode model call.
 const quickQuestions = [
-  "总结这期节目的核心观点",
-  "解释这期内容的关键转折",
-  "列出提到的工具与人物",
+  { question: "用三句话总结这期节目", Icon: IconListDetails },
+  { question: "这期节目最值得关注的观点是什么？", Icon: IconMessageCircle },
+  { question: "从哪一段开始听最合适？", Icon: IconHeadphones },
 ] as const;
+
+interface ChatTurn {
+  question: string;
+  answer: string;
+  completed: boolean;
+}
 
 function selectionLabel(source: EpisodeCopilotSelectionSource) {
   return source === "transcript" ? "逐字稿" : "Show Notes";
@@ -109,19 +122,6 @@ function resolveProfileID(scope: EpisodeCopilotContextScope) {
   return scope.default_profile_id;
 }
 
-function welcomeContextMessage(scope: EpisodeCopilotContextScope) {
-  if (scope.show_notes_available && scope.transcript_available) {
-    return "我已读取本集 Show Notes 和逐字稿，围绕这一集提问即可。";
-  }
-  if (scope.show_notes_available) {
-    return "我已读取本集 Show Notes，围绕这一集提问即可。";
-  }
-  if (scope.transcript_available) {
-    return "我已读取本集逐字稿，围绕这一集提问即可。";
-  }
-  return "当前单集暂无可用 Show Notes 或逐字稿，仍可围绕标题与公开资料提问。";
-}
-
 export default function EpisodeCopilotPanel({
   item,
   routeState,
@@ -130,6 +130,7 @@ export default function EpisodeCopilotPanel({
   rejectedProfileIDs: controlledRejectedProfileIDs,
   onRejectedProfileID,
   onOpenSourceEpisode,
+  onOpenEpisodeMaterial,
   onManagePeople,
 }: EpisodeCopilotPanelProps) {
   const [scope, setScope] = useState<EpisodeCopilotContextScope | null>(null);
@@ -139,6 +140,7 @@ export default function EpisodeCopilotPanel({
   // The submitted question becomes the user message in the conversation;
   // an empty value keeps the welcome + quick questions view visible.
   const [askedQuestion, setAskedQuestion] = useState("");
+  const [earlierTurns, setEarlierTurns] = useState<ChatTurn[]>([]);
   const [selection, setSelection] = useState<CapturedSelection | null>(null);
   const [includePrivateNote, setIncludePrivateNote] = useState(false);
   // null keeps the scope's balanced default; a page refresh resets to null.
@@ -153,11 +155,6 @@ export default function EpisodeCopilotPanel({
     ReadonlySet<EpisodeCopilotProfileID>
   >(new Set());
   const [isSlow, setIsSlow] = useState(false);
-  const [metrics, setMetrics] = useState<{
-    firstContentMS: number;
-    totalMS: number;
-    profileID: string;
-  } | null>(null);
   // One activity-card run per question; created on submit before any
   // backend event so the request is immediately visible.
   const [run, setRun] = useState<CopilotRunState | null>(null);
@@ -254,6 +251,7 @@ export default function EpisodeCopilotPanel({
     setScope(null);
     setQuestion("");
     setAskedQuestion("");
+    setEarlierTurns([]);
     setSelection(null);
     setIncludePrivateNote(false);
     setPhase("idle");
@@ -261,7 +259,6 @@ export default function EpisodeCopilotPanel({
     setAnswer("");
     setRequestError(null);
     setRequestCanRetry(false);
-    setMetrics(null);
     setIsSlow(false);
     setRun(null);
     setSubmissionAnnouncement("");
@@ -356,6 +353,7 @@ export default function EpisodeCopilotPanel({
     event: EpisodeCopilotStreamEvent,
     replaceAnswer: { current: boolean },
     requestProfileID: EpisodeCopilotProfileID,
+    submittedQuestion: string | undefined,
   ) => {
     if (event.type === "context" || event.type === "status") {
       setStatusMessage(event.message || "正在处理…");
@@ -399,20 +397,16 @@ export default function EpisodeCopilotPanel({
         }
       }
       setRequestError(event.message || "助手回答失败，请重试");
+      if (submittedQuestion) setQuestion((draft) => draft || submittedQuestion);
       return;
     }
     if (event.type === "complete") {
       setPhase("completed");
-      setStatusMessage("回答完成");
+      setStatusMessage("");
       setSelection(null);
       setRun((current) =>
         current ? applyStreamEvent(current, event, Date.now()) : current,
       );
-      setMetrics({
-        firstContentMS: event.first_content_ms ?? 0,
-        totalMS: event.total_ms ?? 0,
-        profileID: event.profile_id ?? "",
-      });
     }
   };
 
@@ -435,6 +429,12 @@ export default function EpisodeCopilotPanel({
     terminalStreamErrorHandled.current = false;
     const controller = new AbortController();
     activeRequest.current = controller;
+    const previousRequest = retryRequest.current;
+    // Private-note permission applies to one answer only.
+    const previousTurn = phase === "completed" && answer && previousRequest &&
+      !previousRequest.include_private_note && !previousRequest.target_person_id && !targetPerson
+      ? { question: askedQuestion, answer: Array.from(answer).slice(0, 4_000).join("") }
+      : undefined;
     const request: EpisodeCopilotQuestion = requestToRetry ?? {
       question: normalizedQuestion,
       selection: selection?.text ?? "",
@@ -442,12 +442,21 @@ export default function EpisodeCopilotPanel({
       include_private_note:
         includePrivateNote && scope.private_note_available,
       profile_id: requestProfileID,
+      ...(previousTurn ? { previous_turn: previousTurn } : {}),
       ...(targetPerson ? { target_person_id: targetPerson.id } : {}),
     };
     if (requestToRetry) {
       selectProfile(request.profile_id);
     }
     if (!requestToRetry) {
+      if (askedQuestion) {
+        setEarlierTurns((turns) => [
+          ...turns,
+          { question: askedQuestion, answer, completed: phase === "completed" },
+        ]);
+      }
+      setQuestion((draft) => draft.trim() === normalizedQuestion ? "" : draft);
+      setMentionOpen(false);
       retryRequest.current = request;
       setAskedQuestion(normalizedQuestion);
       setSubmissionAnnouncement(`已发送问题：${normalizedQuestion}`);
@@ -466,7 +475,6 @@ export default function EpisodeCopilotPanel({
     );
     setRequestError(null);
     setRequestCanRetry(false);
-    setMetrics(null);
     // The activity card exists before the first backend event so the user
     // never wonders whether the click registered.
     setRun(createRunState(Date.now(), Boolean(request.target_person_id)));
@@ -476,10 +484,16 @@ export default function EpisodeCopilotPanel({
       await episodeCopilotApi.ask(
         item.episode_id,
         request,
-        (event) => handleEvent(event, replaceAnswer, request.profile_id),
+        (event) => {
+          if (activeRequest.current === controller) {
+            handleEvent(event, replaceAnswer, request.profile_id, requestToRetry ? undefined : normalizedQuestion);
+          }
+        },
         controller.signal,
       );
     } catch (error) {
+      if (activeRequest.current !== controller) return;
+      if (!requestToRetry) setQuestion((draft) => draft || normalizedQuestion);
       if (isEpisodeCopilotCancellation(error)) {
         setPhase("cancelled");
         setStatusMessage("已取消；问题、选区和已有答案已保留。");
@@ -531,7 +545,6 @@ export default function EpisodeCopilotPanel({
 
   const submitQuickQuestion = (quickQuestion: string) => {
     if (activeRequest.current) return;
-    setQuestion(quickQuestion);
     void ask(false, undefined, quickQuestion);
   };
 
@@ -627,6 +640,84 @@ export default function EpisodeCopilotPanel({
     (phase === "failed" && requestCanRetry) || phase === "cancelled";
   const answerComplete = phase === "completed";
 
+  const activityCard = run && (
+    <EpisodeCopilotActivityCard
+      run={run}
+      now={nowTick}
+      isSlow={isSlow}
+      profileName={profileDisplayName(retryRequest.current?.profile_id ?? "")}
+    />
+  );
+
+  const renderAnswer = (text: string, completed: boolean) => {
+    const timestamps = [...new Set(text.match(/\b(?:\d{1,2}:)?\d{1,2}:[0-5]\d\b/gu))].slice(0, 4);
+    return (
+      <>
+        <div className={styles.copilotAnswerByline}>
+          <EpisodeCopilotMark size={21} />
+          单集助手
+        </div>
+        <MarkdownViewer content={text} density="reading" />
+        {completed && (
+          <div className={styles.copilotSourceLinks}>
+            {onOpenEpisodeMaterial && scope?.show_notes_available && /\[Show Notes L\d+/i.test(text) && (
+              <button type="button" className={styles.copilotSourceLink} onClick={() => onOpenEpisodeMaterial("show_notes")}>
+                <IconFileText size={14} stroke={1.7} aria-hidden="true" />
+                Show Notes
+              </button>
+            )}
+            {onOpenEpisodeMaterial && scope?.show_notes_available && /\[Show Notes L\d+/i.test(text) &&
+              timestamps.map((timestamp) => (
+                <button key={timestamp} type="button" className={styles.copilotSourceLink}
+                  onClick={() => onOpenEpisodeMaterial("show_notes", { timestamp })}>
+                  <IconFileText size={14} stroke={1.7} aria-hidden="true" />
+                  Show Notes · {timestamp}
+                </button>
+              ))}
+            {onOpenEpisodeMaterial && scope?.transcript_available && /\[逐字稿 L\d+/u.test(text) && (
+              <button type="button" className={styles.copilotSourceLink} onClick={() => onOpenEpisodeMaterial("transcript")}>
+                <IconFileText size={14} stroke={1.7} aria-hidden="true" />
+                逐字稿
+              </button>
+            )}
+            {parseLibrarySources(text).map((source) => (
+              <button
+                key={source.index}
+                type="button"
+                className={styles.copilotSourceLink}
+                onClick={() => void (async () => {
+                  if (routeState) {
+                    if (!source.sourceVersion) throw new Error("source version missing");
+                    if (source.episodeId === item.episode_id && onOpenEpisodeMaterial) {
+                      onOpenEpisodeMaterial("transcript", {
+                        sourceVersion: source.sourceVersion,
+                        fragmentOrder: source.fragmentOrder,
+                      });
+                      return;
+                    }
+                    navigate(episodeHref(source.episodeId, {
+                      tab: "transcript", artifact: "transcript",
+                      source: source.sourceVersion, fragment: String(source.fragmentOrder),
+                    }));
+                    return;
+                  }
+                  if (source.sourceVersion) {
+                    const current = await episodeCopilotApi.getPeople(source.episodeId);
+                    if (current.source_version !== source.sourceVersion) throw new Error("source changed");
+                  }
+                  await jumpToLibrarySource(source, { openEpisode: onOpenSourceEpisode });
+                })().catch(() => setScopeError("来源已更新或暂时无法定位，请重新提问核对。"))}
+              >
+                <IconFileText size={14} stroke={1.7} aria-hidden="true" />
+                打开来源 · {source.title || `单集 ${source.episodeId}`} · {source.date} · 片段 {source.fragmentOrder}
+              </button>
+            ))}
+          </div>
+        )}
+      </>
+    );
+  };
+
   return (
     <section className={styles.copilotSection} aria-label="单集助手">
       {isLoadingScope && (
@@ -662,33 +753,36 @@ export default function EpisodeCopilotPanel({
           >
             {!askedQuestion && (
               <div className={styles.copilotWelcome}>
-                <span className={styles.copilotWelcomeMark} aria-hidden="true">
-                  <IconSparkles size={17} stroke={1.7} />
-                </span>
-                <p className={styles.copilotWelcomeTitle}>
-                  你好，我是这一集的单集助手。
-                </p>
+                <div className={styles.copilotWelcomeMark}><EpisodeCopilotMark size={48} /></div>
+                <h3 className={styles.copilotWelcomeTitle}>这期节目，想聊点什么？</h3>
                 <p className={styles.copilotWelcomeBody}>
-                  {welcomeContextMessage(scope)}
+                  {[item.podcast_title, item.episode_no].filter(Boolean).join(" · ")}
                 </p>
-                <div
-                  className={styles.copilotSuggestions}
-                  role="group"
-                  aria-label="快捷问题"
-                >
-                  {quickQuestions.map((quickQuestion) => (
+                <div className={styles.copilotSuggestions} role="group" aria-label="快捷问题">
+                  {quickQuestions.map(({ question: prompt, Icon }) => (
                     <button
-                      key={quickQuestion}
+                      key={prompt}
                       type="button"
                       className={styles.copilotSuggestion}
-                      onClick={() => submitQuickQuestion(quickQuestion)}
+                      onClick={() => submitQuickQuestion(prompt)}
                     >
-                      {quickQuestion}
+                      <Icon size={18} stroke={1.65} aria-hidden="true" />
+                      <span>{prompt}</span>
+                      <IconArrowUpRight size={15} stroke={1.65} aria-hidden="true" />
                     </button>
                   ))}
                 </div>
               </div>
             )}
+
+            {earlierTurns.map((turn, index) => (
+              <div className={styles.copilotPastTurn} key={index}>
+                <div className={styles.copilotUserMessage}><p>{turn.question}</p></div>
+                {turn.answer && (
+                  <div className={styles.copilotAnswer}>{renderAnswer(turn.answer, turn.completed)}</div>
+                )}
+              </div>
+            ))}
 
             {askedQuestion && (
               <div className={styles.copilotUserMessage}>
@@ -696,16 +790,7 @@ export default function EpisodeCopilotPanel({
               </div>
             )}
 
-            {run && (
-              <EpisodeCopilotActivityCard
-                run={run}
-                now={nowTick}
-                isSlow={isSlow}
-                profileName={profileDisplayName(
-                  retryRequest.current?.profile_id ?? "",
-                )}
-              />
-            )}
+            {!answerComplete && activityCard}
 
             {(statusMessage || isSlow) && (
               <span className={styles.copilotStatus} role="status">
@@ -737,35 +822,7 @@ export default function EpisodeCopilotPanel({
 
             {answer && (
               <div className={styles.copilotAnswer}>
-                <MarkdownViewer content={answer} density="reading" />
-                {parseLibrarySources(answer).length > 0 ? (
-                  <div className={styles.copilotSourceLinks}>
-                    {parseLibrarySources(answer).map((source) => (
-                      <button
-                        key={`${source.episodeId}-${source.fragmentOrder}`}
-                        type="button"
-                        className={styles.copilotSourceLink}
-                        onClick={() =>
-                          void (async () => {
-                            if (routeState) {
-                              if (!source.sourceVersion) throw new Error("source version missing");
-                              navigate(episodeHref(source.episodeId, { tab: "transcript", artifact: "transcript", source: source.sourceVersion, fragment: String(source.fragmentOrder) }));
-                              return;
-                            }
-                            if (source.sourceVersion) {
-                              const current = await episodeCopilotApi.getPeople(source.episodeId);
-                              if (current.source_version !== source.sourceVersion) throw new Error("source changed");
-                            }
-                            await jumpToLibrarySource(source, { openEpisode: onOpenSourceEpisode });
-                          })().catch(() => setScopeError("来源已更新或暂时无法定位，请重新提问核对。"))
-                        }
-                      >
-                        打开来源 · {source.title || `单集 ${source.episodeId}`} · {source.date} · 片段{" "}
-                        {source.fragmentOrder}
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
+                {renderAnswer(answer, answerComplete)}
                 {answerComplete && (
                   <div className={styles.copilotAnswerActions}>
                     <button
@@ -792,15 +849,9 @@ export default function EpisodeCopilotPanel({
                     </button>
                   </div>
                 )}
-                {metrics && (
-                  <span className={styles.copilotMetrics}>
-                    首字 {metrics.firstContentMS}ms · 完成 {metrics.totalMS}ms
-                    {metrics.profileID &&
-                      ` · ${profileDisplayName(metrics.profileID)}`}
-                  </span>
-                )}
               </div>
             )}
+            {answerComplete && activityCard}
           </div>
 
           <div className={styles.copilotComposerShell}>
@@ -810,17 +861,6 @@ export default function EpisodeCopilotPanel({
                 当前选择的{profileDisplayName(effectiveSelectedProfileID)}档位已确认不可用；请切换其他档位后再提问。
               </p>
             )}
-            {!scope.transcript_available && scope.show_notes_available && (
-              <p className={styles.copilotNotice}>
-                当前无成功逐字稿，将明确降级为 Show Notes。
-              </p>
-            )}
-            {!scope.transcript_available && !scope.show_notes_available && (
-              <p className={styles.copilotNotice}>
-                当前无可用 Show Notes 或逐字稿；回答将仅参考单集信息与公开资料。
-              </p>
-            )}
-
             {selection && (
               <div className={styles.copilotAttachment}>
                 <div>
@@ -868,12 +908,11 @@ export default function EpisodeCopilotPanel({
                   待确认人物不能提交模拟回答，请到逐字稿确认人物。普通问答仍可用。
                 </p>
               ) : null}
-              {scope.index_ready === false ? (
+              {mentionOpen && scope.index_ready === false ? (
                 <p className={styles.copilotNotice} role="status">
                   {scope.preparation_state === "outdated" ? "人物资料需要重新识别。原文和普通问答仍可使用。" : "人物资料尚未准备。可以先阅读原文或进行普通问答。"}
                 </p>
               ) : null}
-              {scope.transcript_available && <button type="button" className={styles.copilotCorrectionToggle} onClick={onManagePeople}>到逐字稿确认人物</button>}
               {personSelectionInvalid ? <p role="alert">原选人物已失效，问题已保留。请重新选择人物，或<button type="button" onClick={() => { setPersonSelectionInvalid(false); if (routeState) updateQuery({ target_person: null }); }}>改为普通问答</button>。</p> : null}
               <textarea
                 className={styles.copilotComposerInput}
@@ -897,7 +936,7 @@ export default function EpisodeCopilotPanel({
                     ? `向${targetPerson.display_name}提问，回答会标明 AI 模拟…`
                     : selection
                       ? "解释、核对或寻找与这段内容相关的公开资源…"
-                    : "输入 @ 选择本集主播或嘉宾，或围绕当前单集提问…"
+                    : "问问这期节目…"
                 }
                 rows={2}
                 maxLength={2000}
@@ -937,7 +976,7 @@ export default function EpisodeCopilotPanel({
                   ref={contextMenu.triggerRef}
                   type="button"
                   className={styles.copilotContextButton}
-                  aria-label="查看本次回答上下文"
+                  aria-label="本集资料"
                   aria-expanded={contextMenu.open}
                   aria-controls={
                     contextMenu.open ? contextMenu.menuId : undefined
@@ -947,7 +986,8 @@ export default function EpisodeCopilotPanel({
                     contextMenu.toggleMenu();
                   }}
                 >
-                  <IconPlus size={19} stroke={1.7} aria-hidden="true" />
+                  <IconFileText size={15} stroke={1.7} aria-hidden="true" />
+                  本集资料
                 </button>
                 <button
                   ref={profileMenu.triggerRef}
@@ -968,7 +1008,6 @@ export default function EpisodeCopilotPanel({
                     profileMenu.toggleMenu();
                   }}
                 >
-                  <IconScale size={15} stroke={1.8} aria-hidden="true" />
                   {profileDisplayName(effectiveSelectedProfileID ?? "")}
                   <IconChevronDown size={13} stroke={1.8} aria-hidden="true" />
                 </button>
@@ -980,9 +1019,8 @@ export default function EpisodeCopilotPanel({
                     title="取消"
                     onClick={() => activeRequest.current?.abort()}
                   >
-                    <IconPlayerStop
-                      size={19}
-                      stroke={1.8}
+                    <IconPlayerStopFilled
+                      size={15}
                       aria-hidden="true"
                     />
                   </button>
@@ -995,7 +1033,7 @@ export default function EpisodeCopilotPanel({
                     disabled={!canAsk}
                     onClick={() => void ask(false)}
                   >
-                    <IconSend size={19} stroke={1.8} aria-hidden="true" />
+                    <IconArrowUp size={19} stroke={1.8} aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -1019,6 +1057,10 @@ export default function EpisodeCopilotPanel({
                   id={contextMenu.menuId}
                   menuRef={contextMenu.menuRef}
                   scope={scope}
+                  onManagePeople={onManagePeople && (() => {
+                    contextMenu.dismissMenu();
+                    onManagePeople();
+                  })}
                   includePrivateNote={includePrivateNote}
                   isActive={isActive}
                   onTogglePrivateNote={(include) =>
@@ -1029,10 +1071,6 @@ export default function EpisodeCopilotPanel({
               )}
             </div>
 
-            <p className={styles.copilotReadonlyNote}>
-              <IconShieldCheck size={14} stroke={1.7} aria-hidden="true" />
-              只读回答 · 不会修改你的内容
-            </p>
           </div>
         </>
       )}

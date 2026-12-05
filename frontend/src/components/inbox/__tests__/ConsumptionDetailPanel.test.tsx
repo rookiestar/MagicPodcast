@@ -231,7 +231,7 @@ describe("ConsumptionDetailPanel", () => {
       "src",
     );
     expect(
-      screen.queryByRole("heading", { name: "本集问答" }),
+      screen.queryByRole("heading", { name: "单集助手" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "单集助手" })).toHaveAttribute(
       "aria-expanded",

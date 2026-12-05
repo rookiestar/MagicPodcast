@@ -1433,7 +1433,7 @@ describe("InboxPageClient", () => {
     fireEvent.click(openCopilot);
 
     const workspace = await within(dialog).findByRole("complementary", {
-      name: "本集问答",
+      name: "单集助手",
     });
     expect(within(dialog).getByRole("tab", { name: "笔记" })).toHaveAttribute(
       "aria-selected",
@@ -1453,7 +1453,7 @@ describe("InboxPageClient", () => {
     await waitFor(() => expect(openCopilot).toHaveFocus());
     expect(
       within(dialog).queryByRole("complementary", {
-        name: "本集问答",
+        name: "单集助手",
       }),
     ).not.toBeInTheDocument();
     expect(within(dialog).getByRole("tab", { name: "笔记" })).toHaveAttribute(
@@ -1493,10 +1493,10 @@ describe("InboxPageClient", () => {
         fireEvent.click(openCopilot);
 
         const mobileDialog = await screen.findByRole("main", {
-          name: "本集问答",
+          name: "单集助手",
         });
         const workspace = within(mobileDialog).getByRole("complementary", {
-          name: "本集问答",
+          name: "单集助手",
         });
         const returnButton = within(workspace).getByRole("button", {
           name: "返回单集",
