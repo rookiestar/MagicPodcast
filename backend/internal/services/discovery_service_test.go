@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"magicpodcast/internal/database"
 	"magicpodcast/internal/models"
 
 	"github.com/stretchr/testify/assert"
@@ -19,8 +20,7 @@ func setupDiscoveryTestDB(t *testing.T) *gorm.DB {
 	dsn := fmt.Sprintf("file:discovery_service_%d?mode=memory&cache=shared", time.Now().UnixNano())
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.Episode{}, &models.Tag{}))
-	require.NoError(t, db.Exec(models.EpisodeDiscoveryRecentIndexSQL).Error)
+	require.NoError(t, database.ApplyMigrations(db))
 
 	t.Cleanup(func() {
 		sqlDB, _ := db.DB()

@@ -15,21 +15,6 @@ import (
 func setupConsumptionService(t *testing.T, now time.Time) (*ConsumptionService, models.Podcast) {
 	t.Helper()
 	db := setupDiscoveryTestDB(t)
-	require.NoError(t, db.AutoMigrate(
-		&models.EpisodeCompletion{},
-		&models.EpisodeTriageDecision{},
-		&models.ConsumptionQueueOrder{},
-		&models.EpisodeCollection{},
-		&models.EpisodeCollectionItem{},
-		&models.EpisodeExternalRef{},
-		&models.EpisodeCollectionAdoption{},
-	))
-	require.NoError(t, db.Create(&[]models.ConsumptionQueueOrder{
-		{QueueState: models.QueueStateInbox, Revision: 1},
-		{QueueState: models.QueueStateFocus, Revision: 1},
-		{QueueState: models.QueueStateSomeday, Revision: 1},
-		{QueueState: models.QueueStateDone, Revision: 1},
-	}).Error)
 	service := NewConsumptionService(db)
 	service.now = func() time.Time { return now }
 	return service, createDiscoveryPodcast(t, db, "消费状态节目")

@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion = 39
+const CurrentSchemaVersion = 40
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -383,10 +383,10 @@ func migrationRegistry() []Migration {
 			Name:        "discovery-recent-episode-order",
 			Description: "Index the normalized recent-update order for eligible episodes.",
 			Apply: func(db *gorm.DB) error {
-				return db.Exec(models.EpisodeDiscoveryRecentIndexSQL).Error
+				return db.Exec(models.EpisodeDiscoveryRecentLegacyIndexSQL).Error
 			},
 			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
-				{Operation: SchemaChangeCreateIndex, Table: "episodes", Object: models.EpisodeDiscoveryRecentIndexName},
+				{Operation: SchemaChangeCreateIndex, Table: "episodes", Object: models.EpisodeDiscoveryRecentLegacyIndexName},
 			}},
 		},
 		{
@@ -398,6 +398,19 @@ func migrationRegistry() []Migration {
 				{Operation: SchemaChangeCreateIndex, Table: "processing_run_events", Object: "idx_processing_events_run"},
 				{Operation: SchemaChangeCreateTrigger, Table: "episode_processing_runs", Object: "record_processing_run_created"},
 				{Operation: SchemaChangeCreateTrigger, Table: "episode_processing_runs", Object: "record_processing_run_transition"},
+			}},
+		},
+		{
+			Version:     40,
+			Name:        "discovery-recent-integer-index",
+			Description: "Use a stored UTC millisecond key for the discovery order across SQLite versions.",
+			Apply:       applyDiscoveryRecentIntegerIndex,
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeAddColumn, Table: "episodes", Object: "discovery_recent_ms"},
+				{Operation: SchemaChangeDropIndex, Table: "episodes", Object: models.EpisodeDiscoveryRecentLegacyIndexName},
+				{Operation: SchemaChangeCreateIndex, Table: "episodes", Object: models.EpisodeDiscoveryRecentIndexName},
+				{Operation: SchemaChangeCreateTrigger, Table: "episodes", Object: discoveryRecentInsertTrigger},
+				{Operation: SchemaChangeCreateTrigger, Table: "episodes", Object: discoveryRecentUpdateTrigger},
 			}},
 		},
 	}
