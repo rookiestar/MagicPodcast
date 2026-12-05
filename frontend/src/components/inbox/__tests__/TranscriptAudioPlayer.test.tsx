@@ -163,6 +163,43 @@ describe("TranscriptAudioPlayer", () => {
     expect(screen.getByText("00:30 / 02:00")).toBeVisible();
     expect(container.querySelector("audio")).not.toHaveAttribute("src");
   });
+  it("keeps a clicked fragment in place when its URL is applied", () => {
+    const base = "/episodes/7?tab=transcript&artifact=transcript";
+    const originalURL = window.location.href;
+    window.history.replaceState(null, "", base);
+    try {
+      const renderRoute = (href: string) => (
+        <div style={{ overflowY: "auto" }} data-testid="scroll-owner">
+          <StatefulTranscriptAudioPlayer audioDurationSeconds={120} routeState={parseEpisodeRoute(href)} />
+        </div>
+      );
+      const view = render(renderRoute(base));
+      const owner = scrollOwner();
+      const second = screen.getByRole("button", { name: "00:30 嘉宾：中段内容" });
+      const fragment = second.closest("article")!;
+      const scrollIntoView = vi.fn();
+      Object.defineProperty(fragment, "scrollIntoView", { value: scrollIntoView });
+      vi.spyOn(owner, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 300));
+      // A tapped paragraph can be partly below the fold.
+      vi.spyOn(fragment, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 220, 400, 200));
+      owner.scrollTop = 150;
+      fireEvent.scroll(owner);
+
+      fireEvent.click(second);
+      expect(second).toHaveAttribute("aria-current", "true");
+      expect(window.location.search).toContain("fragment=2");
+      view.rerender(renderRoute(window.location.href));
+
+      expect(owner.scrollTop).toBe(150);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+      view.rerender(renderRoute(base + "&source=artifact-82&fragment=3"));
+      expect(screen.getByRole("button", { name: "01:00 主持人：尾段内容" })).toHaveAttribute("aria-current", "true");
+    } finally {
+      window.history.replaceState(null, "", originalURL);
+    }
+  });
   it("does not substitute a different segment when the reference is missing", () => {
     renderPlayer({routeState:parseEpisodeRoute("/episodes/7?source=artifact-82&fragment=999")});
     expect(screen.getByRole("alert")).toHaveTextContent("该版本没有请求的片段");
@@ -312,7 +349,7 @@ describe("TranscriptAudioPlayer", () => {
       configurable: true,
       value: () => ({ top: 0, bottom: 100 }),
     });
-    Object.defineProperty(third, "getBoundingClientRect", {
+    Object.defineProperty(third.closest("article")!, "getBoundingClientRect", {
       configurable: true,
       value: () => ({ top: 130, bottom: 170 }),
     });
@@ -321,7 +358,7 @@ describe("TranscriptAudioPlayer", () => {
     // Manual scrolling on the outer owner pauses the follow, exactly like the
     // in-player wheel and touch gestures do.
     fireEvent.scroll(owner);
-    expect(screen.getByText("自动跟随已暂停")).toBeVisible();
+    expect(screen.queryByText("自动跟随已暂停")).not.toBeInTheDocument();
     audio.currentTime = 61;
     fireEvent.timeUpdate(audio);
     expect(third).toHaveAttribute("aria-current", "true");
@@ -329,7 +366,7 @@ describe("TranscriptAudioPlayer", () => {
 
     fireEvent.waiting(audio);
     fireEvent.playing(audio);
-    expect(screen.getByText("自动跟随已暂停")).toBeVisible();
+    expect(screen.queryByText("自动跟随已暂停")).not.toBeInTheDocument();
     expect(owner.scrollTop).toBe(0);
 
     fireEvent.click(screen.getByRole("button", { name: "暂停音频" }));
@@ -361,7 +398,7 @@ describe("TranscriptAudioPlayer", () => {
       configurable: true,
       value: () => ({ top: 51, bottom: 170 }),
     });
-    Object.defineProperty(second, "getBoundingClientRect", {
+    Object.defineProperty(second.closest("article")!, "getBoundingClientRect", {
       configurable: true,
       value: () => ({ top: 80, bottom: 130 }),
     });
@@ -388,7 +425,7 @@ describe("TranscriptAudioPlayer", () => {
       configurable: true,
       value: () => ({ top: 51, bottom: 170 }),
     });
-    Object.defineProperty(second, "getBoundingClientRect", {
+    Object.defineProperty(second.closest("article")!, "getBoundingClientRect", {
       configurable: true,
       value: () => ({ top: 80, bottom: 400 }),
     });
@@ -453,12 +490,12 @@ describe("TranscriptAudioPlayer", () => {
       configurable: true,
       value: () => ({ top: 0, bottom: 100 }),
     });
-    Object.defineProperty(second, "getBoundingClientRect", {
+    Object.defineProperty(second.closest("article")!, "getBoundingClientRect", {
       configurable: true,
       value: () => ({ top: 130, bottom: 170 }),
     });
     const scrollIntoView = vi.fn();
-    Object.defineProperty(second, "scrollIntoView", {
+    Object.defineProperty(second.closest("article")!, "scrollIntoView", {
       configurable: true,
       value: scrollIntoView,
     });
@@ -487,7 +524,7 @@ describe("TranscriptAudioPlayer", () => {
     expect(audio.currentTime).toBe(60);
     expect(audio.playbackRate).toBe(1.5);
     expect(media.load).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("自动跟随已暂停")).toBeVisible();
+    expect(screen.queryByText("自动跟随已暂停")).not.toBeInTheDocument();
   });
 
   it("treats the server duration as a display hint until media metadata arrives", () => {
@@ -689,6 +726,27 @@ describe("TranscriptAudioPlayer", () => {
     ).toHaveAttribute("aria-current", "true");
   });
 
+  it("preserves the selected fragment when the next fragment has the same start time", () => {
+    const { container } = renderPlayer({
+      segments: [segments[0], { ...segments[1], start_ms: 16_392 }, { ...segments[2], start_ms: 16_392 }],
+      audioDurationSeconds: 120,
+    });
+    const audio = container.querySelector("audio")!;
+    const media = controlAudio(audio);
+    const second = screen.getByRole("button", { name: "00:16 嘉宾：中段内容" });
+    fireEvent.click(second);
+    expect(second).toHaveAttribute("aria-current", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "播放音频" }));
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(16.392);
+    fireEvent.canPlay(audio);
+    media.completePlay();
+    audio.currentTime = 16.6;
+    fireEvent.timeUpdate(audio);
+    expect(second).toHaveAttribute("aria-current", "true");
+  });
+
   it("scrolls to the matching transcript text when audio is unavailable", () => {
     renderPlayer({
       mediaAvailable: false,
@@ -829,6 +887,11 @@ describe("TranscriptAudioPlayer", () => {
     // The checked preset is marked for assistive tech and highlighted in the
     // menu, not just colored.
     expect(options[1]).toHaveAttribute("aria-checked", "true");
+    expect(options[1]).toHaveFocus();
+    expect(menu).toHaveAttribute("aria-orientation", "horizontal");
+    fireEvent.keyDown(menu, { key: "ArrowRight" });
+    expect(options[2]).toHaveFocus();
+    fireEvent.keyDown(menu, { key: "ArrowLeft" });
     expect(options[1]).toHaveFocus();
 
     fireEvent.keyDown(menu, { key: "ArrowDown" });

@@ -6,10 +6,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
 } from "react";
 import {
-  IconCheck,
   IconChevronDown,
   IconPlayerPause,
   IconPlayerPlay,
@@ -116,13 +116,12 @@ function currentSegmentAt(
   segments: TranscriptSegment[],
   currentTimeSeconds: number,
 ) {
-  const currentTimeMS = currentTimeSeconds * 1000;
   let low = 0;
   let high = segments.length - 1;
   let match = -1;
   while (low <= high) {
     const middle = Math.floor((low + high) / 2);
-    if (segments[middle].start_ms <= currentTimeMS) {
+    if (segments[middle].start_ms / 1000 <= currentTimeSeconds) {
       match = middle;
       low = middle + 1;
     } else {
@@ -136,6 +135,7 @@ function revealScrollDelta(
   container: HTMLElement,
   target: HTMLElement,
   stickyBlocker: HTMLElement | null,
+  keepVisible: boolean,
 ) {
   const containerRect = container.getBoundingClientRect();
   const targetRect = target.getBoundingClientRect();
@@ -152,16 +152,11 @@ function revealScrollDelta(
       visibleTop = Math.max(visibleTop, blockerRect.bottom);
     }
   }
-  // A long paragraph that already spans the full readable viewport is visible
-  // enough. Chasing its top and bottom on consecutive time updates would make
-  // the page oscillate while the same segment remains current.
-  if (
-    targetRect.top < visibleTop &&
-    targetRect.bottom > containerRect.bottom
-  ) {
-    return 0;
-  }
+  const intersects = targetRect.top < containerRect.bottom && targetRect.bottom > visibleTop;
+  const tallerThanViewport = targetRect.bottom - targetRect.top > containerRect.bottom - visibleTop;
   const revealPadding = 8;
+  if (intersects && (keepVisible || tallerThanViewport)) return 0;
+  if (tallerThanViewport) return targetRect.top - visibleTop - revealPadding;
   if (targetRect.top < visibleTop) {
     return targetRect.top - visibleTop - revealPadding;
   }
@@ -169,6 +164,16 @@ function revealScrollDelta(
     return targetRect.bottom - containerRect.bottom + revealPadding;
   }
   return 0;
+}
+
+function positionReference(artifactSetId: number, fragment?: number | null, time?: number | null) {
+  return `${artifactSetId}:${fragment ?? ""}:${time ?? ""}`;
+}
+
+interface PositionOptions {
+  resumeFollow?: boolean;
+  segmentIndex?: number;
+  reveal?: "if-hidden" | "never";
 }
 
 function normalizedAudioDuration(value: number | undefined) {
@@ -234,6 +239,7 @@ export default function TranscriptAudioPlayer({
   const programmaticScrollRef = useRef(false);
   const programmaticScrollFrame = useRef<number | null>(null);
   const currentTimeRef = useRef(0);
+  const currentSegmentIndexRef = useRef(-1);
   const actualDurationRef = useRef<number | null>(null);
   // An explicit first-play intent may resume transcript following once media
   // truly starts. A later manual scroll clears the intent before `playing`.
@@ -253,12 +259,6 @@ export default function TranscriptAudioPlayer({
   );
   const [currentTime, setCurrentTime] = useState(0);
   const [currentSegmentIndex, setCurrentSegmentIndex] = useState(-1);
-  const [followEnabled, setFollowEnabledState] = useState(true);
-
-  const setFollowEnabled = useCallback((enabled: boolean) => {
-    followEnabledRef.current = enabled;
-    setFollowEnabledState(enabled);
-  }, []);
 
   const clearPrepareTimeout = useCallback(() => {
     if (prepareTimeoutRef.current !== null) {
@@ -293,7 +293,7 @@ export default function TranscriptAudioPlayer({
   );
 
   const revealSegmentIfNeeded = useCallback(
-    (segmentIndex: number) => {
+    (segmentIndex: number, keepVisible = false) => {
       if (!followEnabledRef.current || segmentIndex < 0) return;
       const target = segmentRefs.current.get(segments[segmentIndex].order);
       const owner = findTranscriptScrollOwner(transcriptRef.current);
@@ -303,6 +303,7 @@ export default function TranscriptAudioPlayer({
         container,
         target,
         playerRef.current,
+        keepVisible,
       );
       if (scrollDelta === 0) return;
       programmaticScrollRef.current = true;
@@ -323,26 +324,33 @@ export default function TranscriptAudioPlayer({
   );
 
   const updatePosition = useCallback(
-    (seconds: number, resumeFollow = false) => {
+    (seconds: number, { resumeFollow, segmentIndex, reveal }: PositionOptions = {}) => {
       const nextTime = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+      const previousIndex = currentSegmentIndexRef.current;
+      const matchingIndex = currentSegmentAt(segments, nextTime);
+      // Keep an explicit selection when two fragments share a start time.
+      // Media updates advance the highlight once playback leaves that group.
+      const nextIndex = segmentIndex ?? (
+        matchingIndex >= 0 && segments[previousIndex]?.start_ms === segments[matchingIndex].start_ms
+          ? previousIndex
+          : matchingIndex
+      );
       currentTimeRef.current = nextTime;
-      if (resumeFollow) {
-        setFollowEnabled(true);
-      }
+      currentSegmentIndexRef.current = nextIndex;
+      if (resumeFollow) followEnabledRef.current = true;
       setCurrentTime(nextTime);
-      const segmentIndex = currentSegmentAt(segments, nextTime);
-      setCurrentSegmentIndex(segmentIndex);
-      if (resumeFollow || followEnabledRef.current) {
-        revealSegmentIfNeeded(segmentIndex);
+      setCurrentSegmentIndex(nextIndex);
+      if (reveal !== "never" && (resumeFollow || nextIndex !== previousIndex)) {
+        revealSegmentIfNeeded(nextIndex, reveal === "if-hidden");
       }
     },
-    [revealSegmentIfNeeded, segments, setFollowEnabled],
+    [revealSegmentIfNeeded, segments],
   );
 
   // Position-only navigation: updates the pending playback position without
   // arming the audio source or triggering any download.
   const seekTo = useCallback(
-    (seconds: number) => {
+    (seconds: number, options?: PositionOptions) => {
       const bounded = boundedPlaybackPosition(
         seconds,
         actualDurationRef.current,
@@ -358,7 +366,7 @@ export default function TranscriptAudioPlayer({
         pendingSeekRef.current = preparingWithoutMetadata ? bounded : null;
       }
       pendingFollowResumeRef.current = false;
-      updatePosition(bounded, true);
+      updatePosition(bounded, { ...options, resumeFollow: true });
     },
     [updatePosition],
   );
@@ -502,22 +510,20 @@ export default function TranscriptAudioPlayer({
         : 0;
     locatedReference.current = "";
     currentTimeRef.current = initialSeconds;
-    setCurrentTime(initialSeconds);
-    setCurrentSegmentIndex(currentSegmentAt(segments, initialSeconds));
-    setFollowEnabled(true);
-  }, [
-    artifactSetId,
-    initialSeekMs,
-    mediaAvailable,
-    segments,
-    setFollowEnabled,
-  ]);
+    currentSegmentIndexRef.current = -1;
+    followEnabledRef.current = true;
+    // Source changes reset playback; same-source data refreshes can preserve
+    // the current time and selection.
+  }, [artifactSetId, initialSeekMs]);
 
   useEffect(() => {
-    if (typeof initialSeekMs !== "number" || !Number.isFinite(initialSeekMs)) {
-      return;
+    updatePosition(currentTimeRef.current, { reveal: "never" });
+  }, [artifactSetId, initialSeekMs, updatePosition]);
+
+  useEffect(() => {
+    if (typeof initialSeekMs === "number" && Number.isFinite(initialSeekMs)) {
+      seekTo(Math.max(initialSeekMs, 0) / 1000);
     }
-    seekTo(Math.max(initialSeekMs, 0) / 1000);
   }, [artifactSetId, initialSeekMs, seekTo]);
 
   useEffect(() => {
@@ -619,9 +625,9 @@ export default function TranscriptAudioPlayer({
   const pauseFollowing = useCallback(() => {
     if (!programmaticScrollRef.current) {
       pendingFollowResumeRef.current = false;
-      setFollowEnabled(false);
+      followEnabledRef.current = false;
     }
-  }, [setFollowEnabled]);
+  }, []);
 
   // Scrolling happens on the Focus Detail content area now, so the
   // manual-scroll pause contract follows it there. Gestures over the
@@ -647,26 +653,48 @@ export default function TranscriptAudioPlayer({
             : "音频加载失败，逐字稿仍可阅读。"
           : mediaState === "unavailable"
             ? "音频不可用，逐字稿仍可阅读。"
-            : !followEnabled
-              ? "自动跟随已暂停"
-              : "";
+            : "";
 
-  const requestedSegment = routeState?.fragment ? segments.find((segment) => segment.order === routeState.fragment) : undefined;
-  const missingFragment = Boolean(routeState?.fragment && !requestedSegment);
-  const invalidTime = Boolean(routeState?.timeInvalid || (routeState?.time !== null && routeState?.time !== undefined && (duration <= 0 || routeState.time > duration)));
-  const seekKey = `${artifactSetId}:${routeState?.fragment ?? ""}:${routeState?.time ?? ""}`;
+  const requestedIndex = routeState?.fragment
+    ? segments.findIndex((segment) => segment.order === routeState.fragment)
+    : -1;
+  const missingFragment = Boolean(routeState?.fragment && requestedIndex < 0);
+  const routeTime = routeState?.time ?? null;
+  const invalidTime = Boolean(routeState?.timeInvalid || (routeTime !== null && (duration <= 0 || routeTime > duration)));
+  const seekKey = positionReference(artifactSetId, routeState?.fragment, routeTime);
   useEffect(() => {
-    if (!routeState || missingFragment || invalidTime || locatedReference.current === seekKey) return;
+    if (missingFragment || invalidTime || locatedReference.current === seekKey) return;
     locatedReference.current = seekKey;
-    if (requestedSegment) {
-      seekTo(requestedSegment.start_ms / 1000);
-      segmentRefs.current.get(requestedSegment.order)?.scrollIntoView({ block: "center" });
-    } else if (routeState.time !== null) seekTo(routeState.time);
-  }, [routeState, requestedSegment, missingFragment, invalidTime, seekKey, seekTo]);
-  const locate = (order: number) => {
-    if (routeState) updateQuery({ tab: "transcript", artifact: "transcript", source: `artifact-${artifactSetId}`, fragment: String(order), t: null });
-    const segment = segments.find((s) => s.order === order);
-    if (segment) { segmentRefs.current.get(order)?.scrollIntoView({ block: "center" }); seekTo(segment.start_ms / 1000); }
+    if (requestedIndex >= 0) {
+      seekTo(segments[requestedIndex].start_ms / 1000, { segmentIndex: requestedIndex });
+    } else if (routeTime !== null) {
+      seekTo(routeTime);
+    }
+  }, [requestedIndex, routeTime, missingFragment, invalidTime, seekKey, seekTo, segments]);
+
+  const locate = (order: number, fromTranscript = false) => {
+    const segmentIndex = segments.findIndex((segment) => segment.order === order);
+    if (segmentIndex < 0) return;
+    if (routeState) {
+      // This click handles the seek. Suppress its URL echo, while allowing
+      // back/forward and links to a different fragment to navigate normally.
+      const previous = locatedReference.current;
+      locatedReference.current = positionReference(artifactSetId, order);
+      if (!updateQuery({
+        tab: "transcript",
+        artifact: "transcript",
+        source: `artifact-${artifactSetId}`,
+        fragment: String(order),
+        t: null,
+      })) {
+        locatedReference.current = previous;
+        return;
+      }
+    }
+    seekTo(segments[segmentIndex].start_ms / 1000, {
+      segmentIndex,
+      reveal: fromTranscript ? "if-hidden" : undefined,
+    });
   };
   const people = useTranscriptPeople(episodeId, artifactSetId, segments, locate, routeState, readOnlyPeople);
 
@@ -744,7 +772,7 @@ export default function TranscriptAudioPlayer({
               finishPreparation();
               setIsPlaying(true);
               setMediaState("ready");
-              updatePosition(event.currentTarget.currentTime, resumeFollow);
+              updatePosition(event.currentTarget.currentTime, { resumeFollow });
             }}
             onPause={() => {
               if (preparePhaseRef.current === "stopped") return;
@@ -779,7 +807,10 @@ export default function TranscriptAudioPlayer({
           )}
         </button>
 
-        <label className={styles.transcriptProgress}>
+        <label
+          className={styles.transcriptProgress}
+          style={{ "--played": `${duration > 0 ? Math.min(100, currentTime / duration * 100) : 0}%` } as CSSProperties}
+        >
           <span className={styles.srOnly}>音频进度</span>
           <input
             type="range"
@@ -830,6 +861,7 @@ export default function TranscriptAudioPlayer({
               id={rateMenuId}
               className={styles.transcriptRateMenu}
               role="menu"
+              aria-orientation="horizontal"
               aria-label="选择播放倍速"
               onKeyDown={handleRateMenuKeyDown}
             >
@@ -845,9 +877,6 @@ export default function TranscriptAudioPlayer({
                     onClick={() => handleRateSelect(rate)}
                   >
                     {formatPlaybackRateLabel(rate)}
-                    {selected && (
-                      <IconCheck size={14} stroke={2} aria-hidden="true" />
-                    )}
                   </button>
                 );
               })}
@@ -867,7 +896,11 @@ export default function TranscriptAudioPlayer({
         )}
 
         {mediaStatus ? (
-          <span className={styles.transcriptMediaStatus} role="status">
+          <span
+            className={styles.transcriptMediaStatus}
+            data-transient={mediaState === "preparing" || mediaState === "waiting"}
+            role="status"
+          >
             {mediaStatus}
           </span>
         ) : null}
@@ -925,20 +958,49 @@ export default function TranscriptAudioPlayer({
             const timestamp = formatPlaybackTime(segment.start_ms / 1000);
             return (
               <li key={`${segment.order}-${segment.start_ms}`}>
-                <article ref={node => {if(!mediaAvailable) {if(node) segmentRefs.current.set(segment.order,node); else segmentRefs.current.delete(segment.order);}}}
-                  className={styles.transcriptSegment} data-fragment-order={segment.order}
-                  data-speaker-tone={speakerTones.get(segment.speaker)} aria-current={isCurrent ? "true" : undefined}>
+                <article
+                  ref={(node) => {
+                    if (node) segmentRefs.current.set(segment.order, node);
+                    else segmentRefs.current.delete(segment.order);
+                  }}
+                  className={styles.transcriptSegment}
+                  data-fragment-order={segment.order}
+                  data-speaker-tone={speakerTones.get(segment.speaker)}
+                  aria-current={isCurrent ? "true" : undefined}
+                >
                   <span className={styles.transcriptSegmentHeader}>
                     {people.speakerLabel(segment)}
-                    {routeState && episodeId ? <a href={episodeHref(episodeId, {tab:"transcript", artifact:"transcript", source:`artifact-${artifactSetId}`, fragment:String(segment.order)})} aria-label={`定位片段 ${segment.order}`} onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); locate(segment.order); } }}><time dateTime={`PT${segment.start_ms / 1000}S`}>{timestamp}</time></a> : <time dateTime={`PT${segment.start_ms / 1000}S`}>{timestamp}</time>}
-                    {isCurrent && <span className={styles.transcriptCurrentMarker}>{isPlaying ? "正在播放" : "当前段落"}</span>}
+                    {routeState && episodeId ? (
+                      <a
+                        href={episodeHref(episodeId, {
+                          tab: "transcript",
+                          artifact: "transcript",
+                          source: `artifact-${artifactSetId}`,
+                          fragment: String(segment.order),
+                        })}
+                        aria-label={`定位片段 ${segment.order}`}
+                        onClick={(event) => {
+                          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                          event.preventDefault();
+                          locate(segment.order, true);
+                        }}
+                      >
+                        <time dateTime={`PT${segment.start_ms / 1000}S`}>{timestamp}</time>
+                      </a>
+                    ) : <time dateTime={`PT${segment.start_ms / 1000}S`}>{timestamp}</time>}
+                    <span
+                      className={styles.transcriptCurrentMarker}
+                      data-current={isCurrent}
+                      aria-hidden={!isCurrent}
+                    >
+                      {isCurrent ? (isPlaying ? "正在播放" : "当前段落") : null}
+                    </span>
                   </span>
                   {mediaAvailable ? <button type="button" className={styles.transcriptTextButton}
-                    ref={node => {if(node) segmentRefs.current.set(segment.order,node); else segmentRefs.current.delete(segment.order);}}
                     data-fragment-order={segment.order}
                     aria-label={`${timestamp} ${people.nameFor(segment)}：${segment.text}`}
                     aria-current={isCurrent ? "true" : undefined}
-                    onClick={() => locate(segment.order)}>
+                    onClick={() => locate(segment.order, true)}>
                     <span className={styles.transcriptSegmentText}>{segment.text}</span>
                   </button> : <span className={styles.transcriptSegmentText}>{segment.text}</span>}
                 </article>

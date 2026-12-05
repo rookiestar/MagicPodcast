@@ -751,6 +751,10 @@
   background: var(--paper-card);
 }
 
+.detailScroll:has(.transcriptExperience) {
+  border-color: transparent;
+}
+
 .detailBack:hover {
   color: var(--orange-dark);
 }
@@ -1628,9 +1632,6 @@
   display: block;
 }
 
-/* A lightweight sticky toolbar: warm paper ground and thin rules instead of a
-   hard full frame. The play key keeps the strongest hierarchy, the progress
-   axis takes the remaining width, and time/rate stay compact. */
 .transcriptPlayer {
   position: sticky;
   top: 52px;
@@ -1639,11 +1640,11 @@
   grid-template-columns: 44px minmax(0, 1fr) auto auto;
   grid-template-areas: "play progress time rate";
   align-items: center;
-  gap: 8px 12px;
-  padding: 8px 10px;
+  gap: 4px 14px;
+  padding: 6px 12px 6px 8px;
   color: var(--ink);
-  border-bottom: 1px solid var(--rule);
-  background: var(--paper-card);
+  border-radius: 10px;
+  background: #f0eade;
 }
 
 .audioElement {
@@ -1670,6 +1671,7 @@
 
 .transcriptPlayButton {
   grid-area: play;
+  border-radius: 50%;
   width: 44px;
   height: 44px;
   padding: 0;
@@ -1701,8 +1703,50 @@
 
 .transcriptProgress input {
   width: 100%;
-  accent-color: var(--orange-dark);
+  height: 44px;
+  margin: 0;
+  appearance: none;
+  background: transparent;
   cursor: pointer;
+}
+
+.transcriptProgress {
+  --axis: linear-gradient(to right, var(--orange-dark) var(--played), transparent var(--played)),
+    repeating-linear-gradient(to right, #948779 0 1px, transparent 1px 8px),
+    #cdc3b4;
+}
+
+.transcriptProgress input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--axis);
+}
+
+.transcriptProgress input::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--axis);
+}
+
+.transcriptProgress input::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  appearance: none;
+  border-radius: 50%;
+  background: var(--orange-dark);
+}
+
+.transcriptProgress input::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--orange-dark);
+}
+
+@media (forced-colors: active) {
+  .transcriptProgress input { appearance: auto; }
 }
 
 .transcriptProgress input:disabled {
@@ -1737,8 +1781,9 @@
   min-height: 44px;
   padding: 0 9px;
   color: var(--ink);
-  border: 1px solid var(--rule);
-  background: var(--paper);
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   cursor: pointer;
   font: 600 var(--type-label-size) / var(--type-label-leading) var(--font-sans);
   font-variant-numeric: tabular-nums;
@@ -1748,9 +1793,10 @@
   font-family: var(--font-sans);
 }
 
+.transcriptRateButton[aria-expanded="true"],
 .transcriptRateButton:hover:not(:disabled) {
   color: var(--orange-dark);
-  border-color: var(--ink-soft);
+  background: #e6dece;
 }
 
 .transcriptRateButton:disabled {
@@ -1764,34 +1810,38 @@
   top: calc(100% + 6px);
   right: 0;
   display: grid;
-  min-width: 96px;
-  padding: 4px 0;
-  border: 1px solid var(--ink);
-  background: var(--paper);
-  box-shadow: 0 8px 20px rgba(23, 21, 18, 0.16);
+  grid-template-columns: repeat(5, minmax(44px, 1fr));
+  width: min(260px, calc(100vw - 64px));
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--paper-card);
+  box-shadow: 0 4px 18px rgb(46 36 23 / 18%);
 }
 
 .transcriptRateMenu button {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
   min-height: 44px;
-  padding: 0 12px;
+  padding: 0 2px;
   color: var(--ink);
   border: 0;
+  border-radius: 5px;
   background: transparent;
   cursor: pointer;
   font: 600 var(--type-label-size) / var(--type-label-leading) var(--font-mono);
-  text-align: left;
 }
 
 .transcriptRateMenu button:hover:not(:disabled) {
-  background: rgba(215, 104, 29, 0.07);
+  background: #efe6d7;
+}
+
+.transcriptRateMenu button[aria-checked="true"],
+.transcriptRateMenu button[aria-checked="true"]:hover {
+  color: var(--paper-card);
+  background: var(--ink);
 }
 
 .transcriptRateMenu button[aria-checked="true"] {
-  color: var(--orange-dark);
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
 
 .transcriptRateMenu button:disabled {
@@ -1815,12 +1865,21 @@
     var(--font-sans);
 }
 
+.transcriptMediaStatus[data-transient="true"] {
+  position: absolute;
+  top: calc(100% + 4px);
+  inset-inline-start: 8px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: #f0eade;
+  pointer-events: none;
+}
+
 /* Compact chapter entry: navigation stays available between the player and
    the body without competing with the transcript for hierarchy. */
 .transcriptChapters {
   min-width: 0;
-  margin: 12px 0 0;
-  border-bottom: 1px solid var(--rule);
+  margin: 6px 0 0;
 }
 
 .transcriptChapters summary {
@@ -1850,7 +1909,6 @@
 
 .transcriptChapters[open] summary {
   color: var(--ink);
-  border-bottom: 1px solid var(--rule);
 }
 
 .transcriptChapters[open] summary::before {
@@ -1876,47 +1934,35 @@
   list-style: none;
 }
 
-/* Uniform left-aligned reading blocks. Speaker tints are quiet, near-paper
-   washes ordered by first appearance; the name on every block remains the
-   authoritative identity. Hover, tint, and the current-playing treatment
-   stay on separate strength levels. */
 .transcriptSegment {
+  --speaker-ink: #814921;
+  --speaker-paper: #f2e6d6;
   display: grid;
-  width: 100%;
-  gap: 7px;
-  padding: 14px 16px 15px;
+  gap: 8px;
+  padding: 12px 10px 16px;
+  border-radius: 6px;
   color: var(--ink);
-  border: 0;
-  border-left: 4px solid transparent;
-  border-radius: 0;
-  background: #ece4d2;
-  font: inherit;
   text-align: left;
 }
 
 .transcriptSegment[data-speaker-tone="1"] {
-  background: #e3e8dc;
+  --speaker-ink: #405d43;
+  --speaker-paper: #e5ecdf;
 }
 
 .transcriptSegment[data-speaker-tone="2"] {
-  background: #dfe6ea;
+  --speaker-ink: #3e596b;
+  --speaker-paper: #e3eaed;
 }
 
 .transcriptSegment[data-speaker-tone="3"] {
-  background: #e7e2eb;
-}
-
-button.transcriptSegment {
-  cursor: pointer;
-}
-
-button.transcriptSegment:hover:not([aria-current="true"]) {
-  box-shadow: inset 0 0 0 1px rgba(23, 21, 18, 0.28);
+  --speaker-ink: #6b4d70;
+  --speaker-paper: #eee5ed;
 }
 
 .transcriptSegment[aria-current="true"] {
-  border-left-color: var(--orange-dark);
-  background: rgba(215, 104, 29, 0.13);
+  background: #f5eee2;
+  box-shadow: inset 2px 0 var(--orange-dark);
 }
 
 .transcriptSegmentHeader {
@@ -1928,9 +1974,23 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
   font: 600 var(--type-meta-size) / var(--type-meta-leading) var(--font-mono);
 }
 
-.transcriptSegmentHeader > span:first-child {
-  color: var(--ink);
-  font-weight: 600;
+.transcriptSegmentHeader > span:first-child:not(:has(button)),
+.transcriptSegmentHeader > span:first-child > button:first-child {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--speaker-paper);
+  color: var(--speaker-ink);
+  font: 600 14px/1.4 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+
+.transcriptSegmentHeader a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.transcriptSegmentHeader a:hover {
+  text-decoration: underline;
 }
 
 .transcriptSegmentHeader time {
@@ -1939,10 +1999,21 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
 }
 
 .transcriptCurrentMarker {
+  box-sizing: content-box;
+  min-width: 4em;
+  white-space: nowrap;
   padding: 2px 6px;
   color: #fffaf0;
   background: var(--orange-dark);
   font: 600 var(--type-label-size) / var(--type-label-leading) var(--font-sans);
+}
+
+.transcriptCurrentMarker[data-current="false"] {
+  visibility: hidden;
+}
+
+.transcriptCurrentMarker[data-current="false"]::before {
+  content: "\00a0";
 }
 
 .transcriptSegmentText {
@@ -3811,14 +3882,17 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
     overflow-wrap: anywhere;
   }
 
-  /* Two-row player: the progress axis owns a full line; play, time, and rate
-     keep reachable sizes below it. The offset keeps the pinned player clear
-     of the sticky detail nav bar (z-index 3). */
   .transcriptPlayer {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas:
-      "progress progress progress"
-      "play time rate";
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    grid-template-areas: "play progress rate" "play time rate";
+    row-gap: 0;
+    column-gap: 8px;
+    padding: 5px 6px;
+  }
+
+  .transcriptProgress {
+    grid-row: 1 / 3;
+    align-self: start;
   }
 
   .transcriptRateLabel {
@@ -3835,7 +3909,13 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
   }
 
   .transcriptTime {
+    grid-row: 1 / 3;
+    align-self: end;
     justify-self: start;
+    pointer-events: none;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.25;
     min-width: 0;
     text-align: left;
   }
@@ -3846,7 +3926,7 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
   }
 
   .transcriptSegment {
-    padding-inline: var(--page-gutter);
+    padding-inline: 6px;
   }
 
   .confirmDialog {
@@ -3939,7 +4019,7 @@ button.transcriptSegment:hover:not([aria-current="true"]) {
     display: none;
   }
 
-  .processingSummary[data-after-controls="true"] {
+  .processingSummary[data-after-controls="true"]:not(:has(.transcriptExperience)) {
     border-top: 1px solid var(--editorial-rule);
     padding-top: 8px;
   }

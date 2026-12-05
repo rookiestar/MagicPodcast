@@ -103,11 +103,15 @@ export function useMenuPopover(initialFocusRef?: RefObject<HTMLElement>) {
       const currentIndex = items.indexOf(
         document.activeElement as HTMLElement,
       );
+      const horizontal = event.currentTarget.getAttribute("aria-orientation") === "horizontal";
+      if (!horizontal && (event.key === "ArrowRight" || event.key === "ArrowLeft")) return;
       let nextIndex: number;
       switch (event.key) {
+        case "ArrowRight":
         case "ArrowDown":
           nextIndex = (currentIndex + 1) % items.length;
           break;
+        case "ArrowLeft":
         case "ArrowUp":
           nextIndex = (currentIndex - 1 + items.length) % items.length;
           break;
