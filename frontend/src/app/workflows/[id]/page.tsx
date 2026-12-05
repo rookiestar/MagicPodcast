@@ -1,6 +1,7 @@
 "use client";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import WorkflowActionMenu from "@/components/workflows/WorkflowActionMenu";
+import JobExecutionDetails from "@/components/workflows/JobExecutionDetails";
 import { formatWorkflowSchedule } from "@/components/workflows/workflowFormConstants";
 
 import { Suspense, useCallback, useEffect, useMemo, useState, useRef } from "react";
@@ -16,7 +17,6 @@ import { useWorkflowActions } from "@/hooks/useWorkflowActions";
 import { useJobExpansion } from "@/hooks/useJobExpansion";
 import { getEffectiveCoverUrl } from "@/lib/imageProxy";
 import { prefetchWorkflowJobsSummary } from "@/lib/prefetch";
-import { formatDateTime } from "@/lib/timeUtils";
 import type { Podcast } from "@/types";
 import PageLayout from "@/components/layout/PageLayout";
 import LoadingLayout from "@/components/layout/LoadingLayout";
@@ -153,6 +153,7 @@ function WorkflowDetailContent() {
   const selectedJobCandidate = requestedJobId ? jobDetails[requestedJobId] : undefined;
   const selectedJob = selectedJobCandidate?.workflow_id === id ? selectedJobCandidate : undefined;
   const visibleJobs = selectedJob && !jobs.some((job)=>job.id===selectedJob.id) ? [selectedJob,...jobs] : jobs;
+  const expandedJobDetails = selectedJobId == null ? undefined : jobDetails[selectedJobId];
   const invalidJobAddress = Boolean((reportSegment && !reportModalJobId) || (query.has("job") && !positiveID(singleParam(query,"job"))));
 
   // 移动端更多菜单状态
@@ -713,17 +714,18 @@ function WorkflowDetailContent() {
                             ) : null}
                           </div>
 
-                          {/* 中间：简化统计（仅匹配数和错误数） */}
-                          <div className="flex items-center gap-3 text-xs flex-1 justify-center">
-                            <span className="whitespace-nowrap">
-                              <span className="text-slate-500">匹配数:</span>
-                              <span className="ml-1 font-medium text-slate-900 dark:text-slate-50">{job.episodes_matched || 0}</span>
-                            </span>
-                            <span className="whitespace-nowrap">
-                              <span className={job.error_count > 0 ? "text-red-500" : "text-slate-500"}>错误数:</span>
-                              <span className={`ml-1 font-medium ${job.error_count > 0 ? "text-red-600" : "text-slate-900 dark:text-slate-50"}`}>{job.error_count}</span>
-                            </span>
-                          </div>
+                          {expandedJobDetails?.id !== job.id && (
+                            <div className="flex items-center gap-3 text-xs flex-1 justify-center">
+                              <span className="whitespace-nowrap">
+                                <span className="text-slate-500">匹配数:</span>
+                                <span className="ml-1 font-medium text-slate-900 dark:text-slate-50">{job.episodes_matched || 0}</span>
+                              </span>
+                              <span className="whitespace-nowrap">
+                                <span className={job.error_count > 0 ? "text-red-500" : "text-slate-500"}>错误数:</span>
+                                <span className={`ml-1 font-medium ${job.error_count > 0 ? "text-red-600" : "text-slate-900 dark:text-slate-50"}`}>{job.error_count}</span>
+                              </span>
+                            </div>
+                          )}
 
                           {/* 右侧：操作按钮 */}
                           <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -771,7 +773,7 @@ function WorkflowDetailContent() {
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {new Date(job.created_at).toLocaleString("zh-CN")}
                               </span>
-                              {job.duration && (
+                              {expandedJobDetails?.id !== job.id && job.duration && (
                                 <span className="text-sm font-medium text-slate-700 dark:text-slate-300 px-2 py-1 bg-slate-100 dark:bg-slate-700 rounded flex-shrink-0">
                                   耗时：{Math.floor(job.duration / 1000)}s
                                 </span>
@@ -847,31 +849,32 @@ function WorkflowDetailContent() {
                             </div>
                           </div>
 
-                          {/* 统计信息网格 */}
-                          <div className="grid grid-cols-5 gap-3 text-sm">
-                            <div>
-                              <span className="text-slate-600 dark:text-slate-400">处理节目:</span>
-                              <span className="ml-2 font-medium text-slate-900 dark:text-slate-50">{job.podcasts_processed}</span>
+                          {expandedJobDetails?.id !== job.id && (
+                            <div className="grid grid-cols-5 gap-3 text-sm">
+                              <div>
+                                <span className="text-slate-600 dark:text-slate-400">处理节目:</span>
+                                <span className="ml-2 font-medium text-slate-900 dark:text-slate-50">{job.podcasts_processed}</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-600 dark:text-slate-400">发现单集:</span>
+                                <span className="ml-2 font-medium text-slate-900 dark:text-slate-50">{job.episodes_found}</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-600 dark:text-slate-400">创建单集:</span>
+                                <span className="ml-2 font-medium text-slate-900 dark:text-slate-50">{job.episodes_created}</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-600 dark:text-slate-400">匹配数:</span>
+                                <span className="ml-2 font-medium text-slate-900 dark:text-slate-50">{job.episodes_matched}</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-600 dark:text-slate-400">错误数:</span>
+                                <span className={`ml-2 font-medium ${job.error_count > 0 ? "text-red-600" : "text-slate-900 dark:text-slate-50"}`}>
+                                  {job.error_count}
+                                </span>
+                              </div>
                             </div>
-                            <div>
-                              <span className="text-slate-600 dark:text-slate-400">发现单集:</span>
-                              <span className="ml-2 font-medium text-slate-900 dark:text-slate-50">{job.episodes_found}</span>
-                            </div>
-                            <div>
-                              <span className="text-slate-600 dark:text-slate-400">创建单集:</span>
-                              <span className="ml-2 font-medium text-slate-900 dark:text-slate-50">{job.episodes_created}</span>
-                            </div>
-                            <div>
-                              <span className="text-slate-600 dark:text-slate-400">匹配数:</span>
-                              <span className="ml-2 font-medium text-slate-900 dark:text-slate-50">{job.episodes_matched}</span>
-                            </div>
-                            <div>
-                              <span className="text-slate-600 dark:text-slate-400">错误数:</span>
-                              <span className={`ml-2 font-medium ${job.error_count > 0 ? "text-red-600" : "text-slate-900 dark:text-slate-50"}`}>
-                                {job.error_count}
-                              </span>
-                            </div>
-                          </div>
+                          )}
                         </div>
                       </div>
 
@@ -882,174 +885,8 @@ function WorkflowDetailContent() {
                             <div className="p-4 text-center text-sm text-slate-500 dark:text-slate-400">
                               加载中...
                             </div>
-                          ) : jobDetails[job.id]?.executions ? (
-                            <div className="p-4">
-                              <h4 className="text-sm font-medium text-slate-700 dark:text-slate-300 mb-3">
-                                详细执行记录
-                              </h4>
-                              <div className="space-y-2">
-                                {jobDetails[job.id]?.executions?.map((exec) => (
-                                  <div
-                                    key={exec.id}
-                                    className="bg-white dark:bg-slate-800 rounded-lg p-3 border border-slate-200 dark:border-slate-700"
-                                  >
-                                    <div className="flex items-start justify-between gap-2 mb-2">
-                                      <div className="flex-1 min-w-0">
-                                        <div className="flex items-center gap-2 mb-1">
-                                          {exec.status === "success" && (
-                                            <span className="text-green-600 dark:text-green-400 flex-shrink-0">
-                                              ✓
-                                            </span>
-                                          )}
-                                          {exec.status === "failed" && (
-                                            <span className="text-red-600 dark:text-red-400 flex-shrink-0">
-                                              ✗
-                                            </span>
-                                          )}
-                                          {exec.status === "skipped" && (
-                                            <span className="text-yellow-600 dark:text-yellow-400 flex-shrink-0">
-                                              ○
-                                            </span>
-                                          )}
-                                          <span className="font-medium text-slate-900 dark:text-slate-50 truncate">
-                                            {exec.podcast_title}
-                                          </span>
-                                        </div>
-                                        <a
-                                          href={exec.podcast_feed_url}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 truncate block"
-                                        >
-                                          {exec.podcast_feed_url}
-                                        </a>
-                                      </div>
-                                      <span className="text-xs text-slate-500 dark:text-slate-400 flex-shrink-0 whitespace-nowrap">
-                                        {exec.processing_time}ms
-                                      </span>
-                                    </div>
-
-                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                                      <div>
-                                        <span className="text-slate-600 dark:text-slate-400">
-                                          状态:
-                                        </span>
-                                        <span className="ml-1 font-medium text-slate-900 dark:text-slate-50">
-                                          {exec.status === "success" && "成功"}
-                                          {exec.status === "failed" && "失败"}
-                                          {exec.status === "skipped" && "跳过"}
-                                          {exec.status === "running" &&
-                                            "执行中"}
-                                        </span>
-                                      </div>
-                                      <div>
-                                        <span className="text-slate-600 dark:text-slate-400">
-                                          发现:
-                                        </span>
-                                        <span className="ml-1 font-medium text-slate-900 dark:text-slate-50">
-                                          {exec.episodes_found}
-                                        </span>
-                                      </div>
-                                      <div>
-                                        <span className="text-slate-600 dark:text-slate-400">
-                                          新建:
-                                        </span>
-                                        <span className="ml-1 font-medium text-slate-900 dark:text-slate-50">
-                                          {exec.episodes_created}
-                                        </span>
-                                      </div>
-                                      <div>
-                                        <span className="text-slate-600 dark:text-slate-400">
-                                          匹配:
-                                        </span>
-                                        <span className="ml-1 font-medium text-slate-900 dark:text-slate-50">
-                                          {exec.episodes_matched}
-                                        </span>
-                                      </div>
-                                    </div>
-
-                                    <details className="workflow-diagnostics">
-                                      <summary>技术诊断</summary>
-                                    {typeof jobDetails[job.id]?.batch_remaining_ms === "number" && (
-                                      <div className="mt-2 text-xs text-slate-600 dark:text-slate-400">
-                                        批次剩余时间: {Math.max(0, Math.round((jobDetails[job.id].batch_remaining_ms as number) / 1000))} 秒
-                                        （10 分钟窗口）
-                                      </div>
-                                    )}
-                                    {jobDetails[job.id]?.root_cause_summary && (
-                                      <div className="mt-2 text-xs text-slate-600 dark:text-slate-400">
-                                        Feed覆盖: {jobDetails[job.id].root_cause_summary!.attempted_feeds}/{jobDetails[job.id].root_cause_summary!.total_feeds} 已尝试 · 未尝试 {jobDetails[job.id].root_cause_summary!.unattempted_feeds}；根因: 主源成功 {jobDetails[job.id].root_cause_summary!.primary_successes} · 替代源成功 {jobDetails[job.id].root_cause_summary!.alternative_successes} · 最终成功 {jobDetails[job.id].root_cause_summary!.final_successes} / 失败 {jobDetails[job.id].root_cause_summary!.final_failures}
-                                        {jobDetails[job.id].root_cause_summary!.derived_policy_actions &&
-                                          Object.keys(jobDetails[job.id].root_cause_summary!.derived_policy_actions).length > 0 && (
-                                          <span className="ml-2">（派生策略动作不重复计为上游错误）</span>
-                                        )}
-                                      </div>
-                                    )}
-                                    {jobDetails[job.id]?.feed_attempts && jobDetails[job.id].feed_attempts!.filter((a) => a.podcast_id === exec.podcast_id).length > 0 && (
-                                      <div className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-400">
-                                        <div className="font-medium text-slate-700 dark:text-slate-300">尝试链</div>
-                                        {jobDetails[job.id].feed_attempts!
-                                          .filter((a) => a.podcast_id === exec.podcast_id)
-                                          .map((a) => (
-                                            <div key={a.id}>
-                                              #{a.attempt_no} {a.source_type}
-                                              {" · "}{a.http_status ?? "无HTTP"}
-                                              {" · "}{a.error_category_label || a.error_category || "未观测"}
-                                              {a.failure_phase ? ` · 阶段: ${a.failure_phase}` : ""}
-                                              {a.retry_decision ? ` · 重试: ${a.retry_decision}` : ""}
-                                              {a.derived_policy ? " · 派生策略" : ""}
-                                              {a.is_final_result ? " · 最终" : ""}
-                                            </div>
-                                          ))}
-                                      </div>
-                                    )}
-                                    <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
-                                      <span>
-                                        Feed访问: {exec.feed_target_domain || "未知域名"} · {exec.feed_http_status ?? "无HTTP状态"} · {exec.feed_error_category || "未观测"}
-                                      </span>
-                                      <span>
-                                        来源: {exec.feed_source_type || "未知"} · {exec.feed_freshness || "未知"} · 缓存: {exec.feed_cache_status || "未知"}
-                                      </span>
-                                      <span>
-                                        来源地址: {exec.feed_source_url || "未记录"} · 身份: {exec.feed_identity_verification || "未检查"}
-                                      </span>
-                                      <span>
-                                        内容时间: {formatDateTime(exec.feed_snapshot_retrieved_at, "未记录")}
-                                      </span>
-                                      <span>
-                                        响应: {exec.feed_response_time_ms}ms · 出口: {exec.feed_egress_id || "未知"}
-                                      </span>
-                                      <span>
-                                        断路: {exec.feed_circuit_state || "未使用"}
-                                      </span>
-                                    </div>
-
-                                    {(exec.feed_retry_after || exec.feed_etag || exec.feed_last_modified || exec.feed_cache_control) && (
-                                      <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                                        响应元数据:
-                                        {exec.feed_retry_after && ` Retry-After=${exec.feed_retry_after}`}
-                                        {exec.feed_etag && ` ETag=${exec.feed_etag}`}
-                                        {exec.feed_last_modified && ` Last-Modified=${exec.feed_last_modified}`}
-                                        {exec.feed_cache_control && ` Cache-Control=${exec.feed_cache_control}`}
-                                      </div>
-                                    )}
-
-                                    </details>
-                                    {exec.error_message && (
-                                      <div className="mt-2 text-xs text-red-600 bg-red-50 dark:bg-red-900/20 rounded p-2">
-                                        错误: {exec.error_message}
-                                      </div>
-                                    )}
-                                  </div>
-                                ))}
-                              </div>
-
-                              {jobDetails[job.id]?.executions?.length === 0 && (
-                                <div className="text-center py-4 text-sm text-slate-500 dark:text-slate-400">
-                                  暂无详细执行记录
-                                </div>
-                              )}
-                            </div>
+                          ) : expandedJobDetails?.id === job.id ? (
+                            <JobExecutionDetails job={expandedJobDetails} />
                           ) : (
                             <div className="p-4 text-center text-sm text-slate-500 dark:text-slate-400">
                               点击获取详细记录
