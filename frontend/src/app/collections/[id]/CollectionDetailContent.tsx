@@ -5,13 +5,21 @@ import { useMemo, useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
-import { IconArrowLeft } from "@tabler/icons-react";
+import {
+  IconBookmarkPlus,
+  IconChevronDown,
+  IconChevronRight,
+  IconExternalLink,
+  IconRefresh,
+  IconTrash,
+} from "@tabler/icons-react";
 import { OriginalEpisodeActions } from "@/components/common/OriginalEpisodeActions";
 import PageLayout from "@/components/layout/PageLayout";
 import PodcastCover from "@/components/podcasts/PodcastCover";
 import RichText from "@/components/RichText";
 import RefreshCollectionModal from "@/components/collections/RefreshCollectionModal";
 import { planOriginalEpisodeAccess } from "@/lib/originalEpisodeOpen";
+import { stripHtml } from "@/lib/textUtils";
 import { positiveID } from "@/lib/navigation";
 import { requestTypedConfirmation } from "@/lib/confirmation";
 import {
@@ -185,12 +193,12 @@ export default function CollectionDetailContent({
           <h3>清单地址无效</h3>
           <button
             type="button"
-            className="collection-btn-secondary"
+            className="editorial-quiet-action"
             onClick={() => void mutate()}
           >
             重新尝试
           </button>
-          <Link href="/collections" className="collection-btn-secondary">
+          <Link href="/collections" className="editorial-quiet-action">
             返回播客清单
           </Link>
         </div>
@@ -209,12 +217,12 @@ export default function CollectionDetailContent({
           <p>{collectionErrorMessage(error, "连接未成功，可稍后重试。")}</p>
           <button
             type="button"
-            className="collection-btn-secondary"
+            className="editorial-quiet-action"
             onClick={() => void mutate()}
           >
             重新尝试
           </button>
-          <Link href="/collections" className="collection-btn-secondary">
+          <Link href="/collections" className="editorial-quiet-action">
             返回播客清单
           </Link>
         </div>
@@ -249,35 +257,34 @@ export default function CollectionDetailContent({
             : `已读取 ${data.item_count} 集`
         } · 已收录 ${data.adopted_count} 集`,
         mobileDescription: `已收录 ${data.adopted_count} 集`,
+        breadcrumbs: [{ label: "播客清单", href: "/collections" }],
         rightContent: (
           <div className="collection-toolbar-actions">
-            <Link href="/collections" className="collection-btn-secondary">
-              <IconArrowLeft aria-hidden="true" stroke={1.8} />
-              <span>返回列表</span>
-            </Link>
             <button
-              type="button"
-              className="collection-btn-secondary"
+              className="editorial-quiet-action"
               onClick={() => setRefreshOpen(true)}
             >
-              刷新清单
-            </button>
-            <button
-              type="button"
-              className="collection-btn-secondary"
-              disabled={isDeleting}
-              onClick={confirmDelete}
-            >
-              {isDeleting ? "正在删除…" : "删除清单"}
+              <IconRefresh size={18} aria-hidden="true" /> 刷新清单
             </button>
             <a
               href={data.source_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="collection-btn-secondary"
+              aria-label="在小宇宙查看清单"
+              title="在小宇宙查看清单"
+              className="editorial-quiet-action editorial-quiet-action--icon"
             >
-              小宇宙链接
+              <IconExternalLink size={18} aria-hidden="true" />
             </a>
+            <button
+              className="editorial-quiet-action editorial-quiet-action--icon"
+              title="删除清单"
+              aria-label="删除清单"
+              disabled={isDeleting}
+              onClick={confirmDelete}
+            >
+              <IconTrash size={18} aria-hidden="true" />
+            </button>
           </div>
         ),
         className: "editorial-page-toolbar",
@@ -286,7 +293,11 @@ export default function CollectionDetailContent({
       {(error || readbackNotice) && (
         <p className="collection-form-error" role="alert">
           {readbackNotice || "最新清单暂时无法读取，保留上次内容。"}
-          <button type="button" onClick={() => void mutate()}>
+          <button
+            type="button"
+            className="editorial-quiet-action"
+            onClick={() => void mutate()}
+          >
             重新尝试
           </button>
         </p>
@@ -294,37 +305,6 @@ export default function CollectionDetailContent({
       {data.description && (
         <p className="collection-detail-description">{data.description}</p>
       )}
-
-      {/* 移动端操作区：工具栏右侧按钮在窄屏隐藏，这里保证可达。 */}
-      <div className="collection-mobile-actions">
-        <Link href="/collections" className="collection-btn-secondary">
-          <IconArrowLeft aria-hidden="true" stroke={1.8} />
-          <span>返回列表</span>
-        </Link>
-        <button
-          type="button"
-          className="collection-btn-secondary"
-          onClick={() => setRefreshOpen(true)}
-        >
-          刷新清单
-        </button>
-        <button
-          type="button"
-          className="collection-btn-secondary"
-          disabled={isDeleting}
-          onClick={confirmDelete}
-        >
-          {isDeleting ? "正在删除…" : "删除清单"}
-        </button>
-        <a
-          href={data.source_url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="collection-btn-secondary"
-        >
-          小宇宙链接
-        </a>
-      </div>
 
       {refreshNotice && (
         <p className="collection-form-error" role="alert">
@@ -350,7 +330,7 @@ export default function CollectionDetailContent({
 
       <div className="collection-toolbar">
         <div
-          className="collection-status-filters"
+          className="podcast-subscription-filter collection-status-filters"
           role="group"
           aria-label="收录状态筛选"
         >
@@ -391,126 +371,127 @@ export default function CollectionDetailContent({
         </div>
       ) : (
         <ol className="collection-item-list">
-          {visibleItems.map((item) => (
-            <li
-              key={item.id}
-              id={`collection-item-${item.id}`}
-              className="collection-item"
-              data-testid="collection-item"
-            >
-              <span className="collection-item-index">{item.position + 1}</span>
-              <div className="collection-item-main">
-                <div className="collection-item-heading">
-                  <div className="collection-item-cover">
-                    <PodcastCover
-                      coverUrl={item.image_url || item.podcast_cover_url}
-                      title={item.episode_title}
-                      sizes="64px"
-                    />
-                  </div>
-                  <EditorialTitle as="h3" className="collection-item-title">
-                    <Link
-                      href={`/collections/${collectionID}?item=${item.id}`}
-                      onClick={() => setSelectedItemID(item.id)}
-                    >
-                      {item.episode_title}
-                    </Link>
-                  </EditorialTitle>
-                  <span
-                    className={`collection-item-state ${
-                      item.adopted_episode_id ? "is-adopted" : ""
-                    }`}
-                  >
-                    {adoptedState(item)}
-                  </span>
+          {visibleItems.map((item) => {
+            const expanded = selectedItemID === item.id;
+            const meta = [
+              item.podcast_title,
+              item.podcast_author,
+              formatCollectionDuration(item.duration),
+              formatCollectionDate(item.published_at),
+              item.pay_type && item.pay_type !== "FREE" && "付费单集",
+              item.is_private_media
+                ? "私密音频"
+                : item.audio_available === false && "暂无可用音频",
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            return (
+              <li
+                key={item.id}
+                id={`collection-item-${item.id}`}
+                className="collection-item"
+                data-testid="collection-item"
+              >
+                <span className="collection-item-index">
+                  {item.position + 1}
+                </span>
+                <div className="collection-item-cover">
+                  <PodcastCover
+                    coverUrl={item.image_url || item.podcast_cover_url}
+                    title={item.episode_title}
+                    sizes="48px"
+                  />
                 </div>
-                <p className="collection-item-meta">
-                  {item.podcast_title}
-                  {item.podcast_author ? ` · ${item.podcast_author}` : ""}
-                  {item.duration > 0
-                    ? ` · ${formatCollectionDuration(item.duration)}`
-                    : ""}
-                  {item.published_at
-                    ? ` · ${formatCollectionDate(item.published_at)}`
-                    : ""}
-                  {item.pay_type && item.pay_type !== "FREE"
-                    ? " · 付费单集"
-                    : ""}
-                  {item.is_private_media ? " · 私密音频" : ""}
-                  {item.audio_available === false && !item.is_private_media
-                    ? " · 暂无可用音频"
-                    : ""}
-                </p>
-                {item.recommendation && (
-                  <blockquote className="collection-item-recommendation">
-                    <span className="collection-item-recommendation-label">
-                      清单推荐语
-                    </span>
-                    <p>{item.recommendation}</p>
-                  </blockquote>
-                )}
-                {item.shownotes && (
-                  <details
-                    className="collection-item-shownotes"
-                    open={selectedItemID === item.id}
-                  >
-                    <summary
-                      onClick={(event) => {
-                        event.preventDefault();
-                        const nextID =
-                          selectedItemID === item.id ? null : item.id;
-                        setSelectedItemID(nextID);
+                <div className="collection-item-main">
+                  <h3 className="collection-item-title">
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      aria-controls={`collection-expanded-${item.id}`}
+                      onClick={() => {
                         const next = new URLSearchParams(params.toString());
-                        if (nextID) next.set("item", String(nextID));
-                        else next.delete("item");
+                        if (expanded) next.delete("item");
+                        else next.set("item", String(item.id));
+                        setSelectedItemID(expanded ? null : item.id);
                         router.push(
                           `/collections/${collectionID}${next.size ? `?${next}` : ""}`,
                           { scroll: false },
                         );
                       }}
                     >
-                      Show Notes
-                    </summary>
-                    <RichText
-                      html={item.shownotes}
-                      className="collection-item-shownotes-body"
-                      preserveLineBreaks
-                    />
-                  </details>
-                )}
+                      <EditorialTitle>{item.episode_title}</EditorialTitle>
+                      <IconChevronDown size={15} aria-hidden="true" />
+                    </button>
+                  </h3>
+                  <p className="collection-item-meta">{meta}</p>
+                  {item.recommendation ? (
+                    <p
+                      className={`collection-excerpt ${expanded ? "is-expanded" : ""}`}
+                    >
+                      <span>推荐语</span>
+                      {item.recommendation}
+                    </p>
+                  ) : !expanded && item.shownotes ? (
+                    <p className="collection-excerpt">
+                      <span>节目简介</span>
+                      {stripHtml(item.shownotes, 140)}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="collection-row-action">
+                  {item.adopted_episode_id ? (
+                    <Link
+                      href={`/episodes/${item.adopted_episode_id}`}
+                      className="editorial-quiet-action"
+                      title="查看收录单集"
+                    >
+                      <span>{adoptedState(item)}</span>
+                      <IconChevronRight size={15} aria-hidden="true" />
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      className="editorial-quiet-action"
+                      title="加入 Inbox"
+                      disabled={adoptingItemIDs.has(item.id)}
+                      onClick={() => void adopt(item)}
+                    >
+                      <IconBookmarkPlus size={18} aria-hidden="true" />
+                      <span>
+                        {adoptingItemIDs.has(item.id)
+                          ? "正在收录…"
+                          : "加入 Inbox"}
+                      </span>
+                    </button>
+                  )}
+                </div>
                 {adoptError?.itemID === item.id && (
                   <p className="collection-form-error" role="alert">
                     {adoptError.message}
                   </p>
                 )}
-                <div className="collection-item-actions">
-                  <OriginalEpisodeActions
-                    access={planOriginalEpisodeAccess(item.episode_url)}
-                  />
-                  {!item.adopted_episode_id && (
-                    <button
-                      type="button"
-                      className="editorial-btn editorial-btn--primary"
-                      disabled={adoptingItemIDs.has(item.id)}
-                      onClick={() => void adopt(item)}
-                    >
-                      {adoptingItemIDs.has(item.id)
-                        ? "正在收录…"
-                        : "加入 Inbox"}
-                    </button>
-                  )}
-                  {item.adopted_episode_id && (
-                    <Link
-                      href={`/episodes/${item.adopted_episode_id}`}
-                      className="collection-btn-secondary"
-                    >
-                      查看收录单集
-                    </Link>
+                <div
+                  id={`collection-expanded-${item.id}`}
+                  hidden={!expanded}
+                  className="collection-expanded"
+                >
+                  {expanded && (
+                    <>
+                      {item.shownotes && (
+                        <>
+                          <h4>Show Notes</h4>
+                          <RichText html={item.shownotes} preserveLineBreaks />
+                        </>
+                      )}
+                      <OriginalEpisodeActions
+                        access={planOriginalEpisodeAccess(item.episode_url)}
+                      />
+                    </>
                   )}
                 </div>
-              </div>
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ol>
       )}
     </PageLayout>

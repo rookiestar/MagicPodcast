@@ -142,10 +142,10 @@ describe("CollectionDetailContent", () => {
     expect(within2(items[1]).queryByText("清单推荐语")).not.toBeInTheDocument();
 
     // 收录状态来自真实队列：未收录 vs 已在 Inbox。
-    expect(within2(items[0]).getByText("未收录")).toBeInTheDocument();
+    expect(within2(items[0]).getByRole("button", { name: "加入 Inbox" })).toBeInTheDocument();
     expect(within2(items[1]).getByText("已在 Inbox")).toBeInTheDocument();
     expect(
-      within2(items[1]).getByRole("link", { name: "查看收录单集" }),
+      within2(items[1]).getByRole("link", { name: "已在 Inbox" }),
     ).toHaveAttribute("href", "/episodes/77");
   });
 
@@ -175,7 +175,8 @@ describe("CollectionDetailContent", () => {
     renderDetail(<CollectionDetailContent collectionID={1} />);
     await screen.findByText("E185 芯片规律 × AI浪潮");
 
-    await user.click(screen.getByText("Show Notes"));
+    expect(screen.queryByRole("link", { name: "原节目网页" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "E185 芯片规律 × AI浪潮" }));
     expect(await screen.findByText("时间轴：00:00 开场")).toBeInTheDocument();
 
     const firstItem = within2(screen.getAllByTestId("collection-item")[0]);
@@ -288,7 +289,7 @@ describe("CollectionDetailContent", () => {
     );
     // 失败不伪造状态：条目仍是未收录且可重试。
     const rejectedItems = screen.getAllByTestId("collection-item");
-    expect(within(rejectedItems[0]).getByText("未收录")).toBeInTheDocument();
+    expect(within(rejectedItems[0]).getByRole("button", { name: "加入 Inbox" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "加入 Inbox" })).toBeEnabled();
   });
 

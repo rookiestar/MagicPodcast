@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { SWRConfig } from "swr";
@@ -69,19 +69,10 @@ describe("CollectionsContent", () => {
     expect(screen.queryByText(/作者：小宇宙领航员/)).not.toBeInTheDocument();
     expect(screen.getByText(/已读取 8 集/)).toBeInTheDocument();
     expect(screen.getByText(/已收录 0 集/)).toBeInTheDocument();
-    expect(screen.getByText(/来源：小宇宙/)).toBeInTheDocument();
-
-    const openLinks = screen.getAllByRole("link", { name: "打开清单" });
-    expect(openLinks.length).toBeGreaterThan(0);
-    for (const link of openLinks) {
-      expect(link).toHaveAttribute("href", "/collections/1");
-    }
-    const sourceLinks = screen.getAllByRole("link", { name: "小宇宙链接" });
-    expect(sourceLinks.length).toBeGreaterThan(0);
-    for (const link of sourceLinks) {
-      expect(link).toHaveAttribute("href", expect.stringContaining("xiaoyuzhoufm.com"));
-      expect(link).toHaveAttribute("target", "_blank");
-    }
+    expect(screen.getByRole("link", { name: "穿透半导体迷雾" })).toHaveAttribute("href", "/collections/1");
+    expect(screen.queryByRole("link", { name: "打开清单" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /小宇宙/ })).toHaveAttribute("href", makeSummary().source_url);
+    expect(screen.getByText(/2026年9月.*导入/)).toBeInTheDocument();
     // 列表不提供采纳入口，收录动作属于第 2 票。
     expect(screen.queryByRole("button", { name: "加入 Inbox" })).not.toBeInTheDocument();
   });
@@ -116,15 +107,14 @@ describe("CollectionsContent", () => {
     expect(emptyImport.length).toBeGreaterThan(0);
   });
 
-  it("opens the import modal with a concise link field", async () => {
-    const user = userEvent.setup();
+  it("offers one inline import without opening a dialog", async () => {
     renderCollections(<CollectionsContent />);
-    await screen.findAllByRole("link", { name: "穿透半导体迷雾" });
-
-    await user.click(screen.getAllByRole("button", { name: "导入清单" })[0]);
-    expect(await screen.findByRole("dialog", { name: "导入清单" })).toBeInTheDocument();
-    expect(screen.getByLabelText("小宇宙清单链接")).toBeInTheDocument();
-    // 链接为空时主预览按钮不可用。
-    expect(screen.getByRole("button", { name: "预览" })).toBeDisabled();
+    await screen.findByRole("link", { name: "穿透半导体迷雾" });
+    const header = screen.getByRole("banner");
+    expect(within(header).getByRole("heading", { name: "播客清单" })).toBeInTheDocument();
+    expect(within(header).getByLabelText("小宇宙清单链接")).toBeInTheDocument();
+    expect(within(header).getByRole("button", { name: "导入清单" })).toBeDisabled();
+    expect(screen.getAllByLabelText("小宇宙清单链接")).toHaveLength(1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });
