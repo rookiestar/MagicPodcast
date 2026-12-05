@@ -3,8 +3,7 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 12px 4px;
-  border-bottom: 1px solid var(--rule, rgba(23, 21, 18, 0.22));
+  padding: 0 2px;
   color: var(--ink-soft, #554d43);
   font-size: 13px;
 }
@@ -26,14 +25,16 @@
   color: var(--ink-soft, #554d43);
 }
 .toolbar button {
-  border: 1px solid var(--rule, rgba(23, 21, 18, 0.22));
-  border-radius: 2px;
-  background: var(--paper-card, #fbf7ee);
-  color: inherit;
+  border: 0;
+  border-radius: 4px;
+  min-height: 44px;
+  background: transparent;
+  color: var(--orange-dark);
   padding: 6px 10px;
   font: inherit;
   cursor: pointer;
 }
+.toolbar button:hover { background: #f0e9dc; }
 .panel :where(button:not(:global(.editorial-btn--primary))),
 .editor :where(button:not(:global(.editorial-btn--primary))) {
   border: 0;

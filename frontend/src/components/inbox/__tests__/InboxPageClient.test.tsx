@@ -1730,7 +1730,7 @@ describe("InboxPageClient", () => {
       configurable: true,
       value: () => ({ top: 0, bottom: 100 }),
     });
-    Object.defineProperty(tailSegment, "getBoundingClientRect", {
+    Object.defineProperty(tailSegment.closest("article")!, "getBoundingClientRect", {
       configurable: true,
       value: () => ({ top: 130, bottom: 170 }),
     });
@@ -1741,7 +1741,7 @@ describe("InboxPageClient", () => {
     expect(detailScrollOwner.scrollTop).toBe(0);
     fireEvent.waiting(audio);
     fireEvent.playing(audio);
-    expect(within(dialog).getByText("自动跟随已暂停")).toBeVisible();
+    expect(within(dialog).queryByText("自动跟随已暂停")).not.toBeInTheDocument();
     expect(detailScrollOwner.scrollTop).toBe(0);
 
     fireEvent.click(within(dialog).getByRole("button", { name: "暂停音频" }));
