@@ -108,7 +108,7 @@ vi.mock("@/components/ui/StatusBadge", () => ({
 import WorkflowDetailPage from "../page";
 
 describe("workflow detail editorial chrome (#53)", () => {
-  it("adopts the editorial shell, toolbar, section + editorial tabs with standard tab semantics", () => {
+  it("adopts the editorial shell and toolbar with accessible content tabs", () => {
     state.workflow = {
       id: 1,
       name: "编辑工作流",
@@ -129,17 +129,15 @@ describe("workflow detail editorial chrome (#53)", () => {
     expect(container.querySelector(".workflow-detail")).toBeTruthy();
     expect(container.querySelector(".editorial-page-toolbar")).toBeTruthy();
 
-    const tabs = container.querySelector('.editorial-tabs');
-    expect(tabs).toBeTruthy();
-    expect(tabs?.getAttribute("role")).toBe("tablist");
+    const tabs = screen.getByRole("tablist", { name: "工作流详情视图" });
+    const overview = screen.getByRole("tab", { name: "概览", selected: true });
+    const panel = screen.getByRole("tabpanel", { name: "概览" });
+    expect(tabs).toContainElement(overview);
+    expect(overview).toHaveAttribute("aria-controls", panel.id);
+    expect(overview).toHaveAttribute("tabindex", "0");
 
-    const overview = screen.getByRole("tab", { name: /概览/ });
-    expect(overview.className).toContain("editorial-tab");
-    expect(overview.getAttribute("aria-selected")).toBe("true");
-    expect(overview.getAttribute("aria-controls")).toBeTruthy();
-
-    const jobs = screen.getByRole("tab", { name: /执行历史/ });
-    expect(jobs.getAttribute("aria-selected")).toBe("false");
+    const jobs = screen.getByRole("tab", { name: "执行历史", selected: false });
+    expect(jobs).toHaveAttribute("tabindex", "-1");
   });
 
   it("keeps execution visible and secondary actions in the menu", () => {

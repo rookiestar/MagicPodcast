@@ -1,4 +1,6 @@
 "use client";
+import { IconPlayerPlay, IconFileText, IconChevronDown, IconRefresh } from "@tabler/icons-react";
+import styles from "./WorkflowDetail.module.css";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import WorkflowActionMenu from "@/components/workflows/WorkflowActionMenu";
 import JobExecutionDetails from "@/components/workflows/JobExecutionDetails";
@@ -302,7 +304,7 @@ function WorkflowDetailContent() {
         toolbar={{
           breadcrumbs: [{ label: "返回列表", href: backLink }],
           title: "加载中...",
-          className: "editorial-page-toolbar",
+          className: `editorial-page-toolbar ${styles.toolbar}`,
         }}
       >
         <WorkflowDetailSkeleton />
@@ -319,7 +321,7 @@ function WorkflowDetailContent() {
         toolbar={{
           breadcrumbs: [{ label: "返回列表", href: backLink }],
           title: "工作流详情",
-          className: "editorial-page-toolbar",
+          className: `editorial-page-toolbar ${styles.toolbar}`,
         }}
       >
         <div className="editorial-state is-error">
@@ -348,16 +350,16 @@ function WorkflowDetailContent() {
         description: workflow.description || undefined,
         rightContent: (
           <div className="flex items-center gap-2">
-            <button type="button" onClick={handleTrigger} className="editorial-btn editorial-btn--primary">执行</button>
+            <button type="button" onClick={handleTrigger} className={`editorial-btn editorial-btn--primary ${styles.runButton}`} title="执行工作流"><IconPlayerPlay size={16} aria-hidden="true" /><span className={styles.actionLabel}>执行</span></button>
             <WorkflowActionMenu workflow={workflow} onToggle={() => handleToggle()} onEdit={() => setShowEditModal(true)} onDelete={() => handleDelete()} />
           </div>
         ),
-        className: "editorial-page-toolbar",
+        className: `editorial-page-toolbar ${styles.toolbar}`,
       }}
     >
-      <div className="py-6">
+      <div className={styles.content}>
         {/* Tabs */}
-        <div className="editorial-tabs mb-6" role="tablist" aria-label="工作流详情视图">
+        <div className={styles.tabs} role="tablist" aria-label="工作流详情视图">
           {WORKFLOW_TABS.map((tab, idx) => {
             const selected = activeTab === tab.key;
             return (
@@ -378,7 +380,7 @@ function WorkflowDetailContent() {
                       onTouchStart: intentPrefetchJobs,
                     }
                   : {})}
-                className="editorial-tab"
+                className={styles.tab}
               >
                 {tab.label}
               </button>
@@ -388,7 +390,7 @@ function WorkflowDetailContent() {
 
         {/* Tab Content */}
         <div
-          className="workflow-panel bg-white dark:bg-slate-800 rounded-lg shadow-lg p-6"
+          className="workflow-panel"
           role="tabpanel"
           id={`workflow-tabpanel-${activeTab}`}
           aria-labelledby={`workflow-tab-${activeTab}`}
@@ -650,9 +652,7 @@ function WorkflowDetailContent() {
           {requestedJobId && loadingJobId === requestedJobId && !visibleJobs.some((job)=>job.id===requestedJobId) && <p role="status">正在定位执行记录…</p>}
           {activeTab === "jobs" && (
             <div>
-              <EditorialTitle as="h2" className="text-xl font-semibold text-slate-900 dark:text-slate-50 mb-4">
-                执行历史
-              </EditorialTitle>
+              <h2 className="sr-only">执行历史</h2>
               {jobsLoading && visibleJobs.length === 0 ? (
                 <div className="text-center py-8 text-slate-500 dark:text-slate-400">
                   正在加载执行历史...
@@ -668,7 +668,7 @@ function WorkflowDetailContent() {
                   <button
                     type="button"
                     onClick={() => mutateJobs()}
-                    className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-medium"
+                    className="editorial-btn editorial-btn--ghost"
                   >
                     重试
                   </button>
@@ -678,209 +678,95 @@ function WorkflowDetailContent() {
                   暂无执行记录
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className={styles.jobs}>
                   {visibleJobs.map((job) => (
                     <div
                       key={job.id}
-                      className="border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden"
+                      className={styles.job}
                     >
-                      {/* Job摘要卡片 - 可点击/键盘展开/收起 */}
-                      <div
-                        onClick={() => fetchJobDetail(job.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            fetchJobDetail(job.id);
-                          }
-                        }}
-                        role="button"
-                        tabIndex={0}
-                        aria-expanded={selectedJobId === job.id}
-                        aria-label="查看执行记录详情"
-                        className="p-3 sm:p-4 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-400"
-                      >
-                        {/* === 移动端：单行紧凑布局 === */}
-                        <div className="flex sm:hidden items-center justify-between gap-2">
-                          {/* 左侧：状态信息 */}
-                          <div className="flex items-center gap-1.5 flex-shrink-0">
-                            <span className="text-xs px-1.5 py-0.5 bg-slate-100 dark:bg-slate-700 rounded">
-                              {job.triggered_by === "cron" ? "定时" : "手动"}
-                            </span>
+                      <div className={styles.jobRow}>
+                        <button
+                          type="button"
+                          onClick={() => fetchJobDetail(job.id)}
+                          aria-expanded={selectedJobId === job.id}
+                          aria-controls={selectedJobId === job.id ? `job-details-${job.id}` : undefined}
+                          aria-label="查看执行记录详情"
+                          className={styles.summary}
+                        >
+                          <span className={styles.metadata}>
+                            <time dateTime={job.created_at}>{new Date(job.created_at).toLocaleString("zh-CN")}</time>
                             <JobStatusBadge status={job.status} />
+                            <span>{job.triggered_by === "cron" ? "定时" : "手动"}</span>
+                            {job.duration != null && <span>耗时 {Math.floor(job.duration / 1000)}秒</span>}
                             {job.llm_error ? (
-                              <span className="text-xs px-1.5 py-0.5 bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300 rounded font-medium">
-                                AI摘要失败
-                              </span>
+                              <span className={styles.error}>AI摘要失败</span>
+                            ) : job.llm_tokens_used && job.llm_model_used ? (
+                              <span className={styles.ai}>AI: {formatTokenCount(job.llm_tokens_used)} ({job.llm_model_used})</span>
                             ) : null}
-                          </div>
-
-                          {expandedJobDetails?.id !== job.id && (
-                            <div className="flex items-center gap-3 text-xs flex-1 justify-center">
-                              <span className="whitespace-nowrap">
-                                <span className="text-slate-500">匹配数:</span>
-                                <span className="ml-1 font-medium text-slate-900 dark:text-slate-50">{job.episodes_matched || 0}</span>
-                              </span>
-                              <span className="whitespace-nowrap">
-                                <span className={job.error_count > 0 ? "text-red-500" : "text-slate-500"}>错误数:</span>
-                                <span className={`ml-1 font-medium ${job.error_count > 0 ? "text-red-600" : "text-slate-900 dark:text-slate-50"}`}>{job.error_count}</span>
-                              </span>
-                            </div>
-                          )}
-
-                          {/* 右侧：操作按钮 */}
-                          <div className="flex items-center gap-1.5 flex-shrink-0">
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (job.status === "completed" || job.status === "partial") {
-                                  setReportModalJobId(job.id);
-                                }
-                              }}
-                              disabled={job.status !== "completed" && job.status !== "partial"}
-                              aria-label="查看报告"
-                              className={`h-11 w-11 inline-flex items-center justify-center rounded ${
-                                job.status === "completed" || job.status === "partial"
-                                  ? "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
-                                  : "bg-slate-100 dark:bg-slate-800 text-slate-400"
-                              }`}
-                            >
-                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-                              </svg>
-                            </button>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                fetchJobDetail(job.id);
-                              }}
-                              className="h-11 w-11 inline-flex items-center justify-center bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 rounded"
-                            >
-                              <svg className={`w-4 h-4 transition-transform ${selectedJobId === job.id ? "rotate-180" : ""}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                              </svg>
-                            </button>
-                          </div>
+                          </span>
+                          <span className={styles.metrics}>
+                            <span>处理节目 <strong>{job.podcasts_processed}</strong></span>
+                            <span>发现单集 <strong>{job.episodes_found}</strong></span>
+                            <span>创建单集 <strong>{job.episodes_created}</strong></span>
+                            <span>匹配数 <strong>{job.episodes_matched || 0}</strong></span>
+                            <span className={job.error_count > 0 ? styles.error : undefined}>错误数 <strong>{job.error_count}</strong></span>
+                          </span>
+                        </button>
+                        <div className={styles.actions}>
+                          <button
+                            type="button"
+                            onClick={() => setReportModalJobId(job.id)}
+                            title={job.status === "completed" || job.status === "partial" ? "查看报告" : "暂无可查看的报告"}
+                            disabled={job.status !== "completed" && job.status !== "partial"}
+                            className="editorial-quiet-action"
+                          >
+                            <IconFileText size={16} aria-hidden="true" />
+                            <span className={styles.actionLabel}>{job.status === "completed" || job.status === "partial" ? "报告" : job.status === "running" || job.status === "finalizing" ? "生成中" : job.status === "pending" ? "等待执行" : job.status === "unknown" ? "状态待确认" : "无报告"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => fetchJobDetail(job.id)}
+                            aria-expanded={selectedJobId === job.id}
+                            aria-controls={selectedJobId === job.id ? `job-details-${job.id}` : undefined}
+                            className="editorial-quiet-action"
+                            title={selectedJobId === job.id ? "收起执行详情" : "展开执行详情"}
+                          >
+                            <IconChevronDown size={16} aria-hidden="true" className={selectedJobId === job.id ? styles.expanded : undefined} />
+                            <span className={styles.actionLabel}>{selectedJobId === job.id ? "收起" : "展开"}</span>
+                          </button>
                         </div>
-
-                        {/* === 桌面端：两行布局 === */}
-                        <div className="hidden sm:block">
-                          <div className="flex items-start justify-between mb-2">
-                            <div className="flex items-center gap-3">
-                              <span className="text-sm px-2 py-1 bg-slate-100 dark:bg-slate-700 rounded flex-shrink-0">
-                                {job.triggered_by === "cron" ? "定时" : "手动"}
-                              </span>
-                              <JobStatusBadge status={job.status} />
-                              <span className="text-sm text-slate-600 dark:text-slate-400">
-                                {new Date(job.created_at).toLocaleString("zh-CN")}
-                              </span>
-                              {expandedJobDetails?.id !== job.id && job.duration && (
-                                <span className="text-sm font-medium text-slate-700 dark:text-slate-300 px-2 py-1 bg-slate-100 dark:bg-slate-700 rounded flex-shrink-0">
-                                  耗时：{Math.floor(job.duration / 1000)}s
-                                </span>
-                              )}
-                              {job.llm_error ? (
-                                <span className="text-xs px-2 py-1 bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300 rounded-full font-medium flex-shrink-0">
-                                  AI摘要失败
-                                </span>
-                              ) : job.llm_tokens_used && job.llm_model_used ? (
-                                <span className="text-xs px-2 py-1 bg-purple-100 dark:bg-purple-900/30 text-purple-800 dark:text-purple-300 rounded-full font-medium flex-shrink-0">
-                                   AI: {formatTokenCount(job.llm_tokens_used)} ({job.llm_model_used})
-                                </span>
-                              ) : null}
-                            </div>
-                            <div className="flex items-center gap-3">
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (job.status === "completed" || job.status === "partial") {
-                                    setReportModalJobId(job.id);
-                                  }
-                                }}
-                                disabled={job.status !== "completed" && job.status !== "partial"}
-                                className={`min-h-[44px] px-4 py-1.5 rounded text-sm font-medium flex items-center gap-2 flex-shrink-0 transition-colors ${
-                                  job.status === "completed" || job.status === "partial"
-                                    ? "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/30 cursor-pointer"
-                                    : "bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed"
-                                }`}
-                              >
-                                <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-                                </svg>
-                                {job.status === "completed" || job.status === "partial" ? "报告" : job.status === "running" || job.status === "finalizing" ? "生成中" : job.status === "pending" ? "等待执行" : job.status === "unknown" ? "状态待确认" : "无报告"}
-                              </button>
-                              {(job.can_compensate || job.status === "partial") && !job.compensated_by_job_id && (
-                                <button
-                                  onClick={async (e) => {
-                                    e.stopPropagation();
-                                    const expected = `RETRY FAILED FEEDS JOB ${job.id}`;
-                                    const typed = window.prompt(
-                                      `确认仅为 Job #${job.id} 中最终失败的 Feed 启动新的 10 分钟补偿批次？\n请输入：${expected}`,
-                                    );
-                                    if (typed !== expected) {
-                                      return;
-                                    }
-                                    try {
-                                      await workflowApi.compensateFailed(job.id, typed);
-                                      await mutateJobs();
-                                      void mutateWorkflow();
-                                      alert("已启动「仅重试失败 Feed」补偿批次");
-                                    } catch (err) {
-                                      console.error(err);
-                                      alert("补偿启动失败，请查看控制台");
-                                    }
-                                  }}
-                                  className="min-h-[44px] px-4 py-1.5 rounded text-sm font-medium flex items-center gap-2 flex-shrink-0 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/30"
-                                >
-                                  仅重试失败 Feed
-                                </button>
-                              )}
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  fetchJobDetail(job.id);
-                                }}
-                                className="min-h-[44px] px-4 py-1.5 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 rounded text-sm font-medium hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors flex items-center gap-2 flex-shrink-0"
-                              >
-                                <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                                </svg>
-                                {selectedJobId === job.id ? "收起" : "展开"}
-                              </button>
-                            </div>
-                          </div>
-
-                          {expandedJobDetails?.id !== job.id && (
-                            <div className="grid grid-cols-5 gap-3 text-sm">
-                              <div>
-                                <span className="text-slate-600 dark:text-slate-400">处理节目:</span>
-                                <span className="ml-2 font-medium text-slate-900 dark:text-slate-50">{job.podcasts_processed}</span>
-                              </div>
-                              <div>
-                                <span className="text-slate-600 dark:text-slate-400">发现单集:</span>
-                                <span className="ml-2 font-medium text-slate-900 dark:text-slate-50">{job.episodes_found}</span>
-                              </div>
-                              <div>
-                                <span className="text-slate-600 dark:text-slate-400">创建单集:</span>
-                                <span className="ml-2 font-medium text-slate-900 dark:text-slate-50">{job.episodes_created}</span>
-                              </div>
-                              <div>
-                                <span className="text-slate-600 dark:text-slate-400">匹配数:</span>
-                                <span className="ml-2 font-medium text-slate-900 dark:text-slate-50">{job.episodes_matched}</span>
-                              </div>
-                              <div>
-                                <span className="text-slate-600 dark:text-slate-400">错误数:</span>
-                                <span className={`ml-2 font-medium ${job.error_count > 0 ? "text-red-600" : "text-slate-900 dark:text-slate-50"}`}>
-                                  {job.error_count}
-                                </span>
-                              </div>
-                            </div>
-                          )}
-                        </div>
+                        {(job.can_compensate || job.status === "partial") && !job.compensated_by_job_id && (
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              const expected = `RETRY FAILED FEEDS JOB ${job.id}`;
+                              const typed = window.prompt(
+                                `确认仅为 Job #${job.id} 中最终失败的 Feed 启动新的 10 分钟补偿批次？\n请输入：${expected}`,
+                              );
+                              if (typed !== expected) {
+                                return;
+                              }
+                              try {
+                                await workflowApi.compensateFailed(job.id, typed);
+                                await mutateJobs();
+                                void mutateWorkflow();
+                                alert("已启动「仅重试失败 Feed」补偿批次");
+                              } catch (err) {
+                                console.error(err);
+                                alert("补偿启动失败，请查看控制台");
+                              }
+                            }}
+                            className={`editorial-quiet-action ${styles.compensate}`}
+                          >
+                            <IconRefresh size={16} aria-hidden="true" />仅重试失败 Feed
+                          </button>
+                        )}
                       </div>
 
                       {/* 展开的详细执行记录 */}
                       {selectedJobId === job.id && (
-                        <div className="border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50">
+                        <div id={`job-details-${job.id}`} className={styles.details}>
                           {loadingJobId === job.id ? (
                             <div className="p-4 text-center text-sm text-slate-500 dark:text-slate-400">
                               加载中...
@@ -901,7 +787,7 @@ function WorkflowDetailContent() {
 
               {/* 分页 */}
               {pagination && pagination.total_pages > 1 && (
-                <div className="mt-6 flex items-center justify-between">
+                <div className={styles.pagination}>
                   <div className="text-sm text-slate-600 dark:text-slate-400">
                     第 {jobsPage} / {pagination.total_pages} 页
                   </div>
@@ -909,22 +795,14 @@ function WorkflowDetailContent() {
                     <button
                       onClick={() => handleJobsPageChange(jobsPage - 1)}
                       disabled={jobsPage === 1}
-                      className={`px-4 py-2 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium ${
-                        jobsPage === 1
-                          ? ""
-                          : "hover:bg-slate-200 dark:hover:bg-slate-600"
-                      }`}
+                      className="editorial-quiet-action"
                     >
                       上一页
                     </button>
                     <button
                       onClick={() => handleJobsPageChange(jobsPage + 1)}
                       disabled={jobsPage === pagination.total_pages}
-                      className={`px-4 py-2 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium ${
-                        jobsPage === pagination.total_pages
-                          ? ""
-                          : "hover:bg-slate-200 dark:hover:bg-slate-600"
-                      }`}
+                      className="editorial-quiet-action"
                     >
                       下一页
                     </button>

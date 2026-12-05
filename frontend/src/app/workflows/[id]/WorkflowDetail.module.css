@@ -1,0 +1,87 @@
+/* Workflow content tabs and execution history share the editorial paper palette. */
+.toolbar { transition: background-color 150ms ease; }
+.toolbar :global(.editorial-inset-rule) {
+  border-bottom: 0;
+}
+
+.content { padding: 4px 0 24px; }
+.tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+  border-bottom: 0;
+}
+.tab {
+  min-height: 44px;
+  padding: 0 20px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  color: var(--editorial-muted);
+  font: 500 14px/1.6 var(--font-sans);
+  cursor: pointer;
+  transition: color 150ms ease, background-color 150ms ease;
+}
+.tab:hover { color: var(--editorial-ink); background: var(--editorial-primary); }
+.tab:active { background: var(--editorial-primary-active); }
+.tab[aria-selected="true"] { color: var(--editorial-ink); border-bottom-color: var(--editorial-accent, #c4552a); }
+.tab:focus-visible, .summary:focus-visible {
+  outline: 2px solid var(--editorial-focus);
+  outline-offset: -2px;
+}
+.jobs { display: grid; gap: 4px; }
+/* Quiet alternating surfaces replace per-record rules; expanded detail owns its surface. */
+.job { min-width: 0; border-radius: 4px; }
+.job:nth-child(odd) { background: rgb(111 101 89 / 4%); }
+.jobRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0 12px; padding: 10px 12px; }
+.compensate { grid-column: 2; justify-self: end; font-size: 13px; }
+.summary {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 0;
+  text-align: left;
+  border-radius: 2px;
+  color: var(--editorial-ink);
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+.summary:hover { color: var(--editorial-primary-ink); }
+.metadata { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; color: var(--editorial-muted); font: 400 13px/1.55 var(--font-sans); }
+.metadata time { color: var(--editorial-ink); font-variant-numeric: tabular-nums; }
+.metrics { display: flex; flex-wrap: wrap; gap: 4px 24px; color: var(--editorial-muted); font: 400 13px/1.55 var(--font-sans); }
+.metrics > span { white-space: nowrap; }
+.metrics strong { margin-left: 4px; color: var(--editorial-ink); font-weight: 500; font-variant-numeric: tabular-nums; }
+.ai { color: var(--editorial-muted); font: 400 12px/1.4 var(--font-sans); overflow-wrap: anywhere; }
+.error, .metrics .error strong { color: #a23b2f; }
+.actions { --editorial-quiet-padding: 0 8px; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; max-width: 100%; }
+.actions button { font-size: 13px; }
+.actions button:disabled { color: var(--editorial-muted); opacity: .65; cursor: not-allowed; background: transparent; }
+.actions svg { flex-shrink: 0; }
+.expanded { transform: rotate(180deg); }
+.details { padding: 0 12px 12px; }
+.pagination { --editorial-quiet-padding: 0 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 16px; }
+
+@media (max-width: 767px) {
+  .toolbar .runButton { width: 44px; min-width: 44px; padding: 0; }
+  .toolbar :global(.page-toolbar-mobile-main) { flex: 1; }
+  .toolbar :global(.page-toolbar-mobile h1) { white-space: normal; }
+  .toolbar :global(.page-toolbar-mobile h1 > div) { flex-wrap: wrap; gap: 4px 8px; }
+  .toolbar :global(.page-toolbar-mobile h1 > div > span:first-child) { overflow-wrap: anywhere; }
+  .tabs { gap: 0; margin-bottom: 4px; }
+  .tab { flex: 1; padding-inline: 8px; }
+  .content :global(.workflow-panel) { padding-top: 4px; }
+  .jobRow { position: relative; grid-template-columns: minmax(0, 1fr); padding: 10px; }
+  .summary { width: 100%; gap: 6px; }
+  .metadata { padding-right: 88px; gap: 4px 8px; min-height: 44px; }
+  .metadata time { flex-basis: 100%; }
+  .ai { flex-basis: 100%; }
+  .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px 8px; }
+  .actions { position: absolute; top: 8px; right: 4px; gap: 0; }
+  .actions button { width: 44px; padding: 0; }
+  .actionLabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .compensate { grid-column: 1; }
+  .details { padding: 0 10px 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab, .summary { transition: none; }
+}
