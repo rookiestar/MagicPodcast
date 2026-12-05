@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"magicpodcast/internal/feed"
 	"magicpodcast/internal/logger"
-	"magicpodcast/internal/utils"
 	"strings"
 	"sync"
 	"time"
@@ -735,6 +734,9 @@ func (e *Executor) syncPodcastWithAttempts(
 	syncConfig := syncsvc.DefaultEpisodeSyncConfig
 	syncConfig.UsePublicEpisodeList = true
 
+	var job models.Job
+	jobErr := e.db.First(&job, jobID).Error
+
 	// 应用规则配置 - 支持三种时间范围模式
 	if workflow.RulesConfig.TimeRangeMode == "since_last_update" || workflow.RulesConfig.TimeRange == -1 {
 		// 模式1：自上次更新后 - 使用podcast的last_fetched_at作为基准
@@ -745,6 +747,12 @@ func (e *Executor) syncPodcastWithAttempts(
 		// 模式2：最近N天 - 指定天数范围
 		syncConfig.Mode = syncsvc.SyncModeIncremental
 		syncConfig.TimeRangeDays = &workflow.RulesConfig.TimeRange
+		if jobErr == nil {
+			_, _, end, windowErr := jobEpisodeWindow(&job, workflow.RulesConfig.TimeRange)
+			if windowErr == nil {
+				syncConfig.TimeRangeEnd = &end
+			}
+		}
 		logger.Infof("⏱️  时间范围: %d天 (增量模式)", workflow.RulesConfig.TimeRange)
 
 	} else {
@@ -787,50 +795,18 @@ func (e *Executor) syncPodcastWithAttempts(
 		execution.EpisodesCreated = result.Created
 		execution.EpisodesMatched = result.Created + result.Updated // 先设置为同步结果
 
-		// 查询时间窗口内实际匹配的episodes数量
-		// 获取Job的时间窗口
-		var job models.Job
-		if err := e.db.First(&job, execution.JobID).Error; err == nil {
-			// 使用统一的时间窗口计算函数
+		if jobErr == nil {
 			days := workflow.RulesConfig.TimeRange
 			if days <= 0 {
-				days = 1 // 默认1天
+				days = 1
 			}
-
-			// 确定触发时间
-			var triggerTime time.Time
-			if job.StartTime != nil {
-				triggerTime = *job.StartTime
-			} else {
-				triggerTime = startTime // 如果 StartTime 为空，使用当前时间
-			}
-
-			// 确定模式并计算时间窗口
-			var mode utils.TimeRangeMode
-			if job.TriggeredBy == "cron" || job.TriggeredBy == "cron-catchup" {
-				mode = utils.TimeRangeModeDaily
-			} else {
-				mode = utils.TimeRangeModeManual
-			}
-
-			timeRangeStart, timeRangeEnd, err := utils.GetTimeRangeWindow(mode, days, triggerTime)
-			if err != nil {
-				logger.Infof("⚠️  [Executor] 时间窗口计算失败: %v", err)
-			} else {
-				logger.Infof("🔍 [Executor] 时间窗口计算 [JobID=%d, PodcastID=%d]", job.ID, podcast.ID)
-				logger.Infof("   - TriggeredBy: %s, Mode: %s", job.TriggeredBy, mode)
-				logger.Infof("   - TimeRangeDays: %d", days)
-				logger.Infof("   - TimeWindow: %s → %s", timeRangeStart.Format("2006-01-02 15:04:05"), timeRangeEnd.Format("2006-01-02 15:04:05"))
-
-				// 查询该podcast在时间窗口内的episodes数量
+			_, start, end, windowErr := jobEpisodeWindow(&job, days)
+			if windowErr == nil {
 				var matchedCount int64
-				e.db.Model(&models.Episode{}).
-					Where("podcast_id = ?", podcast.ID).
-					Where("COALESCE(updated_date, published_date) >= ? AND COALESCE(updated_date, published_date) <= ?", timeRangeStart, timeRangeEnd).
-					Count(&matchedCount)
-
-				logger.Infof("   - EpisodesMatched: %d", matchedCount)
-				execution.EpisodesMatched = int(matchedCount)
+				if err := workflowEpisodesInWindow(e.db, start, end).
+					Where("podcast_id = ?", podcast.ID).Count(&matchedCount).Error; err == nil {
+					execution.EpisodesMatched = int(matchedCount)
+				}
 			}
 		}
 

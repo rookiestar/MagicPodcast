@@ -26,7 +26,7 @@ func TestBuildRootCauseSummaryDoesNotDoubleCountCircuitOpen(t *testing.T) {
 	// circuit_open must not appear in upstream map.
 	_, has := summary.UpstreamRootCauses[string(feed.ErrorCategoryCircuitOpen)]
 	require.False(t, has)
-	require.Equal(t, "访问被拒绝 (403/401)", summary.UserLabels[string(feed.ErrorCategoryAccessDenied)])
+	require.Equal(t, "访问被拒绝", summary.UserLabels[string(feed.ErrorCategoryAccessDenied)])
 }
 
 func TestUserAgentCategoriesSeparateDirectAndDerivedPolicyActions(t *testing.T) {
@@ -70,7 +70,7 @@ func TestPersistAndListFeedAttemptsSafeFields(t *testing.T) {
 	require.NotContains(t, safe.SourceURL, "secret")
 	require.NotContains(t, safe.SourceURL, "token=abc")
 	require.True(t, safe.DerivedPolicy == false)
-	require.Equal(t, "访问被拒绝 (403/401)", ErrorCategoryUserLabel(safe.ErrorCategory))
+	require.Equal(t, "访问被拒绝", ErrorCategoryUserLabel(safe.ErrorCategory))
 }
 
 func TestHistoricalNotObservedStaysUnknown(t *testing.T) {
@@ -167,4 +167,32 @@ func TestCancelledBatchRecordsUnattemptedFeeds(t *testing.T) {
 	require.NoError(t, db.Where("job_id = ?", job.ID).First(&attempt).Error)
 	require.Equal(t, -1, attempt.AttemptNo)
 	require.Equal(t, string(feed.ErrorCategoryUnattempted), attempt.ErrorCategory)
+}
+
+func TestRecordedPublicFallbackRepairsOldFinalWithoutErasingRefusal(t *testing.T) {
+	id, httpOK := uint(7), 200
+	retrievedAt := time.Now()
+	address := "https://www.xiaoyuzhoufm.com/podcast/5e285856418a84a04627b7be"
+	execution := models.JobExecution{
+		JobID: 1, PodcastID: &id, Status: models.ExecutionStatusSuccess,
+		FeedSourceType: string(feed.AccessSourceAlternative), FeedSourceURL: address,
+		FeedErrorCategory: string(feed.ErrorCategoryNone), FeedTargetDomain: feed.XiaoyuzhouWebDomain,
+		FeedIdentityVerification: feed.IdentityVerificationVerifiedMetadata,
+		FeedHTTPStatus:           &httpOK, FeedSnapshotRetrievedAt: &retrievedAt,
+	}
+	attempts := []models.JobFeedAttempt{{
+		JobID: 1, PodcastID: &id, AttemptNo: 1, SourceType: string(feed.AccessSourcePrimary),
+		ErrorCategory: string(feed.ErrorCategoryAccessDenied), IsFinalResult: true, RetryDecision: "not_needed",
+	}}
+	attempts = IncludeRecordedPublicFallbacks(attempts, []models.JobExecution{execution})
+	require.Len(t, attempts, 2)
+	require.False(t, attempts[0].IsFinalResult)
+	require.True(t, attempts[1].IsFinalResult)
+	require.Equal(t, retrievedAt, attempts[1].AttemptedAt)
+	require.Len(t, IncludeRecordedPublicFallbacks(attempts, []models.JobExecution{execution}), 2)
+	summary := BuildRootCauseSummary(attempts)
+	require.Equal(t, 1, summary.UpstreamRootCauses[string(feed.ErrorCategoryAccessDenied)])
+	require.Equal(t, 1, summary.AlternativeSuccesses)
+	require.Equal(t, 1, summary.FinalSuccesses)
+	require.Zero(t, summary.FinalFailures)
 }

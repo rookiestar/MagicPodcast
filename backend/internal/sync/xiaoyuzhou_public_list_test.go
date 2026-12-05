@@ -133,3 +133,20 @@ func TestRecoveredXiaoyuzhouRSSReusesCreditedCoProduction(t *testing.T) {
 	require.Equal(t, local.Notes, stored.Notes)
 	require.Equal(t, local.Title, stored.Title)
 }
+
+func TestPublicFallbackRequiresEpisodeVerifiedBindingForDifferentPrimary(t *testing.T) {
+	db := setupTestDB(t)
+	service := &Service{db: db}
+	const publicID = "5e285856418a84a04627b7be"
+	podcast := models.Podcast{Title: "Sample", FeedURL: "https://example.com/sample.xml", ITunesID: "1234"}
+	require.NoError(t, db.Create(&podcast).Error)
+	identity := alternativeIdentity{itunesID: 1234}
+	publicURL := "https://www.xiaoyuzhoufm.com/podcast/" + publicID
+	require.Empty(t, service.publicFallbackID(t.Context(), &podcast))
+	require.NoError(t, saveAlternative(db, &podcast, identity, models.AlternativeCacheVerified, publicURL, feed.IdentityVerificationVerifiedMetadata, ""))
+	require.Empty(t, service.publicFallbackID(t.Context(), &podcast))
+	require.NoError(t, saveAlternative(db, &podcast, identity, models.AlternativeCacheVerified, publicURL, feed.IdentityVerificationVerifiedEpisode, ""))
+	require.Equal(t, publicID, service.publicFallbackID(t.Context(), &podcast))
+	podcast.FeedURL = "https://example.com/a-different.xml"
+	require.Empty(t, service.publicFallbackID(t.Context(), &podcast))
+}

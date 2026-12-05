@@ -342,3 +342,88 @@ func TestRegenerateIncompleteThenFailureDoesNotPromoteSummary(t *testing.T) {
 	require.Equal(t, models.AIStatusIncomplete, body["report_stats"].(map[string]any)["ai_status"])
 	require.Equal(t, "半份", body["llm_summary"])
 }
+
+func TestRebuildStoredReportRepairsTimeZoneWithoutRefetchingOrChangingReportWindow(t *testing.T) {
+	db, router := setupReportAPI(t, nil)
+	job := seedReportJob(t, db, false)
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+	end := time.Date(2026, 12, 5, 7, 30, 0, 0, loc)
+	start := end.AddDate(0, 0, -1)
+	generated := end.Add(time.Minute)
+	var execution models.JobExecution
+	require.NoError(t, db.Where("job_id = ?", job.ID).First(&execution).Error)
+	inWindow := models.Episode{
+		BaseModel: models.BaseModel{CreatedAt: generated.Add(-time.Second)},
+		PodcastID: *execution.PodcastID, GUID: "episode-854", Title: "本应进日报的单集",
+		PublishedDate: time.Date(2026, 12, 4, 6, 53, 6, 0, time.UTC),
+	}
+	tooLate := inWindow
+	tooLate.CreatedAt = generated.Add(time.Minute)
+	tooLate.GUID, tooLate.Title = "not-stored-yet", "报告生成后才入库"
+	outside := inWindow
+	outside.PublishedDate = end.Add(time.Hour).UTC()
+	outside.GUID, outside.Title = "outside-window", "报告窗口外"
+	fixtures := []models.Episode{inWindow, tooLate, outside}
+	require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&fixtures).Error)
+	report := models.Report{JobID: job.ID, Title: "历史报告", GeneratedAt: generated, TimeRangeStart: start, TimeRangeEnd: end}
+	require.NoError(t, db.Create(&report).Error)
+
+	for _, updated := range []bool{true, false} {
+		recorder := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"confirmation_text":"REBUILD REPORT %d","rebuild_episodes":true}`, job.ID)
+		request := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/jobs/%d/regenerate-llm", job.ID), strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		var response struct{ Updated bool }
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+		require.Equal(t, updated, response.Updated)
+	}
+	require.NoError(t, db.First(&report, report.ID).Error)
+	require.Len(t, report.StructuredEpisodes, 1)
+	require.Equal(t, inWindow.Title, report.StructuredEpisodes[0].EpisodeTitle)
+	require.True(t, start.Equal(report.TimeRangeStart))
+	require.True(t, end.Equal(report.TimeRangeEnd))
+	require.True(t, generated.Equal(report.GeneratedAt))
+
+	for _, check := range []struct {
+		id     uint
+		status int
+	}{
+		{id: fixtures[2].ID, status: http.StatusInternalServerError},
+		{id: fixtures[1].ID, status: http.StatusOK},
+	} {
+		recorder := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"confirmation_text":"REBUILD REPORT %d","rebuild_episodes":true,"recovered_episode_ids":[%d]}`, job.ID, check.id)
+		request := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/jobs/%d/regenerate-llm", job.ID), strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(recorder, request)
+		require.Equal(t, check.status, recorder.Code, recorder.Body.String())
+	}
+	require.NoError(t, db.First(&report, report.ID).Error)
+	require.Len(t, report.StructuredEpisodes, 2)
+}
+
+func TestRegenerateSummaryUsesSavedEpisodesAfterFeedTimestampChanges(t *testing.T) {
+	stub := &reportSummarizerStub{result: &llm.SummaryResult{Summary: "重新生成的摘要", TokensUsed: 10}}
+	db, router := setupReportAPI(t, stub)
+	job := seedReportJob(t, db, true)
+	var episode models.Episode
+	require.NoError(t, db.First(&episode).Error)
+	end := *job.StartTime
+	report := models.Report{
+		JobID: job.ID, Title: "已有日报", GeneratedAt: time.Now(),
+		TimeRangeStart: end.AddDate(0, 0, -1), TimeRangeEnd: end,
+		MatchedCount: 1, StructuredEpisodes: models.ReportEpisodeList{{EpisodeID: episode.ID, PodcastID: episode.PodcastID}},
+	}
+	require.NoError(t, db.Create(&report).Error)
+	require.NoError(t, db.Model(&episode).Update("updated_date", end.Add(time.Hour)).Error)
+
+	recorder := httptest.NewRecorder()
+	body := fmt.Sprintf(`{"confirmation_text":"REGENERATE LLM %d"}`, job.ID)
+	request := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/jobs/%d/regenerate-llm", job.ID), strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	require.Equal(t, "重新生成的摘要", getReportJSON(t, router, job.ID)["llm_summary"])
+}

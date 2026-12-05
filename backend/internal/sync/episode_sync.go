@@ -23,6 +23,8 @@ const episodeGUIDLookupBatchSize = 500
 // 2000-01-01 之前RSS/播客格式还不普及,足够早覆盖所有现有节目
 var FullSyncEpoch = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
+const repeatedPrimaryProbeTimeout = 5 * time.Second
+
 // SyncPodcastEpisodes 同步指定podcast的episodes（智能混合模式）
 func (s *Service) SyncPodcastEpisodes(podcastID uint, reporter ProgressReporter, config EpisodeSyncConfig) (*EpisodeSyncResult, error) {
 	return s.SyncPodcastEpisodesWithContext(context.Background(), podcastID, reporter, config)
@@ -85,13 +87,27 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 	var fetchResult *feed.FetchResult
 	var err error
 	trackPrimary := scheduledFeedCycle(ctx) != 0 && feed.TargetDomain(podcast.FeedURL) == feed.XiaoyuzhouFeedDomain
-	deferredPrimary := trackPrimary && !s.primaryProbeDue(podcast.ID)
+	var deferredPrimary, repeatedlyDenied bool
+	if trackPrimary {
+		due, denied := s.primaryProbePlan(podcast.ID)
+		deferredPrimary, repeatedlyDenied = !due, denied
+	}
 	if deferredPrimary {
 		err = fmt.Errorf("原订阅地址暂缓复查")
-	} else if useIncremental {
-		fetchResult, err = s.feedFetcher.FetchIncrementalWithContext(ctx, podcast.FeedURL, lastFetchTime)
 	} else {
-		fetchResult, err = s.feedFetcher.FetchFeedWithContextDetailed(ctx, podcast.FeedURL)
+		primaryCtx := ctx
+		cancelPrimary := func() {}
+		if repeatedlyDenied && config.UsePublicEpisodeList && xiaoyuzhouSubscribedPodcastID(&podcast) != "" {
+			// A recheck includes time spent in the origin queue. Reserve the
+			// rest of the batch for the verified public source and later shows.
+			primaryCtx, cancelPrimary = context.WithTimeout(ctx, repeatedPrimaryProbeTimeout)
+		}
+		if useIncremental {
+			fetchResult, err = s.feedFetcher.FetchIncrementalWithContext(primaryCtx, podcast.FeedURL, lastFetchTime)
+		} else {
+			fetchResult, err = s.feedFetcher.FetchFeedWithContextDetailed(primaryCtx, podcast.FeedURL)
+		}
+		cancelPrimary()
 	}
 	if trackPrimary && !deferredPrimary {
 		s.observePrimary(ctx, podcast.ID, fetchResult, err)
@@ -178,6 +194,12 @@ func (s *Service) syncPodcastEpisodeItems(podcast *models.Podcast, items []*gofe
 // 语义彼此独立（#399）。
 func incrementalEpisodeBaseline(podcast *models.Podcast, config EpisodeSyncConfig) time.Time {
 	if config.TimeRangeDays != nil && *config.TimeRangeDays > 0 {
+		if config.TimeRangeEnd != nil {
+			// Adjacent scheduled runs can start a fraction apart. Recheck a
+			// short overlap around the previous cutoff; episode identity makes
+			// reprocessing an already stored item safe.
+			return config.TimeRangeEnd.AddDate(0, 0, -*config.TimeRangeDays).Add(-time.Minute)
+		}
 		return time.Now().AddDate(0, 0, -*config.TimeRangeDays)
 	}
 	if podcast.LastEpisodeSyncAt != nil {

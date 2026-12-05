@@ -38,13 +38,31 @@ func xiaoyuzhouSubscribedPodcastID(podcast *models.Podcast) string {
 	return id
 }
 
+// A non-Xiaoyuzhou subscription can use a public list only when the existing
+// durable alternative binding was verified with matching episodes.
+func (s *Service) publicFallbackID(ctx context.Context, podcast *models.Podcast) string {
+	if id := xiaoyuzhouSubscribedPodcastID(podcast); id != "" {
+		return id
+	}
+	identity := alternativeIdentity{itunesID: parseITunesID(podcast.ITunesID), podcastGUID: normalizeIdentity(podcast.PodcastGUID)}
+	if identity.itunesID == 0 && identity.podcastGUID == "" {
+		return ""
+	}
+	cached, ok := s.readMatchingAlternative(ctx, podcast, identity)
+	if !ok || cached.Status != models.AlternativeCacheVerified ||
+		cached.Verification != feed.IdentityVerificationVerifiedEpisode {
+		return ""
+	}
+	return xiaoyuzhouPodcastPathSegment(cached.AlternativeFeedURL)
+}
+
 func (s *Service) fetchEpisodeFallback(ctx context.Context, podcast *models.Podcast, since time.Time,
 	incremental, allowPublicList bool, failure *feed.FetchResult) (result *feed.FetchResult, publicList bool) {
 	if ctx.Err() != nil {
 		return nil, false
 	}
 	if allowPublicList {
-		if id := xiaoyuzhouSubscribedPodcastID(podcast); id != "" {
+		if id := s.publicFallbackID(ctx, podcast); id != "" {
 			public, err := s.feedFetcher.FetchXiaoyuzhouPublicList(ctx, id)
 			if err == nil {
 				publicSince := since

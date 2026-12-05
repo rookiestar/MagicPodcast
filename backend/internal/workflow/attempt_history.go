@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"net/http"
 	"strings"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 func ErrorCategoryUserLabel(category string) string {
 	switch feed.ErrorCategory(category) {
 	case feed.ErrorCategoryAccessDenied:
-		return "访问被拒绝 (403/401)"
+		return "访问被拒绝"
 	case feed.ErrorCategoryUserAgentDenied:
 		return "User-Agent 被上游 ACL 拒绝"
 	case feed.ErrorCategoryUserAgentBlocked:
@@ -174,31 +175,62 @@ func ListFeedAttempts(db *gorm.DB, jobID uint) ([]models.JobFeedAttempt, error) 
 	return rows, err
 }
 
-// attemptFromExecution builds a final-result attempt projection from JobExecution
-// when no granular history exists (legacy jobs).
-func attemptFromExecution(exec *models.JobExecution) models.JobFeedAttempt {
-	if exec == nil {
-		return models.JobFeedAttempt{}
+// IncludeRecordedPublicFallbacks repairs the read view for jobs recorded before
+// the public-list fetch joined attempt logging. The final execution already
+// stores the verified URL, HTTP status and retrieval time for these jobs.
+func IncludeRecordedPublicFallbacks(attempts []models.JobFeedAttempt, executions []models.JobExecution) []models.JobFeedAttempt {
+	byPodcast := make(map[uint][]int)
+	for i, attempt := range attempts {
+		if attempt.PodcastID != nil {
+			byPodcast[*attempt.PodcastID] = append(byPodcast[*attempt.PodcastID], i)
+		}
 	}
-	return models.JobFeedAttempt{
-		JobID:                exec.JobID,
-		PodcastID:            exec.PodcastID,
-		AttemptNo:            1,
-		SourceType:           exec.FeedSourceType,
-		AttemptedAt:          exec.UpdatedAt,
-		HTTPStatus:           exec.FeedHTTPStatus,
-		ErrorCategory:        exec.FeedErrorCategory,
-		IdentityVerification: exec.FeedIdentityVerification,
-		TargetDomain:         exec.FeedTargetDomain,
-		SourceURL:            exec.FeedSourceURL,
-		IsFinalResult:        true,
-		DerivedPolicy:        isDerivedPolicyCategory(exec.FeedErrorCategory),
-		UserAgentGateState:   exec.FeedUserAgentGateState,
-		UserAgentProbeResult: exec.FeedUserAgentProbeResult,
-		UserAgentApprovedBy:  exec.FeedUserAgentApprovedBy,
-		UserAgentApprovedAt:  exec.FeedUserAgentApprovedAt,
-		UserAgentLastProbeAt: exec.FeedUserAgentLastProbeAt,
+	for _, execution := range executions {
+		if execution.PodcastID == nil || execution.Status != models.ExecutionStatusSuccess ||
+			execution.FeedSourceType != string(feed.AccessSourceAlternative) ||
+			execution.FeedTargetDomain != feed.XiaoyuzhouWebDomain ||
+			execution.FeedErrorCategory != string(feed.ErrorCategoryNone) ||
+			execution.FeedIdentityVerification != feed.IdentityVerificationVerifiedMetadata ||
+			execution.FeedHTTPStatus == nil || *execution.FeedHTTPStatus != http.StatusOK ||
+			execution.FeedSnapshotRetrievedAt == nil || execution.FeedSourceURL == "" {
+			continue
+		}
+		indices := byPodcast[*execution.PodcastID]
+		attemptNo := 0
+		hasSelectedAttempt := false
+		for _, i := range indices {
+			attempt := attempts[i]
+			attemptNo = max(attemptNo, attempt.AttemptNo)
+			if attempt.IsFinalResult && attempt.SourceType == execution.FeedSourceType &&
+				attempt.ErrorCategory == execution.FeedErrorCategory && attempt.SourceURL == execution.FeedSourceURL {
+				hasSelectedAttempt = true
+			}
+		}
+		if hasSelectedAttempt {
+			continue
+		}
+		for _, i := range indices {
+			attempts[i].IsFinalResult = false
+			if attempts[i].RetryDecision == "not_needed" {
+				attempts[i].RetryDecision = ""
+			}
+		}
+		attempts = append(attempts, models.JobFeedAttempt{
+			JobID:                execution.JobID,
+			PodcastID:            execution.PodcastID,
+			AttemptNo:            attemptNo + 1,
+			SourceType:           execution.FeedSourceType,
+			AttemptedAt:          *execution.FeedSnapshotRetrievedAt,
+			HTTPStatus:           execution.FeedHTTPStatus,
+			ErrorCategory:        execution.FeedErrorCategory,
+			RetryDecision:        "not_needed",
+			IdentityVerification: execution.FeedIdentityVerification,
+			TargetDomain:         execution.FeedTargetDomain,
+			SourceURL:            execution.FeedSourceURL,
+			IsFinalResult:        true,
+		})
 	}
+	return attempts
 }
 
 // SanitizeAttemptForAPI strips any accidental sensitive fields before JSON.
