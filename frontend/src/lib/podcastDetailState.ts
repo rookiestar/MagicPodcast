@@ -10,20 +10,6 @@ export function getPodcastDetailErrorMessage(podcastError: boolean) {
   return podcastError ? "加载播客失败" : null;
 }
 
-export function getPodcastDetailTitle(
-  podcast?: Pick<Podcast, "title"> | null,
-) {
-  return podcast?.title || "播客详情";
-}
-
-export function getPodcastDetailDescription(
-  podcast: Pick<Podcast, "episode_count"> | null | undefined,
-  loadedEpisodeCount: number,
-) {
-  const episodeCount = podcast?.episode_count || loadedEpisodeCount;
-  return podcast && episodeCount > 0 ? `共 ${episodeCount} 个单集` : undefined;
-}
-
 export function getPodcastDetailCoverUrl(
   podcast:
     | Pick<Podcast, "custom_cover_url" | "cover_url">

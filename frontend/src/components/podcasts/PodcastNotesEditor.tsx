@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   arePodcastNotesControlsDisabled,
   getPodcastNotesReadOnlyText,
@@ -17,6 +18,7 @@ interface PodcastNotesEditorProps {
   cancelButtonClassName: string;
   readOnlyClassName: string;
   emptyClassName: string;
+  addButtonContent?: ReactNode;
   onNotesChange: (notes: string) => void;
   onEditNotes: () => void;
   onSaveNotes: () => void;
@@ -33,6 +35,7 @@ export default function PodcastNotesEditor({
   cancelButtonClassName,
   readOnlyClassName,
   emptyClassName,
+  addButtonContent,
   onNotesChange,
   onEditNotes,
   onSaveNotes,
@@ -50,10 +53,11 @@ export default function PodcastNotesEditor({
   const controlsDisabled = arePodcastNotesControlsDisabled(isSavingNotes);
   const saveButtonLabel = getPodcastNotesSaveButtonLabel(isSavingNotes);
   const readOnlyText = getPodcastNotesReadOnlyText(notes);
+  const addButtonLabel = addButtonContent == null ? undefined : "添加备注";
 
   return (
-    <div>
-      <div className="mb-2 flex items-center justify-between">
+    <div className="podcast-notes-editor">
+      <div className="podcast-notes-heading mb-2 flex items-center justify-between">
         <span className="podcast-management-label">备注</span>
         {showEditButton && (
           <button
@@ -98,9 +102,11 @@ export default function PodcastNotesEditor({
         <button
           type="button"
           className={`podcast-notes-add ${emptyClassName}`}
+          aria-label={addButtonLabel}
+          title={addButtonLabel}
           onClick={onEditNotes}
         >
-          ＋ 添加备注
+          {addButtonContent ?? "＋ 添加备注"}
         </button>
       ) : (
         <p className={readOnlyClassName}>{readOnlyText}</p>

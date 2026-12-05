@@ -4,11 +4,8 @@ import type { Episode, Podcast, Tag } from "@/types";
 import PodcastDetailContent from "../PodcastDetailContent";
 
 vi.mock("../PodcastDetailInfo", () => ({
-  MobilePodcastDetailInfo: ({ podcast }: { podcast: Podcast }) => (
-    <section data-testid="mobile-detail">{podcast.title}</section>
-  ),
-  DesktopPodcastDetailInfo: ({ podcast }: { podcast: Podcast }) => (
-    <section data-testid="desktop-detail">{podcast.title}</section>
+  default: ({ podcast }: { podcast: Podcast }) => (
+    <section data-testid="podcast-detail">{podcast.title}</section>
   ),
 }));
 
@@ -87,14 +84,13 @@ describe("PodcastDetailContent", () => {
     render(<PodcastDetailContent {...baseProps} error="加载播客失败" />);
 
     expect(screen.getByRole("alert")).toHaveTextContent("加载播客失败");
-    expect(screen.queryByTestId("mobile-detail")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("podcast-detail")).not.toBeInTheDocument();
   });
 
   it("renders detail sections and episode list when podcast is available", () => {
     render(<PodcastDetailContent {...baseProps} />);
 
-    expect(screen.getByTestId("mobile-detail")).toHaveTextContent("测试播客");
-    expect(screen.getByTestId("desktop-detail")).toHaveTextContent("测试播客");
+    expect(screen.getByTestId("podcast-detail")).toHaveTextContent("测试播客");
     expect(screen.getByTestId("episode-list")).toHaveTextContent("1");
   });
 });

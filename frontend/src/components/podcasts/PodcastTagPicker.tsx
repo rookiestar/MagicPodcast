@@ -1,6 +1,6 @@
 "use client";
 
-import { IconX } from "@tabler/icons-react";
+import { IconPlus, IconX } from "@tabler/icons-react";
 import {
   useEffect,
   useId,
@@ -124,32 +124,13 @@ export function PodcastTagPicker({
   return (
     <div className="podcast-tag-picker">
       <div className="podcast-tag-chip-row">
-        {tags.map((tag) => (
-          <span key={tag.id} className="podcast-tag-chip" title={tag.name}>
-            <span
-              className="podcast-tag-chip-dot"
-              style={{ backgroundColor: tag.color }}
-              aria-hidden="true"
-            />
-            <span className="podcast-tag-chip-name">{tag.name}</span>
-            <button
-              type="button"
-              className="podcast-tag-chip-remove"
-              disabled={isUpdatingTags}
-              aria-label={`删除标签 ${tag.name}`}
-              onClick={() =>
-                onTagsChange(removePodcastDetailTag(tags, tag.id))
-              }
-            >
-              <IconX aria-hidden="true" stroke={1.8} />
-            </button>
-          </span>
-        ))}
         <button
           ref={addButtonRef}
           type="button"
-          className="podcast-tag-add"
+          className="editorial-quiet-action editorial-quiet-action--icon podcast-add-action"
           disabled={isUpdatingTags}
+          aria-label="添加标签"
+          title="添加标签"
           aria-expanded={open}
           aria-haspopup="dialog"
           onClick={() => {
@@ -160,8 +141,29 @@ export function PodcastTagPicker({
             setOpen(true);
           }}
         >
-          ＋ 添加标签
+          <IconPlus stroke={2.2} aria-hidden="true" />
         </button>
+        {tags.map((tag) => (
+          <span key={tag.id} className="podcast-tag-chip" title={tag.name}>
+            <span
+              className="podcast-tag-chip-dot"
+              style={{ backgroundColor: tag.color }}
+              aria-hidden="true"
+            />
+            <span className="podcast-tag-chip-name">{tag.name}</span>
+            <button
+              type="button"
+              className="editorial-quiet-action editorial-quiet-action--icon podcast-tag-chip-remove"
+              disabled={isUpdatingTags}
+              aria-label={`删除标签 ${tag.name}`}
+              onClick={() =>
+                onTagsChange(removePodcastDetailTag(tags, tag.id))
+              }
+            >
+              <IconX aria-hidden="true" stroke={1.8} />
+            </button>
+          </span>
+        ))}
       </div>
 
       {open && (

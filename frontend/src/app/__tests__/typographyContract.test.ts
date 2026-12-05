@@ -119,43 +119,14 @@ describe("typography contract", () => {
     });
   });
 
-  it("keeps episode Show Notes on semantic roles without an inner scroll window", () => {
-    expect(getDeclarations(".podcast-episode-show-notes")).toMatchObject({
-      "font-size": "var(--type-secondary-size)",
-      "line-height": "var(--type-secondary-leading)",
+  it("keeps episode summaries compact and the full reader scrollable", () => {
+    expect(getDeclarations(".podcast-episode-show-notes-preview")).toMatchObject({
+      "-webkit-line-clamp": "2",
+      overflow: "hidden",
     });
-    expect(
-      getDeclarations(
-        ".podcast-episode-show-notes-state > p:not(.podcast-episode-show-notes-preview)",
-      ),
-    ).toMatchObject({
-      font:
-        "600 var(--type-meta-size)/var(--type-meta-leading) var(--font-mono)",
+    expect(getDeclarations(".podcast-notes-dialog-content")).toMatchObject({
+      overflow: "auto",
     });
-    expect(getDeclarations(".podcast-episode-show-notes-state button")).toMatchObject({
-      font:
-        "600 var(--type-label-size)/var(--type-label-leading) var(--font-mono)",
-    });
-    expect(getDeclarations(".podcast-episode-show-notes-link")).toMatchObject({
-      font:
-        "600 var(--type-label-size)/var(--type-label-leading) var(--font-mono)",
-    });
-    expect(
-      getDeclarationsForSelector(".podcast-episode-show-notes-preview"),
-    ).toMatchObject({
-      "font-size": "var(--type-secondary-size)",
-      "line-height": "var(--type-secondary-leading)",
-    });
-    expect(
-      getDeclarationsForSelector(".podcast-episode-show-notes-content p"),
-    ).toMatchObject({
-      "font-size": "var(--type-secondary-size)",
-      "line-height": "var(--type-secondary-leading)",
-    });
-    const reader = getDeclarations(".podcast-episode-show-notes-reader");
-    expect(reader["max-height"]).toBeUndefined();
-    expect(reader["overflow-y"]).toBeUndefined();
-    expect(globalsCss).toContain("350ms");
     expect(globalsCss).toContain("@media (prefers-reduced-motion: reduce)");
   });
 
@@ -165,7 +136,6 @@ describe("typography contract", () => {
       // .import-page .import-eyebrow 已随 #426 提升至 0.75rem（辅助文字档），
       // 不再属于 sub-11px 装饰性小字。
       ".podcast-library-card-cover > .podcast-library-card-new",
-      ".podcast-reading-kicker",
       ".search-workbench-kicker small",
     ]);
     const tinySelectors = new Set<string>();

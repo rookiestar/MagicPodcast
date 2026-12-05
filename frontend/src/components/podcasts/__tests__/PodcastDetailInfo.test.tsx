@@ -1,10 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Podcast, Tag } from "@/types";
-import {
-  DesktopPodcastDetailInfo,
-  MobilePodcastDetailInfo,
-} from "../PodcastDetailInfo";
+import PodcastDetailInfo from "../PodcastDetailInfo";
 
 const tagMocks = vi.hoisted(() => ({
   availableTags: [
@@ -87,7 +84,7 @@ const baseProps = {
 
 describe("PodcastDetailInfo", () => {
   it("renders compact title metadata to the minute without the archive kicker", () => {
-    render(<DesktopPodcastDetailInfo {...baseProps} />);
+    render(<PodcastDetailInfo {...baseProps} />);
 
     expect(screen.queryByText("个人播客库 · 节目档案")).not.toBeInTheDocument();
     expect(screen.queryByText("主播")).not.toBeInTheDocument();
@@ -99,7 +96,7 @@ describe("PodcastDetailInfo", () => {
 
   it("keeps invalid dates honest and hides misleading playback", () => {
     render(
-      <DesktopPodcastDetailInfo
+      <PodcastDetailInfo
         {...baseProps}
         podcast={{
           ...podcast,
@@ -118,7 +115,7 @@ describe("PodcastDetailInfo", () => {
   });
 
   it("removes the header playback and management heading while keeping metadata", () => {
-    render(<DesktopPodcastDetailInfo {...baseProps} podcast={{...podcast, newest_enclosure_url:"https://example.com/latest.mp3", newest_enclosure_duration:125}} />);
+    render(<PodcastDetailInfo {...baseProps} podcast={{...podcast, newest_enclosure_url:"https://example.com/latest.mp3", newest_enclosure_duration:125}} />);
     expect(screen.queryByRole("button", { name:"播放最新一集" })).not.toBeInTheDocument();
     expect(screen.queryByText("2分5秒")).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name:"标签与备注" })).not.toBeInTheDocument();
@@ -126,7 +123,7 @@ describe("PodcastDetailInfo", () => {
   });
 
   it("clamps long descriptions and leaves short copy uncollapsed", () => {
-    const { rerender } = render(<DesktopPodcastDetailInfo {...baseProps} />);
+    const { rerender } = render(<PodcastDetailInfo {...baseProps} />);
     expect(screen.getByText("简介内容")).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "查看全文" }),
@@ -134,7 +131,7 @@ describe("PodcastDetailInfo", () => {
 
     const longDescription = "很长的节目简介。".repeat(30);
     rerender(
-      <DesktopPodcastDetailInfo
+      <PodcastDetailInfo
         {...baseProps}
         podcast={{ ...podcast, description: longDescription }}
       />,
@@ -152,7 +149,7 @@ describe("PodcastDetailInfo", () => {
 
   it("disables note controls while notes are being saved", () => {
     render(
-      <DesktopPodcastDetailInfo
+      <PodcastDetailInfo
         {...baseProps}
         isEditingNotes
         isSavingNotes
@@ -168,15 +165,18 @@ describe("PodcastDetailInfo", () => {
   it("offers a direct empty-notes entry and keeps existing notes editable", () => {
     const onEditNotes = vi.fn();
     const { rerender } = render(
-      <DesktopPodcastDetailInfo {...baseProps} onEditNotes={onEditNotes} />,
+      <PodcastDetailInfo {...baseProps} onEditNotes={onEditNotes} />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "＋ 添加备注" }));
+    const addNote = screen.getByRole("button", { name: "添加备注" });
+    expect(addNote.textContent).toBe("");
+    expect(addNote).toHaveAttribute("title", "添加备注");
+    fireEvent.click(addNote);
     expect(onEditNotes).toHaveBeenCalledTimes(1);
     expect(screen.queryByText("暂无备注")).not.toBeInTheDocument();
 
     rerender(
-      <DesktopPodcastDetailInfo
+      <PodcastDetailInfo
         {...baseProps}
         notes="已有备注"
         onEditNotes={onEditNotes}
@@ -189,10 +189,13 @@ describe("PodcastDetailInfo", () => {
   it("opens the tag panel from the compact add control", () => {
     const onTagsChange = vi.fn();
     render(
-      <DesktopPodcastDetailInfo {...baseProps} onTagsChange={onTagsChange} />,
+      <PodcastDetailInfo {...baseProps} onTagsChange={onTagsChange} />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "＋ 添加标签" }));
+    const addTag = screen.getByRole("button", { name: "添加标签" });
+    expect(addTag.textContent).toBe("");
+    expect(addTag).toHaveAttribute("title", "添加标签");
+    fireEvent.click(addTag);
     expect(screen.getByRole("dialog", { name: "添加标签" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("option", { name: /AI/ }));
     expect(onTagsChange).toHaveBeenCalledWith([
@@ -202,7 +205,7 @@ describe("PodcastDetailInfo", () => {
   });
 
   it("presents the desktop detail as a reading surface with adjacent management", () => {
-    render(<DesktopPodcastDetailInfo {...baseProps} />);
+    render(<PodcastDetailInfo {...baseProps} />);
 
     expect(
       screen.getByRole("article", { name: "测试播客" }),
@@ -213,12 +216,30 @@ describe("PodcastDetailInfo", () => {
     expect(screen.queryByRole("heading", {name: "标签与备注"})).not.toBeInTheDocument();
   });
 
-  it("keeps the desktop cover in a fixed heading square independent of description length", () => {
+  it("groups the website and visible popularity with the cover heading and uses the inline tag picker", () => {
     const { container, rerender } = render(
-      <DesktopPodcastDetailInfo {...baseProps} />,
+      <PodcastDetailInfo {...baseProps} podcast={{ ...podcast, popularity_score: 9 }} />,
     );
 
-    const heading = container.querySelector(".podcast-reading-heading");
+    const header = container.querySelector<HTMLElement>(".podcast-reading-heading")!;
+    expect(within(header).getByRole("link", { name: "节目官网" })).toHaveAttribute("target", "_blank");
+    expect(within(header).getByText("热度 9/10")).toBeInTheDocument();
+    const tagsAndNotes = screen.getByRole("region", { name: "标签与备注" });
+    expect(within(tagsAndNotes).queryByRole("link", { name: /管理本节目标签/ })).not.toBeInTheDocument();
+    expect(within(tagsAndNotes).getByRole("button", { name: /添加标签/ })).toBeVisible();
+
+    rerender(<PodcastDetailInfo {...baseProps} podcast={{ ...podcast, popularity_score: 6, link: "" }} />);
+    expect(screen.queryByRole("link", { name: "节目官网" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/热度/)).not.toBeInTheDocument();
+    expect(container.querySelector(".podcast-reading-facts")).toBeNull();
+  });
+
+  it("keeps the desktop cover in a fixed heading square independent of description length", () => {
+    const { container, rerender } = render(
+      <PodcastDetailInfo {...baseProps} />,
+    );
+
+    const heading = container.querySelector(".podcast-reading-copy");
     const cover = heading?.querySelector(".podcast-reading-cover");
     const description = container.querySelector(".podcast-reading-description");
     const renderedCover = screen.getByTestId("podcast-cover");
@@ -227,13 +248,13 @@ describe("PodcastDetailInfo", () => {
     expect(cover).not.toBeNull();
     expect(heading).toContainElement(screen.getByRole("heading", { level: 1 }));
     expect(description).not.toContainElement(cover as HTMLElement);
-    expect(renderedCover).toHaveAttribute("data-sizes", "96px");
+    expect(renderedCover).toHaveAttribute("data-sizes", "(max-width: 767px) 72px, 96px");
     expect(container.querySelector(".podcast-reading-hero")?.children).toHaveLength(
       2,
     );
 
     rerender(
-      <DesktopPodcastDetailInfo
+      <PodcastDetailInfo
         {...baseProps}
         podcast={{
           ...podcast,
@@ -242,20 +263,20 @@ describe("PodcastDetailInfo", () => {
       />,
     );
 
-    const nextHeading = container.querySelector(".podcast-reading-heading");
+    const nextHeading = container.querySelector(".podcast-reading-copy");
     const nextCover = nextHeading?.querySelector(".podcast-reading-cover");
     expect(nextCover).not.toBeNull();
     expect(nextHeading).toContainElement(nextCover as HTMLElement);
     expect(screen.getByTestId("podcast-cover")).toHaveAttribute(
       "data-sizes",
-      "96px",
+      "(max-width: 767px) 72px, 96px",
     );
     expect(screen.getByText("很长的节目简介。".repeat(40))).toBeInTheDocument();
   });
 
   it("keeps title, metadata, playback, website, tags and notes available on desktop", () => {
     render(
-      <DesktopPodcastDetailInfo
+      <PodcastDetailInfo
         {...baseProps}
         notes="已有备注"
         podcast={{
@@ -277,38 +298,25 @@ describe("PodcastDetailInfo", () => {
   });
 
   it("renders a desktop cover slot when the podcast has no cover url", () => {
-    render(<DesktopPodcastDetailInfo {...baseProps} />);
+    render(<PodcastDetailInfo {...baseProps} />);
 
     expect(screen.getByTestId("podcast-cover")).toHaveAttribute(
       "data-cover-url",
       "",
     );
     expect(
-      document.querySelector(".podcast-reading-heading .podcast-reading-cover"),
+      document.querySelector(".podcast-reading-copy .podcast-reading-cover"),
     ).not.toBeNull();
   });
 
-  it("keeps the mobile cover in the existing fixed header slot and stacks management", () => {
-    const { container } = render(<MobilePodcastDetailInfo {...baseProps} />);
+  it("only displays the earliest episode date when the archive has one", () => {
+    const { rerender } = render(<PodcastDetailInfo {...baseProps} />);
+    expect(screen.queryByText(/最早单集/)).not.toBeInTheDocument();
 
-    const mobileCover = container.querySelector(".podcast-reading-mobile-cover");
-    expect(mobileCover).not.toBeNull();
-    expect(mobileCover).toContainElement(screen.getByTestId("podcast-cover"));
-    expect(container.querySelector(".podcast-reading-heading")).toBeNull();
-    expect(screen.getByTestId("podcast-cover")).toHaveAttribute(
-      "data-sizes",
-      "96px",
-    );
-    expect(
-      screen.getByRole("region", { name: "节目管理" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "展开详细信息" }),
-    ).not.toBeInTheDocument();
-    expect(
-      within(screen.getByRole("article", { name: "测试播客" })).getByText(
-        "作者 · 12 集 · 更新于 2026/08/29 13:36",
-      ),
-    ).toBeInTheDocument();
+    rerender(<PodcastDetailInfo
+      {...baseProps}
+      podcast={{ ...podcast, oldest_episode_date: new Date(2018, 11, 20, 12).toISOString() }}
+    />);
+    expect(screen.getByText("最早单集 2018/12/20")).toBeInTheDocument();
   });
 });

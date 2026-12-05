@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { IconX } from "@tabler/icons-react";
+import { IconChevronRight, IconX } from "@tabler/icons-react";
+import EditorialTitle, { pageTitleFontWaitMs } from "@/components/layout/EditorialTitle";
 import { ShowNotesDocumentView } from "@/components/common/ShowNotesDocumentView";
 import type { ShowNotesDocument } from "@/types/showNotes";
 
@@ -61,10 +62,10 @@ export function EpisodeShowNotes({
 
   return (
     <div className="podcast-episode-show-notes">
-      <p className="podcast-episode-show-notes-preview">{summary}</p>
-      <button ref={triggerRef} type="button" className="podcast-episode-show-notes-toggle"
+      <button ref={triggerRef} type="button" className="editorial-quiet-action type-label"
         aria-haspopup="dialog" onClick={() => { setClosing(false); onToggle(); }}>
         阅读简介
+        <IconChevronRight size={14} aria-hidden="true" />
       </button>
       {isExpanded && (
         <dialog ref={dialogRef} className={`podcast-notes-dialog${closing ? " is-closing" : ""}`}
@@ -92,8 +93,12 @@ export function EpisodeShowNotes({
                 event.clientY < rect.top || event.clientY > rect.bottom) close();
           }}>
           <header className="podcast-notes-dialog-heading">
-            <div><p>单集简介</p><h2 id={titleId}>{title}</h2></div>
-            <button ref={closeRef} type="button" aria-label="关闭简介" onClick={close}>
+            <div>
+              <p className="type-label">单集简介</p>
+              <EditorialTitle as="h2" id={titleId} fontWaitMs={pageTitleFontWaitMs} className="type-page-title">{title}</EditorialTitle>
+            </div>
+            <button ref={closeRef} type="button" aria-label="关闭简介" onClick={close}
+              className="editorial-quiet-action editorial-quiet-action--icon">
               <IconX size={20} aria-hidden="true" />
             </button>
           </header>
@@ -103,12 +108,11 @@ export function EpisodeShowNotes({
             {status === "error" && (
               <div className="podcast-episode-show-notes-state" role="alert">
                 <p>完整 Show Notes 读取失败，预览仍可查看。</p>
-                <button type="button" onClick={onRetry}>重试全文</button>
+                <button type="button" className="editorial-quiet-action type-label" onClick={onRetry}>重试全文</button>
               </div>
             )}
             {status === "success" && notesDocument && (
               <ShowNotesDocumentView document={notesDocument} density="compact"
-                className="podcast-episode-show-notes-content"
                 emptyFallback={<p>该单集暂无完整 Show Notes。</p>} />
             )}
           </div>

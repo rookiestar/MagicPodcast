@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { IconChevronDown } from "@tabler/icons-react";
 import FocusLimitDialog from "@/components/inbox/FocusLimitDialog";
+import QueueIcon from "@/components/inbox/QueueIcon";
 import { useMenuPopover } from "@/components/inbox/useMenuPopover";
 import { QUEUE_PRESENTATION } from "@/components/inbox/presentation";
 import styles from "@/components/inbox/InboxPage.module.css";
@@ -124,7 +125,18 @@ export default function EpisodeQueueMenu({
             menu.toggleMenu();
           }}
         >
-          {label}{saving ? " · 保存中…" : waitingForFocus ? " · 待确认…" : <IconChevronDown size={15} aria-hidden="true" />}
+          {queue ? (
+            <span
+              className={`${styles.episodeQueueStatus} ${styles[`queue_${queue}`]}`}
+              data-queue-status={queue}
+            >
+              <QueueIcon queue={queue} size={14} />
+              {label}
+            </span>
+          ) : label}
+          {saving ? " · 保存中…" : waitingForFocus ? " · 待确认…" : (
+            <IconChevronDown size={15} aria-hidden="true" />
+          )}
         </button>
         {menu.open && (
           <div

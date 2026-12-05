@@ -148,9 +148,7 @@ describe("podcast detail Show Notes user flow", () => {
   it("starts from the real title region and summaries without prefetching", () => {
     render(<PodcastDetailContent {...baseProps} />);
 
-    expect(
-      screen.getAllByRole("heading", { name: "Show Notes 测试播客" }).length,
-    ).toBeGreaterThan(0);
+    expect(screen.getByRole("heading", { name: "Show Notes 测试播客", level: 1 })).toBeVisible();
     expect(
       screen.getAllByText("作者 · 2 集 · 更新于 2026/08/31 09:05").length,
     ).toBeGreaterThan(0);
@@ -158,10 +156,10 @@ describe("podcast detail Show Notes user flow", () => {
       screen.queryByRole("button", { name: "播放最新一集" }),
     ).not.toBeInTheDocument();
     expect(screen.queryByText("60分0秒")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "＋ 添加标签" }).length).toBeGreaterThan(
+    expect(screen.getAllByRole("button", { name: "添加标签" }).length).toBeGreaterThan(
       0,
     );
-    expect(screen.getAllByRole("button", { name: "＋ 添加备注" }).length).toBeGreaterThan(
+    expect(screen.getAllByRole("button", { name: "添加备注" }).length).toBeGreaterThan(
       0,
     );
     expect(screen.getAllByText("单集 A 的三行轻量预览")[0]).toBeVisible();

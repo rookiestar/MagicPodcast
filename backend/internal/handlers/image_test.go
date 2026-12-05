@@ -83,7 +83,7 @@ func TestImageHandler_AllowsReviewedPNGWithBoundedCaching(t *testing.T) {
 	}
 	recorder := serveImageRequest(
 		newImageTestHandler(response),
-		"https%3A%2F%2Fi.typlog.com%2Fcover.png",
+		"https%3A%2F%2Fmedia-one.wavpub.com%2Fcover.png",
 	)
 
 	assert.Equal(t, http.StatusOK, recorder.Code)

@@ -19,7 +19,7 @@ export function PodcastDescription({ description }: PodcastDescriptionProps) {
 
   return (
     <section className="podcast-reading-description">
-      <h2>节目简介</h2>
+      <h2 className="sr-only">节目简介</h2>
       <RichText
         html={descriptionHtml}
         className={clamped ? "podcast-reading-description-clamp" : undefined}
@@ -27,7 +27,7 @@ export function PodcastDescription({ description }: PodcastDescriptionProps) {
       {canToggle && (
         <button
           type="button"
-          className="podcast-reading-description-toggle"
+          className="podcast-reading-description-toggle editorial-quiet-action type-label"
           aria-expanded={expanded}
           onClick={() => setExpanded((open) => !open)}
         >

@@ -2,9 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   canAutoLoadMorePodcastEpisodes,
   getPodcastDetailCoverUrl,
-  getPodcastDetailDescription,
   getPodcastDetailErrorMessage,
-  getPodcastDetailTitle,
   parsePodcastDetailId,
 } from "../podcastDetailState";
 
@@ -23,19 +21,6 @@ describe("podcastDetailState", () => {
   it("keeps the podcast detail error message stable", () => {
     expect(getPodcastDetailErrorMessage(true)).toBe("加载播客失败");
     expect(getPodcastDetailErrorMessage(false)).toBeNull();
-  });
-
-  it("builds the toolbar title and description", () => {
-    expect(getPodcastDetailTitle({ title: "节目" })).toBe("节目");
-    expect(getPodcastDetailTitle(null)).toBe("播客详情");
-    expect(getPodcastDetailDescription({ episode_count: 12 }, 3)).toBe(
-      "共 12 个单集",
-    );
-    expect(getPodcastDetailDescription({ episode_count: 0 }, 3)).toBe(
-      "共 3 个单集",
-    );
-    expect(getPodcastDetailDescription({ episode_count: 0 }, 0)).toBeUndefined();
-    expect(getPodcastDetailDescription(null, 3)).toBeUndefined();
   });
 
   it("uses the custom cover before the source cover", () => {

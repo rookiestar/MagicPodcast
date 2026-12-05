@@ -1,13 +1,9 @@
 "use client";
 
-import Link from "next/link";
 import type { Episode, Podcast, Tag } from "@/types";
 import EpisodeListSection from "@/components/episodes/EpisodeListSection";
 import type { PodcastSyncControl } from "@/lib/podcastSyncControl";
-import {
-  DesktopPodcastDetailInfo,
-  MobilePodcastDetailInfo,
-} from "@/components/podcasts/PodcastDetailInfo";
+import PodcastDetailInfo from "@/components/podcasts/PodcastDetailInfo";
 
 interface PodcastDetailContentProps {
   error: string | null;
@@ -82,21 +78,7 @@ export default function PodcastDetailContent({
 
   return (
     <>
-      <Link href={`/tags?podcast_id=${podcast.id}`} className="podcast-management-link">管理本节目标签 →</Link>
-      <MobilePodcastDetailInfo
-        podcast={podcast}
-        tags={tags}
-        notes={notes}
-        isEditingNotes={isEditingNotes}
-        isSavingNotes={isSavingNotes}
-        isUpdatingTags={isUpdatingTags}
-        onNotesChange={onNotesChange}
-        onEditNotes={onEditNotes}
-        onSaveNotes={onSaveNotes}
-        onCancelNotesEdit={onCancelNotesEdit}
-        onTagsChange={onTagsChange}
-      />
-      <DesktopPodcastDetailInfo
+      <PodcastDetailInfo
         podcast={podcast}
         tags={tags}
         notes={notes}

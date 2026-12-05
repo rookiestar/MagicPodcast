@@ -24,7 +24,9 @@ function titleText(children: ReactNode): string {
   })?.join("") ?? "";
 }
 
-export function useEditorialTitleFonts(text: string) {
+export const pageTitleFontWaitMs = 350;
+
+export function useEditorialTitleFonts(text: string, waitMs = editorialFontWaitMs) {
   const glyphs = useMemo(() => editorialGlyphs(text), [text]);
   const hasLatin = /\p{Script=Latin}/u.test(text);
   const needsFonts = glyphs.length > 0 || hasLatin;
@@ -43,7 +45,7 @@ export function useEditorialTitleFonts(text: string) {
       if (newsreader) fonts.push(editorialNewsreaderFamily);
       setPrepared({ text, family: [...fonts, systemTitleFonts].join(", ") });
     };
-    const timeout = window.setTimeout(() => finish(), editorialFontWaitMs);
+    const timeout = window.setTimeout(() => finish(), waitMs);
     if (canPrepareEditorialFonts()) {
       void loadEditorialFonts(glyphs, hasLatin ? text : "")
         .then(([faces, newsreader]) => finish(faces, newsreader), () => finish());
@@ -54,7 +56,7 @@ export function useEditorialTitleFonts(text: string) {
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [glyphs, hasLatin, ready, text]);
+  }, [glyphs, hasLatin, ready, text, waitMs]);
 
   return { pending: !ready, family: prepared?.text === text ? prepared.family : systemTitleFonts };
 }
@@ -62,10 +64,11 @@ export function useEditorialTitleFonts(text: string) {
 interface EditorialTitleProps extends HTMLAttributes<HTMLElement> {
   as?: "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "span" | "strong";
   text?: string;
+  fontWaitMs?: number;
 }
 
-export default function EditorialTitle({ as: Tag = "span", text, children, style, ...props }: EditorialTitleProps) {
-  const typography = useEditorialTitleFonts(text ?? titleText(children));
+export default function EditorialTitle({ as: Tag = "span", text, children, style, fontWaitMs, ...props }: EditorialTitleProps) {
+  const typography = useEditorialTitleFonts(text ?? titleText(children), fontWaitMs);
   return (
     <Tag
       {...props}
