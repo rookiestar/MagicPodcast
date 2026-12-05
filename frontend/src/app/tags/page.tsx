@@ -12,6 +12,8 @@ import PodcastCover from "@/components/podcasts/PodcastCover";
 import TagInput from "@/components/tags/TagInput";
 import TagFormModal from "@/components/tags/TagFormModal";
 import PageLayout from "@/components/layout/PageLayout";
+import { useMenuPopover } from "@/components/inbox/useMenuPopover";
+import { IconDots, IconEdit, IconTrash } from "@tabler/icons-react";
 import { toast } from "@/lib/toast";
 import type { Tag } from "@/types";
 
@@ -401,17 +403,7 @@ function TagCard({
   onDelete: (id: number, name: string) => void;
   onEdit: (tag: Tag) => void;
 }) {
-  // 根据节目数量计算视觉强度
-  const count = tag.podcast_count || 0;
-  const isHot = count >= 10;
-
-  const cardClass = [
-    "tag-card",
-    isSelected ? "is-selected" : "",
-    !isSelectMode && isHot ? "is-hot" : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const menu = useMenuPopover();
 
   const tagContent = (
     <>
@@ -424,7 +416,7 @@ function TagCard({
           {tag.name}
         </span>
         {tag.podcast_count !== undefined && (
-          <span className="tag-card-count">({tag.podcast_count})</span>
+          <span className="tag-card-count">{tag.podcast_count}</span>
         )}
       </span>
     </>
@@ -432,7 +424,7 @@ function TagCard({
 
   return (
     <div
-      className={cardClass}
+      className={`tag-card${isSelected ? " is-selected" : ""}`}
       onClick={isSelectMode ? onToggleSelect : undefined}
     >
       {/* 多选模式复选框 */}
@@ -461,30 +453,45 @@ function TagCard({
         </button>
       )}
 
-      {/* 非多选模式：显示删除按钮 */}
       {!isSelectMode && (
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete(tag.id, tag.name);
-          }}
-          className="editorial-quiet-action editorial-quiet-action--icon tag-card-delete"
-          title="删除标签"
-          aria-label={`删除标签 ${tag.name}`}
-        >
-          <svg
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
+        <div className="tag-card-menu">
+          <button
+            ref={menu.triggerRef}
+            type="button"
+            onClick={menu.toggleMenu}
+            className="editorial-quiet-action editorial-quiet-action--icon"
+            title="更多操作"
+            aria-label={`更多操作：${tag.name}`}
+            aria-haspopup="menu"
+            aria-expanded={menu.open}
+            aria-controls={menu.open ? menu.menuId : undefined}
           >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M6 18L18 6M6 6l12 12"
-            />
-          </svg>
-        </button>
+            <IconDots size={18} aria-hidden="true" />
+          </button>
+          {menu.open && (
+            <div
+              ref={menu.menuRef}
+              id={menu.menuId}
+              role="menu"
+              aria-label={`${tag.name}的操作`}
+              onKeyDown={menu.handleMenuKeyDown}
+              className="tag-card-menu-panel"
+            >
+              <button type="button" role="menuitem" onClick={() => {
+                menu.closeMenu();
+                onEdit(tag);
+              }}>
+                <IconEdit size={16} aria-hidden="true" />编辑标签
+              </button>
+              <button type="button" role="menuitem" className="is-danger" onClick={() => {
+                menu.closeMenu();
+                onDelete(tag.id, tag.name);
+              }}>
+                <IconTrash size={16} aria-hidden="true" />删除标签
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
@@ -531,6 +538,7 @@ export default function TagsPage() {
 
   // 使用 SWR 获取标签列表（用于工具栏显示数量）
   const { tags, isLoading: tagsLoading, mutate } = useTags();
+  const tagCountLabel = !tagsLoading && tags.length > 0 ? `共 ${tags.length} 个标签` : undefined;
 
   // 辅助函数
   const handleSelectAll = () => {
@@ -566,7 +574,8 @@ export default function TagsPage() {
       className="tag-page"
       toolbar={{
         title: "标签管理",
-        description: !tagsLoading && tags.length > 0 ? `共 ${tags.length} 个标签` : undefined,
+        description: tagCountLabel,
+        mobileDescription: tagCountLabel,
         rightContent: (
           <div className="tag-toolbar-actions">
             <div className="tag-toolbar-primary">
@@ -609,7 +618,7 @@ export default function TagsPage() {
               ) : (
                 <button
                   onClick={() => setIsSelectMode(true)}
-                  className="editorial-btn editorial-btn--ghost"
+                  className="editorial-quiet-action"
                 >
                   多选
                 </button>
@@ -623,14 +632,16 @@ export default function TagsPage() {
               aria-label="标签排序"
             >
               <span className="tag-toolbar-sort-label">排序</span>
-              <div className="editorial-segmented">
+              <div className="editorial-tabs">
                 <button
+                  className="editorial-tab"
                   onClick={() => setSortMode("popularity")}
                   aria-pressed={sortMode === "popularity"}
                 >
                   热度
                 </button>
                 <button
+                  className="editorial-tab"
                   onClick={() => setSortMode("alphabetical")}
                   aria-pressed={sortMode === "alphabetical"}
                 >

@@ -48,6 +48,19 @@ describe("MarkdownViewer", () => {
     expect(screen.getByText("第二段")).toBeInTheDocument();
   });
 
+  it("keeps a complete first point of a long summary in the compact opening", () => {
+    const content = "## AI 智能摘要\n\n- 总览\n  - 开头观点\n  - 第二个观点\n- 后续章节";
+    const { rerender } = render(<MarkdownViewer content={content} compactOpening />);
+
+    expect(screen.getByText("开头观点")).toBeVisible();
+    expect(screen.queryByText("第二个观点")).not.toBeInTheDocument();
+    expect(screen.queryByText("后续章节")).not.toBeInTheDocument();
+
+    rerender(<MarkdownViewer content={content} />);
+    expect(screen.getByText("第二个观点")).toBeVisible();
+    expect(screen.getByText("后续章节")).toBeVisible();
+  });
+
   it("preserves single line breaks without losing paragraphs and lists when requested", () => {
     const content = "开场\n时间轴\n\n- 第一项\n- 第二项";
     const { container, rerender } = render(<MarkdownViewer content={content} />);
@@ -56,6 +69,41 @@ describe("MarkdownViewer", () => {
     rerender(<MarkdownViewer content={content} preserveLineBreaks />);
     expect(container.querySelector("p br")).toBeInTheDocument();
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("keeps one divider between report sections and removes dividers at the edges", () => {
+    const content = [
+      "---\n\n***",
+      "关键洞察",
+      "---\n\n[source]: https://example.com/source\n\n***",
+      "## 单集详情",
+      "[来源][source]",
+      "分段标题\n---",
+      "```\n---\n```",
+      "---",
+      "另一集",
+      "***\n\n---",
+      "[other]: https://example.com/other",
+    ].join("\n\n");
+    const { container, rerender } = render(
+      <MarkdownViewer content={content} normalizeThematicBreaks />,
+    );
+
+    const separators = screen.getAllByRole("separator");
+    expect(separators).toHaveLength(2);
+    expect(separators[0].nextElementSibling).toHaveTextContent("单集详情");
+    expect(separators[1].nextElementSibling).toHaveTextContent("另一集");
+    expect(container.querySelector("pre code")?.textContent).toBe("---\n");
+    expect(screen.getByRole("heading", { name: "分段标题" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "来源" })).toHaveAttribute(
+      "href",
+      "https://example.com/source",
+    );
+    expect(container.firstElementChild?.firstElementChild).toHaveTextContent("关键洞察");
+    expect(container.firstElementChild?.lastElementChild).toHaveTextContent("另一集");
+
+    rerender(<MarkdownViewer content={content} />);
+    expect(screen.getAllByRole("separator")).toHaveLength(7);
   });
 
   it("removes raw active HTML and unapproved images while keeping Markdown", () => {

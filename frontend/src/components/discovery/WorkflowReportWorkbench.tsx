@@ -251,6 +251,8 @@ export default function WorkflowReportWorkbench({
     () => new Set(),
   );
   const [mobileReportExpanded, setMobileReportExpanded] = useState<boolean | null>(null);
+  const [expandedBodyReportID, setExpandedBodyReportID] = useState<number | null>(null);
+  const reportBodyRef = useRef<HTMLDivElement>(null);
   const reportExpanded = mobileReportExpanded ?? query.has("report");
   useEffect(() => setMobileReportExpanded(null), [requestedJob]);
   const [savingEpisodeID, setSavingEpisodeID] = useState<number | null>(null);
@@ -261,7 +263,6 @@ export default function WorkflowReportWorkbench({
   const [localQueues, setLocalQueues] = useState<
     Record<number, QueueState | null>
   >({});
-  const previewRef = useRef<HTMLDivElement>(null);
   const previewID = useId();
   const defaultReportBeforeHistory = useRef<number | null>(null);
   const historyTriggerRef = useRef<HTMLButtonElement>(null);
@@ -370,7 +371,6 @@ export default function WorkflowReportWorkbench({
 
   useEffect(() => {
     setExpandedEpisodeIDs(new Set());
-    if (previewRef.current) previewRef.current.scrollTop = 0;
   }, [safeIndex, historySelection?.id]);
 
   const resolveDecision = useCallback(
@@ -621,6 +621,10 @@ export default function WorkflowReportWorkbench({
   const reportTitle = reportDisplayTitle(previewReport);
   const reportMeta = reportMetadataLine(previewReport, timezone);
   const previewBodyMarkdown = reportMarkdown(previewReport);
+  const canContinueReading = previewBodyMarkdown.length > 800 &&
+    /\n[\t ]*\n\S/.test(previewBodyMarkdown.trim());
+  const showFullBody = expandedBodyReportID === activeReport.id;
+  const reportBodyID = `${previewID}-body`;
 
   return (
     <section
@@ -725,7 +729,6 @@ export default function WorkflowReportWorkbench({
       <div
         id={previewID}
         className="workflow-report-preview"
-        ref={previewRef}
         data-font-pending={typography.pending || undefined}
         style={{
           "--report-wenkai": typography.fontFamily,
@@ -874,7 +877,37 @@ export default function WorkflowReportWorkbench({
               hasEpisodes ? "is-continuation" : ""
             }`}
           >
-            <MarkdownViewer content={previewBodyMarkdown} density="report" openingOnly={previewReport.opening_only} prepareHeadings={false} preserveLineBreaks />
+            <div id={reportBodyID} ref={reportBodyRef} tabIndex={-1}>
+              <MarkdownViewer
+                content={previewBodyMarkdown}
+                density="report"
+                openingOnly={previewReport.opening_only}
+                compactOpening={canContinueReading && !showFullBody}
+                normalizeThematicBreaks
+                prepareHeadings={false}
+                preserveLineBreaks
+              />
+            </div>
+            {canContinueReading && !previewReport.opening_only && (
+              <button
+                type="button"
+                className="editorial-quiet-action workflow-report-continue"
+                aria-expanded={showFullBody}
+                aria-controls={reportBodyID}
+                onClick={() => {
+                  if (showFullBody) {
+                    setExpandedBodyReportID(null);
+                    requestAnimationFrame(() => reportBodyRef.current?.scrollIntoView({ block: "nearest" }));
+                    return;
+                  }
+                  reportBodyRef.current?.focus({ preventScroll: true });
+                  setExpandedBodyReportID(activeReport.id);
+                }}
+              >
+                {showFullBody ? "收起正文" : "继续阅读完整报告"}
+                <IconChevronDown size={16} aria-hidden="true" />
+              </button>
+            )}
           </div>
         )}
         {previewReport.opening_only && !activeReport.opening_only && (

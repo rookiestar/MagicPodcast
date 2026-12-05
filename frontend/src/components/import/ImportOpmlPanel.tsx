@@ -2,7 +2,7 @@
 
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import { useMemo, useState, type ChangeEventHandler } from "react";
-import { IconFileUpload } from "@tabler/icons-react";
+import { IconChevronDown, IconFileUpload } from "@tabler/icons-react";
 import {
   CONFIRMABLE_KINDS,
   type ImportPreview,
@@ -105,6 +105,13 @@ function formatTaskTime(value: string | null | undefined) {
   return parsed.toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
+const IMPORT_TASK_STATUS_LABELS: Record<ImportTask["status"], string> = {
+  running: "正在后台执行",
+  completed: "已完成",
+  interrupted: "因服务重启中断（待继续）",
+  failed: "失败",
+};
+
 function TaskBanner({
   task,
   taskEntries,
@@ -118,14 +125,7 @@ function TaskBanner({
   disabled: boolean;
   countRetryableEntries: (task: ImportTask, entries: ImportEntryResult[]) => number;
 }) {
-  const statusLabel =
-    task.status === "running"
-      ? "正在后台执行"
-      : task.status === "completed"
-        ? "已完成"
-        : task.status === "interrupted"
-          ? "因服务重启中断（待继续）"
-          : "失败";
+  const statusLabel = IMPORT_TASK_STATUS_LABELS[task.status];
   // 与 handleRetry/后端能力同口径的可重试集合；running 不提供重试入口。
   const retryable =
     task.status === "running" ? 0 : countRetryableEntries(task, taskEntries);
@@ -311,6 +311,7 @@ export default function ImportOpmlPanel({
   onRetryLatestTask,
   countRetryableEntries,
 }: ImportOpmlPanelProps) {
+  const [revealedTaskID, setRevealedTaskID] = useState<number | null>(null);
   const confirmableEntries =
     preview?.entries.filter((entry) => CONFIRMABLE_KINDS.has(entry.kind)) ?? [];
   const pendingConfirmCount = confirmableEntries.length;
@@ -330,6 +331,10 @@ export default function ImportOpmlPanel({
       : previewError
         ? "预览失败，重试成功后才能开始导入"
         : "等待当前文件的预览完成后可开始导入";
+  const showHistoryByDefault = Boolean(lastTask && (
+    lastTask.status === "running" || (!importing &&
+      (lastTask.status !== "completed" || (Boolean(file) && !hasNewPreview)))
+  ));
 
   return (
     <>
@@ -365,29 +370,6 @@ export default function ImportOpmlPanel({
           </div>
         </div>
       )}
-      {lastTask && (
-        <details className="import-history mb-4" open={(!hasNewPreview && !importing) || lastTask.status === "running"}>
-          <summary hidden={(!hasNewPreview && !importing) || lastTask.status === "running"}>上次导入记录 · {lastTask.file_name}</summary>
-          <TaskBanner
-            task={lastTask}
-            taskEntries={taskEntries}
-            onRetry={() => onRetry()}
-            disabled={disabled}
-            countRetryableEntries={countRetryableEntries}
-          />
-          {taskEntries.length > 0 && (
-            <TaskResults
-              key={lastTask.id}
-              task={lastTask}
-              taskEntries={taskEntries}
-              disabled={disabled}
-              onRetry={onRetry}
-            />
-          )}
-          {lastTask.status !== "running" && <NewPodcastsSection taskId={lastTask.id} />}
-        </details>
-      )}
-
       {!importing && <div className="import-new-operation">
       <div className="import-guidance">
 
@@ -598,7 +580,7 @@ export default function ImportOpmlPanel({
         </div>
       )}
 
-      <div className="import-primary-action">
+      {file && <div className="import-primary-action">
         <button
           type="button"
           onClick={onImport}
@@ -616,8 +598,50 @@ export default function ImportOpmlPanel({
             {submitHint}
           </p>
         )}
-      </div>
       </div>}
+      </div>}
+      {lastTask && (
+        <details
+          key={lastTask.id}
+          className="import-history"
+          open={showHistoryByDefault}
+          onToggle={(event) => {
+            if (event.currentTarget.open) setRevealedTaskID(lastTask.id);
+          }}
+        >
+          <summary hidden={lastTask.status === "running"}>
+            <span>
+              <strong>上次导入记录 · {IMPORT_TASK_STATUS_LABELS[lastTask.status]}</strong>
+              <small>
+                {[formatTaskTime(lastTask.started_at),
+                  lastTask.pending_count > 0 ? `待同步 ${lastTask.pending_count} 条` : "",
+                  lastTask.failed_count > 0 ? `失败 ${lastTask.failed_count} 条` : ""]
+                  .filter(Boolean).join(" · ")}
+              </small>
+            </span>
+            <IconChevronDown size={16} aria-hidden="true" />
+          </summary>
+          <TaskBanner
+            task={lastTask}
+            taskEntries={taskEntries}
+            onRetry={() => onRetry()}
+            disabled={disabled}
+            countRetryableEntries={countRetryableEntries}
+          />
+          {taskEntries.length > 0 && (
+            <TaskResults
+              key={lastTask.id}
+              task={lastTask}
+              taskEntries={taskEntries}
+              disabled={disabled}
+              onRetry={onRetry}
+            />
+          )}
+          {lastTask.status !== "running" && (showHistoryByDefault || revealedTaskID === lastTask.id) && (
+            <NewPodcastsSection taskId={lastTask.id} />
+          )}
+        </details>
+      )}
     </>
   );
 }

@@ -4,7 +4,7 @@ import React, { useMemo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
-import type { Root } from "mdast";
+import type { Root, ThematicBreak } from "mdast";
 import PlainImage from "@/components/ui/PlainImage";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
@@ -27,6 +27,8 @@ interface MarkdownViewerProps {
   className?: string;
   density?: RichTextDensity;
   openingOnly?: boolean;
+  compactOpening?: boolean;
+  normalizeThematicBreaks?: boolean;
   preserveLineBreaks?: boolean;
   prepareHeadings?: boolean;
   renderImage?: (image: {
@@ -35,7 +37,7 @@ interface MarkdownViewerProps {
   }) => React.ReactNode | undefined;
 }
 
-function remarkOpeningOnly() {
+function remarkOpeningOnly({ compact }: { compact: boolean }) {
   return (tree: Root) => {
     const end = tree.children.findIndex((block) =>
       block.type !== "heading" &&
@@ -45,11 +47,47 @@ function remarkOpeningOnly() {
     );
     if (end === -1) return;
 
+    const firstBlock = tree.children[end];
+    if (compact && firstBlock.type === "list" && firstBlock.children.length > 0) {
+      const firstItem = firstBlock.children[0];
+      firstBlock.children = [{
+        ...firstItem,
+        children: firstItem.children.slice(0, 2).map((block) =>
+          block.type === "list" ? { ...block, children: block.children.slice(0, 1) } : block,
+        ),
+      }];
+    }
+
     // Reference links in the opening may be defined at the end of the report.
     tree.children = [
       ...tree.children.slice(0, end + 1),
-      ...tree.children.slice(end + 1).filter((block) => block.type === "definition"),
+      ...tree.children.slice(end + 1).filter((block) =>
+        block.type === "definition" || block.type === "footnoteDefinition",
+      ),
     ];
+  };
+}
+
+function remarkNormalizeThematicBreaks() {
+  return (tree: Root) => {
+    const children: Root["children"] = [];
+    let hasContent = false;
+    let pendingBreak: ThematicBreak | undefined;
+
+    for (const block of tree.children) {
+      if (block.type === "thematicBreak") {
+        if (hasContent) pendingBreak ??= block;
+        continue;
+      }
+      if (block.type !== "definition" && block.type !== "footnoteDefinition") {
+        // Keep a divider only when report content follows it.
+        if (pendingBreak) children.push(pendingBreak);
+        pendingBreak = undefined;
+        hasContent = true;
+      }
+      children.push(block);
+    }
+    tree.children = children;
   };
 }
 
@@ -77,6 +115,8 @@ export default function MarkdownViewer({
   className = "",
   density = "reading",
   openingOnly = false,
+  compactOpening = false,
+  normalizeThematicBreaks = false,
   preserveLineBreaks = false,
   prepareHeadings = true,
   renderImage,
@@ -108,7 +148,10 @@ export default function MarkdownViewer({
         remarkPlugins={[
           remarkGfm,
           ...(preserveLineBreaks ? [remarkBreaks] : []),
-          ...(openingOnly ? [remarkOpeningOnly] : []),
+          ...(openingOnly || compactOpening
+            ? [[remarkOpeningOnly, { compact: compactOpening }] as [typeof remarkOpeningOnly, { compact: boolean }]]
+            : []),
+          ...(normalizeThematicBreaks ? [remarkNormalizeThematicBreaks] : []),
         ]}
         urlTransform={(url) => sanitizeContentUrl(url)}
         components={{

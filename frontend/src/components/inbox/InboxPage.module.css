@@ -1566,7 +1566,8 @@
   font: 500 var(--type-meta-size) / var(--type-meta-leading) var(--font-mono);
 }
 
-.processingArtifactMeta time {
+.processingArtifactMeta time,
+.processingArtifactTime {
   color: var(--ink-soft);
   font: 500 var(--type-meta-size) / var(--type-meta-leading) var(--font-mono);
 }
@@ -3788,6 +3789,9 @@
     inset: 0;
     border: 0;
     border-radius: 0;
+    --copilot-rule: var(--editorial-rule);
+    --copilot-hover: var(--editorial-primary);
+    background: var(--editorial-canvas);
   }
 
   .shell:has(.copilotWorkspace:not([hidden])) :is(:global(.app-navbar), :global(.mobile-bottom-nav)) {
@@ -3840,11 +3844,27 @@
   }
 
   .copilotConversation {
-    padding-inline: 21px;
+    padding-inline: 17px;
+  }
+
+  .copilotWelcome {
+    margin: clamp(36px, 9vh, 76px) 0 auto;
+    padding: 0;
+  }
+
+  .copilotWelcomeMark {
+    display: none;
   }
 
   .copilotComposerShell {
-    padding: 10px 12px max(12px, env(safe-area-inset-bottom));
+    padding: 10px 16px max(12px, env(safe-area-inset-bottom));
+    background: var(--editorial-canvas);
+  }
+
+  .copilotComposer {
+    background: var(--editorial-surface);
+    border-color: var(--editorial-rule);
+    border-radius: 6px;
   }
 
   .copilotSendButton {
@@ -4018,6 +4038,11 @@
 
   .processingToolbar[data-has-tabs="true"] .processingArtifactTabs {
     justify-self: stretch;
+  }
+
+  .processingToolbar[data-has-tabs="true"] .processingToolbarStatus {
+    flex-wrap: wrap;
+    gap: 4px 8px;
   }
 
   .processingToolbar[data-has-tabs="true"] .processingToolbarStatus::after,

@@ -61,6 +61,21 @@
 .details { padding: 0 12px 12px; }
 .pagination { --editorial-quiet-padding: 0 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 16px; }
 
+.configScope { display:grid; gap:8px; }
+.configScope h3 { font-weight:600; }
+.configScope > p { font-size:14px; }
+.configPodcastList { margin:0; padding:0; list-style:none; }
+.configPodcastList li { border-bottom:1px solid var(--editorial-rule); }
+.configPodcastList a { display:flex; align-items:center; gap:10px; min-height:48px; padding:6px 0; color:var(--editorial-ink); font-size:14px; font-weight:500; }
+.configPodcastList a:hover { color:var(--editorial-ink); background:var(--editorial-surface); }
+.configPodcastCover { width:32px; height:32px; flex:none; overflow:hidden; border-radius:2px; }
+.configDisclosure { border-bottom:1px solid var(--editorial-rule); }
+.configDisclosure summary { display:flex; min-height:48px; align-items:center; justify-content:space-between; gap:12px; cursor:pointer; list-style:none; font-size:14px; }
+.configDisclosure summary::-webkit-details-marker { display:none; }
+.configDisclosure summary:focus-visible { outline:2px solid var(--editorial-focus); outline-offset:-2px; }
+.configDisclosure[open] > summary svg { transform:rotate(180deg); }
+.configDisclosure pre { margin:0 0 12px; padding:10px 12px; overflow:auto; background:var(--editorial-primary); font-size:13px; }
+
 @media (max-width: 767px) {
   .toolbar .runButton { width: 44px; min-width: 44px; padding: 0; }
   .toolbar :global(.page-toolbar-mobile-main) { flex: 1; }

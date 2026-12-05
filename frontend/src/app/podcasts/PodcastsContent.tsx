@@ -196,7 +196,7 @@ export default function PodcastsContent({ headingFontClassName = "", initialPage
         rightContent: (
           <div className="podcast-toolbar-actions">
             <div
-              className="podcast-subscription-filter"
+              className="editorial-tabs podcast-subscription-filter"
               role="group"
               aria-label="关注状态筛选"
             >
@@ -210,7 +210,7 @@ export default function PodcastsContent({ headingFontClassName = "", initialPage
                 <button
                   key={value}
                   type="button"
-                  className={subscriptionFilter === value ? "is-active" : ""}
+                  className="editorial-tab"
                   aria-pressed={subscriptionFilter === value}
                   onClick={() => setSubscription(value)}
                 >

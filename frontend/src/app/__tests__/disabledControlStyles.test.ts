@@ -49,11 +49,11 @@ describe("disabled control style contract", () => {
     expect(declarations(".import-page .import-file-picker.is-disabled")).toMatchObject({
       cursor: "not-allowed",
     });
-    expect(
-      declarations(".import-page .import-file-picker.is-disabled:hover"),
-    ).toMatchObject({
-      color: "#171717",
-      background: "transparent",
-    });
+    const base = declarations(".import-page .import-file-picker");
+    const hover = declarations(".import-page .import-file-picker:hover");
+    const disabledHover = declarations(".import-page .import-file-picker.is-disabled:hover");
+    expect(disabledHover.background).toBe(base.background);
+    expect(disabledHover.background).not.toBe(hover.background);
+    expect(hover.color).toBeUndefined();
   });
 });

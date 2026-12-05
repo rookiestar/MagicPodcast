@@ -87,7 +87,8 @@ describe("import page editorial chrome (#53)", () => {
   it("renders the editorialized import tab and primary CTA", () => {
     const { container } = render(<ImportPage />);
     expect(screen.getByRole("tab", { name: "导入 OPML" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "开始导入" })).toBeTruthy();
+    expect(screen.getByLabelText("选择 OPML 文件")).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "开始导入" })).not.toBeInTheDocument();
     expect(container.querySelector(".import-workspace")).toBeTruthy();
     expect(container.querySelector(".import-operation-panel")).toBeTruthy();
     expect(container.querySelector(".import-log-column")).toBeTruthy();

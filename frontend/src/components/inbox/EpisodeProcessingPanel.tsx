@@ -1434,6 +1434,7 @@ function EpisodeProcessingPanel({
   const logOpen = logPreference?.key === logKey ? logPreference.open : failed;
   const logID = `processing-log-${item.episode_id}`;
   const standaloneState = !currentArtifact && !processingUnderway;
+  const transcriptUpdatedAt = renderedArtifactTab === "transcript" ? artifactUpdatedAt : undefined;
   const toolsArea = (
     <div className={styles.processingControls}>
       {standaloneState && processingStateCard}
@@ -1471,6 +1472,11 @@ function EpisodeProcessingPanel({
                     ? "等待飞书智能纪要"
                     : "正在更新"}
               </span>
+            )}
+            {transcriptUpdatedAt && (
+              <time className={styles.processingArtifactTime} dateTime={transcriptUpdatedAt}>
+                更新于 {formatUpdatedAt(transcriptUpdatedAt)}
+              </time>
             )}
           </div>
           <div className={styles.processingToolbarActions}>
@@ -1718,11 +1724,11 @@ function EpisodeProcessingPanel({
       {(currentArtifact || visibleArtifactTabs.length > 0) && (
         <div className={styles.processingSummary} data-after-controls={Boolean(artifactSwitcher)}>
           {currentArtifact && !showMinutesByline &&
-            (artifactUpdatedAt || renderedArtifactTab === "summary" ||
+            ((artifactUpdatedAt && !transcriptUpdatedAt) || renderedArtifactTab === "summary" ||
               currentArtifact.capabilities.legacy_episode_notes) && (
             <div className={styles.processingArtifactMeta}>
               {renderedArtifactTab === "summary" && <span>飞书智能纪要</span>}
-              {artifactUpdatedAt && (
+              {artifactUpdatedAt && !transcriptUpdatedAt && (
                 <time dateTime={artifactUpdatedAt}>
                   更新于 {formatUpdatedAt(artifactUpdatedAt)}
                 </time>
