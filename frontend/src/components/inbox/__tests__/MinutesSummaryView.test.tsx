@@ -87,10 +87,9 @@ describe("MinutesSummaryView", () => {
     expect(inlinePreview).toHaveAttribute("srcset", expect.stringContaining("w=1920&q=75 1706w"));
     expect(inlinePreview).not.toHaveAttribute("srcset", expect.stringContaining("1920w"));
     expect(screen.getByText("图片说明")).toBeVisible();
+    expect(screen.queryByText("放大查看图片")).not.toBeInTheDocument();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /放大查看图片：普通图片/ }),
-    );
+    fireEvent.click(inlinePreview);
     const lightbox = screen.getByRole("dialog", { name: "图片预览" });
     expect(within(lightbox).getAllByRole("img")).toHaveLength(1);
     const original = within(lightbox).getByRole("img");

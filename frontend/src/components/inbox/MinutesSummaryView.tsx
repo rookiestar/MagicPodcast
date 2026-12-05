@@ -321,7 +321,6 @@ export default function MinutesSummaryView({
             )}
             onError={() => handleVisualError(item.media_id)}
           />
-          <span>放大查看图片</span>
         </button>
         {item.summary ? (
           <span className={styles.minutesInlineImageCaption}>
