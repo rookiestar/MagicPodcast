@@ -1,0 +1,214 @@
+.details {
+  --log-ink: var(--editorial-ink);
+  --log-muted: var(--editorial-muted);
+  --log-surface: var(--editorial-surface);
+  --log-rule: var(--editorial-rule);
+  --log-focus: var(--editorial-focus);
+  --log-failure: #9c2d29;
+  --log-failure-bg: #f9e9e5;
+  --log-warning: #81521e;
+  --log-warning-bg: #f5ebd8;
+  --log-success: #38634e;
+  --log-success-bg: #e9f0e7;
+  --log-neutral-bg: #ede5d8;
+
+  padding: clamp(0.75rem, 2.4vw, 1.25rem);
+  background: var(--log-surface);
+  color: var(--log-ink);
+}
+
+:global(.dark) .details {
+  --log-ink: #f1e9dd;
+  --log-muted: #bfb2a1;
+  --log-surface: #211d19;
+  --log-rule: #51473c;
+  --log-focus: #93c5fd;
+  --log-failure: #ff9f98;
+  --log-failure-bg: #442522;
+  --log-warning: #edbb7a;
+  --log-warning-bg: #413221;
+  --log-success: #a8d0b6;
+  --log-success-bg: #26382d;
+  --log-neutral-bg: #39312a;
+}
+
+.overview {
+  border-bottom: 1px solid var(--log-rule);
+  padding-bottom: 0.65rem;
+}
+
+.overviewHeading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.35rem;
+}
+
+.details :is(.overview, .podcastLogs) h4 {
+  color: var(--log-ink);
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.metrics {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.95rem;
+  row-gap: 0.25rem;
+  font-size: 0.875rem;
+}
+
+.metrics + .metrics {
+  margin-top: 0.35rem;
+}
+
+.secondary,
+.eventSource {
+  color: var(--log-muted);
+  font-size: 0.8125rem;
+}
+
+.podcastLogs {
+  padding-top: 0.8rem;
+}
+
+.podcastLogs h4 {
+  margin-bottom: 0.25rem;
+}
+
+.podcast + .podcast {
+  border-top: 1px solid var(--log-rule);
+}
+
+.podcastSummary {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 2.75rem;
+  padding-block: 0.48rem;
+  font-size: 0.875rem;
+}
+
+.podcastSummary,
+.technical > summary {
+  cursor: pointer;
+}
+
+.podcastSummary {
+  list-style: none;
+}
+
+.podcastSummary::-webkit-details-marker {
+  display: none;
+}
+
+.podcastSummary:focus-visible,
+.technical > summary:focus-visible {
+  outline: 2px solid var(--log-focus);
+  outline-offset: -2px;
+  border-radius: 0.25rem;
+}
+
+.chevron {
+  color: var(--log-muted);
+}
+
+.podcast[open] > .podcastSummary .chevron {
+  transform: rotate(90deg);
+}
+
+.podcastLabel { overflow-wrap: anywhere; }
+.podcastLabel > strong { font-weight: 600; }
+.podcastLabel > span { display: block; font-size: 0.8125rem; }
+
+.status {
+  white-space: nowrap;
+  border-radius: 1rem;
+  padding: 0.12rem 0.55rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.failure { color: var(--log-failure); }
+.warning { color: var(--log-warning); }
+.success { color: var(--log-success); }
+.neutral { color: var(--log-muted); }
+.status.failure { background: var(--log-failure-bg); }
+.status.warning { background: var(--log-warning-bg); }
+.status.success { background: var(--log-success-bg); }
+.status.neutral { background: var(--log-neutral-bg); }
+
+.podcastBody {
+  padding: 0.15rem 0 0.65rem 1.45rem;
+  overflow-wrap: anywhere;
+}
+
+.events {
+  display: grid;
+  gap: 0.4rem;
+  list-style: none;
+  margin: 0 0 0.65rem;
+}
+
+.events li {
+  display: grid;
+  grid-template-columns: 4.75rem minmax(0, 1fr);
+  gap: 0.3rem;
+  font-size: 0.8125rem;
+}
+
+.events time {
+  color: var(--log-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.eventMessage {
+  display: flex;
+  align-items: baseline;
+  gap: 0.25rem;
+}
+
+.eventMessage svg {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 0.14rem;
+}
+
+.eventSource { margin-left: 1.2rem; font-size: 0.75rem; }
+.errorDetail { margin-block: 0.4rem; font-size: 0.8125rem; }
+
+.technical {
+  margin-top: 0.35rem;
+  color: var(--log-muted);
+  font-size: 0.8125rem;
+}
+
+.technical summary {
+  padding: 0.35rem 0.15rem;
+}
+
+.diagnostics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  padding: 0.2rem 0.15rem 0.35rem;
+  overflow-wrap: anywhere;
+}
+
+.diagnostics div { min-width: 0; }
+.diagnostics dt,
+.diagnostics dd { display: inline; }
+.diagnostics dd { margin-inline-start: 0.38rem; color: var(--log-ink); }
+.diagnostics a { text-decoration: underline; text-underline-offset: 0.13em; }
+
+@media (hover: none) {
+  .technical summary { min-height: 2.75rem; }
+}
+
+@media (max-width: 23rem) {
+  .podcastBody { padding-left: 0; }
+  .status { padding-inline: 0.35rem; }
+}

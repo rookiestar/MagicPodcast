@@ -248,17 +248,104 @@ describe("工作流执行历史可见等待验收 (#34)", () => {
     const controller:ApiController={workflowDelayMs:0,jobsDelayMs:0,jobsFail:false,jobsByPage:new Map([[2,[]]]),totalPages:3,batchGetCalls:0,calls:[],jobDetails:{901:makeJob(901,{executions:[]})}};
     window.history.replaceState({},"",`/workflows/${WORKFLOW_ID}?tab=jobs&page=2&job=901`);
     installApi(controller);installBatchGet(controller);renderDetail();
-    await waitFor(()=>expect(screen.getByText("详细执行记录")).toBeVisible());
+    await waitFor(()=>expect(screen.getByRole("heading", { name: "节目日志" })).toBeVisible());
     expect(controller.calls).toContain("/api/v1/jobs/901");
     expect(screen.getByRole("button",{name:"查看执行记录详情"})).toHaveAttribute("aria-expanded","true");
     expect(window.location.search).toContain("page=2&job=901");
   });
+  it("keeps the overview at job level and isolates the attempts of each podcast", async () => {
+    const job = makeJob(903, {
+      status: "partial",
+      podcasts_processed: 3,
+      error_count: 2,
+      executions: [
+        { id: 11, podcast_id: 101, podcast_title: "切换成功的节目", status: "success", feed_source_type: "alternative", episodes_created: 1, episodes_matched: 1, processing_time: 800 },
+        { id: 12, podcast_id: 102, podcast_title: "最终失败的节目", status: "failed", feed_source_type: "primary", feed_error_category: "access_denied", episodes_created: 0, episodes_matched: 0, processing_time: 200 },
+        { id: 13, podcast_id: 103, podcast_title: "未运行的节目", status: "failed", feed_error_category: "unattempted", episodes_created: 0, episodes_matched: 0, processing_time: 0 },
+      ],
+      feed_attempts: [
+        { id: 1, podcast_id: 101, attempt_no: 1, source_type: "primary", attempted_at: "2026-12-04T06:17:32+08:00", error_category: "access_denied", target_domain: "primary.example", is_final_result: false },
+        { id: 2, podcast_id: 102, attempt_no: 1, source_type: "primary", attempted_at: "2026-12-04T06:18:01+08:00", error_category: "access_denied", target_domain: "failed.example", is_final_result: true },
+        { id: 3, podcast_id: 101, attempt_no: 2, source_type: "alternative", attempted_at: "2026-12-04T06:17:43+08:00", error_category: "none", target_domain: "alternative.example", is_final_result: true },
+      ],
+      root_cause_summary: {
+        total_feeds: 2, attempted_feeds: 2, final_successes: 1, final_failures: 1,
+        unattempted_feeds: 0, primary_successes: 0, alternative_successes: 1,
+        upstream_root_causes: { access_denied: 2 }, derived_policy_actions: {}, user_labels: {},
+      },
+      batch_remaining_ms: 0,
+    });
+    const controller: ApiController = {
+      workflowDelayMs: 0, jobsDelayMs: 0, jobsFail: false,
+      jobsByPage: new Map([[1, [job]]]), totalPages: 1, batchGetCalls: 0,
+      calls: [], jobDetails: { 903: job },
+    };
+    window.history.replaceState({}, "", `/workflows/${WORKFLOW_ID}?tab=jobs&job=903`);
+    installApi(controller);
+    installBatchGet(controller);
+    renderDetail();
+
+    const logs = await screen.findByRole("region", { name: "节目日志" });
+    const overviews = screen.getAllByRole("region", { name: "抓取总览" });
+    expect(overviews).toHaveLength(1);
+    expect(overviews[0]).toHaveTextContent("3 个节目1 个成功1 个失败1 个未尝试");
+    expect(screen.queryByText("错误数:")).not.toBeInTheDocument();
+    expect(within(logs).queryByText("任务诊断")).not.toBeInTheDocument();
+
+    const rows = Array.from(logs.querySelectorAll<HTMLDetailsElement>(":scope > details"));
+    expect(rows.map((row) => row.querySelector("summary strong")?.textContent)).toEqual([
+      "最终失败的节目", "未运行的节目", "切换成功的节目",
+    ]);
+    expect(rows.every((row) => !row.open)).toBe(true);
+    expect(rows[0].querySelector("summary")).toHaveTextContent("原地址被拒绝抓取失败");
+    expect(rows[1].querySelector("summary")).toHaveTextContent("任务截止前未开始");
+    expect(rows[2].querySelector("summary")).toHaveTextContent("原地址被拒绝 · 新增 1 集备用来源成功");
+    expect(within(rows[2]).queryByText("failed.example")).not.toBeInTheDocument();
+    expect(Array.from(rows[2].querySelectorAll("time"), (time) => time.dateTime)).toEqual([
+      "2026-12-04T06:17:43+08:00", "2026-12-04T06:17:32+08:00",
+    ]);
+  });
+
+  it("counts a successful fetch separately from a later sync failure", async () => {
+    const job = makeJob(904, {
+      status: "failed",
+      podcasts_processed: 2,
+      error_count: 2,
+      executions: [
+        { id: 14, podcast_id: 104, podcast_title: "写回失败的节目", status: "failed", error_message: "写回播客汇总失败", episodes_created: 0 },
+        { id: 15, podcast_id: 105, podcast_title: "旧版同步记录", status: "failed", feed_source_type: "primary", feed_error_category: "none", episodes_created: 0 },
+      ],
+      feed_attempts: [
+        { id: 21, podcast_id: 104, attempt_no: 1, source_type: "primary", attempted_at: "2026-12-04T06:17:32+08:00", error_category: "access_denied", is_final_result: false },
+        { id: 22, podcast_id: 104, attempt_no: 2, source_type: "alternative", attempted_at: "2026-12-04T06:17:43+08:00", error_category: "none", is_final_result: true },
+      ],
+    });
+    const controller: ApiController = {
+      workflowDelayMs: 0, jobsDelayMs: 0, jobsFail: false,
+      jobsByPage: new Map([[1, [job]]]), totalPages: 1, batchGetCalls: 0,
+      calls: [], jobDetails: { 904: job },
+    };
+    window.history.replaceState({}, "", `/workflows/${WORKFLOW_ID}?tab=jobs&job=904`);
+    installApi(controller);
+    installBatchGet(controller);
+    renderDetail();
+
+    const overview = await screen.findByRole("region", { name: "抓取总览" });
+    expect(overview).toHaveTextContent("2 个节目2 个成功0 个失败");
+    expect(within(overview).getByText("抓取后同步失败 2 个")).toBeVisible();
+    const logs = screen.getByRole("region", { name: "节目日志" });
+    expect(within(logs).getAllByText("同步失败", { exact: true })).toHaveLength(2);
+    expect(within(logs).getByText("原地址被拒绝 · 备用来源成功")).toBeVisible();
+    expect(within(logs).getByText("写回播客汇总失败")).toBeInTheDocument();
+    expect(within(logs).queryByText("抓取失败", { exact: true })).not.toBeInTheDocument();
+  });
+
   it("rejects an execution that belongs to another workflow", async () => {
     const controller:ApiController={workflowDelayMs:0,jobsDelayMs:0,jobsFail:false,jobsByPage:new Map([[1,[]]]),totalPages:1,batchGetCalls:0,calls:[],jobDetails:{902:makeJob(902,{workflow_id:999,executions:[]})}};
     window.history.replaceState({},"",`/workflows/${WORKFLOW_ID}/reports/902`);
     installApi(controller);installBatchGet(controller);renderDetail();
     expect(await screen.findByText("该执行不属于当前工作流。")).toBeVisible();
-    expect(screen.queryByText("详细执行记录")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "节目日志" })).not.toBeInTheDocument();
     expect(controller.calls).not.toContain("/api/v1/jobs/902/report");
   });
 
