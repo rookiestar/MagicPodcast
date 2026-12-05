@@ -240,7 +240,7 @@ describe("WorkflowReportWorkbench", () => {
     ).toBeInTheDocument();
     expect(screen.getAllByText("晨间日报")).toHaveLength(1);
     expect(
-      screen.getByText("日报 · 完成于 2026/08/10 16:00"),
+      screen.getByText("日报 · 2026/08/10 16:00"),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("listbox", { name: "当天报告" }),
@@ -376,7 +376,7 @@ describe("WorkflowReportWorkbench", () => {
       screen.getByRole("heading", { name: "科技日报", level: 3 }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("日报 · 完成于 2026/08/10 16:00"),
+      screen.getByText("日报 · 2026/08/10 16:00"),
     ).toBeInTheDocument();
     expect(screen.queryByText("最新往期")).not.toBeInTheDocument();
     const latestPager = screen.getByRole("group", {
@@ -394,7 +394,7 @@ describe("WorkflowReportWorkbench", () => {
       screen.getByRole("heading", { name: "投资日报", level: 3 }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("日报 · 完成于 2026/08/10 15:00"),
+      screen.getByText("日报 · 2026/08/10 15:00"),
     ).toBeInTheDocument();
     expect(fetchDetailMock).toHaveBeenCalledWith(8);
     await waitFor(() =>
@@ -467,7 +467,7 @@ describe("WorkflowReportWorkbench", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "早报" })).not.toBeInTheDocument();
     expect(
-      screen.getByText("周报 · 完成于 2026/08/10 20:00"),
+      screen.getByText("周报 · 2026/08/10 20:00"),
     ).toBeInTheDocument();
     expect(within(pager).getByRole("status")).toHaveTextContent("2 / 2");
     expect(
@@ -738,7 +738,7 @@ describe("WorkflowReportWorkbench", () => {
       screen.queryByRole("group", { name: "按完成时间浏览报告" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByText("周报 · 完成于 2026/08/03 16:00"),
+      screen.getByText("周报 · 2026/08/03 16:00"),
     ).toBeInTheDocument();
     await waitFor(() => {
       expect(fetchDetailMock).toHaveBeenCalledWith(9);
@@ -902,7 +902,7 @@ describe("WorkflowReportWorkbench", () => {
       screen.getByRole("heading", { name: "上周周报", level: 3 }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("周报 · 完成于 2026/08/03 16:00"),
+      screen.getByText("周报 · 2026/08/03 16:00"),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("group", { name: "按完成时间浏览报告" }),
@@ -1962,9 +1962,18 @@ describe("WorkflowReportWorkbench", () => {
     });
   });
 
-  it.each(reportStatsSamples)(
-    "shows a fixed compact stats line for $name",
-    (sample) => {
+  it.each([
+    ["generated", "3 个节目 / 3 集 · 7.2K Token"],
+    ["not_generated", "3 个节目 / 3 集 · 7.2K Token · AI 未生成"],
+    ["incomplete", "1 个节目 / 2 集 · 120 Token · AI 不完整"],
+    ["disabled", "2 个节目 / 4 集 · AI 未启用"],
+    ["not_needed", "0 个节目 / 0 集 · AI 无需生成"],
+    ["unknown", "3 个节目 / 3 集 · Token 未知"],
+    ["long-summary", "3 个节目 / 3 集 · 12 Token"],
+  ])(
+    "combines time and compact report stats for %s",
+    (name, expectedStats) => {
+      const sample = reportStatsSamples.find((item) => item.name === name)!;
       render(
         <WorkflowReportWorkbench
           timezone="Asia/Shanghai"
@@ -1979,14 +1988,13 @@ describe("WorkflowReportWorkbench", () => {
         />,
       );
 
-      const stats = screen.getByTestId("report-stats-line");
-      expect(stats).toHaveTextContent(sample.stats.line);
-      expect(stats.textContent).not.toMatch(/(?:^|[^\d])0 Token/);
+      const metadata = screen.getByText(`日报 · 2026/08/10 16:00 · ${expectedStats}`);
+      expect(screen.queryByTestId("report-stats-line")).not.toBeInTheDocument();
       const heading = screen.getByRole("heading", {
         name: "精选报告样本",
         level: 3,
       });
-      expect(heading.compareDocumentPosition(stats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(heading.nextElementSibling).toBe(metadata);
 
       const markdown = screen.getByTestId("markdown-body").textContent || "";
       expect(markdown).not.toContain("🕐 执行");

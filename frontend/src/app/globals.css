@@ -4,7 +4,7 @@
 
 @layer base {
   :root {
-    --page-max-width: 1380px;
+    --page-max-width: 1440px;
     --editorial-canvas: #f8f5ed;
     --editorial-surface: #fffaf2;
     --editorial-ink: #28231e;
@@ -3481,8 +3481,11 @@
   }
 
   .workflow-report-heading-meta {
-    margin: 8px 0 0;
-    color: #5d574f;
+    margin: 6px 0 0;
+    color: var(--editorial-muted);
+    font: 500 var(--type-label-size)/1.5 var(--font-body);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
   }
 
   .report-stats-line {
@@ -7231,7 +7234,7 @@ textarea.editorial-field {
   width: min(100%, var(--page-max-width));
   min-height: calc(100vh - 64px);
   display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
+  grid-template-columns: clamp(184px, 18vw, 252px) minmax(0, 1fr);
   grid-template-areas: "sidebar stream";
   align-items: start;
   gap: 26px;
@@ -7361,6 +7364,10 @@ textarea.editorial-field {
   scrollbar-gutter: stable;
   border: 0;
   box-shadow: none;
+}
+
+.discovery-stream .workflow-report-body .editorial-rich-text {
+  max-inline-size: 960px;
 }
 
 .discovery-stream > .discovery-refresh-notice,
@@ -7826,7 +7833,6 @@ textarea.editorial-field {
 
 @media (max-width: 1100px) and (min-width: 901px) {
   .discovery-desk.discovery-unified-layout {
-    grid-template-columns: 184px minmax(0, 1fr);
     gap: 22px;
   }
 }

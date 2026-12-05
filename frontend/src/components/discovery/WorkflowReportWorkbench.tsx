@@ -50,7 +50,6 @@ import {
   originalEpisodeAccessText,
   planOriginalEpisodeAccess,
 } from "@/lib/originalEpisodeOpen";
-import ReportStatsLine from "@/components/reports/ReportStatsLine";
 import { stripReportSystemMetadata } from "@/lib/reportStats";
 import { getReportOpening } from "@/lib/discoveryReportOpening";
 import { useReportTypography } from "@/components/reports/useReportTypography";
@@ -109,11 +108,36 @@ function reportDisplayTitle(report: HomepageReport): string {
   return "工作流报告";
 }
 
-function reportCompletionLine(report: HomepageReport, timezone?: string): string {
-  return `${reportTypeLabel(report.report_type)} · 完成于 ${formatReportDate(
-    report.completed_at,
-    timezone,
-  )}`;
+function formatTokenCount(tokens: number): string {
+  if (tokens < 1000) return String(tokens);
+  if (tokens < 1000000) return `${(tokens / 1000).toFixed(1)}K`;
+  return `${(tokens / 1000000).toFixed(1)}M`;
+}
+
+function reportMetadataLine(report: HomepageReport, timezone?: string): string {
+  const parts = [
+    reportTypeLabel(report.report_type),
+    formatReportDate(report.completed_at, timezone),
+  ];
+  const stats = report.report_stats;
+  if (stats) {
+    parts.push(`${stats.podcasts_count} 个节目 / ${stats.episodes_count} 集`);
+    if (stats.tokens_status !== "unused") {
+      parts.push(
+        stats.tokens_status === "known" && stats.tokens != null && stats.tokens > 0
+          ? `${formatTokenCount(stats.tokens)}\u00a0Token`
+          : "Token\u00a0未知",
+      );
+    }
+    if (
+      stats.tokens_status === "unused" ||
+      stats.ai_status === "incomplete" ||
+      stats.ai_status === "not_generated"
+    ) {
+      parts.push(stats.ai_status_label);
+    }
+  }
+  return parts.join(" · ");
 }
 
 function stripLeadingMarkdownH1(content: string): string {
@@ -595,7 +619,7 @@ export default function WorkflowReportWorkbench({
   const previewReport = typography.report ?? activeReport;
   const hasEpisodes = previewReport.episodes.length > 0;
   const reportTitle = reportDisplayTitle(previewReport);
-  const reportMeta = reportCompletionLine(previewReport, timezone);
+  const reportMeta = reportMetadataLine(previewReport, timezone);
   const previewBodyMarkdown = reportMarkdown(previewReport);
 
   return (
@@ -715,8 +739,7 @@ export default function WorkflowReportWorkbench({
           <EditorialTitle as="h3" className="workflow-report-heading type-section-title">
             {reportTitle}
           </EditorialTitle>
-          <p className="workflow-report-heading-meta type-meta">{reportMeta}</p>
-          <ReportStatsLine stats={previewReport.report_stats} />
+          <p className="workflow-report-heading-meta">{reportMeta}</p>
         </div>
 
         {historyLoadError && (
