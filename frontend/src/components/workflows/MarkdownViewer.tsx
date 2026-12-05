@@ -6,6 +6,7 @@ import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import type { Root } from "mdast";
 import PlainImage from "@/components/ui/PlainImage";
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   getSafeImageSource,
   isSafeInlineImageData,
@@ -27,6 +28,7 @@ interface MarkdownViewerProps {
   density?: RichTextDensity;
   openingOnly?: boolean;
   preserveLineBreaks?: boolean;
+  prepareHeadings?: boolean;
   renderImage?: (image: {
     src: string;
     alt: string;
@@ -61,12 +63,22 @@ const MarkdownLink: Components["a"] = ({ href, children }) => {
   );
 };
 
+const editorialHeadings = Object.fromEntries(
+  (["h1", "h2", "h3", "h4", "h5", "h6"] as const).map((tag) => [
+    tag,
+    ({ children, id, className }: React.ComponentPropsWithoutRef<"h1">) => (
+      <EditorialTitle as={tag} id={id} className={className}>{children}</EditorialTitle>
+    ),
+  ]),
+);
+
 export default function MarkdownViewer({
   content,
   className = "",
   density = "reading",
   openingOnly = false,
   preserveLineBreaks = false,
+  prepareHeadings = true,
   renderImage,
 }: MarkdownViewerProps) {
   // 预处理：提取所有二维码的base64数据并替换为占位符
@@ -100,6 +112,7 @@ export default function MarkdownViewer({
         ]}
         urlTransform={(url) => sanitizeContentUrl(url)}
         components={{
+          ...(prepareHeadings ? editorialHeadings : {}),
           img: ({ src, alt, ...props }) => {
             // 处理二维码占位符
             if (alt === "二维码" && src?.includes("qr-placeholder-")) {

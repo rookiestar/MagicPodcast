@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import { useMemo, useState, type ChangeEventHandler } from "react";
 import { IconFileUpload } from "@tabler/icons-react";
 import {
@@ -390,9 +391,9 @@ export default function ImportOpmlPanel({
       {!importing && <div className="import-new-operation">
       <div className="import-guidance">
 
-        <h3 className="text-base font-medium text-slate-900 dark:text-slate-100">
+        <EditorialTitle as="h3" className="text-base font-medium text-slate-900 dark:text-slate-100">
           {lastTask ? "导入另一份订阅" : "导入你的播客订阅"}
-        </h3>
+        </EditorialTitle>
         <p className="import-guidance-copy">
           选择订阅文件，预览差异后导入。保留已有关注和标签，文件夹不转为标签；
           RSS 暂不可用的有效链接仍会收录并标记待同步。

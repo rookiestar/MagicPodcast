@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   useCallback,
   useEffect,
@@ -457,7 +458,7 @@ export default function CompletionHistoryPageClient() {
             </Link>
           </nav>
           <div className={styles.titleRow}>
-            <h1>完成历史</h1>
+            <EditorialTitle as="h1">完成历史</EditorialTitle>
             <span className={styles.totalCount} aria-live="polite">
               {totalCount === null ? "…" : totalCount} 个单集
             </span>
@@ -575,7 +576,7 @@ export default function CompletionHistoryPageClient() {
           <section className={styles.historyList} aria-label="完成历史记录">
             {Array.from(groups, ([podcastID, group]) => (
               <section key={podcastID} className={styles.podcastGroup} aria-labelledby={`history-podcast-${podcastID}`}>
-                <h2 id={`history-podcast-${podcastID}`} className={styles.groupTitle}>{group.title}</h2>
+                <EditorialTitle as="h2" id={`history-podcast-${podcastID}`} className={styles.groupTitle}>{group.title}</EditorialTitle>
                 {group.items.map((item) => {
                   const isActionQueue = ACTION_QUEUES.includes(
                     item.current_status as ConsumptionQueue,
@@ -695,7 +696,7 @@ export default function CompletionHistoryPageClient() {
             <span className={styles.dialogMark} aria-hidden="true">
               <IconTargetArrow size={22} stroke={1.8} />
             </span>
-            <h2 id="completion-history-focus-title">Focus 已有明确承诺</h2>
+            <EditorialTitle as="h2" id="completion-history-focus-title">Focus 已有明确承诺</EditorialTitle>
             <p id="completion-history-focus-description">
               当前已有 {focusPrompt.currentCount} 项，建议上限为{" "}
               {focusPrompt.limit} 项。仍要把《{focusPrompt.item.episode_title}》

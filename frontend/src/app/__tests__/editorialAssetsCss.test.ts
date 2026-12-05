@@ -23,7 +23,6 @@ describe("editorial asset critical path", () => {
 
   it.each([
     "lxgw-wenkai-screen-webfont/lxgwwenkaigbscreen.css",
-    "@fontsource-variable/newsreader/wght.css",
     "@fontsource-variable/ibm-plex-sans/wght.css",
     "@fontsource/ibm-plex-mono/latin-500.css",
     "@fontsource/ibm-plex-mono/latin-600.css",
@@ -33,6 +32,22 @@ describe("editorial asset critical path", () => {
     const result = await postcss([editorialFontDisplay()]).process(css, { from });
 
     expect(result.css).toBe(css.replaceAll("font-display: swap", "font-display: optional"));
+  });
+
+  it("reuses the packaged Newsreader subsets for report headings that wait for the font", async () => {
+    const from = require.resolve("@fontsource-variable/newsreader/wght.css");
+    const css = readFileSync(from, "utf8");
+    const result = await postcss([editorialFontDisplay()]).process(css, { from });
+    const reportFaces: string[] = [];
+    result.root.walkAtRules("font-face", (face) => {
+      if (face.toString().includes('"Report Newsreader"')) {
+        reportFaces.push(face.toString().replace('"Report Newsreader"', "'Newsreader Variable'"));
+        face.remove();
+      }
+    });
+    const originals = css.match(/@font-face\s*\{[^}]*\}/g);
+    expect(reportFaces).toEqual(originals);
+    expect(result.root.toString()).toBe(css.replaceAll("font-display: swap", "font-display: optional"));
   });
 
   it("uses the deferred texture token instead of eager background URLs", () => {

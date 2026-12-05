@@ -12,7 +12,7 @@ from fontTools.varLib.instancer import instantiateVariableFont
 OUTPUT = Path(__file__).resolve().parent
 PACKAGES = OUTPUT.parents[2] / "node_modules"
 LATIN = "MagicPodcastDiscovery"
-CJK = "最近更新精选报告"
+CJK = "最近更新精选报告我的播客"
 
 
 def keep_characters(font: TTFont, text: str) -> None:

@@ -1,9 +1,7 @@
-import type { HomepageReport } from "@/types/discovery";
-
 const LONG_REPORT_LENGTH = 4000;
 const OPENING_LENGTH = 2048;
 
-export function getReportOpening(report: HomepageReport): HomepageReport | null {
+export function getReportOpening<T extends { content?: string }>(report: T): (T & { opening_only: true }) | null {
   const content = report.content;
   if (!content || content.length <= LONG_REPORT_LENGTH) return null;
 

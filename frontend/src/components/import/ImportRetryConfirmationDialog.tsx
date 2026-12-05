@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import { useEffect, useRef, useState } from "react";
 import type { ImportEntryResult, ImportTask } from "@/lib/api/importTasks";
 
@@ -75,9 +76,9 @@ export default function ImportRetryConfirmationDialog({
         className="w-full max-w-lg overflow-hidden rounded-none bg-white shadow-2xl outline-none sm:rounded-lg dark:bg-slate-800"
       >
         <div className="workflow-modal-header border-b border-slate-200 p-4 dark:border-slate-700">
-          <h2 id="import-retry-confirmation-title" className="type-section-title text-slate-900 dark:text-slate-100">
+          <EditorialTitle as="h2" id="import-retry-confirmation-title" className="type-section-title text-slate-900 dark:text-slate-100">
             继续导入任务 #{task.id}
-          </h2>
+          </EditorialTitle>
         </div>
         <div className="space-y-4 p-4">
           <p className="text-sm text-slate-700 dark:text-slate-200">

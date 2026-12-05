@@ -103,7 +103,12 @@ export default function PageLayout({
         }}
       >
         {/* 页面工具栏 */}
-        {toolbar && <PageToolbar {...toolbar} />}
+        {toolbar && (
+          <PageToolbar
+            {...toolbar}
+            prepareTitle={toolbar.prepareTitle ?? !rootClassName.split(/\s+/).includes("podcast-library-shell")}
+          />
+        )}
 
         {/* 内容区域 */}
         <div className={maxWidth ? "container mx-auto px-4" : ""}>

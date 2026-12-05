@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import { useEffect, useRef, useState } from "react";
 import { IconX } from "@tabler/icons-react";
 import {
@@ -212,9 +213,9 @@ export default function ImportCollectionModal({
           </button>
         </div>
 
-        <h2 id="import-collection-title" className="editorial-modal-title">
+        <EditorialTitle as="h2" id="import-collection-title" className="editorial-modal-title">
           导入清单
-        </h2>
+        </EditorialTitle>
 
         <div className="editorial-modal-body overflow-y-auto">
           {!preview ? (

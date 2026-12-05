@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   useCallback,
   useEffect,
@@ -52,7 +53,7 @@ import {
 import ReportStatsLine from "@/components/reports/ReportStatsLine";
 import { stripReportSystemMetadata } from "@/lib/reportStats";
 import { getReportOpening } from "@/lib/discoveryReportOpening";
-import { useReportTypography } from "./useReportTypography";
+import { useReportTypography } from "@/components/reports/useReportTypography";
 import type {
   DiscoveryConsumptionResponse,
   HomepageReport,
@@ -541,8 +542,12 @@ export default function WorkflowReportWorkbench({
   const nextPreview = stagedOpening ?? activeReport;
   const typography = useReportTypography(
     nextPreview,
-    nextPreview ? reportDisplayTitle(nextPreview) : "",
-    nextPreview ? reportMarkdown(nextPreview) : "",
+    nextPreview
+      ? [reportDisplayTitle(nextPreview), ...nextPreview.episodes.map((episode) => episode.episode_title)].join("\n")
+      : "",
+    nextPreview
+      ? [reportMarkdown(nextPreview), ...nextPreview.episodes.map((episode) => episode.podcast_title)].join("\n")
+      : "",
   );
   useEffect(() => {
     if (!stagedOpening || typography.pending) return;
@@ -687,45 +692,44 @@ export default function WorkflowReportWorkbench({
           {decisionError}
         </div>
       )}
-      {historyLoadError && (
-        <div className="workflow-report-inline-error" role="alert">
-          {historyLoadError}<button onClick={() => setReportRetry((value) => value + 1)}>重试读取报告</button>
-        </div>
-      )}
       {latestHistoryLoadError && (
         <div className="workflow-report-inline-error" role="alert">
           {latestHistoryLoadError}
           <button onClick={() => setReportRetry((value) => value + 1)}>重试读取报告</button>
         </div>
       )}
-      {latestHistoryLoading && !openingOnly && (
-        <p className="workflow-report-history-loading" role="status">
-          正在加载报告正文…
-        </p>
-      )}
-      {historyLoading && (
-        <p className="workflow-report-history-loading" role="status">
-          正在加载往期报告…
-        </p>
-      )}
-
       <div
         id={previewID}
         className="workflow-report-preview"
         ref={previewRef}
         data-font-pending={typography.pending || undefined}
-        style={typography.fontFamily ? { "--report-wenkai": typography.fontFamily } as CSSProperties : undefined}
+        style={{
+          "--report-wenkai": typography.fontFamily,
+          "--report-newsreader": typography.newsreader,
+        } as CSSProperties}
       >
         {typography.pending && (
           <p className="workflow-report-font-status" role="status">正在准备报告排版…</p>
         )}
         <div className="workflow-report-title">
-          <h3 className="workflow-report-heading type-section-title">
+          <EditorialTitle as="h3" className="workflow-report-heading type-section-title">
             {reportTitle}
-          </h3>
+          </EditorialTitle>
           <p className="workflow-report-heading-meta type-meta">{reportMeta}</p>
           <ReportStatsLine stats={previewReport.report_stats} />
         </div>
+
+        {historyLoadError && (
+          <div className="workflow-report-inline-error" role="alert">
+            {historyLoadError}<button onClick={() => setReportRetry((value) => value + 1)}>重试读取报告</button>
+          </div>
+        )}
+        {latestHistoryLoading && !openingOnly && activeReport.metadata_only && (
+          <p className="workflow-report-history-loading" role="status">正在加载报告正文…</p>
+        )}
+        {historyLoading && needsRequestedDetail && (
+          <p className="workflow-report-history-loading" role="status">正在加载往期报告…</p>
+        )}
 
         {hasEpisodes && (
           <div className="workflow-report-episodes" aria-label="报告单集">
@@ -847,7 +851,7 @@ export default function WorkflowReportWorkbench({
               hasEpisodes ? "is-continuation" : ""
             }`}
           >
-            <MarkdownViewer content={previewBodyMarkdown} density="report" openingOnly={previewReport.opening_only} preserveLineBreaks />
+            <MarkdownViewer content={previewBodyMarkdown} density="report" openingOnly={previewReport.opening_only} prepareHeadings={false} preserveLineBreaks />
           </div>
         )}
         {previewReport.opening_only && !activeReport.opening_only && (
@@ -1022,7 +1026,7 @@ export function HistoryDrawer({
         aria-labelledby={titleId}
       >
         <header className="workflow-report-history-header">
-          <h2 id={titleId}>往期报告</h2>
+          <EditorialTitle as="h2" id={titleId}>往期报告</EditorialTitle>
           <button
             ref={closeButtonRef}
             type="button"
@@ -1183,12 +1187,12 @@ export function HistoryDrawer({
                               {reportTypeLabel(report.report_type)}
                             </span>
                             <span className="workflow-report-history-title-row">
-                              <span
+                              <EditorialTitle as="span"
                                 className="workflow-report-history-name"
                                 data-editorial-display-text="true"
                               >
                                 {report.workflow_name}
-                              </span>
+                              </EditorialTitle>
                               {isCurrent && (
                                 <span
                                   className="workflow-report-history-current"

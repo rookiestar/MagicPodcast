@@ -1,4 +1,4 @@
-import localFont from "next/font/local";
+import { fixedCjk } from "../fixedCjk";
 import DiscoveryPageClient from "@/components/discovery/DiscoveryPageClient";
 import { resolveApiBaseUrl } from "@/lib/apiBaseUrl";
 import { getReportOpening } from "@/lib/discoveryReportOpening";
@@ -19,14 +19,6 @@ function withReportOpening(data: HomepageReportsData): HomepageReportsData {
   const opening = report && getReportOpening(report);
   return opening ? { ...data, [group]: [opening, ...others] } : data;
 }
-
-const fixedCjk = localFont({
-  src: "../../assets/fonts/fixed-cjk.woff2",
-  weight: "400",
-  display: "optional",
-  variable: "--font-fixed-cjk",
-  adjustFontFallback: false,
-});
 
 interface DiscoveryCandidatesResponse {
   success: boolean;

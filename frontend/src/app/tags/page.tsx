@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import { useEffect, useState, useMemo, useCallback, useRef, Suspense } from "react";
 import Link from "next/link";
 import { closeTo, positiveID, singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
@@ -259,9 +260,9 @@ function TagsPageContent({
 
               {/* 信息 */}
               <div className="flex-1 min-w-0">
-                <h2 className="tag-podcast-preview-title">
+                <EditorialTitle as="h2" className="tag-podcast-preview-title">
                   {podcast.title}
-                </h2>
+                </EditorialTitle>
                 <p className="tag-podcast-preview-meta">
                   {podcast.author} · {podcast.episode_count} 集
                 </p>
@@ -332,9 +333,9 @@ function TagsPageContent({
                 .sort()
                 .map((letter) => (
                   <div key={letter}>
-                    <h3 className="tag-group-heading">
+                    <EditorialTitle as="h3" className="tag-group-heading">
                       {letter}
-                    </h3>
+                    </EditorialTitle>
                     <div className="tag-grid">
                       {groupedTags[letter].map((tag) => (
                         <TagCard

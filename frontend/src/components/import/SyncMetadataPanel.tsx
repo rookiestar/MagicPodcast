@@ -1,3 +1,4 @@
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import { IconRefresh } from "@tabler/icons-react";
 
 interface SyncMetadataPanelProps {
@@ -15,9 +16,9 @@ export default function SyncMetadataPanel({
     <>
       <div className="import-guidance">
         <p className="import-eyebrow">更新个人播客库</p>
-        <h3 className="text-base font-medium text-slate-900 dark:text-slate-100">
+        <EditorialTitle as="h3" className="text-base font-medium text-slate-900 dark:text-slate-100">
           同步已关注节目
-        </h3>
+        </EditorialTitle>
         <p className="import-guidance-copy">
           检查全部已关注节目的 RSS：更新节目资料（单集数量、发布时间与描述），
           并按各节目的同步范围新增或更新单集。耗时取决于已关注节目数量和网络状况。

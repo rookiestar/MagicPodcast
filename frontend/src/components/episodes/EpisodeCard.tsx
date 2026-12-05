@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import EpisodeQueueMenu from "./EpisodeQueueMenu";
 import EpisodeLink from "./EpisodeLink";
 import { IconBrandYoutube, IconPlayerPlay } from "@tabler/icons-react";
@@ -90,7 +91,7 @@ function EpisodeCard({
                 className="podcast-episode-title line-clamp-2"
                 data-editorial-display-text="true"
               >
-                {episode.title}
+                <EditorialTitle>{episode.title}</EditorialTitle>
               </EpisodeLink>
 
               <div className="podcast-episode-actions">

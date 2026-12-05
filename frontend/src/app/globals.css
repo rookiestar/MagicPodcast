@@ -219,7 +219,12 @@
     min-height: calc(100vh - 64px);
   }
 
-  .podcast-library-shell {
+  .podcast-library-shell :is(.page-toolbar-desktop, .page-toolbar-mobile) h1 {
+  --font-fixed-cjk-display: var(--font-fixed-cjk, "Songti SC"), "Songti SC", "STKaiti", serif;
+  font-family: var(--font-fixed-cjk-display);
+}
+
+.podcast-library-shell {
     --font-cjk-display: var(--font-sans);
     --font-serif: var(--font-latin-display), var(--font-sans);
     --font-display: var(--font-serif);
@@ -3571,13 +3576,12 @@
 
   .workflow-report-episode-podcast {
     margin: 0;
-    font: 600 11px/1.3 var(--font-mono);
+    font: 600 11px/1.3 var(--font-report-mono);
     color: #6a6359;
   }
 
   .workflow-report-episode-title {
     margin: 2px 0 0;
-    font-family: var(--font-display);
     font-size: 16px;
     font-weight: var(--font-display-weight);
     line-height: 1.3;
@@ -7031,11 +7035,20 @@ textarea.editorial-field {
   font: inherit;
 }
 
-.workflow-report-preview[data-font-pending] {
+[data-editorial-title-pending],
+[data-editorial-html-headings="pending"] :is(h1, h2, h3, h4, h5, h6) {
+  visibility: hidden;
+}
+
+.rich-text.editorial-rich-text[data-editorial-html-headings] :is(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--font-editorial-html-heading);
+}
+
+:is(.workflow-report-preview, .report-reading-content)[data-font-pending] {
   position: relative;
 }
 
-.workflow-report-preview[data-font-pending] > :not(.workflow-report-font-status) {
+:is(.workflow-report-preview, .report-reading-content)[data-font-pending] > :not(.workflow-report-font-status) {
   visibility: hidden;
 }
 
@@ -7046,23 +7059,24 @@ textarea.editorial-field {
   color: #5d574f;
 }
 
-.workflow-report-preview {
-  --font-report-heading: var(--report-wenkai, "Newsreader Variable"), "Newsreader Variable", Georgia, "Songti SC", "STKaiti", serif;
+:is(.workflow-report-preview, .report-reading-content) {
+  --font-report-heading: var(--report-wenkai, var(--report-newsreader, Georgia)), var(--report-newsreader, Georgia), Georgia, "Songti SC", "STKaiti", serif;
   --font-report-prose: var(--report-wenkai, "IBM Plex Sans Variable"), var(--font-sans);
-  --font-report-code: var(--report-wenkai, "IBM Plex Mono"), var(--font-mono);
+  --font-report-mono: var(--report-wenkai, "IBM Plex Mono"), var(--font-mono);
 }
 
 .workflow-report-preview .workflow-report-heading,
-.workflow-report-body .editorial-rich-text :is(h1, h2, h3, h4, h5, h6) {
+.workflow-report-preview .workflow-report-episode-title,
+:is(.workflow-report-body, .report-reading-content) .editorial-rich-text :is(h1, h2, h3, h4, h5, h6) {
   font-family: var(--font-report-heading);
 }
 
-.workflow-report-body .editorial-rich-text {
+:is(.workflow-report-body, .report-reading-content) .editorial-rich-text {
   font-family: var(--font-report-prose);
 }
 
-.workflow-report-body .editorial-rich-text :is(pre, code) {
-  font-family: var(--font-report-code);
+:is(.workflow-report-body, .report-reading-content) .editorial-rich-text :is(pre, code) {
+  font-family: var(--font-report-mono);
 }
 
 .editorial-rich-text hr {

@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import Link from "next/link";
 import { createPortal } from "react-dom";
@@ -182,7 +183,7 @@ export default function DiscoveryFocusSummary({
         <Link href="/inbox?queue=focus" className="discovery-focus-heading" aria-label="打开 Inbox Focus 队列">
           <IconTargetArrow aria-hidden="true" stroke={1.8} />
           <span>
-            <strong data-editorial-display-text="true">Focus</strong>
+            <EditorialTitle as="strong" data-editorial-display-text="true">Focus</EditorialTitle>
             <small>
               {focusCount} / {focusLimit}
             </small>
@@ -247,7 +248,7 @@ export default function DiscoveryFocusSummary({
           >
             <header>
               <div>
-                <h2 id={titleId}>从 Inbox 添加</h2>
+                <EditorialTitle as="h2" id={titleId}>从 Inbox 添加</EditorialTitle>
               </div>
               <button
                 ref={closeButtonRef}
@@ -287,9 +288,9 @@ export default function DiscoveryFocusSummary({
                   <li key={item.episode_id}>
                     <span>
                       <small>{item.podcast_title}</small>
-                      <strong data-editorial-display-text="true">
+                      <EditorialTitle as="strong" data-editorial-display-text="true">
                         {item.episode_title}
-                      </strong>
+                      </EditorialTitle>
                     </span>
                     <button
                       type="button"

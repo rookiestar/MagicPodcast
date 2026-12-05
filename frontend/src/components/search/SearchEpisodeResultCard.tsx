@@ -1,5 +1,6 @@
 "use client";
 
+import EditorialTitle from "@/components/layout/EditorialTitle";
 import EpisodeLink from "@/components/episodes/EpisodeLink";
 import { SearchHighlightedText } from "@/components/search/SearchHighlightedText";
 import {
@@ -27,12 +28,12 @@ export function SearchEpisodeResultCard({
       href={buildEpisodeSearchResultHref(episode.id)}
       className="search-episode-result"
     >
-      <h3
+      <EditorialTitle as="h3" text={episode.title}
         className="search-result-title"
         data-editorial-display-text="true"
       >
         <SearchHighlightedText text={episode.title} keyword={query} />
-      </h3>
+      </EditorialTitle>
       <p className="search-result-meta">
         {getEpisodeSearchMetadata(episode)}
       </p>

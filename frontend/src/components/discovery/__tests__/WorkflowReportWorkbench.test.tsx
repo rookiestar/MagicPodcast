@@ -88,25 +88,58 @@ describe("WorkflowReportWorkbench", () => {
     expect(fetchDetailMock).toHaveBeenCalledExactlyOnceWith(report.id);
   });
 
+  it("keeps the selected title mounted while a metadata-only report loads its body", async () => {
+    const report = makeReport({ id: 112, workflow_name: "往期精选" });
+    let resolveReport!: (value: HomepageReport) => void;
+    fetchDetailMock.mockReturnValue(new Promise((resolve) => { resolveReport = resolve; }));
+    window.history.replaceState({}, "", "/discovery?report=112");
+    render(<WorkflowReportWorkbench todayReports={[{
+      ...report, content: undefined, episodes: [], metadata_only: true,
+    }]} />);
+
+    expect(await screen.findByRole("status")).toHaveTextContent("正在加载往期报告");
+    const title = screen.getByRole("heading", { name: "往期精选" });
+    expect(screen.queryByTestId("markdown-body")).not.toBeInTheDocument();
+    await act(async () => resolveReport(report));
+    expect(await screen.findByRole("heading", { name: "往期精选" })).toBe(title);
+    expect(screen.getByTestId("markdown-body")).toHaveTextContent("正文内容");
+  });
+
   it("keeps preparing the opening when the full default report arrives first", async () => {
     let openingReady!: () => void;
+    let episodeReady!: () => void;
+    let newsreaderReady!: () => void;
     let remainderReady!: () => void;
     const openingFont = new Promise<void>((resolve) => { openingReady = resolve; });
+    const episodeFont = new Promise<void>((resolve) => { episodeReady = resolve; });
+    const newsreader = new Promise<unknown[]>((resolve) => { newsreaderReady = () => resolve([{}]); });
     const remainderFont = new Promise<void>((resolve) => { remainderReady = resolve; });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json([
       { file: "opening.woff2", range: "U+5F00" }, // 开
+      { file: "episode.woff2", range: "U+64AD,U+8F91" }, // 播、辑
       { file: "remainder.woff2", range: "U+5C3E" }, // 尾
     ])));
     vi.stubGlobal("FontFace", class {
       constructor(readonly family: string, readonly src: string) {}
       async load() {
-        await (this.src.includes("opening.woff2") ? openingFont : remainderFont);
+        const font = this.src.includes("opening.woff2") ? openingFont
+          : this.src.includes("episode.woff2") ? episodeFont : remainderFont;
+        await font;
         return this;
       }
     });
-    Object.defineProperty(document, "fonts", { configurable: true, value: new Set() });
+    const load = vi.fn(() => newsreader);
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: Object.assign(new Set(), { load }),
+    });
     try {
       const report = makeReport({ id: 111, workflow_name: "长报告", content: "开头" });
+      report.episodes = [{
+        ...report.episodes[0],
+        podcast_title: "播客",
+        episode_title: "Podcast 特辑",
+      }];
       fetchDetailMock.mockResolvedValue({ ...report, content: "开头\n\n结尾" });
       render(<WorkflowReportWorkbench todayReports={[{ ...report, opening_only: true }]} />);
       const body = screen.getByTestId("markdown-body");
@@ -117,8 +150,15 @@ describe("WorkflowReportWorkbench", () => {
       expect(body).not.toHaveTextContent("结尾");
 
       await act(async () => openingReady());
+      expect(preview).toHaveAttribute("data-font-pending");
+      await act(async () => episodeReady());
+      expect(preview).toHaveAttribute("data-font-pending");
+      expect(load).toHaveBeenCalledWith('650 16px "Report Newsreader"', "长报告\nPodcast 特辑");
+      await act(async () => newsreaderReady());
       await waitFor(() => expect(preview).not.toHaveAttribute("data-font-pending"));
       expect(body).not.toHaveTextContent("结尾");
+      expect((preview as HTMLElement).style.getPropertyValue("--report-wenkai")).toContain("ReportWenKai-episode");
+      expect((preview as HTMLElement).style.getPropertyValue("--report-newsreader")).toBe('"Report Newsreader"');
 
       await act(async () => remainderReady());
       await waitFor(() => expect(body).toHaveTextContent("结尾"));
