@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion = 38
+const CurrentSchemaVersion = 39
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -387,6 +387,17 @@ func migrationRegistry() []Migration {
 			},
 			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
 				{Operation: SchemaChangeCreateIndex, Table: "episodes", Object: models.EpisodeDiscoveryRecentIndexName},
+			}},
+		},
+		{
+			Version: 39, Name: "processing-run-events",
+			Description: "Record durable transcript step transitions and their occurrence times.",
+			Apply:       applyProcessingRunEvents,
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeCreateTable, Table: "processing_run_events"},
+				{Operation: SchemaChangeCreateIndex, Table: "processing_run_events", Object: "idx_processing_events_run"},
+				{Operation: SchemaChangeCreateTrigger, Table: "episode_processing_runs", Object: "record_processing_run_created"},
+				{Operation: SchemaChangeCreateTrigger, Table: "episode_processing_runs", Object: "record_processing_run_transition"},
 			}},
 		},
 	}

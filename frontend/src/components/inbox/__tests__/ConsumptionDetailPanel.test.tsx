@@ -350,7 +350,7 @@ describe("ConsumptionDetailPanel", () => {
       expect(apiMocks.startProcessing).toHaveBeenCalledWith(item.episode_id),
     );
     expect(await screen.findByRole("tab", { name: "转写，准备音频" })).toBeVisible();
-    expect(screen.getByText("你可以继续阅读 Show Notes。")).toBeVisible();
+    expect(screen.queryByText("你可以继续阅读 Show Notes。")).toBeNull();
     expect(screen.getByRole("link", { name: "原节目网页" })).toBeVisible();
     expect(
       screen.queryByRole("link", { name: "在小宇宙 App 中打开" }),
@@ -1172,7 +1172,7 @@ describe("ConsumptionDetailPanel", () => {
           });
           expect(within(mainTablist).getByRole("tab", { name: "转写" })).toBeVisible();
           expect(await within(dialog).findByText("飞书智能纪要")).toBeVisible();
-          expect(within(dialog).getByText("当前版本")).toBeVisible();
+          expect(within(dialog).queryByText("上一成功版本")).not.toBeInTheDocument();
 
           const subTabs = within(subTablist).getAllByRole("tab");
           expect(subTabs.map((tab) => tab.textContent)).toEqual([
@@ -1219,17 +1219,13 @@ describe("ConsumptionDetailPanel", () => {
             within(dialog).queryByText(/暂时显示上一成功内容/),
           ).not.toBeInTheDocument();
 
-          // Run details sit in the collapsed tail footer, after the artifact.
-          const diagnostics = within(dialog)
-            .getByText("运行详情")
-            .closest("details");
-          expect(diagnostics).not.toBeNull();
-          expect(diagnostics).not.toHaveAttribute("open");
-          expectBefore(within(dialog).getByText("逐字稿正文"), diagnostics!);
-          fireEvent.click(within(dialog).getByText("运行详情"));
-          expect(diagnostics).toHaveAttribute("open");
-          expect(within(diagnostics!).getByText("已完成")).toBeVisible();
-          expect(within(diagnostics!).getByText("更新时间")).toBeVisible();
+          // The toolbar keeps logs collapsed until requested.
+          const toggle = within(dialog).getByRole("button", {name: "运行日志"});
+          expect(toggle).toHaveAttribute("aria-expanded", "false");
+          expectBefore(toggle, within(dialog).getByText("逐字稿正文"));
+          fireEvent.click(toggle);
+          const diagnostics = within(dialog).getByRole("region", {name: "运行日志"});
+          expect(within(diagnostics).getByRole("list")).toBeVisible();
         } finally {
           view.unmount();
           Object.defineProperty(window, "innerWidth", {
@@ -1300,11 +1296,11 @@ describe("ConsumptionDetailPanel", () => {
         const minutesTab = within(dialog).getByRole("tab", { name: "纪要" });
         expect(await within(dialog).findByText("正文锚点")).toBeVisible();
         expect(
-          within(dialog).getByText("正在生成新版纪要，当前展示上一成功版本。"),
+          within(dialog).getByText("正在更新"),
         ).toBeVisible();
-        expect(minutesTab.querySelector('[data-state="working"]')).not.toBeNull();
+        expect(minutesTab.querySelector('[data-state="working"]')).toBeNull();
         expect(
-          within(dialog).getByText("纪要，正在生成新版，当前展示上一成功版本"),
+          within(dialog).getByText("纪要，正在更新"),
         ).toBeVisible();
 
         fireEvent.click(within(dialog).getByRole("tab", { name: "逐字稿" }));
@@ -1318,7 +1314,7 @@ describe("ConsumptionDetailPanel", () => {
           within(dialog).getByRole("tab", { name: "逐字稿" }),
         ).toHaveAttribute("aria-selected", "true");
         expect(
-          within(dialog).queryByText("正在生成新版纪要，当前展示上一成功版本。"),
+          within(dialog).queryByText("正在更新"),
         ).not.toBeInTheDocument();
         expect(within(dialog).getByText("纪要，已可用")).toBeVisible();
         await waitFor(() =>
@@ -1368,7 +1364,7 @@ describe("ConsumptionDetailPanel", () => {
         "逐字稿",
       ]);
       for (const tab of subTabs) {
-        expect(tab.querySelector('[data-state="working"]')).not.toBeNull();
+        expect(tab.querySelector('[data-state="working"]')).toBeNull();
       }
       expect(
         within(dialog).getByText("总结，生成中"),
@@ -1379,7 +1375,7 @@ describe("ConsumptionDetailPanel", () => {
 
       for (const tab of subTabs) {
         fireEvent.click(tab);
-        expect(within(dialog).getByText("转写进行中")).toBeVisible();
+        expect(within(dialog).getByText("转写已排队")).toBeVisible();
       }
     });
 
@@ -1626,16 +1622,13 @@ describe("ConsumptionDetailPanel", () => {
       // is never displaced into the collapsed diagnostics footer.
       const failureNotice = within(dialog)
         .getAllByText("可从页面顶部重试。")
-        .find((node) => !node.closest("details"))!;
+        .find((node) => !node.closest('[aria-label="运行日志"]'))!;
       fireEvent.click(within(dialog).getByRole("tab", { name: "纪要" }));
       const bodyAnchor = await within(dialog).findByText("正文锚点");
       expectBefore(failureNotice, bodyAnchor);
-      const diagnostics = within(dialog)
-        .getByText("运行详情")
-        .closest("details");
-      expect(diagnostics).not.toBeNull();
-      expectBefore(bodyAnchor, diagnostics!);
-      expect(diagnostics).not.toHaveAttribute("open");
+      const diagnostics = within(dialog).getByRole("region", {name: "运行日志"});
+      expectBefore(diagnostics, bodyAnchor);
+      expect(within(dialog).getByRole("button", {name: "运行日志"})).toHaveAttribute("aria-expanded", "true");
     });
 
     it("announces 转写已完成 once for an observed active-to-completed run", async () => {
