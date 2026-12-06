@@ -114,7 +114,6 @@ describe("CompletionHistoryPageClient", () => {
     expect(groups).toHaveLength(2);
     expect(within(groups[0]).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["A 最新", "A 较早"]);
     expect(within(groups[1]).getByRole("heading", { level: 3 })).toHaveTextContent("B 单集");
-    expect(screen.getByText("按节目分组，最近完成优先")).toBeInTheDocument();
     expect(screen.getAllByText("历史节目")).toHaveLength(2);
   });
 
@@ -155,6 +154,43 @@ describe("CompletionHistoryPageClient", () => {
     await screen.findByRole("heading", { name: "Codex" });
     expect(input).toHaveValue("Codex");
     expect(apiMocks.setQueue).not.toHaveBeenCalled();
+  });
+
+  it("uses the transcript filter with search and pagination, and clearing search keeps the filter", async () => {
+    const first = { ...historyItem(1, "done", "专题 新单集"), has_transcript: true };
+    const second = { ...historyItem(2, "focus", "专题 较早单集"), has_transcript: true };
+    const summaryOnly = historyItem(3, "done", "专题 只有纪要");
+    window.history.replaceState({}, "", "/inbox/history?q=专题");
+    apiMocks.listCompletionHistory
+      .mockResolvedValueOnce(payload([first, summaryOnly], { transcribed_count: 2 }))
+      .mockResolvedValueOnce(payload([first], {
+        has_more: true, next_cursor: "transcribed-page-2", match_count: 2, transcribed_count: 2,
+      }))
+      .mockResolvedValueOnce(payload([second], { match_count: 2, transcribed_count: 2 }))
+      .mockResolvedValueOnce(payload([first, second], { transcribed_count: 2 }));
+
+    render(<CompletionHistoryPageClient />);
+    const filter = await screen.findByRole("button", { name: "已转写 2" });
+    expect(screen.getByRole("link", { name: first.episode_title })).toHaveAccessibleDescription("已转写");
+    fireEvent.click(filter);
+    await waitFor(() => expect(screen.queryByText(summaryOnly.episode_title)).toBeNull());
+    expect(new URLSearchParams(window.location.search).get("q")).toBe("专题");
+    expect(new URLSearchParams(window.location.search).get("transcript")).toBe("1");
+    expect(filter).toHaveAttribute("aria-pressed", "true");
+    expect(apiMocks.listCompletionHistory).toHaveBeenLastCalledWith({ query: "专题", transcriptOnly: true });
+
+    fireEvent.click(screen.getByRole("button", { name: "继续加载" }));
+    expect(await screen.findByRole("link", { name: second.episode_title })).toBeInTheDocument();
+    expect(apiMocks.listCompletionHistory).toHaveBeenLastCalledWith({
+      query: "专题", transcriptOnly: true, cursor: "transcribed-page-2",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "清除完成历史搜索" }));
+    await waitFor(() => expect(apiMocks.listCompletionHistory).toHaveBeenLastCalledWith({
+      query: "", transcriptOnly: true,
+    }));
+    expect(window.location.search).toBe("?transcript=1");
+    expect(screen.getByRole("searchbox")).toHaveFocus();
   });
 
   it("does not expose a false empty state before the first request completes", async () => {

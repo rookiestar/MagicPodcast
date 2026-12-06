@@ -95,6 +95,7 @@ export const consumptionApi = {
   listCompletionHistory: async (
     options: {
       query?: string;
+      transcriptOnly?: boolean;
       cursor?: string;
       limit?: number;
     } = {},
@@ -102,6 +103,7 @@ export const consumptionApi = {
     const params = new URLSearchParams();
     const query = options.query?.trim();
     if (query) params.set("q", query);
+    if (options.transcriptOnly) params.set("transcript", "1");
     if (options.cursor) params.set("cursor", options.cursor);
     if (options.limit) params.set("limit", String(options.limit));
     const suffix = params.size > 0 ? `?${params.toString()}` : "";

@@ -59,6 +59,7 @@ import {
   type QueuePlacementPreview,
 } from "./drag";
 import { QUEUE_PRESENTATION } from "./presentation";
+import { TranscriptFilter } from "./TranscriptControls";
 import styles from "./InboxPage.module.css";
 
 interface QueueViewState {
@@ -1243,32 +1244,13 @@ export default function InboxPageClient() {
     >
       <main className={styles.page} hidden={Boolean(route.id)}>
         <h1 className={styles.srOnly}>Inbox</h1>
-        <div
-          className={`editorial-tabs ${styles.transcriptFilters}`}
-          role="group"
-          aria-label="转写状态筛选"
-        >
-          <button
-            type="button"
-            className="editorial-tab"
-            aria-pressed={!transcriptOnly}
+        <div className={styles.transcriptFilters}>
+          <TranscriptFilter
+            selected={transcriptOnly}
+            count={transcribedCount}
             disabled={activeDrag !== null}
-            onClick={() => setTranscriptOnly(false)}
-          >
-            全部
-          </button>
-          <button
-            type="button"
-            className="editorial-tab"
-            aria-pressed={transcriptOnly}
-            disabled={activeDrag !== null}
-            onClick={() => setTranscriptOnly(true)}
-          >
-            已转写
-            {transcribedCount !== null && (
-              <span className={styles.transcriptFilterCount}>{transcribedCount}</span>
-            )}
-          </button>
+            onChange={setTranscriptOnly}
+          />
         </div>
         <nav className={styles.mobileQueueNav} aria-label="行动队列切换">
           {queueViews.map(({ queue, count }) => (

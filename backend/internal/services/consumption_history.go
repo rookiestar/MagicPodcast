@@ -24,10 +24,16 @@ const (
 
 var ErrInvalidCompletionHistoryCursor = errors.New("invalid completion history cursor")
 
+const completionHasTranscriptSQL = `EXISTS (
+	SELECT 1 FROM episode_artifact_sets
+	WHERE episode_artifact_sets.episode_id = episodes.id AND ` + savedTranscriptSQL + `
+)`
+
 type CompletionHistoryOptions struct {
-	Query  string
-	Cursor string
-	Limit  int
+	Query          string
+	Cursor         string
+	Limit          int
+	TranscriptOnly bool
 }
 
 type CompletionHistoryItem struct {
@@ -40,15 +46,17 @@ type CompletionHistoryItem struct {
 	ImageURL        string    `json:"image_url"`
 	CompletedAt     time.Time `json:"completed_at"`
 	CurrentStatus   string    `json:"current_status"`
+	HasTranscript   bool      `json:"has_transcript"`
 }
 
 type CompletionHistorySnapshot struct {
-	Items       []CompletionHistoryItem `json:"items"`
-	TotalCount  int64                   `json:"total_count"`
-	MatchCount  int64                   `json:"match_count"`
-	HasMore     bool                    `json:"has_more"`
-	NextCursor  string                  `json:"next_cursor,omitempty"`
-	SearchQuery string                  `json:"search_query"`
+	Items            []CompletionHistoryItem `json:"items"`
+	TotalCount       int64                   `json:"total_count"`
+	MatchCount       int64                   `json:"match_count"`
+	TranscribedCount int64                   `json:"transcribed_count"`
+	HasMore          bool                    `json:"has_more"`
+	NextCursor       string                  `json:"next_cursor,omitempty"`
+	SearchQuery      string                  `json:"search_query"`
 }
 
 type completionHistoryCursor struct {
@@ -59,6 +67,7 @@ type completionHistoryCursor struct {
 	EpisodeID        uint      `json:"episode_id"`
 	SnapshotAt       time.Time `json:"snapshot_at"`
 	Query            string    `json:"query"`
+	TranscriptOnly   bool      `json:"transcript_only,omitempty"`
 }
 
 type completionHistoryRow struct {
@@ -73,6 +82,7 @@ type completionHistoryRow struct {
 	CompletedAt      time.Time
 	QueueState       *string
 	DismissedAt      *time.Time
+	HasTranscript    bool
 }
 
 func (s *ConsumptionService) ListCompletionHistory(
@@ -91,7 +101,7 @@ func (s *ConsumptionService) ListCompletionHistory(
 	var cursor *completionHistoryCursor
 	if options.Cursor != "" {
 		decoded, err := decodeCompletionHistoryCursor(options.Cursor)
-		if err != nil || decoded.Query != query {
+		if err != nil || decoded.Query != query || decoded.TranscriptOnly != options.TranscriptOnly {
 			return CompletionHistorySnapshot{}, ErrInvalidCompletionHistoryCursor
 		}
 		cursor = &decoded
@@ -109,21 +119,54 @@ func (s *ConsumptionService) ListCompletionHistory(
 			if changedCompletions > 0 {
 				return ErrInvalidCompletionHistoryCursor
 			}
+			if options.TranscriptOnly {
+				var changedArtifacts int64
+				if err := completionHistoryBaseQuery(tx, query).
+					Where(`EXISTS (
+						SELECT 1 FROM episode_artifact_sets
+						WHERE episode_artifact_sets.episode_id = episodes.id
+						AND episode_artifact_sets.is_current = 1
+						AND episode_artifact_sets.created_at > ?
+					)`, cursor.SnapshotAt).Count(&changedArtifacts).Error; err != nil {
+					return fmt.Errorf("check transcript filter cursor freshness: %w", err)
+				}
+				if changedArtifacts > 0 {
+					return ErrInvalidCompletionHistoryCursor
+				}
+			}
 		}
-		if err := completionHistoryBaseQuery(tx, "").
-			Count(&snapshot.TotalCount).Error; err != nil {
-			return fmt.Errorf("count completion history: %w", err)
+		var counts struct {
+			SearchCount      int64
+			TranscribedCount int64
 		}
 		if err := completionHistoryBaseQuery(tx, query).
-			Count(&snapshot.MatchCount).Error; err != nil {
+			Select("COUNT(*) AS search_count, COUNT(*) FILTER (WHERE " + completionHasTranscriptSQL + ") AS transcribed_count").
+			Scan(&counts).Error; err != nil {
 			return fmt.Errorf("count matching completion history: %w", err)
+		}
+		snapshot.MatchCount = counts.SearchCount
+		snapshot.TranscribedCount = counts.TranscribedCount
+		if query == "" {
+			snapshot.TotalCount = counts.SearchCount
+		} else if err := completionHistoryBaseQuery(tx, "").Count(&snapshot.TotalCount).Error; err != nil {
+			return fmt.Errorf("count completion history: %w", err)
+		}
+		matches := func() *gorm.DB {
+			base := completionHistoryBaseQuery(tx, query)
+			if options.TranscriptOnly {
+				return base.Where(completionHasTranscriptSQL)
+			}
+			return base
+		}
+		if options.TranscriptOnly {
+			snapshot.MatchCount = snapshot.TranscribedCount
 		}
 
 		// Rank matching facts before applying the page boundary.
-		groups := completionHistoryBaseQuery(tx, query).
+		groups := matches().
 			Select("episodes.podcast_id, MAX(episode_completions.completed_at) AS group_completed_at").
 			Group("episodes.podcast_id")
-		pageQuery := completionHistoryBaseQuery(tx, query).
+		pageQuery := matches().
 			Joins("JOIN (?) AS completion_groups ON completion_groups.podcast_id = episodes.podcast_id", groups).
 			Select(`
 				completion_groups.group_completed_at,
@@ -139,7 +182,8 @@ func (s *ConsumptionService) ListCompletionHistory(
 					ELSE podcasts.cover_url
 				END AS podcast_cover_url,
 				episode_triage_decisions.queue_state,
-				episode_triage_decisions.dismissed_at
+				episode_triage_decisions.dismissed_at,
+				` + completionHasTranscriptSQL + ` AS has_transcript
 			`)
 		if cursor != nil {
 			pageQuery = pageQuery.Where(
@@ -176,6 +220,7 @@ func (s *ConsumptionService) ListCompletionHistory(
 				ImageURL:        row.ImageURL,
 				CompletedAt:     row.CompletedAt,
 				CurrentStatus:   completionHistoryStatus(row.QueueState, row.DismissedAt),
+				HasTranscript:   row.HasTranscript,
 			})
 		}
 		if snapshot.HasMore && len(rows) > 0 {
@@ -187,6 +232,7 @@ func (s *ConsumptionService) ListCompletionHistory(
 				EpisodeID:        last.EpisodeID,
 				SnapshotAt:       snapshotAt,
 				Query:            query,
+				TranscriptOnly:   options.TranscriptOnly,
 			})
 			if err != nil {
 				return err

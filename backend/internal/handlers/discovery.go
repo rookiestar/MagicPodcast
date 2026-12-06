@@ -313,9 +313,10 @@ func (h *DiscoveryHandler) ListCompletionHistory(c *gin.Context) {
 	}
 	snapshot, err := h.consumptionService.ListCompletionHistory(
 		services.CompletionHistoryOptions{
-			Query:  c.Query("q"),
-			Cursor: c.Query("cursor"),
-			Limit:  limit,
+			Query:          c.Query("q"),
+			Cursor:         c.Query("cursor"),
+			Limit:          limit,
+			TranscriptOnly: c.Query("transcript") == "1",
 		},
 	)
 	if errors.Is(err, services.ErrInvalidCompletionHistoryCursor) {
