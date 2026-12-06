@@ -923,7 +923,7 @@ describe("ConsumptionDetailPanel", () => {
       ).not.toBeInTheDocument();
     });
 
-    it("opens, traverses, activates with Enter and Space, and restores focus", async () => {
+    it("opens, traverses, and activates with Enter and Space", async () => {
       const user = userEvent.setup();
       const onMove = vi.fn<OnMove>().mockResolvedValue(item);
       renderDetail({ onMove });
@@ -963,6 +963,12 @@ describe("ConsumptionDetailPanel", () => {
           screen.queryByRole("menu", { name: "切换至" }),
         ).not.toBeInTheDocument(),
       );
+    });
+
+    it("dismisses the queue menu and preserves keyboard focus order", async () => {
+      const user = userEvent.setup();
+      renderDetail();
+      const trigger = queueTrigger("Focus");
 
       // Escape closes and restores focus to the trigger.
       const reopened = openQueueMenu("Focus");
