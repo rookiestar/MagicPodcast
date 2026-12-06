@@ -43,6 +43,17 @@ test('post-deploy observation checks the original process and four requests over
   await assert.rejects(observe(baseline, { ...run, runAttempt: '1' }), /different workflow run/);
 
   elapsed = 0;
+  const successor = '20261206T093056Z-cab4321-11041';
+  assert.deepEqual(await observe(baseline, run, {
+    ...clock,
+    readProcess: async () => ({ ...processIdentity, pid: '12001' }),
+    get: async url => url.endsWith('/ready')
+      ? { ...ready, release_id: successor, frontend_build_id: 'next-build' }
+      : get(url),
+  }), { supersededBy: successor });
+  assert.equal(elapsed, 0);
+
+  elapsed = 0;
   const result = await observe(baseline, run, {
     ...clock,
     readProcess: async () => elapsed < 30_000 ? processIdentity : { ...processIdentity, startedAt: 'new start time' },

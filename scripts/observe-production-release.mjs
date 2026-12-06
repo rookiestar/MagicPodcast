@@ -10,6 +10,7 @@ const backend = 'http://127.0.0.1:8080';
 const origin = 'http://127.0.0.1:8088';
 const observationSeconds = 60;
 const intervalSeconds = 3;
+const releaseIdPattern = /^(\d{8}T\d{6}Z)-([0-9a-f]{7,40})-\d+$/;
 
 async function backendProcess() {
   const { stdout } = await exec('lsof', ['-nP', '-t', '-iTCP:8080', '-sTCP:LISTEN'], { timeout: 3000 });
@@ -40,7 +41,7 @@ function checkReady(ready, release) {
 
 function checkBaseline(baseline, run) {
   const releaseSha = typeof baseline?.releaseId === 'string'
-    ? /^\d{8}T\d{6}Z-([0-9a-f]{7,40})-\d+$/.exec(baseline.releaseId)?.[1]
+    ? releaseIdPattern.exec(baseline.releaseId)?.[2]
     : null;
   if (!baseline || baseline.runId !== run.runId || baseline.runAttempt !== run.runAttempt ||
       !/^[1-9]\d*$/.test(run.runId) || !/^[1-9]\d*$/.test(run.runAttempt) ||
@@ -51,6 +52,20 @@ function checkBaseline(baseline, run) {
       typeof baseline.startedAt !== 'string' || !baseline.startedAt.trim()) {
     throw new Error('Deployment baseline is invalid or belongs to a different workflow run');
   }
+}
+
+function supersedingRelease(baseline, backendReady, originReady) {
+  const version = backendReady?.release_id;
+  const timestamp = typeof version === 'string' && releaseIdPattern.exec(version)?.[1];
+  if (!timestamp || timestamp <= releaseIdPattern.exec(baseline.releaseId)[1] ||
+      !backendReady.frontend_build_id || !originReady) return null;
+  try {
+    checkReady(backendReady, backendReady);
+    checkReady(originReady, backendReady);
+  } catch {
+    return null;
+  }
+  return version;
 }
 
 export async function capture(run, sha, { readProcess = backendProcess, get = load } = {}) {
@@ -76,8 +91,8 @@ export async function observe(baseline, run, {
   const failures = [];
   let passed = 0;
   const checks = [
-    ['/ready (backend)', async () => checkReady(await get(`${backend}/ready`), release)],
-    ['/ready (origin)', async () => checkReady(await get(`${origin}/ready`), release)],
+    ['/ready (backend)', () => get(`${backend}/ready`)],
+    ['/ready (origin)', () => get(`${origin}/ready`)],
     ['/api/v1/consumption/summary', async () => {
       const data = await get(`${origin}/api/v1/consumption/summary`);
       if (data.success !== true || !data.data?.counts) throw new Error('Invalid API response');
@@ -99,13 +114,19 @@ export async function observe(baseline, run, {
       }
     });
     const outcomes = await Promise.allSettled([processCheck, ...checks.map(([, check]) => check())]);
+    const [, backendReady, originReady] = outcomes;
+    const newer = second === 0 && supersedingRelease(baseline, backendReady.value, originReady.value);
+    if (newer) return { supersededBy: newer };
+
     outcomes.forEach((outcome, index) => {
-      if (outcome.status === 'rejected') {
+      try {
+        if (outcome.status === 'rejected') throw outcome.reason;
+        if (index === 1 || index === 2) checkReady(outcome.value, release);
+        if (index > 0) passed += 1;
+      } catch (error) {
         const label = index === 0 ? 'backend process' : checks[index - 1][0];
-        failures.push(`+${second}s ${label}: ${outcome.reason.cause?.code ?? outcome.reason.message}`);
+        failures.push(`+${second}s ${label}: ${error.cause?.code ?? error.message}`);
         log(failures.at(-1));
-      } else if (index > 0) {
-        passed += 1;
       }
     });
     if (second % 15 === 0) log(`+${second}s: ${passed} requests passed`);
@@ -122,7 +143,13 @@ async function main() {
     console.log(`Captured ${baseline.releaseId}, backend PID ${baseline.pid}`);
   } else if (mode === 'observe' && file) {
     const baseline = JSON.parse(await readFile(file, 'utf8'));
-    const { passed, total, elapsed, failures } = await observe(baseline, run);
+    const { passed, total, elapsed, failures, supersededBy } = await observe(baseline, run);
+    if (supersededBy) {
+      const summary = `Post-deploy observation skipped: ${baseline.releaseId} was superseded by ${supersededBy} before observation and was not verified.`;
+      console.log(`::notice::${summary}`);
+      if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary + '\n');
+      return;
+    }
     const summary = `Post-deploy observation: ${failures.length ? 'FAILED' : 'passed'} in ${elapsed.toFixed(1)}s; ${passed}/${total} requests passed; baseline PID ${baseline.pid}.`;
     console.log(summary);
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary + '\n');
