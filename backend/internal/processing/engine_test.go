@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/services"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -1365,7 +1366,7 @@ func TestEnginePersistsSuccessfulDeliveryAfterContextCancellation(t *testing.T) 
 	require.NotNil(t, detail.Deliveries[0].DeliveredAt)
 }
 
-func TestEngineSkipsQueuedScheduledRunWhenEpisodeLeavesFocus(t *testing.T) {
+func TestEngineSkipsQueuedScheduledRunMovedToDoneAndAllowsManualRetry(t *testing.T) {
 	db := openProcessingTestDB(t)
 	now := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
 	service, _ := newProcessingServiceWithResolver(
@@ -1396,10 +1397,8 @@ func TestEngineSkipsQueuedScheduledRunWhenEpisodeLeavesFocus(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	someday := models.QueueStateSomeday
-	require.NoError(t, db.Model(&models.EpisodeTriageDecision{}).
-		Where("episode_id = ?", episode.ID).
-		Update("queue_state", someday).Error)
+	_, err = services.NewConsumptionService(db).SetQueue(episode.ID, models.QueueStateDone, services.QueueWriteOptions{})
+	require.NoError(t, err)
 	transcriber := &fakeTranscriber{}
 	store, err := NewDiskArtifactStore(t.TempDir())
 	require.NoError(t, err)
@@ -1421,6 +1420,14 @@ func TestEngineSkipsQueuedScheduledRunWhenEpisodeLeavesFocus(t *testing.T) {
 	require.NoError(t, db.First(&updatedScheduleRun, scheduleRun.ID).Error)
 	require.Zero(t, updatedScheduleRun.StartedCount)
 	require.Equal(t, 1, updatedScheduleRun.SkippedCount)
+
+	retry, err := service.RetryProcessingRun(context.Background(), started.Run.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.ProcessingRunStatusQueued, retry.Run.Status)
+	require.Equal(t, models.ProcessingTriggerManual, retry.Run.TriggerSource)
+	require.Nil(t, retry.Run.ScheduleRunID)
+	require.NotNil(t, retry.Run.PreviousRunID)
+	require.Equal(t, started.Run.ID, *retry.Run.PreviousRunID)
 }
 
 func TestEngineRechecksScheduledFocusInsideQueuedClaim(t *testing.T) {

@@ -658,13 +658,14 @@ function EpisodeProcessingPanel({
   const latestScheduleItemPending =
     latestScheduleRun?.run.status === "running" &&
     latestScheduleItem?.reason === "selection_pending";
-  const canStart = item.queue_state === "focus" && !run;
+  const manualTranscriptionAllowed = item.queue_state === "focus" || item.queue_state === "done";
+  const canStart = manualTranscriptionAllowed && !run;
   const externalResultUnknown =
     detail?.external_result_unresolved ??
     (typeof run?.error_code === "string" &&
       unresolvedExternalResultCodes.has(run.error_code.trim().toLowerCase()));
   const canReprocessLegacy =
-    item.queue_state === "focus" &&
+    manualTranscriptionAllowed &&
     run?.pipeline_version === legacyProcessingPipelineVersion &&
     (run.status === "completed" ||
       run.status === "failed" ||
@@ -677,7 +678,7 @@ function EpisodeProcessingPanel({
   const transcriptVisible =
     transcriptAvailable || coreProductAwaitingVersion;
   const canRetry =
-    item.queue_state === "focus" &&
+    manualTranscriptionAllowed &&
     (run?.status === "failed" || run?.status === "cancelled") &&
     !canReprocessLegacy &&
     !externalResultUnknown;
@@ -1121,7 +1122,7 @@ function EpisodeProcessingPanel({
               ? "正在等待创建转写任务。"
               : canStart
                 ? "转写完成后可查看纪要和逐字稿。"
-                : "在队列菜单中选择 Focus，再点「开始转写」。";
+                : "Focus 和 Done 中的单集可以手动转写。";
 
   // The start command lives in the body (#314) and stays quiet while the
   // processing status itself is unreadable or still loading.
@@ -1386,7 +1387,7 @@ function EpisodeProcessingPanel({
     </section>;
   }
   const feishuRetryStep =
-    item.queue_state === "focus" && !historicalSource && externalResultUnknown
+    manualTranscriptionAllowed && !historicalSource && externalResultUnknown
       ? detail?.feishu_retry_step
       : undefined;
   const needsMinuteLink = feishuRetryStep === "minutes_upload_intent";
@@ -1518,7 +1519,7 @@ function EpisodeProcessingPanel({
             )}
             {(scheduleStatus?.enabled || latestScheduleRun || scheduleError) && <dl>
               <div>
-                <dt>定时计划</dt>
+                <dt>Focus 定时计划</dt>
                 <dd>{scheduleSummary}</dd>
               </div>
               {scheduleStatus?.enabled && (
@@ -1553,7 +1554,7 @@ function EpisodeProcessingPanel({
             )}
             {scheduleStatus?.enabled && (
               <div className={styles.processingHint}>
-                <strong>定时配置</strong>
+                <strong>Focus 定时配置</strong>
                 <span>
                   cron：{scheduleStatus.cron} · 时区：{scheduleStatus.timezone}{" "}
                   · 每批 {scheduleStatus.batch_size} 集

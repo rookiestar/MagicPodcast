@@ -15,6 +15,7 @@ import (
 
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/services"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -123,7 +124,7 @@ func TestServiceDuplicateStartReturnsActiveRunAfterEpisodeLeavesFocus(t *testing
 	require.NotNil(t, decision.QueueState)
 	require.Equal(t, models.QueueStateSomeday, *decision.QueueState)
 	_, err = service.StartEpisodeProcessing(context.Background(), request)
-	require.ErrorIs(t, err, ErrEpisodeNotFocused)
+	require.ErrorIs(t, err, ErrEpisodeNotEligible)
 }
 
 func TestServiceScheduledAndManualTriggersShareOneStartContract(t *testing.T) {
@@ -143,6 +144,22 @@ func TestServiceScheduledAndManualTriggersShareOneStartContract(t *testing.T) {
 	require.True(t, manual.ReusedActive)
 	require.Equal(t, scheduled.Run.ID, manual.Run.ID)
 	require.Equal(t, models.ProcessingTriggerScheduled, manual.Run.TriggerSource)
+}
+
+func TestServiceScheduledStartRejectsDone(t *testing.T) {
+	db := openProcessingTestDB(t)
+	service, resolver := newProcessingServiceWithResolver(db)
+	episode := createProcessingEpisode(t, db, true, "scheduled-done")
+	_, err := services.NewConsumptionService(db).SetQueue(episode.ID, models.QueueStateDone, services.QueueWriteOptions{})
+	require.NoError(t, err)
+
+	_, err = service.StartEpisodeProcessing(context.Background(), StartRequest{
+		EpisodeID:         episode.ID,
+		TriggerSource:     models.ProcessingTriggerScheduled,
+		RequireReadyAudio: true,
+	})
+	require.ErrorIs(t, err, ErrEpisodeNotFocused)
+	require.Zero(t, resolver.CallCount())
 }
 
 func TestServiceResolvesAuthoritativeInputOnlyForNewRun(t *testing.T) {
@@ -275,7 +292,7 @@ func TestServiceQueuesManagedAudioInsideOneCancelableRun(t *testing.T) {
 	require.EqualValues(t, 1, runCount)
 }
 
-func TestServiceRetriesAudioFailureThroughPreparationRun(t *testing.T) {
+func TestServiceRetriesAudioFailureThroughPreparationRunInDone(t *testing.T) {
 	db := openProcessingTestDB(t)
 	resolver := &staticProcessingInputResolver{
 		input: ProcessingInput{PipelineVersion: "pipeline-v1"},
@@ -294,6 +311,8 @@ func TestServiceRetriesAudioFailureThroughPreparationRun(t *testing.T) {
 		WithAudioPreparer(audio),
 	)
 	episode := createProcessingEpisode(t, db, true, "audio-retry")
+	_, err := services.NewConsumptionService(db).SetQueue(episode.ID, models.QueueStateDone, services.QueueWriteOptions{})
+	require.NoError(t, err)
 	audio.enqueueResult.Asset.EpisodeID = episode.ID
 
 	started, err := service.StartEpisodeProcessing(
@@ -960,14 +979,14 @@ func TestServiceRecoveryFailsClosedInterruptedKnowledgeDelivery(t *testing.T) {
 	require.False(t, detail.Deliveries[0].ErrorRetryable)
 }
 
-func TestServiceRejectsNonFocusAndInvalidProcessingKeyInput(t *testing.T) {
+func TestServiceRejectsIneligibleQueueAndInvalidProcessingKeyInput(t *testing.T) {
 	db := openProcessingTestDB(t)
 	service := newProcessingService(db)
 	episode := createProcessingEpisode(t, db, false, "not-focus")
 	request := processingStartRequest(episode.ID)
 
 	_, err := service.StartEpisodeProcessing(context.Background(), request)
-	require.ErrorIs(t, err, ErrEpisodeNotFocused)
+	require.ErrorIs(t, err, ErrEpisodeNotEligible)
 
 	episode = createProcessingEpisode(t, db, true, "invalid-input")
 	request = processingStartRequest(episode.ID)

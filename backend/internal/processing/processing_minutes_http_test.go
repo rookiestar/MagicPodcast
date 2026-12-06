@@ -22,6 +22,7 @@ import (
 	"magicpodcast/internal/handlers"
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/processing"
+	"magicpodcast/internal/services"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -292,12 +293,14 @@ func (h *minutesHTTPHarness) getRun(runID uint) *httptest.ResponseRecorder {
 	return response
 }
 
-func TestMinutesHTTPChecksUncertainDriveBeforeRetrying(t *testing.T) {
+func TestMinutesHTTPChecksUncertainDriveBeforeRetryingFromDone(t *testing.T) {
 	h := newMinutesHTTPHarness(t, []scriptedMinutesStep{
 		{err: errors.New("unknown upload result")},
 		{output: []byte(`{"ok":true,"data":{"has_more":false,"files":[{"name":"asset-1.m4a","type":"file","token":"boxcn_http_123"}]}}`)},
 		{output: []byte(`{"minute_url":"https://example.feishu.cn/minutes/obcn_http_123"}`)},
 	})
+	_, err := services.NewConsumptionService(h.db).SetQueue(h.episode.ID, models.QueueStateDone, services.QueueWriteOptions{})
+	require.NoError(t, err)
 	run := h.start(models.ProcessingTriggerManual)
 	failed, err := h.engine.Advance(context.Background(), run.ID)
 	require.NoError(t, err)
@@ -354,7 +357,7 @@ func assertNoMinutesWriteCommands(t *testing.T, calls []scriptedMinutesCall) {
 
 func TestProcessingMinutesCompletenessHTTPContract(t *testing.T) {
 	pendingNote := errors.New("note still processing")
-	t.Run("late note publishes atomically and exposes transcript chapters", func(t *testing.T) {
+	t.Run("late note publishes atomically for a Done episode without changing its completion", func(t *testing.T) {
 		minuteDetail := []byte(`{"minutes":[{"minute_token":"obcn_http_late","note_id":"note_http_late","artifacts":{"summary":"完整纪要","chapters":[{"start_time":1500,"title":"开场","summary":"介绍背景"}],"keywords":["AI"],"transcript_file":"detail/transcript.txt"}}]}`)
 		h := newMinutesHTTPHarness(t, []scriptedMinutesStep{
 			{output: minuteDetail, beforeReturn: writeHTTPTranscript},
@@ -363,7 +366,15 @@ func TestProcessingMinutesCompletenessHTTPContract(t *testing.T) {
 			{output: []byte(`{"note_doc_token":"docx_http_late"}`)},
 			{output: []byte(`{"data":{"document":{"content":"<h1>总结</h1><p></p><h1>关键决策</h1><ul><li>采用方案 A</li></ul><h1>相关链接</h1><p><a href=\"https://example.com/guide\">minute_token=obcn_sensitive_title</a></p>"}}}`)},
 		})
+		consumption := services.NewConsumptionService(h.db)
+		_, err := consumption.SetQueue(h.episode.ID, models.QueueStateDone, services.QueueWriteOptions{})
+		require.NoError(t, err)
+		before, err := consumption.GetItem(h.episode.ID)
+		require.NoError(t, err)
+		require.NotNil(t, before.CompletedAt)
+		require.False(t, before.HasTranscript)
 		run := h.start(models.ProcessingTriggerManual)
+		require.Equal(t, models.ProcessingTriggerManual, run.TriggerSource)
 		h.seedCoreReady(run, "obcn_http_late")
 
 		waiting, err := h.engine.Advance(context.Background(), run.ID)
@@ -399,6 +410,16 @@ func TestProcessingMinutesCompletenessHTTPContract(t *testing.T) {
 		require.Contains(t, transcript.Body.String(), `"start_ms":1500`)
 		h.assertNoLeak(transcript.Body.String())
 		assertNoMinutesWriteCommands(t, h.runner.calls)
+		after, err := consumption.GetItem(h.episode.ID)
+		require.NoError(t, err)
+		require.Equal(t, models.QueueStateDone, *after.QueueState)
+		require.Equal(t, before.CompletedAt, after.CompletedAt)
+		require.True(t, after.HasTranscript)
+		history, err := consumption.ListCompletionHistory(services.CompletionHistoryOptions{TranscriptOnly: true})
+		require.NoError(t, err)
+		require.Len(t, history.Items, 1)
+		require.Equal(t, h.episode.ID, history.Items[0].EpisodeID)
+		require.True(t, history.Items[0].HasTranscript)
 	})
 
 	t.Run("malformed chapter or keyword metadata cannot complete", func(t *testing.T) {
