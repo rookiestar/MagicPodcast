@@ -1,6 +1,6 @@
 "use client";
 
-import { getEpisodeCoverSource } from "@/lib/imageProxy";
+import { getStoredCoverSource } from "@/lib/imageProxy";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   Fragment,
@@ -197,14 +197,43 @@ function CandidateCover({
   candidate: DiscoveryCandidate;
   className: string;
 }) {
-  const cover = getEpisodeCoverSource(candidate);
-  const [coverFailed, setCoverFailed] = useState(false);
+  const podcastCover = getStoredCoverSource(
+    "podcasts",
+    candidate.podcast_id,
+    candidate.podcast_cover_url,
+    "small",
+  );
+  const episodeCover = candidate.image_url?.trim() === candidate.podcast_cover_url?.trim()
+    ? undefined
+    : getStoredCoverSource("episodes", candidate.episode_id, candidate.image_url, "small");
+  return (
+    <CandidateCoverImage
+      key={JSON.stringify([episodeCover, podcastCover])}
+      episodeCover={episodeCover}
+      podcastCover={podcastCover}
+      alt={`${candidate.podcast_title}封面`}
+      className={className}
+    />
+  );
+}
 
-  useEffect(() => {
-    setCoverFailed(false);
-  }, [cover]);
+function CandidateCoverImage({
+  episodeCover,
+  podcastCover,
+  alt,
+  className,
+}: {
+  episodeCover?: string;
+  podcastCover?: string;
+  alt: string;
+  className: string;
+}) {
+  const [episodeFailed, setEpisodeFailed] = useState(false);
+  const [podcastFailed, setPodcastFailed] = useState(false);
+  const showingEpisode = Boolean(episodeCover && !episodeFailed);
+  const cover = showingEpisode ? episodeCover : podcastFailed ? undefined : podcastCover;
 
-  if (!cover || coverFailed) {
+  if (!cover) {
     return (
       <div className={`${className} discovery-cover-missing`}>
         <span>暂无封面</span>
@@ -214,11 +243,15 @@ function CandidateCover({
 
   return (
     <PlainImage
+      key={cover}
       src={cover}
-      alt={`${candidate.podcast_title}封面`}
+      alt={alt}
       className={`${className} object-cover`}
       loading="lazy"
-      onError={() => setCoverFailed(true)}
+      onError={() => {
+        if (showingEpisode) setEpisodeFailed(true);
+        else setPodcastFailed(true);
+      }}
     />
   );
 }

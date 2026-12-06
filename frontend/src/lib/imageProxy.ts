@@ -40,6 +40,7 @@ export function getStoredCoverSource(
   kind: CoverKind,
   id: number,
   originalUrl?: string | null,
+  size?: "small",
 ): string | undefined {
   const source = originalUrl?.trim();
   if (!source) return undefined;
@@ -51,7 +52,8 @@ export function getStoredCoverSource(
   for (let index = 0; index < source.length; index++) {
     version = Math.imul(version ^ source.charCodeAt(index), 0x01000193);
   }
-  return `/images/covers/${kind}/${id}/${(version >>> 0).toString(16).padStart(8, "0")}`;
+  const path = `/images/covers/${kind}/${id}/${(version >>> 0).toString(16).padStart(8, "0")}`;
+  return size ? `${path}/${size}` : path;
 }
 
 export function getPodcastCoverSource(podcast: {

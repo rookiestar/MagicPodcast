@@ -399,10 +399,10 @@ func (h *ImageHandler) ProxyImage(c *gin.Context) {
 		return
 	}
 
-	h.serveRemoteImage(c, parsedURL, h.httpClient, parsedURL.String())
+	h.serveRemoteImage(c, parsedURL, h.httpClient, parsedURL.String(), nil)
 }
 
-func (h *ImageHandler) serveRemoteImage(c *gin.Context, parsedURL *url.URL, client *http.Client, cacheKey string) {
+func (h *ImageHandler) serveRemoteImage(c *gin.Context, parsedURL *url.URL, client *http.Client, cacheKey string, fallback *url.URL) {
 	imageURL := parsedURL.String()
 	if entry, ok := h.cache.get(cacheKey); ok {
 		h.serveImage(c, entry, imageURL, true)
@@ -417,7 +417,19 @@ func (h *ImageHandler) serveRemoteImage(c *gin.Context, parsedURL *url.URL, clie
 		case <-c.Request.Context().Done():
 			return imageCacheEntry{}, nil, true
 		}
-		return h.fetchImage(c.Request.Context(), client, parsedURL)
+		ctx := c.Request.Context()
+		if fallback == nil {
+			return h.fetchImage(ctx, client, parsedURL)
+		}
+
+		// Both requests share the existing time and concurrency limits.
+		ctx, cancel := context.WithTimeout(ctx, imageFetchTimeout)
+		defer cancel()
+		entry, failure, transport := h.fetchImage(ctx, client, parsedURL)
+		if (failure != nil || transport) && ctx.Err() == nil {
+			return h.fetchImage(ctx, client, fallback)
+		}
+		return entry, failure, transport
 	})
 
 	if transport {
@@ -501,11 +513,18 @@ func (h *ImageHandler) fetchImage(ctx context.Context, client *http.Client, pars
 		}, false
 	}
 	if !imageBodyMatchesContentType(body, contentType) {
-		return imageCacheEntry{}, &imageProxyError{
-			status:  http.StatusBadGateway,
-			code:    "IMAGE_BODY_MISMATCH",
-			message: "upstream body does not match image type",
-		}, false
+		var fixed []byte
+		if client == h.coverClient {
+			fixed, contentType = normalizeMislabeledCover(body)
+		}
+		if fixed == nil {
+			return imageCacheEntry{}, &imageProxyError{
+				status:  http.StatusBadGateway,
+				code:    "IMAGE_BODY_MISMATCH",
+				message: "upstream body does not match image type",
+			}, false
+		}
+		body = fixed
 	}
 
 	// 先压缩大图，再决定是否写入内存缓存；现有 Cloudflare 边界和图片安全保护保持不变。
