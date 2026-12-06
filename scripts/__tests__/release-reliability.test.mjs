@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { capture, observe } from '../observe-production-release.mjs';
 const exec = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const scripts = path.join(root, 'scripts');
@@ -17,6 +18,56 @@ async function run(cmd, args, options = {}) {
 async function temp(t) { const p = await mkdtemp(path.join(tmpdir(), 'release-reliability-')); t.after(() => rm(p, { recursive: true, force: true })); return p; }
 async function until(fn) { for (let i = 0; i < 200; i++) { if (await fn()) return; await new Promise(r => setTimeout(r, 25)); } throw new Error('fixture did not reach expected state'); }
 const now = '2026-09-13T00:00:00Z';
+
+test('post-deploy observation checks the original process and four requests over a full minute', async () => {
+  const run = { runId: '1548', runAttempt: '2' };
+  const sha = 'abc1234'.padEnd(40, '0');
+  const ready = {
+    status: 'ok', database: 'ok', data_profile: 'production', build_mode: 'release',
+    release_id: '20261206T093039Z-abc1234-10378', frontend_build_id: 'build-id',
+  };
+  const processIdentity = { pid: '11923', startedAt: 'Sun Dec  6 17:32:25 2026' };
+  let elapsed = 0;
+  const readProcess = async () => processIdentity;
+  const get = async (url) => {
+    if (url.endsWith('/ready')) return ready;
+    if (url.endsWith('/summary')) return { success: true, data: { counts: {} } };
+    assert.ok(url.endsWith('/discovery'));
+    return `<script src="/__magicpodcast/releases/${ready.release_id}/_next/static/page.js"></script>`;
+  };
+  const baseline = await capture(run, sha, { readProcess, get });
+  const clock = { now: () => elapsed, delay: async ms => { elapsed += ms; }, log: () => {} };
+  assert.deepEqual(await observe(baseline, run, { ...clock, readProcess, get }), {
+    passed: 84, total: 84, elapsed: 60, failures: [],
+  });
+  await assert.rejects(observe(baseline, { ...run, runAttempt: '1' }), /different workflow run/);
+
+  elapsed = 0;
+  const successor = '20261206T093056Z-cab4321-11041';
+  assert.deepEqual(await observe(baseline, run, {
+    ...clock,
+    readProcess: async () => ({ ...processIdentity, pid: '12001' }),
+    get: async url => url.endsWith('/ready')
+      ? { ...ready, release_id: successor, frontend_build_id: 'next-build' }
+      : get(url),
+  }), { supersededBy: successor });
+  assert.equal(elapsed, 0);
+
+  elapsed = 0;
+  const result = await observe(baseline, run, {
+    ...clock,
+    readProcess: async () => elapsed < 30_000 ? processIdentity : { ...processIdentity, startedAt: 'new start time' },
+    get: async url => {
+      if (elapsed === 12_000 && url.endsWith('/summary')) throw new Error('HTTP 502');
+      return get(url);
+    },
+  });
+  assert.equal(result.passed, 83);
+  assert.equal(result.elapsed, 60);
+  assert.match(result.failures[0], /\+12s.*HTTP 502/);
+  assert.match(result.failures[1], /\+30s backend process: Backend process changed/);
+  assert.match(result.failures.at(-1), /\+60s backend process/);
+});
 
 test('service launchers remove only the runner process marker', async t => {
   const dir = await temp(t);
