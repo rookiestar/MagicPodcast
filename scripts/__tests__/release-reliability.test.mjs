@@ -17,6 +17,52 @@ async function run(cmd, args, options = {}) {
 async function temp(t) { const p = await mkdtemp(path.join(tmpdir(), 'release-reliability-')); t.after(() => rm(p, { recursive: true, force: true })); return p; }
 async function until(fn) { for (let i = 0; i < 200; i++) { if (await fn()) return; await new Promise(r => setTimeout(r, 25)); } throw new Error('fixture did not reach expected state'); }
 const now = '2026-09-13T00:00:00Z';
+
+test('service launchers remove only the runner process marker', async t => {
+  const dir = await temp(t);
+  const source = await readFile(path.join(scripts, 'start.sh'), 'utf8');
+  const launchers = source.match(/^start_(?:frontend|backend)_server\(\) \{[\s\S]*?^\}/gm);
+  assert.equal(launchers?.length, 2);
+  const calls = path.join(dir, 'calls');
+  const launcher = [
+    '#!/bin/bash',
+    'printf "%s|%s|%s|%s\\n" "${0##*/}" "${RUNNER_TRACKING_ID+present}" "$MAGICPODCAST_RELEASE_ID" "$*" >> "$calls"',
+  ].join('\n');
+  for (const tool of ['screen', 'nohup']) {
+    await writeFile(path.join(dir, tool), launcher, { mode: 0o755 });
+  }
+  const command = [
+    'set -euo pipefail',
+    'command() { [ "$launch_tool" = screen ]; }',
+    'stop_screen_session() { :; }',
+    ...launchers,
+    'start_backend_server',
+    'start_frontend_server',
+    'wait',
+    'test "$RUNNER_TRACKING_ID" = test-runner-owner',
+  ].join('\n');
+  for (const tool of ['screen', 'nohup']) {
+    for (const mode of ['production', 'development']) {
+      await writeFile(calls, '');
+      const result = await run('bash', ['-c', command], {
+        env: {
+          ...process.env, PATH: `${dir}:${process.env.PATH}`, calls, launch_tool: tool,
+          RUNNER_TRACKING_ID: 'test-runner-owner', MAGICPODCAST_RELEASE_ID: 'fixture-release',
+          BACKEND_LOG: path.join(dir, 'backend.log'), FRONTEND_LOG: path.join(dir, 'frontend.log'),
+          BACKEND_PID_FILE: path.join(dir, 'backend.pid'), FRONTEND_PID_FILE: path.join(dir, 'frontend.pid'),
+          BACKEND_DIR: dir, FRONTEND_DIR: dir, BACKEND_SCREEN_SESSION: 'fixture-backend',
+          FRONTEND_SCREEN_SESSION: 'fixture-frontend', FRONTEND_MODE: mode,
+        },
+      });
+      assert.equal(result.code, 0, result.stderr);
+      const recorded = (await readFile(calls, 'utf8')).trim().split('\n');
+      assert.equal(recorded.length, 2);
+      assert.ok(recorded.every(line => line.startsWith(`${tool}||fixture-release|`)), recorded.join('\n'));
+      assert.ok(recorded.some(line => line.includes('exec ./api')));
+      assert.ok(recorded.some(line => line.includes(`exec npm run ${mode === 'production' ? 'start' : 'dev'}`)));
+    }
+  }
+});
 function heartbeat() {
   return { runs: { workflow_runs: [{ id: 1, status: 'completed', conclusion: 'success', created_at: '2026-09-12T23:40:00Z', updated_at: '2026-09-12T23:41:00Z' }] },
     jobs: { jobs: [{ run_id: 1, runner_id: 7, conclusion: 'success', completed_at: '2026-09-12T23:41:00Z', labels: ['magicpodcast-production'] }] },

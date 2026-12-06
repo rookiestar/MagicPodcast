@@ -147,21 +147,22 @@ stop_screen_session() {
     fi
 }
 
+# Clear the job's process marker only for services that must outlive the runner.
 start_frontend_server() {
     : > "$FRONTEND_LOG"
 
     if command -v screen >/dev/null 2>&1; then
         stop_screen_session "$FRONTEND_SCREEN_SESSION" "$FRONTEND_DIR"
         if [ "$FRONTEND_MODE" = "development" ]; then
-            screen -dmS "$FRONTEND_SCREEN_SESSION" bash -lc "cd '$FRONTEND_DIR' && exec npm run dev >> '$FRONTEND_LOG' 2>&1"
+            env -u RUNNER_TRACKING_ID screen -dmS "$FRONTEND_SCREEN_SESSION" bash -lc "cd '$FRONTEND_DIR' && exec npm run dev >> '$FRONTEND_LOG' 2>&1"
         else
-            screen -dmS "$FRONTEND_SCREEN_SESSION" bash -lc "cd '$FRONTEND_DIR' && exec npm run start >> '$FRONTEND_LOG' 2>&1"
+            env -u RUNNER_TRACKING_ID screen -dmS "$FRONTEND_SCREEN_SESSION" bash -lc "cd '$FRONTEND_DIR' && exec npm run start >> '$FRONTEND_LOG' 2>&1"
         fi
     else
         if [ "$FRONTEND_MODE" = "development" ]; then
-            nohup bash -lc "cd '$FRONTEND_DIR' && exec npm run dev" >> "$FRONTEND_LOG" 2>&1 &
+            env -u RUNNER_TRACKING_ID nohup bash -lc "cd '$FRONTEND_DIR' && exec npm run dev" >> "$FRONTEND_LOG" 2>&1 &
         else
-            nohup bash -lc "cd '$FRONTEND_DIR' && exec npm run start" >> "$FRONTEND_LOG" 2>&1 &
+            env -u RUNNER_TRACKING_ID nohup bash -lc "cd '$FRONTEND_DIR' && exec npm run start" >> "$FRONTEND_LOG" 2>&1 &
         fi
         echo $! > "$FRONTEND_PID_FILE"
     fi
@@ -172,9 +173,9 @@ start_backend_server() {
 
     if command -v screen >/dev/null 2>&1; then
         stop_screen_session "$BACKEND_SCREEN_SESSION" "$BACKEND_DIR"
-        screen -dmS "$BACKEND_SCREEN_SESSION" bash -lc "cd '$BACKEND_DIR' && exec ./api >> '$BACKEND_LOG' 2>&1"
+        env -u RUNNER_TRACKING_ID screen -dmS "$BACKEND_SCREEN_SESSION" bash -lc "cd '$BACKEND_DIR' && exec ./api >> '$BACKEND_LOG' 2>&1"
     else
-        nohup bash -lc "cd '$BACKEND_DIR' && exec ./api" >> "$BACKEND_LOG" 2>&1 &
+        env -u RUNNER_TRACKING_ID nohup bash -lc "cd '$BACKEND_DIR' && exec ./api" >> "$BACKEND_LOG" 2>&1 &
         echo $! > "$BACKEND_PID_FILE"
     fi
 }
