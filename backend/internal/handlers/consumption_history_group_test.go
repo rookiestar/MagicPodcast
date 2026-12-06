@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,75 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestConsumptionHandler_CompletionHistoryFiltersTranscriptsBeforeGroupingAndPaging(t *testing.T) {
+	db, router, a := setupConsumptionHandler(t)
+	b := models.Podcast{Title: "另一节目", FeedURL: "https://example.com/archive.xml"}
+	require.NoError(t, db.Create(&b).Error)
+	now := time.Now().UTC().Add(-72 * time.Hour)
+	add := func(podcastID uint, title string, at time.Time) uint {
+		episode := createConsumptionHandlerEpisode(t, db, podcastID, title, now)
+		require.NoError(t, db.Create(&models.EpisodeCompletion{EpisodeID: episode.ID, CompletedAt: at}).Error)
+		return episode.ID
+	}
+	record := func(episodeID uint, digest string, current bool, published time.Time) {
+		run := models.EpisodeProcessingRun{
+			EpisodeID: episodeID, TriggerSource: models.ProcessingTriggerManual,
+			Status: models.ProcessingRunStatusCompleted, RetryDeadlineAt: now,
+		}
+		require.NoError(t, db.Create(&run).Error)
+		require.NoError(t, db.Create(&models.EpisodeArtifactSet{
+			EpisodeID: episodeID, RunID: run.ID, IsCurrent: current, CreatedAt: published,
+			MinutesSummarySHA256: strings.Repeat("a", 64), TranscriptSHA256: digest,
+		}).Error)
+	}
+	newest := add(a.ID, "专题 最新完成", now)
+	bMatch := add(b.ID, "专题 已转写", now.Add(-time.Hour))
+	aMatch := add(a.ID, "专题 较早的逐字稿", now.Add(-24*time.Hour))
+	other := add(b.ID, "不同关键词", now.Add(-2*time.Hour))
+	retired := add(a.ID, "专题 只有旧版本", now.Add(-3*time.Hour))
+	digest := strings.Repeat("a", 64)
+	record(newest, "", true, now)
+	record(bMatch, digest, true, now)
+	record(aMatch, digest, true, now)
+	record(other, digest, true, now)
+	record(retired, digest, false, now)
+	record(retired, strings.ToUpper(digest), true, now)
+
+	const path = "/api/v1/consumption/completions"
+	read := func(query string) services.CompletionHistorySnapshot {
+		response := performJSONRequest(t, router, http.MethodGet, path+query, "")
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var result struct {
+			Data services.CompletionHistorySnapshot `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		return result.Data
+	}
+	all := read("?q=%E4%B8%93%E9%A2%98&limit=1")
+	require.Equal(t, []uint{newest}, completionHandlerHistoryItemIDs(all.Items))
+	require.False(t, all.Items[0].HasTranscript)
+	require.Equal(t, int64(4), all.MatchCount)
+	require.Equal(t, int64(2), all.TranscribedCount)
+
+	const filter = "?q=%E4%B8%93%E9%A2%98&transcript=1&limit=1"
+	first := read(filter)
+	require.Equal(t, int64(5), first.TotalCount)
+	require.Equal(t, int64(2), first.MatchCount)
+	require.Equal(t, []uint{bMatch}, completionHandlerHistoryItemIDs(first.Items))
+	require.True(t, first.Items[0].HasTranscript)
+	require.True(t, first.HasMore)
+	second := read(filter + "&cursor=" + first.NextCursor)
+	require.Equal(t, []uint{aMatch}, completionHandlerHistoryItemIDs(second.Items))
+	require.False(t, second.HasMore)
+	require.Equal(t, http.StatusBadRequest, performJSONRequest(t, router, http.MethodGet, path+filter+"&cursor="+all.NextCursor, "").Code)
+
+	require.NoError(t, db.Model(&models.EpisodeArtifactSet{}).Where("episode_id = ?", newest).Update("is_current", false).Error)
+	record(newest, digest, true, time.Now().UTC().Add(time.Second))
+	stale := performJSONRequest(t, router, http.MethodGet, path+filter+"&cursor="+first.NextCursor, "")
+	require.Equal(t, http.StatusBadRequest, stale.Code, stale.Body.String())
+	require.Contains(t, stale.Body.String(), "INVALID_CURSOR")
+}
 
 func TestConsumptionHandler_CompletionHistoryGroupsBeforePagingAndAfterSearch(t *testing.T) {
 	db, router, a := setupConsumptionHandler(t)

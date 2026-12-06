@@ -26,7 +26,6 @@ import {
   IconArrowsExchange,
   IconCircleCheck,
   IconClock,
-  IconFileCheck,
   IconGripVertical,
   IconRefresh,
 } from "@tabler/icons-react";
@@ -51,6 +50,7 @@ import {
   type QueuePlacementPreview,
 } from "./drag";
 import QueueIcon from "./QueueIcon";
+import { TranscriptStatus } from "./TranscriptControls";
 import styles from "./InboxPage.module.css";
 
 interface ConsumptionQueueColumnProps {
@@ -285,9 +285,8 @@ function ConsumptionCard({
             {formatPublishedDate(item.published_date)}
           </span>
           {item.has_transcript && (
-            <span className={styles.transcriptSignal} id={transcriptStatusId}>
-              <IconFileCheck size={14} stroke={1.8} aria-hidden="true" />
-              已转写
+            <span className={styles.transcriptSignal}>
+              <TranscriptStatus id={transcriptStatusId} />
             </span>
           )}
         </span>

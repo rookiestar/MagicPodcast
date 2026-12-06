@@ -63,11 +63,12 @@ export function formatActivityDate(value?: string) {
   }).format(date);
 }
 
-export function formatCompletedDate(value?: string) {
+export function formatCompletedDate(value?: string, includeYear = false) {
   if (!value) return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
   return new Intl.DateTimeFormat("zh-CN", {
+    year: includeYear ? "numeric" : undefined,
     month: "numeric",
     day: "numeric",
     hour: "2-digit",

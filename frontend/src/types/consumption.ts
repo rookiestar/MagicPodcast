@@ -90,12 +90,14 @@ export interface CompletionHistoryItem {
   image_url: string;
   completed_at: string;
   current_status: CompletionHistoryStatus;
+  has_transcript?: boolean;
 }
 
 export interface CompletionHistoryPayload {
   items: CompletionHistoryItem[];
   total_count: number;
   match_count: number;
+  transcribed_count?: number;
   has_more: boolean;
   next_cursor?: string;
   search_query: string;

@@ -15,6 +15,13 @@ import (
 
 const FocusSoftLimit = 7
 
+// Use the same digest format as EpisodeArtifactSet.HasTranscript when
+// selecting published transcripts in SQLite.
+const savedTranscriptSQL = `episode_artifact_sets.is_current = 1
+	AND length(CAST(episode_artifact_sets.transcript_sha256 AS BLOB)) = 64
+	AND length(episode_artifact_sets.transcript_sha256) = 64
+	AND episode_artifact_sets.transcript_sha256 NOT GLOB '*[^0-9a-f]*'`
+
 const (
 	AttentionNone   = ""
 	AttentionStale  = "stale"
@@ -273,16 +280,15 @@ func currentTranscriptsForEpisodes(db *gorm.DB, episodeIDs []uint) (map[uint]boo
 	if len(episodeIDs) == 0 {
 		return transcripts, nil
 	}
-	var artifacts []models.EpisodeArtifactSet
-	if err := db.Select("episode_id", "transcript_sha256").
-		Where("episode_id IN ? AND is_current = ?", episodeIDs, true).
-		Find(&artifacts).Error; err != nil {
+	var transcribedIDs []uint
+	if err := db.Model(&models.EpisodeArtifactSet{}).
+		Where("episode_id IN ?", episodeIDs).
+		Where(savedTranscriptSQL).
+		Pluck("episode_id", &transcribedIDs).Error; err != nil {
 		return nil, err
 	}
-	for _, artifact := range artifacts {
-		if artifact.HasTranscript() {
-			transcripts[artifact.EpisodeID] = true
-		}
+	for _, episodeID := range transcribedIDs {
+		transcripts[episodeID] = true
 	}
 	return transcripts, nil
 }

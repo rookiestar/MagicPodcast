@@ -1,6 +1,6 @@
 "use client";
 
-import EditorialTitle from "@/components/layout/EditorialTitle";
+import EditorialTitle, { pageTitleFontWaitMs } from "@/components/layout/EditorialTitle";
 import {
   useCallback,
   useEffect,
@@ -12,6 +12,8 @@ import {
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import EpisodeLink from "@/components/episodes/EpisodeLink";
+import PodcastCover from "@/components/podcasts/PodcastCover";
+import { getPodcastCoverSource } from "@/lib/imageProxy";
 import { singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
 import {
   IconAlertTriangle,
@@ -38,6 +40,7 @@ import type {
   ConsumptionQueue,
 } from "@/types/consumption";
 import { formatCompletedDate, QUEUE_PRESENTATION } from "./presentation";
+import { TranscriptFilter, TranscriptStatus } from "./TranscriptControls";
 import { useMenuPopover } from "./useMenuPopover";
 import styles from "./CompletionHistoryPage.module.css";
 
@@ -172,7 +175,8 @@ function ReprocessMenu({
       <button
         ref={triggerRef}
         type="button"
-        className={styles.moreButton}
+        className="editorial-quiet-action editorial-quiet-action--icon"
+        title="更多操作"
         aria-label={
           busy
             ? `正在保存《${item.episode_title}》的队列调整`
@@ -233,9 +237,11 @@ export default function CompletionHistoryPageClient() {
   const href = useLocationHref();
   const queryParams = new URL(href || "/", "http://navigation.local").searchParams;
   const activeQuery = (singleParam(queryParams, "q") ?? "").trim();
+  const transcriptOnly = singleParam(queryParams, "transcript") === "1";
   const locationReady = Boolean(href);
   const [totalCount, setTotalCount] = useState<number | null>(null);
   const [matchCount, setMatchCount] = useState<number | null>(null);
+  const [transcribedMatches, setTranscribedMatches] = useState<{ query: string; count: number | null } | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
@@ -278,7 +284,7 @@ export default function CompletionHistoryPageClient() {
     };
   }, [focusPrompt]);
 
-  const loadFirstPage = useCallback(async (query: string) => {
+  const loadFirstPage = useCallback(async (query: string, onlyTranscribed: boolean) => {
     const version = ++requestVersion.current;
     const hasCurrentItems = itemsRef.current.length > 0;
     if (hasCurrentItems) {
@@ -294,11 +300,15 @@ export default function CompletionHistoryPageClient() {
     setPageError(null);
     setPageCursorInvalid(false);
     try {
-      const payload = await consumptionApi.listCompletionHistory({ query });
+      const payload = await consumptionApi.listCompletionHistory({
+        query,
+        ...(onlyTranscribed && { transcriptOnly: true }),
+      });
       if (version !== requestVersion.current) return;
       setItems(payload.items);
       setTotalCount(payload.total_count);
       setMatchCount(payload.match_count);
+      setTranscribedMatches({ query, count: payload.transcribed_count ?? null });
       setHasMore(payload.has_more);
       setNextCursor(payload.next_cursor ?? null);
 
@@ -321,18 +331,24 @@ export default function CompletionHistoryPageClient() {
   useEffect(() => {
     if (!href) return;
     const params = new URL(href, "http://navigation.local").searchParams;
-    if (params.has("q") && (params.getAll("q").length !== 1 || params.get("q") !== activeQuery || !activeQuery)) {
-      updateQuery({ q: activeQuery || null }, true);
+    if (
+      (params.has("q") && (params.getAll("q").length !== 1 || params.get("q") !== activeQuery || !activeQuery)) ||
+      (params.has("transcript") && !transcriptOnly)
+    ) {
+      updateQuery({ q: activeQuery || null, transcript: transcriptOnly ? "1" : null }, true);
     }
-  }, [href, activeQuery]);
+  }, [href, activeQuery, transcriptOnly]);
+
+  useEffect(() => {
+    if (locationReady) setDraftQuery(activeQuery);
+  }, [activeQuery, locationReady]);
 
   useEffect(() => {
     if (!locationReady) return;
-    setDraftQuery(activeQuery);
-    void loadFirstPage(activeQuery);
+    void loadFirstPage(activeQuery, transcriptOnly);
     const version = requestVersion;
     return () => { version.current++; };
-  }, [activeQuery, locationReady, loadFirstPage]);
+  }, [activeQuery, transcriptOnly, locationReady, loadFirstPage]);
 
   const loadNextPage = useCallback(async () => {
     if (!hasMore || !nextCursor || isLoadingMore) return;
@@ -343,12 +359,14 @@ export default function CompletionHistoryPageClient() {
     try {
       const payload = await consumptionApi.listCompletionHistory({
         query: activeQuery,
+        ...(transcriptOnly && { transcriptOnly: true }),
         cursor: nextCursor,
       });
       if (version !== requestVersion.current) return;
       setItems((current) => appendUniqueHistoryItems(current, payload.items));
       setTotalCount(payload.total_count);
       setMatchCount(payload.match_count);
+      setTranscribedMatches({ query: activeQuery, count: payload.transcribed_count ?? null });
       setHasMore(payload.has_more);
       setNextCursor(payload.next_cursor ?? null);
     } catch (error) {
@@ -361,12 +379,12 @@ export default function CompletionHistoryPageClient() {
         setIsLoadingMore(false);
       }
     }
-  }, [activeQuery, hasMore, isLoadingMore, nextCursor]);
+  }, [activeQuery, hasMore, isLoadingMore, nextCursor, transcriptOnly]);
 
   const handleSearch = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const query = draftQuery.trim();
-    if (query === activeQuery) void loadFirstPage(query);
+    if (query === activeQuery) void loadFirstPage(query, transcriptOnly);
     else updateQuery({ q: query || null });
   };
 
@@ -374,7 +392,12 @@ export default function CompletionHistoryPageClient() {
     setDraftQuery("");
     searchInputRef.current?.focus();
     if (activeQuery) updateQuery({ q: null });
-    else void loadFirstPage("");
+  };
+
+  const resetFilters = () => {
+    setDraftQuery("");
+    updateQuery({ q: null, transcript: null });
+    searchInputRef.current?.focus();
   };
 
   const performReprocess = useCallback(
@@ -430,13 +453,19 @@ export default function CompletionHistoryPageClient() {
     [busyEpisodes],
   );
 
-  const groups = new Map<number, { title: string; items: CompletionHistoryItem[] }>();
+  const groups = new Map<number, { title: string; cover: string; items: CompletionHistoryItem[] }>();
   for (const item of items) {
     const group = groups.get(item.podcast_id);
     if (group) group.items.push(item);
-    else groups.set(item.podcast_id, { title: item.podcast_title, items: [item] });
+    else groups.set(item.podcast_id, {
+      title: item.podcast_title,
+      cover: item.podcast_cover_url,
+      items: [item],
+    });
   }
 
+  const hasFilters = Boolean(activeQuery) || transcriptOnly;
+  const reloadHistory = () => void loadFirstPage(activeQuery, transcriptOnly);
   const showInitialLoading = isInitialLoading && items.length === 0;
   const showInitialError = Boolean(initialError) && items.length === 0;
   const showEmpty =
@@ -450,75 +479,75 @@ export default function CompletionHistoryPageClient() {
       className={styles.layout}
     >
       <main className={styles.page}>
-        <header className={styles.pageHeader}>
+        <header>
           <nav className={styles.contextNav} aria-label="完成历史路径">
-            <Link href="/inbox" prefetch={false}>
+            <Link href="/inbox" prefetch={false} className="editorial-quiet-action">
               <IconArrowLeft size={16} stroke={1.9} aria-hidden="true" />
               返回 Inbox
             </Link>
           </nav>
           <div className={styles.titleRow}>
-            <EditorialTitle as="h1">完成历史</EditorialTitle>
+            <EditorialTitle as="h1" fontWaitMs={pageTitleFontWaitMs}>完成历史</EditorialTitle>
             <span className={styles.totalCount} aria-live="polite">
               {totalCount === null ? "…" : totalCount} 个单集
             </span>
           </div>
         </header>
 
-        <form className={styles.searchBar} role="search" onSubmit={handleSearch}>
-          <div className={styles.searchControl}>
-            <IconSearch size={17} stroke={1.8} aria-hidden="true" />
-            <input
-              ref={searchInputRef}
-              id="completion-history-search"
-              type="search"
-              value={draftQuery}
-              onChange={(event) => setDraftQuery(event.target.value)}
-              placeholder="搜索单集或节目…"
-              aria-label="搜索单集或节目"
-              autoComplete="off"
-            />
-            {(draftQuery || activeQuery) && (
-              <button
-                type="button"
-                className={styles.clearSearch}
-                onClick={clearSearch}
-                aria-label="清除完成历史搜索"
-              >
-                <IconX size={17} stroke={1.8} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-          <button
-            type="submit"
-            className={styles.searchButton}
-            disabled={isRefreshing}
-          >
-            搜索
-          </button>
-        </form>
-
-        <div className={styles.resultBar}>
-          <p aria-live="polite">
-            {activeQuery
-              ? `“${activeQuery}”找到 ${matchCount ?? 0} 个单集`
-              : matchCount === null
-                ? "正在读取完成事实"
-                : "按节目分组，最近完成优先"}
-          </p>
-          {isRefreshing && (
-            <span role="status">
-              <IconRefresh size={14} stroke={1.8} aria-hidden="true" />
-              正在更新，现有记录保持可用
-            </span>
-          )}
+        <div className={styles.toolbar}>
+          <TranscriptFilter
+            selected={transcriptOnly}
+            count={transcribedMatches?.query === activeQuery ? transcribedMatches.count : null}
+            onChange={(selected) => {
+              if (selected !== transcriptOnly) updateQuery({ transcript: selected ? "1" : null });
+            }}
+          />
+          <form className={styles.searchBar} role="search" aria-label="搜索完成历史" onSubmit={handleSearch}>
+            <div className={styles.searchControl}>
+              <IconSearch size={17} stroke={1.8} aria-hidden="true" />
+              <input
+                ref={searchInputRef}
+                id="completion-history-search"
+                type="search"
+                className="editorial-field"
+                value={draftQuery}
+                onChange={(event) => setDraftQuery(event.target.value)}
+                placeholder="搜索单集或节目…"
+                aria-label="搜索单集或节目"
+                autoComplete="off"
+                enterKeyHint="search"
+              />
+              {(draftQuery || activeQuery) && (
+                <button
+                  type="button"
+                  className="editorial-quiet-action editorial-quiet-action--icon"
+                  onClick={clearSearch}
+                  aria-label="清除完成历史搜索"
+                  title="清除搜索"
+                >
+                  <IconX size={17} stroke={1.8} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            <button type="submit" className="editorial-btn editorial-btn--primary">
+              搜索
+            </button>
+          </form>
         </div>
+
+        {isRefreshing ? (
+          <p className={styles.resultBar} role="status">正在更新，现有记录保持可用</p>
+        ) : hasFilters && !refreshError && matchCount !== null && (
+          <p className={styles.resultBar} role="status">
+            {activeQuery ? `“${activeQuery}”找到 ${matchCount} 个单集` : `${matchCount} 个已转写单集`}
+          </p>
+        )}
 
         {refreshError && (
           <div className={styles.inlineError} role="alert">
             <IconAlertTriangle size={18} stroke={1.8} aria-hidden="true" />
             <span>更新失败，当前记录仍可用：{refreshError}</span>
-            <button type="button" onClick={() => void loadFirstPage(activeQuery)}>
+            <button type="button" className="editorial-quiet-action" onClick={reloadHistory}>
               重试
             </button>
           </div>
@@ -548,7 +577,7 @@ export default function CompletionHistoryPageClient() {
             <IconAlertTriangle size={28} stroke={1.6} aria-hidden="true" />
             <h2>完成历史暂时无法加载</h2>
             <p>{initialError}</p>
-            <button type="button" onClick={() => void loadFirstPage(activeQuery)}>
+            <button type="button" className="editorial-btn editorial-btn--primary" onClick={reloadHistory}>
               <IconRefresh size={17} stroke={1.8} aria-hidden="true" />
               重试加载
             </button>
@@ -558,14 +587,16 @@ export default function CompletionHistoryPageClient() {
         {showEmpty && (
           <section className={styles.centerState}>
             <IconCircleCheck size={28} stroke={1.6} aria-hidden="true" />
-            <h2>{activeQuery ? "没有匹配的完成记录" : "还没有完成记录"}</h2>
+            <h2>{hasFilters ? "没有匹配的完成记录" : "还没有完成记录"}</h2>
             <p>
               {activeQuery
                 ? "换一个单集标题或节目名称试试。"
-                : "在 Inbox 中明确完成单集后，它会永久保留在这里。"}
+                : transcriptOnly
+                  ? "已保存逐字稿的完成记录会显示在这里。"
+                  : "在 Inbox 标记 Done 的单集会保存在这里。"}
             </p>
-            {activeQuery && (
-              <button type="button" onClick={clearSearch}>
+            {hasFilters && (
+              <button type="button" className="editorial-btn editorial-btn--primary" onClick={resetFilters}>
                 查看全部历史
               </button>
             )}
@@ -576,12 +607,30 @@ export default function CompletionHistoryPageClient() {
           <section className={styles.historyList} aria-label="完成历史记录">
             {Array.from(groups, ([podcastID, group]) => (
               <section key={podcastID} className={styles.podcastGroup} aria-labelledby={`history-podcast-${podcastID}`}>
-                <EditorialTitle as="h2" id={`history-podcast-${podcastID}`} className={styles.groupTitle}>{group.title}</EditorialTitle>
+                <header className={styles.groupHeader}>
+                  <div className={styles.groupCover} aria-hidden="true">
+                    <PodcastCover
+                      title={group.title}
+                      coverUrl={getPodcastCoverSource({ id: podcastID, cover_url: group.cover })}
+                      sizes="32px"
+                      priority="low"
+                    />
+                  </div>
+                  <EditorialTitle
+                    as="h2"
+                    id={`history-podcast-${podcastID}`}
+                    className={styles.groupTitle}
+                    fontWaitMs={pageTitleFontWaitMs}
+                  >
+                    {group.title}
+                  </EditorialTitle>
+                </header>
                 {group.items.map((item) => {
                   const isActionQueue = ACTION_QUEUES.includes(
                     item.current_status as ConsumptionQueue,
                   );
                   const hint = statusHint(item.current_status);
+                  const transcriptStatusId = `history-transcript-${item.episode_id}`;
                   return (
                     <article
                       key={item.episode_id}
@@ -593,22 +642,26 @@ export default function CompletionHistoryPageClient() {
                           episodeID={item.episode_id}
                           source="history"
                           href={`/episodes/${item.episode_id}?from=history`}
+                          aria-describedby={item.has_transcript ? transcriptStatusId : undefined}
                         >
                           {item.episode_title}
                         </EpisodeLink>
                       </h3>
-                      <span className={styles.dateCell}>
-                        <IconCircleCheck size={14} stroke={1.8} aria-hidden="true" />
-                        <span className={styles.srOnly}>最近完成于 </span>
-                        {formatCompletedDate(item.completed_at)}
-                      </span>
+                      <div className={styles.metadata}>
+                        <time dateTime={item.completed_at} className={styles.dateCell}>
+                          <span className={styles.srOnly}>最近完成于 </span>
+                          {formatCompletedDate(item.completed_at, true)}
+                        </time>
+                        {item.has_transcript && <TranscriptStatus id={transcriptStatusId} />}
+                        {hint && <span className={styles.statusHint}>{hint}</span>}
+                      </div>
                       <div className={styles.actionCell} ref={(node) => {
                         if (node) actionCells.current.set(item.episode_id, node);
                         else actionCells.current.delete(item.episode_id);
                       }}>
                         {isActionQueue ? (
                           <Link
-                            className={styles.locateLink}
+                            className={`editorial-quiet-action ${styles.locateLink}`}
                             href={`/inbox?queue=${item.current_status}&episode=${item.episode_id}`}
                             prefetch={false}
                           >
@@ -620,18 +673,13 @@ export default function CompletionHistoryPageClient() {
                             />
                           </Link>
                         ) : (
-                          <>
-                            {hint && (
-                              <span className={styles.statusHint}>{hint}</span>
-                            )}
-                            <ReprocessMenu
-                              item={item}
-                              busy={busyEpisodes.has(item.episode_id)}
-                              onSelect={(menuItem, queue) =>
-                                void performReprocess(menuItem, queue)
-                              }
-                            />
-                          </>
+                          <ReprocessMenu
+                            item={item}
+                            busy={busyEpisodes.has(item.episode_id)}
+                            onSelect={(menuItem, queue) =>
+                              void performReprocess(menuItem, queue)
+                            }
+                          />
                         )}
                       </div>
                     </article>
@@ -652,9 +700,10 @@ export default function CompletionHistoryPageClient() {
             )}
             <button
               type="button"
+              className="editorial-quiet-action"
               disabled={isLoadingMore || isRefreshing}
               onClick={() => pageCursorInvalid
-                ? void loadFirstPage(activeQuery)
+                ? reloadHistory()
                 : void loadNextPage()}
             >
               {isLoadingMore
@@ -684,6 +733,17 @@ export default function CompletionHistoryPageClient() {
           }}
           onKeyDown={(event) => {
             if (event.key === "Escape") setFocusPrompt(null);
+            if (event.key !== "Tab") return;
+            const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>("button");
+            const first = buttons[0];
+            const last = buttons[buttons.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+              event.preventDefault();
+              last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault();
+              first.focus();
+            }
           }}
         >
           <section
@@ -706,6 +766,7 @@ export default function CompletionHistoryPageClient() {
               <button
                 ref={focusCancelRef}
                 type="button"
+                className="editorial-quiet-action"
                 onClick={() => setFocusPrompt(null)}
               >
                 取消
