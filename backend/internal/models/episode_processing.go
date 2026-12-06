@@ -1,6 +1,11 @@
 package models
 
-import "time"
+import (
+	"regexp"
+	"time"
+)
+
+var transcriptDigestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 const (
 	ProcessingRunStatusQueued          = "queued"
@@ -131,6 +136,10 @@ type EpisodeArtifactSet struct {
 }
 
 func (EpisodeArtifactSet) TableName() string { return "episode_artifact_sets" }
+
+func (artifact EpisodeArtifactSet) HasTranscript() bool {
+	return transcriptDigestPattern.MatchString(artifact.TranscriptSHA256)
+}
 
 type EpisodeArtifactCapabilities struct {
 	MinutesSummary     bool `json:"minutes_summary"`

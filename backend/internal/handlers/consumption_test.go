@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ func setupConsumptionHandler(t *testing.T) (*gorm.DB, *gin.Engine, models.Podcas
 		&models.EpisodeCompletion{},
 		&models.EpisodeTriageDecision{},
 		&models.ConsumptionQueueOrder{},
+		&models.EpisodeArtifactSet{},
 		&models.EpisodeCollection{},
 		&models.EpisodeCollectionItem{},
 		&models.EpisodeExternalRef{},
@@ -188,6 +190,62 @@ func TestConsumptionHandler_CollectsIntoCrossDayInboxIdempotently(t *testing.T) 
 	require.Equal(t, newer.ID, body.Data.Items[0].EpisodeID)
 	require.Equal(t, older.ID, body.Data.Items[1].EpisodeID)
 
+}
+
+func TestConsumptionHandler_InboxShowsOnlyCurrentSavedTranscripts(t *testing.T) {
+	db, router, podcast := setupConsumptionHandler(t)
+	now := time.Now().UTC()
+	digest := strings.Repeat("a", 64)
+	tests := []struct {
+		title           string
+		transcript      string
+		currentArtifact bool
+		createArtifact  bool
+		wantTranscript  bool
+	}{
+		{title: "逐字稿已保存", transcript: digest, currentArtifact: true, createArtifact: true, wantTranscript: true},
+		{title: "只有纪要", currentArtifact: true, createArtifact: true},
+		{title: "只有旧版本", transcript: digest, createArtifact: true},
+		{title: "转写中"},
+	}
+	expected := make(map[uint]bool, len(tests))
+	for _, test := range tests {
+		episode := createConsumptionHandlerEpisode(t, db, podcast.ID, test.title, now)
+		path := fmt.Sprintf("/api/v1/consumption/episodes/%d", episode.ID)
+		response := performJSONRequest(t, router, http.MethodPut, path+"/queue", `{"queue_state":"inbox"}`)
+		require.Equal(t, http.StatusOK, response.Code)
+		run := models.EpisodeProcessingRun{
+			EpisodeID: episode.ID, TriggerSource: models.ProcessingTriggerManual,
+			Status: models.ProcessingRunStatusRunning, RetryDeadlineAt: now,
+		}
+		if test.createArtifact {
+			run.Status = models.ProcessingRunStatusCompleted
+		}
+		require.NoError(t, db.Create(&run).Error)
+		if test.createArtifact {
+			require.NoError(t, db.Create(&models.EpisodeArtifactSet{
+				EpisodeID: episode.ID, RunID: run.ID, IsCurrent: test.currentArtifact,
+				MinutesSummarySHA256: digest, TranscriptSHA256: test.transcript,
+			}).Error)
+		}
+		expected[episode.ID] = test.wantTranscript
+		response = performJSONRequest(t, router, http.MethodGet, path, "")
+		require.Equal(t, http.StatusOK, response.Code)
+		require.Contains(t, response.Body.String(), fmt.Sprintf(`"has_transcript":%t`, test.wantTranscript))
+	}
+
+	response := performJSONRequest(t, router, http.MethodGet, "/api/v1/consumption/queues/inbox", "")
+	require.Equal(t, http.StatusOK, response.Code)
+	var body struct {
+		Data services.QueueSnapshot `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	actual := make(map[uint]bool, len(body.Data.Items))
+	for _, item := range body.Data.Items {
+		actual[item.EpisodeID] = item.HasTranscript
+		require.Nil(t, item.CompletedAt)
+	}
+	require.Equal(t, expected, actual)
 }
 
 func TestConsumptionHandler_FocusLimitReturnsActionableConflict(t *testing.T) {

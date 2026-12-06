@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -347,6 +347,7 @@ export default function InboxPageClient() {
   const [routeRetry, setRouteRetry] = useState(0);
   const [queues, setQueues] = useState<QueueViewStateMap>(makeInitialQueues);
   const [mobileQueue, setMobileQueue] = useState<ConsumptionQueue>("inbox");
+  const [transcriptOnly, setTranscriptOnly] = useState(false);
   const [summary, setSummary] = useState<ConsumptionSummary | null>(null);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const {
@@ -526,6 +527,10 @@ export default function InboxPageClient() {
       setAnnouncement("该单集已不在原行动队列；当前工作台已刷新。");
       return;
     }
+    if (transcriptOnly && !item.has_transcript) {
+      setTranscriptOnly(false);
+      return;
+    }
     const card = document.querySelector<HTMLElement>(
       `[data-episode-id="${locateTarget.episodeId}"]`,
     );
@@ -547,7 +552,7 @@ export default function InboxPageClient() {
     setAnnouncement(
       `已定位《${item.episode_title}》到 ${locateTarget.queue} 队列。`,
     );
-  }, [locateTarget, queues, mobileQueue]);
+  }, [locateTarget, queues, mobileQueue, transcriptOnly]);
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
@@ -593,6 +598,13 @@ export default function InboxPageClient() {
       }));
     }
   }, [updateQueues]);
+
+  useEffect(() => {
+    // Transcription can finish while the episode is open without changing queue order.
+    if (!route.id && detailItem?.queue_state) {
+      void loadQueue(detailItem.queue_state);
+    }
+  }, [route.id, detailItem?.queue_state, loadQueue]);
 
   const loadSummary = useCallback(async () => {
     const requestVersion = ++summaryRequestVersion.current;
@@ -1182,28 +1194,40 @@ export default function InboxPageClient() {
     detailItem && failedAction?.item.episode_id === detailItem.episode_id
       ? failedAction
       : null;
+  const queueViews = useMemo(() =>
+    CONSUMPTION_QUEUES.map((queue) => {
+      const state = queues[queue];
+      const transcribed = state.items.filter((item) => item.has_transcript);
+      const items = transcriptOnly ? transcribed : state.items;
+      const count = transcriptOnly || queue === "done"
+        ? items.length
+        : (summary?.counts[queue] ?? items.length);
+      return { queue, state, items, count, transcribedCount: transcribed.length };
+    }), [queues, summary, transcriptOnly]);
+  const transcribedCount = queueViews.every(({ state }) => state.revision !== null && !state.error)
+    ? queueViews.reduce((total, view) => total + view.transcribedCount, 0)
+    : null;
+  // Filtering hides ordering anchors. Move menus remain available.
+  const canReorder = dragEnabled && !transcriptOnly;
   const board = (
     <div className={styles.board} data-active-queue={mobileQueue}>
-      {CONSUMPTION_QUEUES.map((queue) => (
+      {queueViews.map(({ queue, state, items, count }) => (
         <ConsumptionQueueColumn
           key={queue}
           queue={queue}
-          items={queues[queue].items}
-          count={
-            queue === "done"
-              ? queues.done.items.length
-              : (summary?.counts[queue] ?? queues[queue].items.length)
-          }
-          hasMore={queues[queue].hasMore}
-          isLoading={queues[queue].isLoading}
-          error={queues[queue].error}
+          items={items}
+          count={count}
+          transcriptOnly={transcriptOnly}
+          hasMore={state.hasMore}
+          isLoading={state.isLoading}
+          error={state.error}
           focusLimit={focusLimit}
           isFocusOverLimit={isFocusOverLimit}
           busyEpisodes={busyEpisodes}
           onRetry={() => void loadQueue(queue)}
           onOpen={openDetail}
           onMove={requestMove}
-          dragEnabled={dragEnabled}
+          dragEnabled={canReorder}
           dragPreview={dragPreview}
         />
       ))}
@@ -1219,8 +1243,35 @@ export default function InboxPageClient() {
     >
       <main className={styles.page} hidden={Boolean(route.id)}>
         <h1 className={styles.srOnly}>Inbox</h1>
+        <div
+          className={`editorial-tabs ${styles.transcriptFilters}`}
+          role="group"
+          aria-label="转写状态筛选"
+        >
+          <button
+            type="button"
+            className="editorial-tab"
+            aria-pressed={!transcriptOnly}
+            disabled={activeDrag !== null}
+            onClick={() => setTranscriptOnly(false)}
+          >
+            全部
+          </button>
+          <button
+            type="button"
+            className="editorial-tab"
+            aria-pressed={transcriptOnly}
+            disabled={activeDrag !== null}
+            onClick={() => setTranscriptOnly(true)}
+          >
+            已转写
+            {transcribedCount !== null && (
+              <span className={styles.transcriptFilterCount}>{transcribedCount}</span>
+            )}
+          </button>
+        </div>
         <nav className={styles.mobileQueueNav} aria-label="行动队列切换">
-          {CONSUMPTION_QUEUES.map((queue) => (
+          {queueViews.map(({ queue, count }) => (
             <button
               key={queue}
               type="button"
@@ -1229,7 +1280,7 @@ export default function InboxPageClient() {
               onClick={() => selectMobileQueue(queue)}
             >
               <span>{QUEUE_PRESENTATION[queue].label}</span>
-              <small>{queue === "done" ? queues.done.items.length : (summary?.counts[queue] ?? queues[queue].items.length)}</small>
+              <small>{count}</small>
             </button>
           ))}
         </nav>

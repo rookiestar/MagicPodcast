@@ -9,11 +9,12 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import InboxPageClient from "../InboxPageClient";
 import { CompletionUndoProvider } from "../CompletionUndoProvider";
-import type {
-  ConsumptionItem,
-  ConsumptionQueue,
-  ConsumptionQueuePayload,
-  ConsumptionSummary,
+import {
+  CONSUMPTION_QUEUES,
+  type ConsumptionItem,
+  type ConsumptionQueue,
+  type ConsumptionQueuePayload,
+  type ConsumptionSummary,
 } from "@/types/consumption";
 import type {
   ArtifactContent,
@@ -544,6 +545,85 @@ describe("InboxPageClient", () => {
     );
     apiMocks.placeQueue.mockResolvedValue({ queues: {} });
     apiMocks.undoCompletion.mockResolvedValue({ queues: {} });
+  });
+
+  it("filters all four queues by transcript availability and keeps matches visible after a move", async () => {
+    dragMediaMatches = true;
+    const items: ConsumptionItem[] = CONSUMPTION_QUEUES.flatMap((queue, index) => [false, true].map((hasTranscript, offset) => ({
+      ...inboxItem,
+      episode_id: 101 + index * 2 + offset,
+      episode_title: `${queue} ${hasTranscript ? "已保存" : "无逐字稿"}`,
+      queue_state: queue,
+      has_transcript: hasTranscript,
+    })));
+    apiMocks.listQueue.mockImplementation(async (queue: ConsumptionQueue) => ({
+      ...queuePayload(queue),
+      items: items.filter((item) => item.queue_state === queue),
+    }));
+    apiMocks.setQueue.mockImplementation(async (episodeID: number, queue: ConsumptionQueue) => {
+      const item = items.find((candidate) => candidate.episode_id === episodeID)!;
+      item.queue_state = queue;
+      return item;
+    });
+
+    render(<InboxPageClient />);
+    const filters = within(screen.getByRole("group", { name: "转写状态筛选" }));
+    const all = filters.getByRole("button", { name: "全部" });
+    const completed = await filters.findByRole("button", { name: "已转写 4" });
+    expect(all).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "打开 inbox 已保存 明细" })).toHaveAccessibleDescription("已转写");
+    expect(screen.getByRole("button", { name: "打开 inbox 无逐字稿 明细" })).not.toHaveAccessibleDescription();
+    expect(screen.getByRole("button", { name: "拖动《inbox 已保存》调整队列" })).toBeVisible();
+
+    fireEvent.click(completed);
+    expect(completed).toHaveAttribute("aria-pressed", "true");
+    for (const queue of CONSUMPTION_QUEUES) {
+      const column = within(queueSection(queue));
+      expect(column.getByRole("button", { name: `打开 ${queue} 已保存 明细` })).toBeVisible();
+      expect(column.queryByRole("button", { name: `打开 ${queue} 无逐字稿 明细` })).toBeNull();
+      expect(column.getByLabelText("1 项已转写")).toBeVisible();
+    }
+    expect(screen.queryByRole("button", { name: /拖动/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "将 focus 已保存 移动到其他队列" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移至 Someday" }));
+    await waitFor(() => {
+      expect(apiMocks.setQueue).toHaveBeenCalledWith(104, "someday", { acknowledgeFocusLimit: false });
+      expect(within(queueSection("someday")).getByRole("button", { name: "打开 focus 已保存 明细" })).toBeVisible();
+      expect(within(queueSection("focus")).getByText("此队列暂无已转写的单集。")).toBeVisible();
+    });
+    expect(completed).toHaveAccessibleName("已转写 4");
+    expect(within(queueSection("someday")).getByLabelText("2 项已转写")).toBeVisible();
+
+    fireEvent.click(all);
+    const inbox = within(queueSection("inbox"));
+    expect(inbox.getAllByRole("button", { name: /^打开 .* 明细$/ })).toEqual([
+      inbox.getByRole("button", { name: "打开 inbox 无逐字稿 明细" }),
+      inbox.getByRole("button", { name: "打开 inbox 已保存 明细" }),
+    ]);
+  });
+
+  it("shows the empty filter and refreshes transcript availability after reading an episode", async () => {
+    let hasTranscript = false;
+    apiMocks.listQueue.mockImplementation(async (queue: ConsumptionQueue) => ({
+      ...queuePayload(queue),
+      items: queue === "inbox" ? [{ ...inboxItem, has_transcript: hasTranscript }] : [],
+    }));
+
+    render(<InboxPageClient />);
+    const inbox = within(queueSection("inbox"));
+    const filters = within(screen.getByRole("group", { name: "转写状态筛选" }));
+    fireEvent.click(await filters.findByRole("button", { name: "已转写 0" }));
+    expect(inbox.getByText("此队列暂无已转写的单集。")).toBeVisible();
+
+    fireEvent.click(filters.getByRole("button", { name: "全部" }));
+    fireEvent.click(inbox.getByRole("button", { name: "打开 可处理单集 明细" }));
+    await screen.findByRole("main", { name: "可处理单集" });
+    hasTranscript = true;
+    fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
+
+    expect(await filters.findByRole("button", { name: "已转写 1" })).toBeVisible();
+    expect(inbox.getByRole("button", { name: "打开 可处理单集 明细" })).toHaveAccessibleDescription("已转写");
   });
 
   it("renders mixed Show Notes from the public display document with semantic structure", async () => {
