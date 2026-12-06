@@ -26,6 +26,7 @@ import {
   IconArrowsExchange,
   IconCircleCheck,
   IconClock,
+  IconFileCheck,
   IconGripVertical,
   IconRefresh,
 } from "@tabler/icons-react";
@@ -56,6 +57,7 @@ interface ConsumptionQueueColumnProps {
   queue: ConsumptionQueue;
   items: ConsumptionItem[];
   count: number;
+  transcriptOnly: boolean;
   hasMore: boolean;
   isLoading: boolean;
   error: string | null;
@@ -107,6 +109,7 @@ function ConsumptionCard({
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const currentQueue = item.queue_state;
   const menuId = `consumption-move-menu-${item.episode_id}`;
+  const transcriptStatusId = `consumption-transcript-${item.episode_id}`;
   const coverSource = getOptimizedImageUrl(
     getEpisodeCoverSource(item) || "",
     96,
@@ -246,6 +249,7 @@ function ConsumptionCard({
         onClick={(event) => onOpen(item, event.currentTarget)}
         id={`episode-entry-inbox-${item.episode_id}`}
         aria-label={`打开 ${item.episode_title} 明细`}
+        aria-describedby={item.has_transcript ? transcriptStatusId : undefined}
       >
         <span className={styles.coverFrame} aria-hidden="true">
           {coverSource ? (
@@ -280,6 +284,12 @@ function ConsumptionCard({
             <span aria-hidden="true">·</span>
             {formatPublishedDate(item.published_date)}
           </span>
+          {item.has_transcript && (
+            <span className={styles.transcriptSignal} id={transcriptStatusId}>
+              <IconFileCheck size={14} stroke={1.8} aria-hidden="true" />
+              已转写
+            </span>
+          )}
         </span>
       </button>
 
@@ -602,6 +612,7 @@ export default function ConsumptionQueueColumn({
   queue,
   items,
   count,
+  transcriptOnly,
   hasMore,
   isLoading,
   error,
@@ -646,8 +657,8 @@ export default function ConsumptionQueueColumn({
               查看全部
             </Link>
           )}
-          <span className={styles.queueCount} aria-label={`${count} 项`}>
-            {queue === "focus" ? `${count} / ${focusLimit}` : count}
+          <span className={styles.queueCount} aria-label={`${count} 项${transcriptOnly ? "已转写" : ""}`}>
+            {queue === "focus" && !transcriptOnly ? `${count} / ${focusLimit}` : count}
           </span>
         </div>
       </header>
@@ -693,7 +704,9 @@ export default function ConsumptionQueueColumn({
               : ""
           }`}
         >
-          <p className={styles.queueEmpty}>{presentation.empty}</p>
+          <p className={styles.queueEmpty}>
+            {transcriptOnly ? "此队列暂无已转写的单集。" : presentation.empty}
+          </p>
         </div>
       ) : (
         <div

@@ -366,23 +366,9 @@ func (s *ConsumptionService) readQueueSnapshot(
 		return QueueSnapshot{}, err
 	}
 
-	episodeIDs := make([]uint, len(states))
-	for index := range states {
-		episodeIDs[index] = states[index].EpisodeID
-	}
-	completionTimes, err := completionTimesForEpisodeIDs(tx, episodeIDs)
+	items, err := buildQueueItems(tx, states, s.now().UTC())
 	if err != nil {
 		return QueueSnapshot{}, err
-	}
-	now := s.now().UTC()
-	items := make([]ConsumptionItem, 0, len(states))
-	for index := range states {
-		var completedAt *time.Time
-		if value, exists := completionTimes[states[index].EpisodeID]; exists {
-			valueCopy := value
-			completedAt = &valueCopy
-		}
-		items = append(items, buildConsumptionItem(states[index], completedAt, now))
 	}
 	return QueueSnapshot{
 		QueueState: queueState,
@@ -415,19 +401,9 @@ func (s *ConsumptionService) readRecentCompletionSnapshot(
 	if hasMore {
 		states = states[:RecentCompletionLimit]
 	}
-	episodeIDs := make([]uint, len(states))
-	for index := range states {
-		episodeIDs[index] = states[index].EpisodeID
-	}
-	completionTimes, err := completionTimesForEpisodeIDs(tx, episodeIDs)
+	items, err := buildQueueItems(tx, states, s.now().UTC())
 	if err != nil {
 		return QueueSnapshot{}, err
-	}
-	now := s.now().UTC()
-	items := make([]ConsumptionItem, 0, len(states))
-	for index := range states {
-		completedAt := completionTimes[states[index].EpisodeID]
-		items = append(items, buildConsumptionItem(states[index], &completedAt, now))
 	}
 	return QueueSnapshot{
 		QueueState: models.QueueStateDone,
@@ -435,6 +411,32 @@ func (s *ConsumptionService) readRecentCompletionSnapshot(
 		Items:      items,
 		HasMore:    hasMore,
 	}, nil
+}
+
+func buildQueueItems(db *gorm.DB, states []models.EpisodeTriageDecision, now time.Time) ([]ConsumptionItem, error) {
+	episodeIDs := make([]uint, len(states))
+	for index := range states {
+		episodeIDs[index] = states[index].EpisodeID
+	}
+	completionTimes, err := completionTimesForEpisodeIDs(db, episodeIDs)
+	if err != nil {
+		return nil, err
+	}
+	transcripts, err := currentTranscriptsForEpisodes(db, episodeIDs)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]ConsumptionItem, 0, len(states))
+	for _, state := range states {
+		var completedAt *time.Time
+		if value, exists := completionTimes[state.EpisodeID]; exists {
+			completedAt = &value
+		}
+		item := buildConsumptionItem(state, completedAt, now)
+		item.HasTranscript = transcripts[state.EpisodeID]
+		items = append(items, item)
+	}
+	return items, nil
 }
 
 func (s *ConsumptionService) snapshotsForQueues(

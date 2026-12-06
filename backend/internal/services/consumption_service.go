@@ -63,6 +63,7 @@ type ConsumptionItem struct {
 	DismissedAt       *time.Time                    `json:"dismissed_at,omitempty"`
 	QueueUpdatedAt    *time.Time                    `json:"queue_updated_at,omitempty"`
 	CompletedAt       *time.Time                    `json:"completed_at,omitempty"`
+	HasTranscript     bool                          `json:"has_transcript"`
 	InProgressAt      *time.Time                    `json:"in_progress_at,omitempty"`
 	ReadAt            *time.Time                    `json:"read_at,omitempty"`
 	ActivityAt        *time.Time                    `json:"activity_at,omitempty"`
@@ -254,12 +255,36 @@ func (s *ConsumptionService) GetItem(episodeID uint) (*ConsumptionItem, error) {
 		return nil, err
 	}
 	item := buildConsumptionItem(state, completedAt, s.now().UTC())
+	transcripts, err := currentTranscriptsForEpisodes(s.db, []uint{episodeID})
+	if err != nil {
+		return nil, err
+	}
+	item.HasTranscript = transcripts[episodeID]
 	sources, err := s.collectionSources(episodeID)
 	if err != nil {
 		return nil, err
 	}
 	item.CollectionSources = sources
 	return &item, nil
+}
+
+func currentTranscriptsForEpisodes(db *gorm.DB, episodeIDs []uint) (map[uint]bool, error) {
+	transcripts := make(map[uint]bool)
+	if len(episodeIDs) == 0 {
+		return transcripts, nil
+	}
+	var artifacts []models.EpisodeArtifactSet
+	if err := db.Select("episode_id", "transcript_sha256").
+		Where("episode_id IN ? AND is_current = ?", episodeIDs, true).
+		Find(&artifacts).Error; err != nil {
+		return nil, err
+	}
+	for _, artifact := range artifacts {
+		if artifact.HasTranscript() {
+			transcripts[artifact.EpisodeID] = true
+		}
+	}
+	return transcripts, nil
 }
 
 // collectionSources 读取精简采纳来源摘要；删除清单后仍保留可解释来源。

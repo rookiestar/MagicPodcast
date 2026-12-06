@@ -896,7 +896,7 @@ func (s *Service) hydrateArtifactCapabilities(
 	}
 	artifact.Capabilities = models.EpisodeArtifactCapabilities{
 		MinutesSummary:     sha256Pattern.MatchString(artifact.MinutesSummarySHA256),
-		Transcript:         sha256Pattern.MatchString(artifact.TranscriptSHA256),
+		Transcript:         artifact.HasTranscript(),
 		StructuredTimeline: sha256Pattern.MatchString(artifact.TranscriptTimelineSHA256),
 		LegacyEpisodeNotes: sha256Pattern.MatchString(artifact.NotesSHA256),
 	}

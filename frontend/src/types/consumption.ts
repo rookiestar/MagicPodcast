@@ -38,6 +38,7 @@ export interface ConsumptionItem {
   dismissed_at?: string;
   queue_updated_at?: string;
   completed_at?: string;
+  has_transcript?: boolean;
   in_progress_at?: string;
   read_at?: string;
   activity_at?: string;
