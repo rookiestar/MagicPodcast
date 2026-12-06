@@ -19,6 +19,10 @@
   font-weight: 650;
 }
 
+.list + .heading {
+  margin-top: 4px;
+}
+
 .list {
   max-height: min(176px, 32dvh);
   overflow-y: auto;
@@ -46,7 +50,7 @@
   white-space: nowrap;
 }
 
-.undo {
+.action {
   flex: 0 0 auto;
   min-height: 44px;
   min-width: 48px;
@@ -59,16 +63,16 @@
   cursor: pointer;
 }
 
-.undo:hover:not(:disabled) {
+.action:hover:not(:disabled) {
   background: #eef3eb;
 }
 
-.undo:focus-visible {
+.action:focus-visible {
   outline: 2px solid #31583e;
   outline-offset: -2px;
 }
 
-.undo:disabled {
+.action:disabled {
   opacity: 0.55;
   cursor: wait;
 }

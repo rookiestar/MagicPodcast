@@ -1,17 +1,21 @@
 import {
   fireEvent,
-  render,
+  render as renderView,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ConsumptionDetailPanel from "../ConsumptionDetailPanel";
+import { CompletionUndoProvider } from "../CompletionUndoProvider";
 import type { ConsumptionItem } from "@/types/consumption";
 import type {
   EpisodeCopilotActivity,
   EpisodeCopilotStreamEvent,
 } from "@/types/episodeCopilot";
+
+const render = (view: Parameters<typeof renderView>[0]) =>
+  renderView(view, { wrapper: CompletionUndoProvider });
 
 /**
  * The single new automation seam for the chat-first copilot (#307): the real
