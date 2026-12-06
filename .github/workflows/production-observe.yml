@@ -1,0 +1,44 @@
+name: Production post-deploy observation
+
+on:
+  workflow_run:
+    workflows: [Production deploy]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  observe:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    name: Observe production for 60 seconds
+    runs-on: [self-hosted, macos, magicpodcast-production]
+    timeout-minutes: 10
+    env:
+      DEPLOY_RUN_ID: ${{ github.event.workflow_run.id }}
+      DEPLOY_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - name: Fetch the pinned observer and deployment baseline
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          observation_dir="$(mktemp -d "$RUNNER_TEMP/release-observation.XXXXXX")"
+          gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/scripts/observe-production-release.mjs" \
+            -f ref="$GITHUB_SHA" > "$observation_dir/observe.mjs"
+          gh run download "$DEPLOY_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "backend-baseline-${DEPLOY_RUN_ID}-${DEPLOY_RUN_ATTEMPT}" \
+            --dir "$observation_dir/baseline"
+          echo "directory=$observation_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Verify original backend and production requests
+        env:
+          OBSERVATION_DIR: ${{ steps.inputs.outputs.directory }}
+        run: node "$OBSERVATION_DIR/observe.mjs" observe "$OBSERVATION_DIR/baseline/backend-${DEPLOY_RUN_ID}-${DEPLOY_RUN_ATTEMPT}.json"

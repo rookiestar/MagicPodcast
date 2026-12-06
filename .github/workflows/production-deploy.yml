@@ -160,6 +160,33 @@ jobs:
           set -euo pipefail
           "$GITHUB_WORKSPACE/scripts/production-deploy.sh" deploy "$DEPLOY_SHA"
 
+      - name: Check out observation tools for a historical release
+        if: needs.preflight.outputs.deploy_sha != github.sha
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: release-workflow
+          persist-credentials: false
+
+      - name: Record backend before runner cleanup
+        env:
+          DEPLOY_SHA: ${{ needs.preflight.outputs.deploy_sha }}
+          DEPLOY_RUN_ID: ${{ github.run_id }}
+          DEPLOY_RUN_ATTEMPT: ${{ github.run_attempt }}
+          WORKFLOW_TOOLS: ${{ needs.preflight.outputs.deploy_sha == github.sha && '.' || 'release-workflow' }}
+        run: |
+          set -euo pipefail
+          [ "$(git -C "$PRODUCTION_DIR" rev-parse HEAD)" = "$DEPLOY_SHA" ]
+          node "$WORKFLOW_TOOLS/scripts/observe-production-release.mjs" capture "$RUNNER_TEMP/backend-${DEPLOY_RUN_ID}-${DEPLOY_RUN_ATTEMPT}.json"
+
+      - name: Publish observation baseline
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/backend-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Preserve release diagnostics
         id: diagnostics
         continue-on-error: true
