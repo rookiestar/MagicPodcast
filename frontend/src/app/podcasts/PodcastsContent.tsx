@@ -176,8 +176,13 @@ export default function PodcastsContent({ headingFontClassName = "", initialPage
   );
 
   const defaultTagCount = getDefaultPodcastTagCount(isMobile);
-  const displayTags = getVisiblePodcastTags(tags, showAllTags, defaultTagCount);
-  const hasMoreTags = hasMorePodcastTags(tags, defaultTagCount);
+  const displayTags = getVisiblePodcastTags(
+    tags,
+    showAllTags,
+    defaultTagCount,
+    selectedTagIds,
+  );
+  const hasMoreTags = showAllTags || hasMorePodcastTags(tags, displayTags.length);
   const listDescription = getPodcastListDescription(
     totalCount,
     selectedTagIds.length,
