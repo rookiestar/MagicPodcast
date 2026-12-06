@@ -24,8 +24,9 @@ func (h *ImageHandler) StoredCover(db *gorm.DB) gin.HandlerFunc {
 			c.Status(http.StatusBadRequest)
 			return
 		}
-		version := c.Param("version")
-		if _, err := strconv.ParseUint(version, 16, 32); len(version) != 8 || err != nil || c.Request.URL.RawQuery != "" {
+		version, size := c.Param("version"), c.Param("size")
+		if _, err := strconv.ParseUint(version, 16, 32); len(version) != 8 || err != nil ||
+			c.Request.URL.RawQuery != "" || (size != "" && size != "small") {
 			c.Status(http.StatusBadRequest)
 			return
 		}
@@ -71,7 +72,13 @@ func (h *ImageHandler) StoredCover(db *gorm.DB) gin.HandlerFunc {
 		}
 		// The legacy proxy must never reuse a cached response
 		// fetched under this route's broader policy.
-		h.serveRemoteImage(c, target, h.coverClient, "cover:"+target.String())
+		if size == "small" {
+			if thumbnail := xiaoyuzhouCoverThumbnail(target); thumbnail != nil {
+				h.serveRemoteImage(c, thumbnail, h.coverClient, "cover:small:"+target.String(), target)
+				return
+			}
+		}
+		h.serveRemoteImage(c, target, h.coverClient, "cover:"+target.String(), nil)
 	}
 }
 
@@ -89,4 +96,20 @@ func validatePublicCoverURL(rawURL string) (*url.URL, error) {
 		return nil, errImageHostNotAllow
 	}
 	return target, nil
+}
+
+// Only unsigned image.xyzcdn.net originals have the verified @small variant.
+func xiaoyuzhouCoverThumbnail(original *url.URL) *url.URL {
+	if normalizeImageHostname(original.Hostname()) != "image.xyzcdn.net" ||
+		original.RawQuery != "" || original.ForceQuery || original.Fragment != "" ||
+		original.Path == "" || strings.HasSuffix(original.Path, "/") ||
+		strings.Contains(original.Path, "@") {
+		return nil
+	}
+	thumbnail := *original
+	thumbnail.Path += "@small"
+	if thumbnail.RawPath != "" {
+		thumbnail.RawPath += "@small"
+	}
+	return &thumbnail
 }

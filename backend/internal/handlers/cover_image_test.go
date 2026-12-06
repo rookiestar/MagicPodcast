@@ -99,3 +99,50 @@ func pngCoverResponse() *http.Response {
 		Body:       io.NopCloser(bytes.NewReader([]byte("\x89PNG\r\n\x1a\n"))),
 	}
 }
+
+func TestStoredCoverPrefersXiaoyuzhouThumbnailAndFallsBackToOriginal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.Exec("CREATE TABLE episodes (id INTEGER PRIMARY KEY, image_url TEXT, deleted_at DATETIME)").Error)
+	require.NoError(t, db.Exec(`INSERT INTO episodes (id, image_url) VALUES
+		(1, 'https://image.xyzcdn.net/cover.jpg'),
+		(2, 'https://image.xyzcdn.net/missing-thumbnail.png'),
+		(3, 'https://another.example.com/original.png'),
+		(4, 'https://image.xyzcdn.net/existing.png@thumbnail'),
+		(5, 'https://image.xyzcdn.net/signed.png?token=example')`).Error)
+
+	handler := NewImageHandler()
+	var requests []string
+	handler.coverClient.Transport = imageRoundTripper(func(req *http.Request) (*http.Response, error) {
+		requests = append(requests, req.URL.String())
+		res := pngCoverResponse()
+		if req.URL.Path == "/missing-thumbnail.png@small" {
+			res.StatusCode = http.StatusNotFound
+		}
+		return res, nil
+	})
+	router := gin.New()
+	router.GET("/images/covers/:kind/:id/:version/:size", handler.StoredCover(db))
+	for _, test := range []struct {
+		path string
+		want []string
+	}{
+		{"1", []string{"https://image.xyzcdn.net/cover.jpg@small"}},
+		{"2", []string{"https://image.xyzcdn.net/missing-thumbnail.png@small", "https://image.xyzcdn.net/missing-thumbnail.png"}},
+		{"3", []string{"https://another.example.com/original.png"}},
+		{"4", []string{"https://image.xyzcdn.net/existing.png@thumbnail"}},
+		{"5", []string{"https://image.xyzcdn.net/signed.png?token=example"}},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			requests = nil
+			result := httptest.NewRecorder()
+			router.ServeHTTP(result, httptest.NewRequest(http.MethodGet, "/images/covers/episodes/"+test.path+"/00000000/small", nil))
+			require.Equal(t, http.StatusOK, result.Code)
+			require.Equal(t, test.want, requests)
+		})
+	}
+}

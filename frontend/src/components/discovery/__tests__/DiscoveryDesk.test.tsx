@@ -257,6 +257,23 @@ describe("DiscoveryDesk", () => {
     );
   });
 
+  it("uses the episode thumbnail before falling back to the podcast cover once", () => {
+    const candidate = {
+      ...candidates[0],
+      image_url: "https://image.xyzcdn.net/wrong-content-type.jpg",
+    };
+    render(<DiscoveryDesk candidates={[candidate]} />);
+    const cover = () => screen.getByRole("img", { name: "声东击西封面" });
+    expect(cover().getAttribute("src")).toMatch(/^\/images\/covers\/episodes\/11\/[0-9a-f]{8}\/small$/);
+
+    fireEvent.error(cover());
+    expect(cover().getAttribute("src")).toMatch(/^\/images\/covers\/podcasts\/1\/[0-9a-f]{8}\/small$/);
+
+    fireEvent.error(cover());
+    expect(screen.getByText("暂无封面")).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "声东击西封面" })).not.toBeInTheDocument();
+  });
+
   it("keeps unsaved preview notes when closing the editor is rejected", async () => {
     window.history.replaceState({}, "", "/discovery?episode=11");
     vi.stubGlobal("confirm", vi.fn(() => false));

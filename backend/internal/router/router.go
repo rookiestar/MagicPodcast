@@ -160,7 +160,9 @@ func SetupRouter(options ...Option) *gin.Engine {
 	image := r.Group("/images")
 	{
 		image.GET("/proxy", imageOperation, imageHandler.ProxyImage)
-		image.GET("/covers/:kind/:id/:version", imageOperation, imageHandler.StoredCover(database.GetDB()))
+		storedCover := imageHandler.StoredCover(database.GetDB())
+		image.GET("/covers/:kind/:id/:version", imageOperation, storedCover)
+		image.GET("/covers/:kind/:id/:version/:size", imageOperation, storedCover)
 		image.GET("/health", imageHandler.Health)
 	}
 
