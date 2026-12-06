@@ -10,6 +10,9 @@ const backend = 'http://127.0.0.1:8080';
 const origin = 'http://127.0.0.1:8088';
 const observationSeconds = 60;
 const intervalSeconds = 3;
+const captureRequestTimeoutMs = 5000;
+const captureRetryDelayMs = 1000;
+const captureAttempts = 3;
 const releaseIdPattern = /^(\d{8}T\d{6}Z)-([0-9a-f]{7,40})-\d+$/;
 
 async function backendProcess() {
@@ -25,9 +28,9 @@ async function backendProcess() {
   return { pid, startedAt };
 }
 
-async function load(url, format = 'json') {
-  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(2500) });
-  if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+async function load(url, format = 'json', timeoutMs = 2500) {
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
+  if (response.status !== 200) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
   return format === 'text' ? response.text() : response.json();
 }
 
@@ -68,19 +71,46 @@ function supersedingRelease(baseline, backendReady, originReady) {
   return version;
 }
 
-export async function capture(run, sha, { readProcess = backendProcess, get = load } = {}) {
-  const first = await readProcess();
-  const ready = await get(`${backend}/ready`);
-  checkReady(ready, ready);
-  const last = await readProcess();
-  if (first.pid !== last.pid || first.startedAt !== last.startedAt) {
+async function checkCaptureProcess(first, readProcess) {
+  const current = await readProcess();
+  if (first.pid !== current.pid || first.startedAt !== current.startedAt) {
     throw new Error('Backend process changed while capturing the deployment baseline');
   }
-  const baseline = {
-    ...run, sha, releaseId: ready.release_id, frontendBuildId: ready.frontend_build_id, ...first,
-  };
-  checkBaseline(baseline, run);
-  return baseline;
+}
+
+function isTransientCaptureError(error) {
+  return ['TimeoutError', 'AbortError'].includes(error.name)
+    || [502, 503, 504].includes(error.status)
+    || ['ECONNREFUSED', 'ECONNRESET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'].includes(error.cause?.code);
+}
+
+export async function capture(run, sha, {
+  readProcess = backendProcess, get = load, delay = sleep, log = console.log,
+} = {}) {
+  const first = await readProcess();
+  for (let attempt = 1; ; attempt++) {
+    let ready;
+    try {
+      ready = await get(`${backend}/ready`, 'json', captureRequestTimeoutMs);
+    } catch (error) {
+      const failure = `Deployment baseline /ready attempt ${attempt}/${captureAttempts}: ${error.cause?.code ?? error.message}`;
+      if (!isTransientCaptureError(error) || attempt === captureAttempts) {
+        throw new Error(failure, { cause: error });
+      }
+      log(`${failure}. Retrying in ${captureRetryDelayMs}ms.`);
+      await delay(captureRetryDelayMs);
+      // A retry must never replace the process identity recorded before cleanup.
+      await checkCaptureProcess(first, readProcess);
+      continue;
+    }
+    checkReady(ready, ready);
+    await checkCaptureProcess(first, readProcess);
+    const baseline = {
+      ...run, sha, releaseId: ready.release_id, frontendBuildId: ready.frontend_build_id, ...first,
+    };
+    checkBaseline(baseline, run);
+    return baseline;
+  }
 }
 
 export async function observe(baseline, run, {

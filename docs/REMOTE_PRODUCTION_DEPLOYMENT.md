@@ -113,6 +113,8 @@ data_profile=production
 
 成功的生产发布会自动触发 GitHub Actions 中独立的 **Production post-deploy observation**。发布任务在退出前记录后端监听进程的 PID、启动时间和版本信息，观察任务等整个发布流程完成后才开始。它每隔 3 秒检查一次，持续 60 秒，同时访问 Mac mini 上的后端就绪接口、Nginx 就绪接口、实际查询接口和 Discovery 页面。
 
+发布切换后记录观察基线时，后端就绪请求每次最多等待 5 秒，遇到超时、短暂连接错误或暂未就绪的响应时最多请求 3 次，间隔 1 秒。期间始终核对最初记录的后端进程。版本不匹配、后端进程更换或持续无法就绪都视为基线记录失败，并在发布日志注明原因。
+
 进程更换、版本与发布记录不符，或任意一次请求失败，都会让观察任务标记失败并记录发生时间。如果观察开始前两个就绪接口都已确认服务切到了更新的版本，本次观察会记录「已被后续发布取代，未完成验收」。观察结果与原发布结果分别显示。值班时等观察任务也通过，再确认本次发布完成。
 
 生产前端构建会将静态资源放在 `/__magicpodcast/releases/<release-id>/_next/static/` 命名空间下，并由 Nginx 对该版本化路径做长期缓存。这样即使 Turbopack 复用 chunk 文件名，浏览器和代理也不会复用旧发布的 bundle；发布验证会检查 HTML 中的静态资源引用都带有当前 release ID。Mac mini 的实际 Nginx 配置位于 `/opt/homebrew/etc/nginx/servers/magicpodcast.conf`，修改后必须先执行 `nginx -t` 再 reload。

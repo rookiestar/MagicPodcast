@@ -19,14 +19,82 @@ async function temp(t) { const p = await mkdtemp(path.join(tmpdir(), 'release-re
 async function until(fn) { for (let i = 0; i < 200; i++) { if (await fn()) return; await new Promise(r => setTimeout(r, 25)); } throw new Error('fixture did not reach expected state'); }
 const now = '2026-09-13T00:00:00Z';
 
+const observationRun = { runId: '1548', runAttempt: '2' };
+const observationSha = 'abc1234'.padEnd(40, '0');
+const observationReady = {
+  status: 'ok', database: 'ok', data_profile: 'production', build_mode: 'release',
+  release_id: '20261206T093039Z-abc1234-10378', frontend_build_id: 'build-id',
+};
+const processIdentity = { pid: '11923', startedAt: 'Sun Dec  6 17:32:25 2026' };
+
+test('baseline capture recovers from transient readiness failures', async () => {
+  const requests = [];
+  const delays = [];
+  const messages = [];
+  const baseline = await capture(observationRun, observationSha, {
+    readProcess: async () => processIdentity,
+    get: async (...args) => {
+      requests.push(args);
+      if (requests.length === 1) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      if (requests.length === 2) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+      return observationReady;
+    },
+    delay: async ms => { delays.push(ms); },
+    log: message => messages.push(message),
+  });
+  assert.deepEqual(baseline, {
+    ...observationRun, sha: observationSha, releaseId: observationReady.release_id,
+    frontendBuildId: observationReady.frontend_build_id, ...processIdentity,
+  });
+  assert.deepEqual(requests, Array.from({ length: 3 }, () => ['http://127.0.0.1:8080/ready', 'json', 5000]));
+  assert.deepEqual(delays, [1000, 1000]);
+  assert.equal(messages.length, 2);
+  assert.match(messages[0], /attempt 1\/3.*timeout.*Retrying/);
+  assert.match(messages[1], /attempt 2\/3.*HTTP 503.*Retrying/);
+});
+
+test('baseline capture reports a persistent readiness failure after three attempts', async () => {
+  let requests = 0;
+  let delays = 0;
+  await assert.rejects(capture(observationRun, observationSha, {
+    readProcess: async () => processIdentity,
+    get: async () => {
+      requests++;
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    },
+    delay: async () => { delays++; },
+    log: () => {},
+  }), /attempt 3\/3.*timeout/);
+  assert.equal(requests, 3);
+  assert.equal(delays, 2);
+});
+
+test('baseline capture stops on a wrong version or a replaced backend', async () => {
+  const readProcess = async () => processIdentity;
+  const unexpectedRetry = () => assert.fail('Should not retry a wrong version');
+  await assert.rejects(capture(observationRun, observationSha, {
+    readProcess, delay: unexpectedRetry,
+    get: async () => ({ ...observationReady, release_id: '20261206T093039Z-add4321-10378' }),
+  }), /baseline is invalid/);
+
+  let restarted = false;
+  let requests = 0;
+  await assert.rejects(capture(observationRun, observationSha, {
+    readProcess: async () => restarted ? { ...processIdentity, startedAt: 'new start time' } : processIdentity,
+    get: async () => {
+      requests++;
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    },
+    delay: async () => { restarted = true; },
+    log: () => {},
+  }), /Backend process changed/);
+  assert.equal(requests, 1);
+});
+
 test('post-deploy observation checks the original process and four requests over a full minute', async () => {
-  const run = { runId: '1548', runAttempt: '2' };
-  const sha = 'abc1234'.padEnd(40, '0');
-  const ready = {
-    status: 'ok', database: 'ok', data_profile: 'production', build_mode: 'release',
-    release_id: '20261206T093039Z-abc1234-10378', frontend_build_id: 'build-id',
-  };
-  const processIdentity = { pid: '11923', startedAt: 'Sun Dec  6 17:32:25 2026' };
+  const run = observationRun;
+  const sha = observationSha;
+  const ready = observationReady;
   let elapsed = 0;
   const readProcess = async () => processIdentity;
   const get = async (url) => {
