@@ -60,6 +60,7 @@ import EpisodeProcessingPanel, {
   type EpisodeProcessingHeaderState,
 } from "./EpisodeProcessingPanel";
 import QueueIcon from "./QueueIcon";
+import { useCompletionUndo } from "./CompletionUndoProvider";
 import styles from "./InboxPage.module.css";
 import { useMenuPopover } from "./useMenuPopover";
 
@@ -717,6 +718,8 @@ export default function ConsumptionDetailPanel({
   readFailure,
   onRetryRead,
 }: ConsumptionDetailPanelProps) {
+  const { recordTranscriptionCompletion } = useCompletionUndo();
+  const { episode_id: episodeId, episode_title: fullEpisodeTitle } = item;
   const detailScrollRef = useRef<HTMLDivElement>(null);
   const showNotesSectionRef = useRef<HTMLElement>(null);
   const [showNotesLocation, setShowNotesLocation] = useState<{ timestamp?: string } | null>(null);
@@ -768,10 +771,6 @@ export default function ConsumptionDetailPanel({
     },
     [routeState],
   );
-  // One-shot “转写已完成” notice: fires only when this detail session observed
-  // the run go from in-progress to completed — never on first load, polling,
-  // or tab switches (#314).
-  const [completionNotice, setCompletionNotice] = useState(false);
   const processingTurnedActiveRef = useRef(false);
   const [loadedShowNotes, setLoadedShowNotes] = useState<ShowNotesLoadState>({
     episodeId: item.episode_id,
@@ -839,7 +838,6 @@ export default function ConsumptionDetailPanel({
     detailTabScrollTopRef.current = {};
     setLocalTab("show-notes");
     setProcessingHeader(INITIAL_PROCESSING_HEADER);
-    setCompletionNotice(false);
     processingTurnedActiveRef.current = false;
   }, [item.episode_id]);
 
@@ -967,8 +965,7 @@ export default function ConsumptionDetailPanel({
     [activeTab, setActiveTab],
   );
 
-  // The transcript entry is fixed, so completion is announced once per session
-  // instead of steering the active tab.
+  // Announce only when the open detail observed the run in progress (#314).
   useEffect(() => {
     if (processingHeader.kind === "active") {
       processingTurnedActiveRef.current = true;
@@ -977,9 +974,9 @@ export default function ConsumptionDetailPanel({
       processingTurnedActiveRef.current
     ) {
       processingTurnedActiveRef.current = false;
-      setCompletionNotice(true);
+      recordTranscriptionCompletion(episodeId, fullEpisodeTitle);
     }
-  }, [processingHeader.kind]);
+  }, [episodeId, fullEpisodeTitle, processingHeader.kind, recordTranscriptionCompletion]);
 
   const openCopilot = () => {
     setReturnToConversation(false);
@@ -1213,21 +1210,6 @@ export default function ConsumptionDetailPanel({
                   <IconRefresh size={18} stroke={1.8} aria-hidden="true" />
                 </button>
               )}
-            </div>
-          )}
-
-          {completionNotice && (
-            <div className={styles.completionNotice} role="status">
-              <span>转写已完成</span>
-              <button
-                type="button"
-                className={styles.iconButton}
-                onClick={() => setCompletionNotice(false)}
-                aria-label="关闭转写完成提示"
-                title="关闭提示"
-              >
-                <IconX size={18} stroke={1.8} aria-hidden="true" />
-              </button>
             </div>
           )}
 

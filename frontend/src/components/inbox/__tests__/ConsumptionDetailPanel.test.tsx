@@ -1,7 +1,7 @@
 import {
   act,
   fireEvent,
-  render,
+  render as renderView,
   screen,
   waitFor,
   within,
@@ -9,12 +9,16 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ConsumptionDetailPanel from "../ConsumptionDetailPanel";
+import { CompletionUndoProvider } from "../CompletionUndoProvider";
 import type { ConsumptionItem } from "@/types/consumption";
 import type {
   ArtifactContent,
   EpisodeArtifactSet,
   ProcessingRun,
 } from "@/types/processing";
+
+const render = (view: Parameters<typeof renderView>[0]) =>
+  renderView(view, { wrapper: CompletionUndoProvider });
 
 const apiMocks = vi.hoisted(() => ({
   getItem: vi.fn(),
@@ -1631,7 +1635,7 @@ describe("ConsumptionDetailPanel", () => {
       expect(within(dialog).getByRole("button", {name: "运行日志"})).toHaveAttribute("aria-expanded", "true");
     });
 
-    it("announces 转写已完成 once for an observed active-to-completed run", async () => {
+    it.each(["自动关闭", "手动关闭"])("announces an observed completion once with %s", async (dismissal) => {
       vi.useFakeTimers();
       try {
         const activeRun: ProcessingRun = {
@@ -1671,7 +1675,10 @@ describe("ConsumptionDetailPanel", () => {
         await act(async () => {
           await vi.advanceTimersByTimeAsync(4000);
         });
-        expect(within(dialog).getAllByText("转写已完成")).toHaveLength(1);
+        const notice = screen.getByRole("complementary", { name: "完成提示" });
+        expect(notice).toHaveTextContent("转写已完成");
+        expect(within(notice).getByRole("status", { name: `${item.episode_title} 转写已完成` })).toBeVisible();
+        expect(dialog).not.toContainElement(notice);
         expect(
           within(dialog).getByRole("tab", { name: "Show Notes" }),
         ).toHaveAttribute("aria-selected", "true");
@@ -1679,17 +1686,27 @@ describe("ConsumptionDetailPanel", () => {
           within(dialog).getByRole("tab", { name: "转写" }),
         ).toBeVisible();
 
+        if (dismissal === "手动关闭") {
+          fireEvent.click(
+            within(notice).getByRole("button", { name: `关闭转写完成提示 ${item.episode_title}` }),
+          );
+        } else {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(4999);
+          });
+          expect(notice).toBeVisible();
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(1);
+          });
+        }
+        expect(notice).not.toBeInTheDocument();
+
         // Later polls and tab switches never repeat the announcement.
         await act(async () => {
           await vi.advanceTimersByTimeAsync(12000);
         });
         fireEvent.click(within(dialog).getByRole("tab", { name: "笔记" }));
         fireEvent.click(within(dialog).getByRole("tab", { name: "转写" }));
-        expect(within(dialog).getAllByText("转写已完成")).toHaveLength(1);
-
-        fireEvent.click(
-          screen.getByRole("button", { name: "关闭转写完成提示" }),
-        );
         expect(screen.queryByText("转写已完成")).not.toBeInTheDocument();
       } finally {
         vi.useRealTimers();

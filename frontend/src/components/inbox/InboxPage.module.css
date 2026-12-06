@@ -896,19 +896,6 @@
   border-inline-start: 1px solid var(--editorial-rule);
 }
 
-.completionNotice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin: 15px 30px 0;
-  padding: 9px 9px 9px 12px;
-  border: 1px solid var(--rule);
-  background: rgba(255, 250, 240, 0.72);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
 .secondaryCommand {
   display: inline-flex;
   flex: 0 0 auto;
@@ -3827,8 +3814,7 @@
   }
 
 
-  .detailNotice,
-  .completionNotice {
+  .detailNotice {
     margin: 12px 14px 0;
   }
 
