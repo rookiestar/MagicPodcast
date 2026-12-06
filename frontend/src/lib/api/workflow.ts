@@ -1,5 +1,5 @@
 import { api } from "./client";
-import { handleResponse, handleVoidResponse } from "./client";
+import { handleResponse, handleVoidResponse, inlineApiErrorConfig } from "./client";
 import type {
   ApiResponse,
   Workflow,
@@ -132,6 +132,7 @@ export const workflowApi = {
     const response = await api.post<ApiResponse<void>>(
       `/api/v1/jobs/${id}/compensate-failed`,
       { confirmation_text: confirmationText },
+      inlineApiErrorConfig,
     );
     handleVoidResponse(response);
   },

@@ -1,9 +1,17 @@
-.notice {
+.viewport {
   position: fixed;
   right: max(20px, env(safe-area-inset-right));
   bottom: max(20px, env(safe-area-inset-bottom));
   z-index: 70;
   width: min(336px, calc(100% - 32px));
+  display: grid;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.notice {
+  min-width: 0;
+  pointer-events: auto;
   border: 1px solid #b9c5b7;
   border-radius: 10px;
   padding: 10px 12px 6px;
@@ -50,6 +58,22 @@
   white-space: nowrap;
 }
 
+.message {
+  flex: 1;
+  min-width: 0;
+  padding-block: 6px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.message[data-tone="warning"] {
+  color: #75441f;
+}
+
+.message[data-tone="error"] {
+  color: #842c22;
+}
+
 .action {
   flex: 0 0 auto;
   min-height: 44px;
@@ -84,9 +108,15 @@
 }
 
 @media (max-width: 640px) {
-  .notice {
+  .viewport {
     inset-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
     bottom: max(12px, env(safe-area-inset-bottom));
     width: auto;
+  }
+}
+
+@media (width < 768px) {
+  :global(body:has(.mobile-bottom-nav)) .viewport {
+    bottom: calc(var(--app-mobile-nav-height) + max(12px, env(safe-area-inset-bottom)));
   }
 }

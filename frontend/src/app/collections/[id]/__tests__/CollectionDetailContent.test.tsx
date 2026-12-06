@@ -342,4 +342,12 @@ it("keeps a successful adoption visible when follow-up readback fails", async ()
     screen.getAllByRole("heading", { name: "穿透半导体迷雾" }).length,
   ).toBeGreaterThan(0);
   expect(await screen.findByText(/最新清单暂时无法读取/)).toBeInTheDocument();
+
+  detailMock.mockResolvedValue(makeDetail({
+    items: [makeItem({ adopted_episode_id: 99, adopted_episode_queue: "inbox" })],
+  }));
+  await userEvent.click(screen.getByRole("button", { name: "重新尝试" }));
+  await waitFor(() =>
+    expect(screen.queryByText(/最新清单暂时无法读取/)).not.toBeInTheDocument(),
+  );
 });
