@@ -7,7 +7,7 @@ import { closeTo, positiveID, singleParam, updateQuery, useLocationHref } from "
 import { tagApi, podcastApi } from "@/lib/api";
 import { usePodcast, usePodcastTags } from "@/hooks/usePodcastSWR";
 import { useTags } from "@/hooks/useTagSWR";
-import { getEffectiveCoverUrl } from "@/lib/imageProxy";
+import { getPodcastCoverSource } from "@/lib/imageProxy";
 import PodcastCover from "@/components/podcasts/PodcastCover";
 import TagInput from "@/components/tags/TagInput";
 import TagFormModal from "@/components/tags/TagFormModal";
@@ -254,7 +254,7 @@ function TagsPageContent({
               {/* 封面 */}
               <div className="tag-podcast-preview-cover">
                 <PodcastCover
-                  coverUrl={getEffectiveCoverUrl(podcast.custom_cover_url, podcast.cover_url)}
+                  coverUrl={getPodcastCoverSource(podcast)}
                   title={podcast.title}
                   priority="high"
                 />

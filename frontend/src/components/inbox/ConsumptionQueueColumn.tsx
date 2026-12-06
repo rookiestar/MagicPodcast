@@ -1,5 +1,6 @@
 "use client";
 
+import { getEpisodeCoverSource } from "@/lib/imageProxy";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   useCallback,
@@ -107,7 +108,7 @@ function ConsumptionCard({
   const currentQueue = item.queue_state;
   const menuId = `consumption-move-menu-${item.episode_id}`;
   const coverSource = getOptimizedImageUrl(
-    item.image_url || item.podcast_cover_url,
+    getEpisodeCoverSource(item) || "",
     96,
   );
 

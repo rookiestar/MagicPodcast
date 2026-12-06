@@ -1,5 +1,6 @@
 "use client";
 
+import { getStoredCoverSource } from "@/lib/imageProxy";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import { useMemo, useState, useEffect } from "react";
 import Link from "next/link";
@@ -395,7 +396,7 @@ export default function CollectionDetailContent({
                 </span>
                 <div className="collection-item-cover">
                   <PodcastCover
-                    coverUrl={item.image_url || item.podcast_cover_url}
+                    coverUrl={getStoredCoverSource("collection-items", item.id, item.image_url || item.podcast_cover_url)}
                     title={item.episode_title}
                     sizes="48px"
                   />

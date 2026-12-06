@@ -38,9 +38,9 @@ const nextConfig = {
     // Next 16 只接受显式列出的质量参数，保持单一缓存维度。
     qualities: [75],
 
-    // 远程图片统一经后端白名单代理，不允许 Next 优化器直接访问任意域名。
+    // 外部封面按记录编号向后端取图，正文外链图片走白名单代理。
     remotePatterns: [],
-    // 普通同源静态图不允许附加任意查询；只有安全图片代理可携带规范源 URL。
+    // 只允许正文图片代理携带来源 URL，其他同源图片无需查询参数。
     localPatterns: [
       { pathname: '/**', search: '' },
       { pathname: '/images/proxy' },

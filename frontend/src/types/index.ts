@@ -133,6 +133,7 @@ export interface PodcastSearchResult {
   author: string;
   description: string;
   cover_url: string;
+  custom_cover_url?: string;
   episode_count: number;
   newest_episode_date: string;
   relevance_score: number;

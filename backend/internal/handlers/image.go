@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -45,6 +46,7 @@ var (
 // ImageHandler 图片代理处理器
 type ImageHandler struct {
 	httpClient   *http.Client
+	coverClient  *http.Client
 	allowedHosts []string // 允许代理的域名白名单
 	cache        *imageCache
 	singleflight *imageSingleFlight
@@ -78,6 +80,12 @@ func NewImageHandler() *ImageHandler {
 		// 每一跳重新执行完整目标校验，防止通过重定向绕过白名单、端口和私网地址限制。
 		CheckRedirect: h.validateImageRedirect,
 	}
+	coverClient := *h.httpClient
+	coverClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		req.Header.Del("Referer")
+		return validateImageRedirect(req, via, validatePublicCoverURL)
+	}
+	h.coverClient = &coverClient
 	return h
 }
 
@@ -164,33 +172,38 @@ func (h *ImageHandler) isAllowedHost(hostname string) bool {
 }
 
 func (h *ImageHandler) validateImageRedirect(req *http.Request, via []*http.Request) error {
+	return validateImageRedirect(req, via, h.validateImageURL)
+}
+
+func validateImageRedirect(req *http.Request, via []*http.Request, validate func(string) (*url.URL, error)) error {
 	if len(via) > imageRedirectLimit {
 		return fmt.Errorf("stopped after %d redirects", imageRedirectLimit)
 	}
-	if _, err := h.validateImageURL(req.URL.String()); err != nil {
+	if _, err := validate(req.URL.String()); err != nil {
 		return fmt.Errorf("image proxy: redirect target rejected: %w", err)
 	}
 	return nil
 }
 
 func (h *ImageHandler) validateImageURL(rawURL string) (*url.URL, error) {
+	parsedURL, err := parseRemoteImageURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if !h.isAllowedHost(parsedURL.Hostname()) {
+		return nil, errImageHostNotAllow
+	}
+	return parsedURL, nil
+}
+
+func parseRemoteImageURL(rawURL string) (*url.URL, error) {
 	parsedURL, err := url.ParseRequestURI(rawURL)
-	if err != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
+	if err != nil || parsedURL.Hostname() == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
 		return nil, errInvalidImageURL
 	}
-
-	if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
-		return nil, errInvalidImageURL
-	}
-	if parsedURL.User != nil || parsedURL.Port() != "" {
+	if parsedURL.User != nil || parsedURL.Port() != "" || net.ParseIP(normalizeImageHostname(parsedURL.Hostname())) != nil {
 		return nil, errImageHostNotAllow
 	}
-
-	hostname := normalizeImageHostname(parsedURL.Hostname())
-	if hostname == "" || net.ParseIP(hostname) != nil || !h.isAllowedHost(hostname) {
-		return nil, errImageHostNotAllow
-	}
-
 	return parsedURL, nil
 }
 
@@ -222,12 +235,14 @@ func newSafeImageDialContext(lookup imageLookupFunc, dialer *net.Dialer) func(co
 			return nil, errors.New("image host resolved to no addresses")
 		}
 
+		for _, ipAddr := range ips {
+			if ipAddr.Zone != "" || isBlockedImageIP(ipAddr.IP) {
+				return nil, fmt.Errorf("image host resolved to a non-public address: %s", ipAddr.IP)
+			}
+		}
+
 		var lastErr error
 		for _, ipAddr := range ips {
-			if isBlockedImageIP(ipAddr.IP) {
-				return nil, fmt.Errorf("image host resolved to a private or local address: %s", ipAddr.IP)
-			}
-
 			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
 			if dialErr == nil {
 				return conn, nil
@@ -239,16 +254,41 @@ func newSafeImageDialContext(lookup imageLookupFunc, dialer *net.Dialer) func(co
 	}
 }
 
-func isBlockedImageIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
-		return true
-	}
+// IsGlobalUnicast also includes some special-use ranges. Block these before
+// dialing and limit IPv6 to public unicast space without transition addresses.
+var blockedImageNetworks = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+}
 
-	ip4 := ip.To4()
-	return ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+var publicImageIPv6Network = netip.MustParsePrefix("2000::/3")
+
+func isBlockedImageIP(ip net.IP) bool {
+	address, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	address = address.Unmap()
+	if !address.IsGlobalUnicast() || address.IsPrivate() || (address.Is6() && !publicImageIPv6Network.Contains(address)) {
+		return true
+	}
+	for _, network := range blockedImageNetworks {
+		if network.Contains(address) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizedImageContentType(raw string) (string, bool) {
@@ -359,7 +399,11 @@ func (h *ImageHandler) ProxyImage(c *gin.Context) {
 		return
 	}
 
-	cacheKey := parsedURL.String()
+	h.serveRemoteImage(c, parsedURL, h.httpClient, parsedURL.String())
+}
+
+func (h *ImageHandler) serveRemoteImage(c *gin.Context, parsedURL *url.URL, client *http.Client, cacheKey string) {
+	imageURL := parsedURL.String()
 	if entry, ok := h.cache.get(cacheKey); ok {
 		h.serveImage(c, entry, imageURL, true)
 		return
@@ -373,7 +417,7 @@ func (h *ImageHandler) ProxyImage(c *gin.Context) {
 		case <-c.Request.Context().Done():
 			return imageCacheEntry{}, nil, true
 		}
-		return h.fetchImage(c.Request.Context(), parsedURL)
+		return h.fetchImage(c.Request.Context(), client, parsedURL)
 	})
 
 	if transport {
@@ -393,7 +437,7 @@ func (h *ImageHandler) ProxyImage(c *gin.Context) {
 }
 
 // fetchImage 执行一次完整的上游校验，只有通过状态、大小、类型和主体嗅探的内容才会返回。
-func (h *ImageHandler) fetchImage(ctx context.Context, parsedURL *url.URL) (imageCacheEntry, *imageProxyError, bool) {
+func (h *ImageHandler) fetchImage(ctx context.Context, client *http.Client, parsedURL *url.URL) (imageCacheEntry, *imageProxyError, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsedURL.String(), nil)
 	if err != nil {
 		logger.Infof("[ImageProxy] 创建请求失败: %v", err)
@@ -404,7 +448,7 @@ func (h *ImageHandler) fetchImage(ctx context.Context, parsedURL *url.URL) (imag
 	req.Header.Set("Referer", parsedURL.Scheme+"://"+parsedURL.Hostname()+"/")
 
 	startTime := time.Now()
-	resp, err := h.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		logger.Infof("[ImageProxy] 请求失败 [%s]: %v", parsedURL.String(), err)
 		return imageCacheEntry{}, nil, true

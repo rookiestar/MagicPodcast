@@ -1,5 +1,6 @@
 "use client";
 
+import { getPodcastCoverSource } from "@/lib/imageProxy";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import PodcastCover from "@/components/podcasts/PodcastCover";
 import { SearchHighlightedText } from "@/components/search/SearchHighlightedText";
@@ -32,7 +33,7 @@ export function SearchPodcastResultCard({
     >
       <div className="search-result-cover">
         <PodcastCover
-          coverUrl={podcast.cover_url}
+          coverUrl={getPodcastCoverSource(podcast)}
           title={podcast.title}
           index={index}
           priority={getSearchResultImagePriority(index)}

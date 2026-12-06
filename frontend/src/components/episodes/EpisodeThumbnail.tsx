@@ -1,5 +1,6 @@
 "use client";
 
+import { getStoredCoverSource } from "@/lib/imageProxy";
 import Image from "next/image";
 import PlainImage from "@/components/ui/PlainImage";
 import type { Episode } from "@/types";
@@ -27,7 +28,10 @@ export function EpisodeThumbnail({
   priority,
 }: EpisodeThumbnailProps) {
   const coverDisplay = getEpisodeCoverDisplay(episode, podcastCover);
-  const optimizedCoverSrc = getOptimizedImageUrl(coverDisplay.src);
+  const coverSrc = coverDisplay.shouldQueue
+    ? getStoredCoverSource("episodes", episode.id, coverDisplay.src)
+    : coverDisplay.src;
+  const optimizedCoverSrc = getOptimizedImageUrl(coverSrc || "");
   const optimizedPlaceholderSrc = getOptimizedImageUrl(
     coverDisplay.placeholderSrc,
   );
@@ -50,7 +54,7 @@ export function EpisodeThumbnail({
     coverDisplay.shouldQueue,
   );
   const showImagePlaceholder = shouldShowEpisodeImagePlaceholder(
-    coverDisplay.src,
+    optimizedCoverSrc,
     imageError,
   );
   const imageLoading = getEpisodeImageLoading(index);

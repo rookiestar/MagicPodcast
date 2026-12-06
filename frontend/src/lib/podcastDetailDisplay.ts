@@ -1,12 +1,12 @@
-import { getEffectiveCoverUrl } from "@/lib/imageProxy";
+import { getPodcastCoverSource } from "@/lib/imageProxy";
 import { getPodcastSyncStateText } from "@/lib/podcastCardDisplay";
 import { isValidDisplayDate } from "@/lib/timeUtils";
 import type { Podcast } from "@/types";
 
 export function getPodcastDetailInfoCoverUrl(
-  podcast: Pick<Podcast, "custom_cover_url" | "cover_url">,
+  podcast: Pick<Podcast, "id" | "custom_cover_url" | "cover_url">,
 ) {
-  return getEffectiveCoverUrl(podcast.custom_cover_url, podcast.cover_url);
+  return getPodcastCoverSource(podcast);
 }
 
 function padDatePart(value: number) {

@@ -1,7 +1,7 @@
 import React, { memo } from "react";
 import { IconPlus, IconX } from "@tabler/icons-react";
 import PodcastCover from "@/components/podcasts/PodcastCover";
-import { getEffectiveCoverUrl } from "@/lib/imageProxy";
+import { getPodcastCoverSource } from "@/lib/imageProxy";
 import type { Podcast } from "@/types";
 
 interface PodcastListItemProps {
@@ -26,7 +26,7 @@ export const PodcastListItem = memo<PodcastListItemProps>(
       >
         <span className="workflow-podcast-choice-cover">
           <PodcastCover
-            coverUrl={getEffectiveCoverUrl(podcast.custom_cover_url, podcast.cover_url)}
+            coverUrl={getPodcastCoverSource(podcast)}
             title={podcast.title}
             index={index}
             priority="low"

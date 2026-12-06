@@ -17,6 +17,7 @@ import (
 
 type collectionListSummary struct {
 	Covers       []string `json:"covers"`
+	CoverItemIDs []uint   `json:"cover_item_ids"`
 	ID           uint     `json:"id"`
 	Title        string   `json:"title"`
 	Platform     string   `json:"platform"`
@@ -257,6 +258,7 @@ func TestCollectionHandler_ListSearchOrderAndCovers(t *testing.T) {
 	}
 	assert.Equal(t, []string{"https://img/1.jpg", "https://img/2.jpg", "https://img/3.jpg"}, breakfast.Covers,
 		"封面取前四条目再过滤空值，不改成前四个非空封面")
+	assert.Equal(t, []uint{coverItems[1].ID, coverItems[2].ID, coverItems[3].ID}, breakfast.CoverItemIDs)
 }
 
 func TestCollectionHandler_ListIdentityBatchBoundary(t *testing.T) {
