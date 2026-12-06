@@ -20,7 +20,7 @@ import type {
   ConsumptionItem,
   ConsumptionQueuePlacementResult,
 } from "@/types/consumption";
-import styles from "./CompletionUndoProvider.module.css";
+import styles from "@/components/layout/FeedbackNotice.module.css";
 
 interface QueueNotice {
   kind: "queue";
@@ -63,7 +63,13 @@ const CompletionUndoContext = createContext<CompletionUndoContextValue | null>(
   null,
 );
 
-export function CompletionUndoProvider({ children }: { children: ReactNode }) {
+export function CompletionUndoProvider({
+  children,
+  additionalNotices,
+}: {
+  children: ReactNode;
+  additionalNotices?: ReactNode;
+}) {
   const [notices, setNotices] = useState<Notice[]>([]);
   const [busyEpisodes, setBusyEpisodes] = useState(() => new Set<number>());
   const busy = useRef(new Set<number>());
@@ -184,63 +190,66 @@ export function CompletionUndoProvider({ children }: { children: ReactNode }) {
   return (
     <CompletionUndoContext.Provider value={value}>
       {children}
-      {notices.length > 0 && (
-        <aside className={styles.notice} aria-label="完成提示">
-          {queueNotices.length > 0 && (
-            <>
-              {queueNotices.some((notice) => !notice.error) && (
-                <div className={styles.heading}>已移至 Done</div>
-              )}
-              <ul className={styles.list}>
-                {queueNotices.map((notice) => (
-                  <li key={notice.token} className={styles.row}>
-                    {notice.error ? (
-                      <span role="alert" className={styles.error}>{notice.error}</span>
-                    ) : (
-                      <>
-                        <span className={styles.title} role="status" aria-label={`${notice.episodeTitle} 已移至 Done`}>
-                          {notice.episodeTitle}
-                        </span>
-                        <button
-                          type="button"
-                          className={styles.action}
-                          aria-label={`撤销完成 ${notice.episodeTitle}`}
-                          disabled={busyEpisodes.has(notice.episodeId)}
-                          onClick={() => void undoCompletion(notice)}
-                        >
-                          撤销
-                        </button>
-                      </>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {transcriptionNotices.length > 0 && (
-            <>
-              <div className={styles.heading}>转写已完成</div>
-              <ul className={styles.list}>
-                {transcriptionNotices.map((notice) => (
-                  <li key={notice.episodeId} className={styles.row}>
-                    <span className={styles.title} role="status" aria-label={`${notice.episodeTitle} 转写已完成`}>
-                      {notice.episodeTitle}
-                    </span>
-                    <button
-                      type="button"
-                      className={styles.action}
-                      aria-label={`关闭转写完成提示 ${notice.episodeTitle}`}
-                      onClick={() => dismissTranscriptionCompletion(notice.episodeId)}
-                    >
-                      关闭
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </aside>
-      )}
+      <div className={styles.viewport}>
+        {notices.length > 0 && (
+          <aside className={styles.notice} aria-label="完成提示">
+            {queueNotices.length > 0 && (
+              <>
+                {queueNotices.some((notice) => !notice.error) && (
+                  <div className={styles.heading}>已移至 Done</div>
+                )}
+                <ul className={styles.list}>
+                  {queueNotices.map((notice) => (
+                    <li key={notice.token} className={styles.row}>
+                      {notice.error ? (
+                        <span role="alert" className={styles.error}>{notice.error}</span>
+                      ) : (
+                        <>
+                          <span className={styles.title} role="status" aria-label={`${notice.episodeTitle} 已移至 Done`}>
+                            {notice.episodeTitle}
+                          </span>
+                          <button
+                            type="button"
+                            className={styles.action}
+                            aria-label={`撤销完成 ${notice.episodeTitle}`}
+                            disabled={busyEpisodes.has(notice.episodeId)}
+                            onClick={() => void undoCompletion(notice)}
+                          >
+                            撤销
+                          </button>
+                        </>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {transcriptionNotices.length > 0 && (
+              <>
+                <div className={styles.heading}>转写已完成</div>
+                <ul className={styles.list}>
+                  {transcriptionNotices.map((notice) => (
+                    <li key={notice.episodeId} className={styles.row}>
+                      <span className={styles.title} role="status" aria-label={`${notice.episodeTitle} 转写已完成`}>
+                        {notice.episodeTitle}
+                      </span>
+                      <button
+                        type="button"
+                        className={styles.action}
+                        aria-label={`关闭转写完成提示 ${notice.episodeTitle}`}
+                        onClick={() => dismissTranscriptionCompletion(notice.episodeId)}
+                      >
+                        关闭
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </aside>
+        )}
+        {additionalNotices}
+      </div>
     </CompletionUndoContext.Provider>
   );
 }

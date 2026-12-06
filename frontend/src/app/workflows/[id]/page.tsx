@@ -14,6 +14,7 @@ import dynamic from "next/dynamic";
 import { podcastApi } from "@/lib/api";
 import { workflowApi } from "@/lib/api/workflow";
 import { schedulerApi } from "@/lib/api/scheduler";
+import { toast } from "@/lib/toast";
 import { useWorkflow, useWorkflowJobs } from "@/hooks/useWorkflowSWR";
 import { useWorkflowActions } from "@/hooks/useWorkflowActions";
 import { useJobExpansion } from "@/hooks/useJobExpansion";
@@ -122,6 +123,7 @@ function WorkflowDetailContent() {
     isError: jobsError,
     mutate: mutateJobs,
   } = useWorkflowJobs(id, jobsPage, 10, activeTab === "jobs");
+  const [compensationErrorJobId, setCompensationErrorJobId] = useState<number | null>(null);
 
   const [overviewPodcasts, setOverviewPodcasts] = useState<Podcast[]>([]);
   const [configPodcasts, setConfigPodcasts] = useState<Podcast[]>([]);
@@ -757,6 +759,7 @@ function WorkflowDetailContent() {
                         {(job.can_compensate || job.status === "partial") && !job.compensated_by_job_id && (
                           <button
                             type="button"
+                            aria-describedby={compensationErrorJobId === job.id ? `compensation-error-${job.id}` : undefined}
                             onClick={async (e) => {
                               e.stopPropagation();
                               const expected = `RETRY FAILED FEEDS JOB ${job.id}`;
@@ -766,20 +769,27 @@ function WorkflowDetailContent() {
                               if (typed !== expected) {
                                 return;
                               }
+                              setCompensationErrorJobId(null);
                               try {
                                 await workflowApi.compensateFailed(job.id, typed);
-                                await mutateJobs();
-                                void mutateWorkflow();
-                                alert("已启动「仅重试失败 Feed」补偿批次");
                               } catch (err) {
                                 console.error(err);
-                                alert("补偿启动失败，请查看控制台");
+                                setCompensationErrorJobId(job.id);
+                                return;
                               }
+                              toast.success("已启动「仅重试失败 Feed」补偿批次。");
+                              void mutateJobs();
+                              void mutateWorkflow();
                             }}
                             className={`editorial-quiet-action ${styles.compensate}`}
                           >
                             <IconRefresh size={16} aria-hidden="true" />仅重试失败 Feed
                           </button>
+                        )}
+                        {compensationErrorJobId === job.id && (
+                          <p id={`compensation-error-${job.id}`} role="alert" className={`${styles.compensate} ${styles.error}`}>
+                            补偿请求失败，请重试。
+                          </p>
                         )}
                       </div>
 

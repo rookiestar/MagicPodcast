@@ -8,7 +8,7 @@ import "@fontsource/ibm-plex-mono/latin-600.css";
 import "./globals.css";
 import DeferredEditorialAssets from "@/components/layout/DeferredEditorialAssets";
 import { CompletionUndoProvider } from "@/components/inbox/CompletionUndoProvider";
-import { ToastProvider } from "@/lib/toast";
+import { ToastNotices, ToastProvider } from "@/lib/toast";
 import { SearchProvider } from "@/contexts/SearchContext";
 
 const fixedLatin = localFont({
@@ -53,7 +53,9 @@ export default function RootLayout({
         <DeferredEditorialAssets />
         <SearchProvider>
           <ToastProvider>
-            <CompletionUndoProvider>{children}</CompletionUndoProvider>
+            <CompletionUndoProvider additionalNotices={<ToastNotices />}>
+              {children}
+            </CompletionUndoProvider>
           </ToastProvider>
         </SearchProvider>
       </body>

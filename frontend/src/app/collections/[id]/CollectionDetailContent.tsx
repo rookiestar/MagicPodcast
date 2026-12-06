@@ -23,6 +23,7 @@ import { planOriginalEpisodeAccess } from "@/lib/originalEpisodeOpen";
 import { stripHtml } from "@/lib/textUtils";
 import { positiveID } from "@/lib/navigation";
 import { requestTypedConfirmation } from "@/lib/confirmation";
+import { toast } from "@/lib/toast";
 import {
   ADOPTED_FILTERS,
   adoptCollectionItem,
@@ -75,7 +76,6 @@ export default function CollectionDetailContent({
   const [adoptingItemIDs, setAdoptingItemIDs] = useState<Set<number>>(
     () => new Set(),
   );
-  const [readbackNotice, setReadbackNotice] = useState("");
   useEffect(() => {
     const parsed = new URLSearchParams(query);
     const requested = parsed.get("filter");
@@ -89,7 +89,7 @@ export default function CollectionDetailContent({
     message: string;
   } | null>(null);
   const [isRefreshOpen, setRefreshOpen] = useState(false);
-  const [refreshNotice, setRefreshNotice] = useState("");
+  const [deleteError, setDeleteError] = useState("");
   const [isDeleting, setDeleting] = useState(false);
   const router = useRouter();
 
@@ -118,6 +118,7 @@ export default function CollectionDetailContent({
       phrase: "删除清单",
     });
     if (!ack || isDeleting) return;
+    setDeleteError("");
     setDeleting(true);
     void deleteCollection(collectionID)
       .then(() => {
@@ -125,7 +126,7 @@ export default function CollectionDetailContent({
       })
       .catch(() => {
         setDeleting(false);
-        setRefreshNotice("删除失败，清单保持原样，可稍后重试。");
+        setDeleteError("删除失败，清单保持原样，可稍后重试。");
       });
   };
 
@@ -162,10 +163,7 @@ export default function CollectionDetailContent({
           ).length,
         };
       }, false);
-      setReadbackNotice("");
-      void mutate().catch(() =>
-        setReadbackNotice("已收录，最新清单暂时无法读取，可重试。"),
-      );
+      void mutate();
     } catch (caught) {
       const code = collectionErrorCode(caught);
       setAdoptError({
@@ -291,9 +289,9 @@ export default function CollectionDetailContent({
         className: "editorial-page-toolbar",
       }}
     >
-      {(error || readbackNotice) && (
+      {error && (
         <p className="collection-form-error" role="alert">
-          {readbackNotice || "最新清单暂时无法读取，保留上次内容。"}
+          最新清单暂时无法读取，保留上次内容。
           <button
             type="button"
             className="editorial-quiet-action"
@@ -307,9 +305,9 @@ export default function CollectionDetailContent({
         <p className="collection-detail-description">{data.description}</p>
       )}
 
-      {refreshNotice && (
+      {deleteError && (
         <p className="collection-form-error" role="alert">
-          {refreshNotice}
+          {deleteError}
         </p>
       )}
 
@@ -318,14 +316,14 @@ export default function CollectionDetailContent({
         collectionID={collectionID}
         onClose={() => setRefreshOpen(false)}
         onApplied={(result) => {
-          setRefreshNotice(
-            result.no_changes
-              ? "没有变化，已记录本次检查时间。"
-              : `已应用刷新，当前 ${result.item_count} 条，已收录关联保留 ${result.adopted_kept_count} 条。`,
-          );
-          void mutate().catch(() =>
-            setReadbackNotice("刷新已保存，最新清单暂时无法读取，可重试。"),
-          );
+          if (result.no_changes) {
+            toast.info("清单暂无变化，已记录检查时间。");
+          } else {
+            toast.success(
+              `清单已刷新，共 ${result.item_count} 集，保留 ${result.adopted_kept_count} 集已收录记录。`,
+            );
+          }
+          void mutate();
         }}
       />
 

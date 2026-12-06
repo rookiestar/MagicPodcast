@@ -18,7 +18,7 @@ import { SWRConfig } from "swr";
 import { SearchProvider } from "@/contexts/SearchContext";
 import { podcastApi, workflowApi } from "@/lib/api";
 import { apiClient } from "@/lib/fetcher";
-import { ToastProvider } from "@/lib/toast";
+import { ToastNotices, ToastProvider } from "@/lib/toast";
 import { buildWorkflowJobsSummaryPath } from "@/lib/workflowJobsPaths";
 import WorkflowDetailPage from "../page";
 
@@ -189,7 +189,7 @@ function Providers({ children }: { children: ReactNode }) {
     createElement(
       SearchProvider,
       null,
-      createElement(ToastProvider, null, children),
+      createElement(ToastProvider, null, children, createElement(ToastNotices)),
     ),
   );
 }
@@ -563,7 +563,7 @@ describe("工作流执行历史可见等待验收 (#34)", () => {
     });
   });
 
-  it("补偿启动后立即刷新列表并进入活动任务轮询", async () => {
+  it("补偿失败可重试，成功后提示并立即刷新列表", async () => {
     const sourceJob = makeJob(4101, {
       status: "partial",
       can_compensate: true,
@@ -580,7 +580,9 @@ describe("工作流执行历史可见等待验收 (#34)", () => {
     };
     installApi(controller);
     installBatchGet(controller);
-    const compensate = vi.spyOn(workflowApi, "compensateFailed").mockResolvedValue();
+    const compensate = vi.spyOn(workflowApi, "compensateFailed")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue();
     vi.stubGlobal("prompt", vi.fn(() => "RETRY FAILED FEEDS JOB 4101"));
     vi.stubGlobal("alert", vi.fn());
 
@@ -590,6 +592,11 @@ describe("工作流执行历史可见等待验收 (#34)", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "仅重试失败 Feed" })).toBeInTheDocument(),
     );
+    fireEvent.click(screen.getByRole("button", { name: "仅重试失败 Feed" }));
+    const failure = await screen.findByText("补偿请求失败，请重试。");
+    expect(failure).toHaveAttribute("role", "alert");
+    expect(screen.getByRole("button", { name: "仅重试失败 Feed" })).toHaveAccessibleDescription(failure.textContent);
+
     const before = jobsSummaryCalls(controller).length;
     controller.jobsByPage.set(1, [
       makeJob(4102, { status: "finalizing", triggered_by: "compensation" }),
@@ -608,6 +615,9 @@ describe("工作流执行历史可见等待验收 (#34)", () => {
       expect(jobsSummaryCalls(controller).length).toBeGreaterThan(before);
       expect(screen.queryByRole("button", { name: "仅重试失败 Feed" })).not.toBeInTheDocument();
     });
+    expect(failure).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("已启动「仅重试失败 Feed」补偿批次。");
+    expect(window.alert).not.toHaveBeenCalled();
   });
 
   it("分页：可切换到下一页并看到对应记录", async () => {
