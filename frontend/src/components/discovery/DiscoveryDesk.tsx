@@ -1,5 +1,6 @@
 "use client";
 
+import { getEpisodeCoverSource } from "@/lib/imageProxy";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   Fragment,
@@ -196,7 +197,7 @@ function CandidateCover({
   candidate: DiscoveryCandidate;
   className: string;
 }) {
-  const cover = candidate.image_url || candidate.podcast_cover_url;
+  const cover = getEpisodeCoverSource(candidate);
   const [coverFailed, setCoverFailed] = useState(false);
 
   useEffect(() => {

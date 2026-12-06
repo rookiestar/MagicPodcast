@@ -17,7 +17,7 @@ import { schedulerApi } from "@/lib/api/scheduler";
 import { useWorkflow, useWorkflowJobs } from "@/hooks/useWorkflowSWR";
 import { useWorkflowActions } from "@/hooks/useWorkflowActions";
 import { useJobExpansion } from "@/hooks/useJobExpansion";
-import { getEffectiveCoverUrl } from "@/lib/imageProxy";
+import { getPodcastCoverSource } from "@/lib/imageProxy";
 import { prefetchWorkflowJobsSummary } from "@/lib/prefetch";
 import type { Podcast } from "@/types";
 import PageLayout from "@/components/layout/PageLayout";
@@ -341,7 +341,7 @@ function WorkflowDetailContent() {
           <Link href={`/podcasts/${podcast.id}`} prefetch={false}>
             <div className={styles.configPodcastCover} aria-hidden="true">
               <PodcastCover
-                coverUrl={getEffectiveCoverUrl(podcast.custom_cover_url, podcast.cover_url)}
+                coverUrl={getPodcastCoverSource(podcast)}
                 title={podcast.title}
                 index={index}
                 priority="low"
@@ -583,7 +583,7 @@ function WorkflowDetailContent() {
                           {overviewPodcasts.length > 0 ? (
                             <div className="flex flex-wrap gap-2 sm:gap-3">
                               {overviewPodcasts.map((podcast, index) => {
-                                const effectiveCover = getEffectiveCoverUrl(podcast.custom_cover_url, podcast.cover_url);
+                                const effectiveCover = getPodcastCoverSource(podcast);
                                 return (
                                   <Link
                                     key={podcast.id}

@@ -24,6 +24,7 @@ type PodcastSearchResult struct {
 	Author            string         `json:"author"`
 	Description       string         `json:"description"`
 	CoverURL          string         `json:"cover_url"`
+	CustomCoverURL    string         `json:"custom_cover_url,omitempty"`
 	EpisodeCount      int            `json:"episode_count"`
 	NewestEpisodeDate time.Time      `json:"newest_episode_date"`
 	RelevanceScore    float64        `json:"relevance_score"`

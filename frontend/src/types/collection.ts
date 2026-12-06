@@ -38,6 +38,7 @@ export interface CollectionImportResult {
 
 export interface CollectionSummary {
   covers?: string[];
+  cover_item_ids?: number[];
   id: number;
   title: string;
   description: string;

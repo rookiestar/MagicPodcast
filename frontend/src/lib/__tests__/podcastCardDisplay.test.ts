@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { Podcast, PodcastHistorySyncSummary } from "@/types";
 import {
   getPodcastCardDateStatusText,
@@ -25,12 +25,6 @@ function syncSummary(
     ...overrides,
   };
 }
-
-vi.mock("@/lib/imageProxy", () => ({
-  getEffectiveCoverUrl: vi.fn((customCoverUrl?: string, coverUrl?: string) =>
-    customCoverUrl || coverUrl || "",
-  ),
-}));
 
 const podcast = {
   id: 1,
@@ -60,9 +54,10 @@ describe("podcastCardDisplay", () => {
   });
 
   it("uses custom cover before regular cover", () => {
-    expect(getPodcastCardCoverUrl(podcast)).toBe(
-      "https://example.com/custom.jpg",
-    );
+    const custom = getPodcastCardCoverUrl(podcast);
+    expect(custom).toMatch(/^\/images\/covers\/podcasts\/1\/[0-9a-f]{8}$/);
+    expect(custom).toBe(getPodcastCardCoverUrl({ ...podcast, cover_url: "changed" }));
+    expect(custom).not.toBe(getPodcastCardCoverUrl({ ...podcast, custom_cover_url: "" }));
   });
 
   it("formats episode count safely", () => {

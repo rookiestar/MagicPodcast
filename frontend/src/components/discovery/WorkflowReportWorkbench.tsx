@@ -1,5 +1,6 @@
 "use client";
 
+import { getEpisodeCoverSource } from "@/lib/imageProxy";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   useCallback,
@@ -166,7 +167,7 @@ function EpisodeCover({
   episode: HomepageReportEpisode;
   className: string;
 }) {
-  const cover = episode.image_url || episode.podcast_cover_url;
+  const cover = getEpisodeCoverSource(episode);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     setFailed(false);

@@ -1,5 +1,5 @@
 import { positiveID } from "@/lib/navigationParams";
-import { getEffectiveCoverUrl } from "@/lib/imageProxy";
+import { getPodcastCoverSource } from "@/lib/imageProxy";
 import type { Podcast } from "@/types";
 
 export function parsePodcastDetailId(value: string | string[] | undefined) {
@@ -12,7 +12,7 @@ export function getPodcastDetailErrorMessage(podcastError: boolean) {
 
 export function getPodcastDetailCoverUrl(
   podcast:
-    | Pick<Podcast, "custom_cover_url" | "cover_url">
+    | Pick<Podcast, "id" | "custom_cover_url" | "cover_url">
     | null
     | undefined,
 ) {
@@ -20,7 +20,7 @@ export function getPodcastDetailCoverUrl(
     return undefined;
   }
 
-  return getEffectiveCoverUrl(podcast.custom_cover_url, podcast.cover_url);
+  return getPodcastCoverSource(podcast);
 }
 
 interface CanAutoLoadMorePodcastEpisodesParams {

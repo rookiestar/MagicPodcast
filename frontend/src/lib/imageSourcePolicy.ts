@@ -1,6 +1,6 @@
-// These are the image hosts observed in the current podcast/episode data and
-// reviewed as part of the single-owner deployment. New hosts must be added
-// deliberately in both the frontend policy and the backend proxy allowlist.
+// External images that are requested by URL, such as images in show notes,
+// use the same reviewed host list as the backend proxy. Stored covers go
+// through the separate record-based route.
 export const APPROVED_IMAGE_HOSTS = [
   "assets.fireside.fm",
   "assets.pippa.io",

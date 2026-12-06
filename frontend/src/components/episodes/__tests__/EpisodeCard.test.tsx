@@ -294,15 +294,15 @@ describe("EpisodeCard", () => {
   });
 
   it("queues only episode-specific cover images", () => {
-    render(<TestEpisodeCard episode={makeEpisode()} podcastCover="cover.jpg" />);
+    const episode = makeEpisode({ image_url: "https://another-image-cdn.com/episode.jpg" });
+    render(<TestEpisodeCard episode={episode} podcastCover="cover.jpg" />);
 
     const queuedSource =
       useQueuedEpisodeImageMock.mock.calls[0]?.[0].src ?? "";
     const optimizerUrl = new URL(queuedSource, "http://localhost");
     expect(optimizerUrl.pathname).toBe("/_next/image.webp");
-    expect(optimizerUrl.searchParams.get("url")).toBe(
-      "/images/proxy?url=https%3A%2F%2Fi.typlog.com%2Fepisode.jpg",
-    );
+    expect(optimizerUrl.searchParams.get("url"))
+      .toMatch(new RegExp(`^/images/covers/episodes/${episode.id}/[0-9a-f]{8}$`));
   });
 
   it("renders the podcast fallback cover directly without queueing it", () => {

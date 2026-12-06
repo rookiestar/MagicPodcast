@@ -519,6 +519,7 @@ func (s *Service) ConfirmImport(previewID string) (*ImportResult, error) {
 // CollectionSummary 清单列表条目：主题、来源、作者与真实收录计数。
 type CollectionSummary struct {
 	Covers          []string   `json:"covers"`
+	CoverItemIDs    []uint     `json:"cover_item_ids"`
 	ID              uint       `json:"id"`
 	Title           string     `json:"title"`
 	Description     string     `json:"description"`
@@ -535,7 +536,7 @@ type CollectionSummary struct {
 
 // listSummaryItemColumns 列表摘要读取的最小列：收录判定与封面所需字段，
 // 不读取 Show Notes 等与列表无关的大字段。
-const listSummaryItemColumns = "collection_id, position, episode_id, external_episode_id, external_podcast_id, episode_url, image_url, podcast_cover_url"
+const listSummaryItemColumns = "id, collection_id, position, episode_id, external_episode_id, external_podcast_id, episode_url, image_url, podcast_cover_url"
 
 // ListCollections 列出已保存清单；search 非空时按清单标题过滤。
 // 条目与收录判定跨清单批量读取：先取符合搜索的清单，再一次载入全部条目的
@@ -564,7 +565,10 @@ func (s *Service) ListCollections(search string) ([]CollectionSummary, error) {
 				adoptedCount++
 			}
 		}
-		summaries = append(summaries, CollectionSummary{Covers: summaryCovers(items),
+		covers, coverItemIDs := summaryCovers(items)
+		summaries = append(summaries, CollectionSummary{
+			Covers:          covers,
+			CoverItemIDs:    coverItemIDs,
 			ID:              collection.ID,
 			Title:           collection.Title,
 			Description:     collection.Description,
@@ -615,15 +619,17 @@ func (s *Service) listSummaryItems(collectionIDs []uint) (map[uint][]models.Epis
 
 // summaryCovers 保持原行为：取顺序前四条目再过滤空封面，
 // 不改成“前四个非空封面”。
-func summaryCovers(items []models.EpisodeCollectionItem) []string {
+func summaryCovers(items []models.EpisodeCollectionItem) ([]string, []uint) {
 	limit := min(len(items), 4)
 	covers := make([]string, 0, limit)
+	ids := make([]uint, 0, limit)
 	for _, item := range items[:limit] {
 		if cover := firstNonEmpty(item.ImageURL, item.PodcastCoverURL); cover != "" {
 			covers = append(covers, cover)
+			ids = append(ids, item.ID)
 		}
 	}
-	return covers
+	return covers, ids
 }
 
 // CollectionItemDetail 清单详情条目，含真实收录状态。

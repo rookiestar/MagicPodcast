@@ -26,12 +26,14 @@ describe("podcastDetailState", () => {
   it("uses the custom cover before the source cover", () => {
     expect(
       getPodcastDetailCoverUrl({
+        id: 1,
         custom_cover_url: "custom.jpg",
         cover_url: "source.jpg",
       }),
     ).toBe("custom.jpg");
     expect(
       getPodcastDetailCoverUrl({
+        id: 1,
         custom_cover_url: "",
         cover_url: "source.jpg",
       }),

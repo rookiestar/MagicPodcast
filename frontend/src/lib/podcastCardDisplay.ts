@@ -1,5 +1,5 @@
 import type { Podcast } from "@/types";
-import { getEffectiveCoverUrl } from "@/lib/imageProxy";
+import { getPodcastCoverSource } from "@/lib/imageProxy";
 import { stripHtml } from "@/lib/textUtils";
 import { getRelativeTime, isValidDisplayDate } from "@/lib/timeUtils";
 
@@ -26,7 +26,7 @@ export function getPodcastCardTagLimit(isMobile: boolean) {
 }
 
 export function getPodcastCardCoverUrl(podcast: Podcast) {
-  return getEffectiveCoverUrl(podcast.custom_cover_url, podcast.cover_url);
+  return getPodcastCoverSource(podcast);
 }
 
 export function getPodcastCardRelativeTime(podcast: Podcast) {

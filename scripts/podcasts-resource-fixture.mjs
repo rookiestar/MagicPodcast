@@ -80,7 +80,7 @@ const server = http.createServer((request, response) => {
     return;
   }
 
-  if (url.pathname === "/images/proxy") {
+  if (url.pathname === "/images/proxy" || /^\/images\/covers\/podcasts\/\d+\/[0-9a-f]{8}$/.test(url.pathname)) {
     response.writeHead(200, {
       "content-type": "image/png",
       "cache-control": "public, max-age=31536000, immutable",

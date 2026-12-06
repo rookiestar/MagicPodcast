@@ -267,6 +267,7 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 			Author:            r.Podcast.Author,
 			Description:       generateSnippet(r.Podcast.Description, keyword),
 			CoverURL:          r.Podcast.CoverURL,
+			CustomCoverURL:    r.Podcast.CustomCoverURL,
 			EpisodeCount:      r.Podcast.EpisodeCount,
 			NewestEpisodeDate: r.Podcast.NewestEpisodeDate,
 			RelevanceScore:    r.RelevanceScore,
