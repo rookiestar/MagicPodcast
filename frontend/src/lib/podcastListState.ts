@@ -30,12 +30,18 @@ export function getVisiblePodcastTags(
   tags: Tag[],
   showAllTags: boolean,
   defaultTagCount: number,
+  selectedTagIds: readonly number[] = [],
 ) {
-  return showAllTags ? tags : tags.slice(0, defaultTagCount);
+  if (showAllTags) return tags;
+
+  const selected = new Set(selectedTagIds);
+  return tags.filter(
+    (tag, index) => index < defaultTagCount || selected.has(tag.id),
+  );
 }
 
-export function hasMorePodcastTags(tags: Tag[], defaultTagCount: number) {
-  return tags.length > defaultTagCount;
+export function hasMorePodcastTags(tags: Tag[], visibleTagCount: number) {
+  return tags.length > visibleTagCount;
 }
 
 export function normalizePodcastTagIds(values: Array<number | string>) {

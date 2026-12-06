@@ -1,6 +1,7 @@
 "use client";
 
-import { IconChevronDown, IconChevronUp } from "@tabler/icons-react";
+import { IconCheck, IconChevronDown, IconChevronUp } from "@tabler/icons-react";
+import { useId } from "react";
 import type { Tag } from "@/types";
 
 interface PodcastTagFilterProps {
@@ -20,49 +21,35 @@ export default function PodcastTagFilter({
   onTagToggle,
   onShowAllTagsChange,
 }: PodcastTagFilterProps) {
+  const listId = useId();
+
   if (displayTags.length === 0) {
     return null;
   }
 
   return (
-    <section className="podcast-library-filters" aria-label="播客库筛选">
-      <div className="podcast-library-filter-list">
-        <button
-          onClick={() => onTagToggle(null)}
-          aria-pressed={selectedTagIds.length === 0}
-        >
-          全部
-        </button>
-
-        {displayTags.map((tag) => {
-          const isSelected = selectedTagIds.includes(tag.id);
-
-          return (
-            <button
-              key={tag.id}
-              onClick={() => onTagToggle(tag.id)}
-              title={tag.name}
-              aria-pressed={isSelected}
-            >
-              <span
-                className="podcast-library-filter-dot"
-                style={{
-                  backgroundColor: isSelected ? "#ffffff" : tag.color,
-                }}
-              />
-              <span className="max-w-[100px] truncate">{tag.name}</span>
-            </button>
-          );
-        })}
-
+    <section className="podcast-library-filters" aria-label="标签筛选">
+      <span className="podcast-library-filter-label">标签</span>
+      <div className="podcast-library-filter-actions">
+        {selectedTagIds.length > 0 && (
+          <button
+            type="button"
+            className="editorial-quiet-action"
+            aria-label="清除标签"
+            onClick={() => onTagToggle(null)}
+          >
+            清除
+          </button>
+        )}
         {hasMoreTags && (
           <button
-            onClick={() => onShowAllTagsChange(!showAllTags)}
-            className="podcast-library-filter-more"
-            title={showAllTags ? "收起" : "展开"}
-            aria-label={showAllTags ? "收起标签" : "展开标签"}
+            type="button"
+            className="editorial-quiet-action"
+            aria-controls={listId}
             aria-expanded={showAllTags}
+            onClick={() => onShowAllTagsChange(!showAllTags)}
           >
+            {showAllTags ? "收起标签" : "更多标签"}
             {showAllTags ? (
               <IconChevronUp aria-hidden="true" stroke={1.8} />
             ) : (
@@ -70,15 +57,35 @@ export default function PodcastTagFilter({
             )}
           </button>
         )}
+      </div>
+      <div id={listId} className="podcast-library-filter-list">
+        {displayTags.map((tag) => {
+          const isSelected = selectedTagIds.includes(tag.id);
 
-        {selectedTagIds.length > 0 && (
-          <button
-            onClick={() => onTagToggle(null)}
-            className="podcast-library-filter-clear"
-          >
-            清空
-          </button>
-        )}
+          return (
+            <button
+              key={tag.id}
+              type="button"
+              className="podcast-library-filter-tag"
+              onClick={() => onTagToggle(tag.id)}
+              aria-pressed={isSelected}
+            >
+              <span className="podcast-library-filter-chip">
+                <span className="podcast-library-filter-marker" aria-hidden="true">
+                  {isSelected ? (
+                    <IconCheck stroke={2.25} />
+                  ) : (
+                    <span
+                      className="podcast-library-filter-dot"
+                      style={{ backgroundColor: tag.color }}
+                    />
+                  )}
+                </span>
+                <span>{tag.name}</span>
+              </span>
+            </button>
+          );
+        })}
       </div>
     </section>
   );

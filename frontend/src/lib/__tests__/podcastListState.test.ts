@@ -47,6 +47,12 @@ describe("podcastListState", () => {
     expect(hasMorePodcastTags(tags, 2)).toBe(true);
   });
 
+  it("keeps selected tags visible after collapsing without duplicating the default tags", () => {
+    expect(
+      getVisiblePodcastTags(tags, false, 1, [1, 3]).map((tag) => tag.id),
+    ).toEqual([1, 3]);
+  });
+
   it("drops selected tag ids that are no longer valid", () => {
     expect(
       getValidPodcastTagIds([1, 2, 99], getPodcastTagsWithPodcasts(tags)),
