@@ -102,12 +102,13 @@ func (h *ProcessingHandler) Start(c *gin.Context) {
 			},
 		})
 		return
-	case errors.Is(err, processing.ErrEpisodeNotFocused):
+	case errors.Is(err, processing.ErrEpisodeNotEligible):
+		// Retain the existing conflict code for clients that handle queue eligibility.
 		c.JSON(http.StatusConflict, gin.H{
 			"success": false,
 			"error": gin.H{
 				"code":    "EPISODE_NOT_IN_FOCUS",
-				"message": "episode must be in Focus before processing starts",
+				"message": "单集需在 Focus 或 Done 中才能发起转写。",
 			},
 		})
 		return
@@ -259,12 +260,12 @@ func (h *ProcessingHandler) Retry(c *gin.Context) {
 			},
 		})
 		return
-	case errors.Is(err, processing.ErrEpisodeNotFocused):
+	case errors.Is(err, processing.ErrEpisodeNotEligible):
 		c.JSON(http.StatusConflict, gin.H{
 			"success": false,
 			"error": gin.H{
 				"code":    "EPISODE_NOT_IN_FOCUS",
-				"message": "episode must be in Focus before processing retries",
+				"message": "单集需在 Focus 或 Done 中才能重试转写。",
 			},
 		})
 		return

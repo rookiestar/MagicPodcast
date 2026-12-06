@@ -113,7 +113,7 @@ func (s *Service) StartEpisodeProcessing(
 	if found {
 		return StartResult{Run: active, ReusedActive: true}, nil
 	}
-	if err := s.requireFocusedEpisode(ctx, normalized.EpisodeID); err != nil {
+	if err := requireProcessingEpisode(s.db.WithContext(ctx), normalized.EpisodeID, normalized.TriggerSource); err != nil {
 		return StartResult{}, err
 	}
 	if s.inputResolver == nil {
@@ -206,14 +206,8 @@ func (s *Service) startAudioPreparationRun(
 			return fmt.Errorf("read active processing run: %w", activeErr)
 		}
 
-		var focusCount int64
-		if err := tx.Model(&models.EpisodeTriageDecision{}).
-			Where("episode_id = ? AND queue_state = ?", request.EpisodeID, models.QueueStateFocus).
-			Count(&focusCount).Error; err != nil {
-			return fmt.Errorf("check Focus eligibility: %w", err)
-		}
-		if focusCount == 0 {
-			return ErrEpisodeNotFocused
+		if err := requireProcessingQueue(tx, request.EpisodeID, request.TriggerSource); err != nil {
+			return err
 		}
 
 		run := models.EpisodeProcessingRun{
@@ -430,14 +424,8 @@ func (s *Service) startResolvedEpisodeProcessing(
 			return fmt.Errorf("read active processing run: %w", activeErr)
 		}
 
-		var focusCount int64
-		if err := tx.Model(&models.EpisodeTriageDecision{}).
-			Where("episode_id = ? AND queue_state = ?", request.EpisodeID, models.QueueStateFocus).
-			Count(&focusCount).Error; err != nil {
-			return fmt.Errorf("check Focus eligibility: %w", err)
-		}
-		if focusCount == 0 {
-			return ErrEpisodeNotFocused
+		if err := requireProcessingQueue(tx, request.EpisodeID, request.TriggerSource); err != nil {
+			return err
 		}
 
 		if !request.Force {
@@ -597,9 +585,9 @@ func (s *Service) findActiveRun(
 	}
 }
 
-func (s *Service) requireFocusedEpisode(ctx context.Context, episodeID uint) error {
+func requireProcessingEpisode(db *gorm.DB, episodeID uint, triggerSource string) error {
 	var episodeCount int64
-	if err := s.db.WithContext(ctx).Model(&models.Episode{}).
+	if err := db.Model(&models.Episode{}).
 		Where("id = ?", episodeID).
 		Count(&episodeCount).Error; err != nil {
 		return fmt.Errorf("check processing episode: %w", err)
@@ -607,14 +595,24 @@ func (s *Service) requireFocusedEpisode(ctx context.Context, episodeID uint) err
 	if episodeCount == 0 {
 		return ErrEpisodeNotFound
 	}
-	var focusCount int64
-	if err := s.db.WithContext(ctx).Model(&models.EpisodeTriageDecision{}).
-		Where("episode_id = ? AND queue_state = ?", episodeID, models.QueueStateFocus).
-		Count(&focusCount).Error; err != nil {
-		return fmt.Errorf("check Focus eligibility: %w", err)
+	return requireProcessingQueue(db, episodeID, triggerSource)
+}
+
+func requireProcessingQueue(db *gorm.DB, episodeID uint, triggerSource string) error {
+	queues := []string{models.QueueStateFocus}
+	ineligible := ErrEpisodeNotFocused
+	if triggerSource == models.ProcessingTriggerManual {
+		queues = append(queues, models.QueueStateDone)
+		ineligible = ErrEpisodeNotEligible
 	}
-	if focusCount == 0 {
-		return ErrEpisodeNotFocused
+	var count int64
+	if err := db.Model(&models.EpisodeTriageDecision{}).
+		Where("episode_id = ? AND queue_state IN ?", episodeID, queues).
+		Count(&count).Error; err != nil {
+		return fmt.Errorf("check episode processing eligibility: %w", err)
+	}
+	if count == 0 {
+		return ineligible
 	}
 	return nil
 }
@@ -1292,7 +1290,7 @@ func (s *Service) RetryProcessingRunWithResolution(
 	} else if found {
 		return StartResult{Run: active, ReusedActive: true}, nil
 	}
-	if err := s.requireFocusedEpisode(ctx, source.EpisodeID); err != nil {
+	if err := requireProcessingEpisode(s.db.WithContext(ctx), source.EpisodeID, models.ProcessingTriggerManual); err != nil {
 		return StartResult{}, err
 	}
 	if s.inputResolver == nil {
@@ -1383,6 +1381,9 @@ func (s *Service) RetryProcessingRunWithResolution(
 			return nil
 		case !errors.Is(activeErr, gorm.ErrRecordNotFound):
 			return activeErr
+		}
+		if err := requireProcessingQueue(tx, source.EpisodeID, models.ProcessingTriggerManual); err != nil {
+			return err
 		}
 		if resolution != nil {
 			var latest models.EpisodeProcessingRun

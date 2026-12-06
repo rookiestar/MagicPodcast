@@ -361,8 +361,8 @@ describe("ConsumptionDetailPanel", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("keeps the unstarted transcript body outcome-focused", async () => {
-    renderDetail();
+  it.each(["focus", "done"] as const)("offers manual transcription from %s", async (queue) => {
+    renderDetail({ item: { ...item, queue_state: queue } });
 
     fireEvent.click(await screen.findByRole("tab", { name: "转写" }));
     expect(
@@ -373,12 +373,12 @@ describe("ConsumptionDetailPanel", () => {
     expect(screen.queryByText("可开始飞书妙记转写")).not.toBeInTheDocument();
   });
 
-  it("explains the Focus requirement instead of offering a start command", async () => {
-    renderDetail({ item: { ...item, queue_state: "someday" } });
+  it.each(["inbox", "someday", null] as const)("explains manual eligibility for an episode in %s", async (queue) => {
+    renderDetail({ item: { ...item, queue_state: queue } });
 
     fireEvent.click(await screen.findByRole("tab", { name: "转写" }));
     expect(
-      await screen.findByText("在队列菜单中选择 Focus，再点「开始转写」。"),
+      await screen.findByText("Focus 和 Done 中的单集可以手动转写。"),
     ).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "开始转写" }),

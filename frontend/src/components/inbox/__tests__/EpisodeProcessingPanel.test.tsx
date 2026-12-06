@@ -650,7 +650,7 @@ describe("EpisodeProcessingPanel", () => {
     expect(screen.getByRole("button", { name: "取消任务" })).toBeEnabled();
   });
 
-  it("shows the previous successful artifact and retries from a safe checkpoint", async () => {
+  it.each(["focus", "done"] as const)("preserves and retries a previous artifact in %s", async (queue) => {
     const nativeFailedRun: ProcessingRun = {
       ...failedRun,
       pipeline_version: "focus-processing-v2",
@@ -668,7 +668,7 @@ describe("EpisodeProcessingPanel", () => {
       reused_successful: false,
       preparing_audio: false,
     });
-    const { container } = renderWithPrimaryAction();
+    const { container } = render(<EpisodeProcessingPanel item={{ ...item, queue_state: queue }} />);
 
     expect(await screen.findByText(/这是旧版纪要/)).toBeVisible();
     expect(screen.queryByText("上一成功版本")).not.toBeInTheDocument();
@@ -684,7 +684,7 @@ describe("EpisodeProcessingPanel", () => {
     await waitFor(() => expect(apiMocks.getRun).toHaveBeenCalledWith(32));
   });
 
-  it("guides a Focus episode through checking an uncertain Feishu upload", async () => {
+  it.each(["focus", "done"] as const)("requires Feishu reconciliation for %s episodes with uncertain uploads", async (queue) => {
     const run: ProcessingRun = {
       ...failedRun,
       pipeline_version: "focus-processing-v2",
@@ -706,7 +706,7 @@ describe("EpisodeProcessingPanel", () => {
         reused_successful: false,
         preparing_audio: false,
       });
-    render(<EpisodeProcessingPanel item={item} />);
+    render(<EpisodeProcessingPanel item={{ ...item, queue_state: queue }} />);
 
     fireEvent.click(await screen.findByText("核对飞书并继续"));
     expect(screen.queryByRole("button", { name: "重试转写" })).not.toBeInTheDocument();
@@ -744,7 +744,7 @@ describe("EpisodeProcessingPanel", () => {
     expect(screen.getByText("# 旧版纪要")).toBeVisible();
   });
 
-  it("starts v2 for a terminal legacy run without an artifact", async () => {
+  it.each(["focus", "done"] as const)("starts v2 for a terminal legacy run without an artifact in %s", async (queue) => {
     const pendingRun: ProcessingRun = {
       ...failedRun,
       id: 33,
@@ -767,7 +767,7 @@ describe("EpisodeProcessingPanel", () => {
       preparing_audio: false,
     });
 
-    renderWithPrimaryAction();
+    render(<EpisodeProcessingPanel item={{ ...item, queue_state: queue }} />);
 
     expect(await screen.findByText("转写失败")).toBeVisible();
     // Without a stored artifact the restart command stays in the state card.
@@ -1409,7 +1409,7 @@ describe("EpisodeProcessingPanel", () => {
     expect(apiMocks.retry).not.toHaveBeenCalled();
   });
 
-  it("tracks managed audio preparation after a manual start", async () => {
+  it.each(["focus", "done"] as const)("tracks audio preparation after manual start in %s", async (queue) => {
     const pendingRun: ProcessingRun = {
       ...failedRun,
       id: 51,
@@ -1440,7 +1440,7 @@ describe("EpisodeProcessingPanel", () => {
       },
     });
 
-    renderWithPrimaryAction();
+    render(<EpisodeProcessingPanel item={{ ...item, queue_state: queue }} />);
     expect(await screen.findByText("尚未转写")).toBeVisible();
 
     fireEvent.click(await screen.findByRole("button", { name: "开始转写" }));

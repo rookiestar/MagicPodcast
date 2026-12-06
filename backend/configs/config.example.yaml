@@ -49,7 +49,7 @@ discovery:
   # “今日备选”的日界线与日期显示时区
   timezone: "Asia/Shanghai"
 
-# Focus 单集加工。默认关闭；开启前必须显式迁移数据库、安装固定版本
+# 单集转写。默认关闭；开启前必须显式迁移数据库、安装固定版本
 # Codex Runtime 与 lark-cli，并完成飞书用户身份授权。
 processing:
   enabled: false

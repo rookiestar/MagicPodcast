@@ -5,6 +5,7 @@ import "errors"
 var (
 	ErrEpisodeNotFound            = errors.New("episode not found")
 	ErrEpisodeNotFocused          = errors.New("episode is not in Focus")
+	ErrEpisodeNotEligible         = errors.New("episode is not in Focus or Done")
 	ErrProcessingInputUnavailable = errors.New("processing input is unavailable")
 	ErrRunNotFound                = errors.New("processing run not found")
 	ErrRunBusy                    = errors.New("processing run is already executing")

@@ -54,7 +54,7 @@ backend/.env
 | `MAGICPODCAST_USER_PHONE` | 小宇宙手机号 |
 | `MAGICPODCAST_USER_ACCESS_TOKEN` | 小宇宙访问令牌 |
 | `MAGICPODCAST_USER_REFRESH_TOKEN` | 小宇宙刷新令牌 |
-| `MAGICPODCAST_PROCESSING_ENABLED` | 是否显式启动 Focus 加工 Worker；默认关闭 |
+| `MAGICPODCAST_PROCESSING_ENABLED` | 是否显式启动转写 Worker；默认关闭 |
 | `MAGICPODCAST_PROCESSING_PIPELINE_VERSION` | 当前加工管道版本 |
 | `MAGICPODCAST_PROCESSING_AUDIO_ROOT` | 受管原音频绝对目录 |
 | `MAGICPODCAST_PROCESSING_ARTIFACT_ROOT` | 逐字稿与纪要产物绝对目录 |
@@ -83,7 +83,7 @@ MAGICPODCAST_DATA_PROFILE=production
 
 生产启动脚本同时设置内部启动门禁；如果已显式设置同名环境变量，脚本不会覆盖，值不正确时后端拒绝启动。该固定值只证明进程来自规范生产启动路径，不代表用户已授权部署或生产操作。
 
-## Focus 加工启用前置
+## 转写服务启用前置
 
 `processing.enabled` 缺省为 `false`。启用前必须同时满足：
 
