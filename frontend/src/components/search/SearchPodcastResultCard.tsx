@@ -1,7 +1,7 @@
 "use client";
 
 import { getPodcastCoverSource } from "@/lib/imageProxy";
-import EditorialTitle from "@/components/layout/EditorialTitle";
+import { IconArrowUpRight } from "@tabler/icons-react";
 import PodcastCover from "@/components/podcasts/PodcastCover";
 import { SearchHighlightedText } from "@/components/search/SearchHighlightedText";
 import {
@@ -15,12 +15,14 @@ interface SearchPodcastResultCardProps {
   podcast: PodcastSearchResult;
   index: number;
   query: string;
+  titleTag: "h2" | "h3";
 }
 
 export function SearchPodcastResultCard({
   podcast,
   index,
   query,
+  titleTag: Title,
 }: SearchPodcastResultCardProps) {
   const snippetToShow = getPodcastSearchSnippet(podcast);
 
@@ -31,30 +33,29 @@ export function SearchPodcastResultCard({
       rel="noopener noreferrer"
       className="search-podcast-result"
     >
-      <div className="search-result-cover">
+      <div className="search-result-cover" aria-hidden="true">
         <PodcastCover
           coverUrl={getPodcastCoverSource(podcast)}
           title={podcast.title}
           index={index}
           priority={getSearchResultImagePriority(index)}
+          sizes="64px"
         />
       </div>
       <div className="search-result-copy">
-        <EditorialTitle as="h3" text={podcast.title}
-          className="search-result-title line-clamp-1"
-          data-editorial-display-text="true"
-        >
+        <Title className="search-result-title" aria-label={podcast.title}>
           <SearchHighlightedText text={podcast.title} keyword={query} />
-        </EditorialTitle>
-        <p className="search-result-meta">
-          {podcast.author} · {podcast.episode_count} 集
+        </Title>
+        <p className="search-result-meta type-secondary">
+          {[podcast.author?.trim(), `${podcast.episode_count} 集`].filter(Boolean).join(" · ")}
         </p>
         {snippetToShow ? (
-          <p className="search-result-snippet line-clamp-2">
+          <p className="search-result-snippet type-secondary line-clamp-2">
             <SearchHighlightedText text={snippetToShow} keyword={query} />
           </p>
         ) : null}
       </div>
+      <IconArrowUpRight className="search-result-arrow" size={17} stroke={1.65} aria-hidden="true" />
     </a>
   );
 }

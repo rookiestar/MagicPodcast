@@ -29,24 +29,24 @@ function declarations(
 
 describe("overlay chrome contract", () => {
   it("keeps the search sheet compact and single-column", () => {
-    expect(declarations(".search-workbench", false)).toMatchObject({
-      "max-width": "min(640px, 50vw)",
-      "border-left": "1px solid #171717",
+    expect(declarations(".search-workbench--drawer", false)).toMatchObject({
+      width: "min(100%, 584px)",
+      "flex-direction": "column",
+      "border-inline-start": "1px solid var(--editorial-rule)",
     });
-    expect(declarations(".search-podcast-results")).not.toHaveProperty(
+    expect(declarations(".search-results--mixed")).not.toHaveProperty(
       "grid-template-columns",
     );
-    expect(declarations(".search-podcast-result", false)).toMatchObject({
+    expect(declarations(".search-workbench--page .search-results--mixed")).toMatchObject({
       display: "grid",
-      "grid-template-columns": "72px minmax(0, 1fr)",
+      "grid-template-columns": "minmax(0, 1fr) minmax(0, 2fr)",
     });
   });
 
-  it("shares the 44px close control across modal surfaces", () => {
-    expect(declarations(".search-workbench-close")).toMatchObject({
+  it("keeps 44px icon controls for closing overlays", () => {
+    expect(declarations(".editorial-quiet-action--icon")).toMatchObject({
       width: "44px",
       height: "44px",
-      border: "1px solid #171717",
     });
     expect(declarations(".editorial-modal-close")).toMatchObject({
       width: "44px",

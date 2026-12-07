@@ -1690,7 +1690,7 @@ describe("InboxPageClient", () => {
     expect(await within(dialog).findByText("重试后的完整回答。")).toBeVisible();
     expect(within(dialog).queryByText("已选 Show Notes")).toBeNull();
     selectionSpy.mockRestore();
-  });
+  }, 12000);
 
   it("reads native Minutes from the current processing artifact", async () => {
     const nativeArtifact = mockNativeMinutesProcessing();

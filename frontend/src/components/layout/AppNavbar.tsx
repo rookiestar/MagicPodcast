@@ -3,6 +3,7 @@
 import { IconInbox, IconSearch } from "@tabler/icons-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import type { MouseEventHandler } from "react";
 import useSWR from "swr";
 import { consumptionApi } from "@/lib/api/consumption";
 import { CompactLogo } from "./Logo";
@@ -16,7 +17,7 @@ const navItems = [
 ];
 
 interface AppNavbarProps {
-  onSearchClick?: () => void;
+  onSearchClick?: MouseEventHandler<HTMLButtonElement>;
   syncStatus?: {
     isSyncing: boolean;
     lastSync?: string;

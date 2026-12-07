@@ -4,6 +4,7 @@ import type {
   PodcastSearchResult,
 } from "@/types";
 import { stripHtml } from "@/lib/textUtils";
+import { formatDate } from "@/lib/timeUtils";
 import type { SearchType } from "@/lib/searchSidebarState";
 
 export type SearchResultImagePriority = "high" | "medium" | "low";
@@ -186,10 +187,8 @@ function findMatchedSnippet(
 }
 
 export function getPodcastSearchSnippet(podcast: PodcastSearchResult) {
-  return (
-    findMatchedSnippet(podcast.matched_fields, ["description", "author", "title"]) ||
-    podcast.description
-  );
+  const matched = findMatchedSnippet(podcast.matched_fields, ["description", "author", "title"]);
+  return stripHtml(matched || podcast.description, Number.POSITIVE_INFINITY, true);
 }
 
 export function getEpisodeSearchSnippet(episode: EpisodeSearchResult) {
@@ -212,7 +211,7 @@ export function getSearchResultImagePriority(
 export function getEpisodeSearchPublishedDateText(
   publishedDate: string | null | undefined,
 ) {
-  return publishedDate ? new Date(publishedDate).toLocaleDateString() : "";
+  return publishedDate && Number.isFinite(Date.parse(publishedDate)) ? formatDate(publishedDate) : "";
 }
 
 export function getEpisodeSearchMetadata(episode: EpisodeSearchResult) {
@@ -220,9 +219,7 @@ export function getEpisodeSearchMetadata(episode: EpisodeSearchResult) {
     episode.published_date,
   );
 
-  return publishedDateText
-    ? `${episode.podcast_title} · ${publishedDateText}`
-    : episode.podcast_title;
+  return [episode.podcast_title, publishedDateText].filter(Boolean).join(" · ");
 }
 
 export function buildPodcastSearchResultHref(podcastId: number) {

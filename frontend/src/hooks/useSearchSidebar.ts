@@ -41,15 +41,21 @@ export function useSearchSidebar({
     createEmptySearchData,
   );
   const [loading, setLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [retryAttempt, setRetryAttempt] = useState(0);
   const queryRef = useRef(query);
   queryRef.current = query;
   const setQuery = useCallback((value: string) => {
     if (queryRef.current === value) return;
     queryRef.current = value;
     setQueryState(value);
-    setLoading(value.trim().length >= minQueryLength);
+    const canSearch = value.trim().length >= minQueryLength;
+    setLoading(canSearch);
+    if (!canSearch) {
+      setAllResults(createEmptySearchData());
+      setSearchError(null);
+    }
   }, [minQueryLength]);
-  const [searchError, setSearchError] = useState<string | null>(null);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const activeRequestIdRef = useRef(0);
   const activeAbortControllerRef = useRef<AbortController | null>(null);
@@ -63,7 +69,7 @@ export function useSearchSidebar({
     results.podcasts.length > 0 || results.episodes.length > 0;
   const isQueryTooShort = query.trim().length < minQueryLength;
   const showHistory =
-    isQueryTooShort &&
+    !query.trim() &&
     searchHistory.length > 0 &&
     !loading &&
     !hasResults &&
@@ -118,7 +124,7 @@ export function useSearchSidebar({
 
         console.error("Search failed:", error);
         setAllResults(createEmptySearchData());
-        setSearchError("搜索失败，请稍后重试");
+        setSearchError("请稍后重试。");
       } finally {
         if (requestId === activeRequestIdRef.current) {
           setLoading(false);
@@ -151,7 +157,7 @@ export function useSearchSidebar({
     }, debounceMs);
 
     return () => clearTimeout(timer);
-  }, [debounceMs, isOpen, minQueryLength, performSearch, query]);
+  }, [debounceMs, isOpen, minQueryLength, performSearch, query, retryAttempt]);
 
   useEffect(() => {
     return () => {
@@ -169,6 +175,12 @@ export function useSearchSidebar({
     setSearchHistory([]);
   }, []);
 
+  const retrySearch = () => {
+    if (isQueryTooShort || loading) return;
+    setLoading(true);
+    setRetryAttempt((attempt) => attempt + 1);
+  };
+
   return {
     query,
     setQuery,
@@ -184,5 +196,6 @@ export function useSearchSidebar({
     showHistory,
     selectHistory,
     clearHistory,
+    retrySearch,
   };
 }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SearchSidebar from "../SearchSidebar";
 import { useSearchSidebar } from "@/hooks/useSearchSidebar";
@@ -67,6 +67,7 @@ function mockSearchSidebarState(overrides = {}) {
     showHistory: false,
     selectHistory: vi.fn(),
     clearHistory: vi.fn(),
+    retrySearch: vi.fn(),
     ...overrides,
   });
 }
@@ -95,33 +96,46 @@ describe("SearchSidebar", () => {
 
     render(<SearchSidebar isOpen onClose={vi.fn()} />);
 
-    expect(screen.getByText("Podcast 10")).toBeInTheDocument();
-    expect(screen.queryByText("Podcast 11")).not.toBeInTheDocument();
-    expect(screen.queryByText("Episode 11")).not.toBeInTheDocument();
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("已获取 22 项结果，当前显示 13 项");
+    expect(screen.getByRole("heading", { level: 3, name: "Podcast 3" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Podcast 4" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Episode 11" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "展开全部 11 个节目" }));
 
-    expect(screen.getByText("Podcast 11")).toBeInTheDocument();
-    expect(screen.queryByText("Episode 11")).not.toBeInTheDocument();
+    expect(status).toHaveTextContent("已获取 22 项结果，当前显示 21 项");
+    expect(screen.getByRole("heading", { level: 3, name: "Podcast 11" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Episode 11" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "展开全部 11 个单集" }));
 
-    expect(screen.getByText("Episode 11")).toBeInTheDocument();
+    expect(status).toHaveTextContent("已获取 22 项结果，当前显示 22 项");
+    expect(screen.getByRole("heading", { level: 3, name: "Episode 11" })).toBeInTheDocument();
+
+    fireEvent.click(within(screen.getByRole("region", { name: "节目结果" })).getByRole("button", { name: "收起" }));
+
+    expect(status).toHaveTextContent("已获取 22 项结果，当前显示 14 项");
   });
 
   it("shows a search error instead of an empty result state", () => {
+    const retrySearch = vi.fn();
     mockSearchSidebarState({
       allResults: { podcasts: [], episodes: [], pagination: null },
       results: { podcasts: [], episodes: [] },
-      searchError: "搜索失败，请稍后重试",
+      searchError: "请稍后重试。",
       hasResults: false,
+      retrySearch,
     });
 
     render(<SearchSidebar isOpen onClose={vi.fn()} />);
 
     expect(screen.getByText("搜索失败")).toBeInTheDocument();
-    expect(screen.getByText("搜索失败，请稍后重试")).toBeInTheDocument();
+    expect(screen.getByText("请稍后重试。")).toBeInTheDocument();
     expect(screen.queryByText("未找到相关结果")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(retrySearch).toHaveBeenCalledOnce();
+    expect(screen.getByRole("textbox", { name: "搜索节目和单集" })).toHaveFocus();
   });
 
   it("switches search result type from the header filters", () => {
@@ -149,6 +163,8 @@ describe("SearchSidebar", () => {
 
     expect(window.location.search).toBe("?type=podcasts");
     expect(screen.getByRole("button", { name: "节目 (11)" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("heading", { level: 2, name: "Podcast 1" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("已获取 11 项结果，当前显示 10 项");
   });
 
   it("replaces query refinements while the search overlay is open", () => {
@@ -174,7 +190,7 @@ describe("SearchSidebar", () => {
 
     expect(
       container.querySelectorAll(".search-podcast-result"),
-    ).toHaveLength(10);
+    ).toHaveLength(3);
     expect(
       container.querySelector(".search-podcast-result > .search-result-cover"),
     ).toBeTruthy();
@@ -182,7 +198,8 @@ describe("SearchSidebar", () => {
       container.querySelector(".search-podcast-result > .search-result-copy"),
     ).toBeTruthy();
     for (const title of container.querySelectorAll(".search-result-title")) {
-      expect(title).toHaveAttribute("data-editorial-display-text", "true");
+      expect(title.tagName).toBe("H3");
+      expect(title).not.toHaveAttribute("data-editorial-title-pending");
     }
   });
 
@@ -204,7 +221,7 @@ describe("SearchSidebar", () => {
     opener.focus();
     const oldOverflow = document.body.style.overflow;
     const { unmount } = render(<SearchSidebar isOpen onClose={onClose} />);
-    const first = screen.getByRole("button", { name: "关闭搜索" });
+    const first = screen.getByRole("link", { name: "打开搜索页" });
     const last = screen.getByRole("button", { name: "展开全部 11 个单集" });
     first.focus();
     fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
@@ -222,11 +239,26 @@ describe("SearchSidebar", () => {
   it("does not trap focus or lock body scrolling on the standalone search page", () => {
     mockSearchSidebarState();
     const oldOverflow = document.body.style.overflow;
-    render(<SearchSidebar isOpen standalone onClose={vi.fn()} />);
-    const first = screen.getByRole("button", { name: "关闭搜索" });
+    const onClose = vi.fn();
+    render(<SearchSidebar isOpen standalone onClose={onClose} />);
+    const first = screen.getByRole("textbox", { name: "搜索节目和单集" });
+    expect(first).not.toHaveFocus();
     first.focus();
     expect(fireEvent.keyDown(first, { key: "Tab", shiftKey: true })).toBe(true);
+    fireEvent.keyDown(first, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
     expect(document.body.style.overflow).toBe(oldOverflow);
+  });
+
+  it("opens the full page with the current draft and filter", () => {
+    window.history.replaceState({}, "", "/search?q=old&type=episodes");
+    mockSearchSidebarState({ query: "新关键词" });
+    render(<SearchSidebar isOpen onClose={vi.fn()} />);
+    const target = screen.getByRole("link", { name: "打开搜索页" }).getAttribute("href");
+    const url = new URL(target!, window.location.origin);
+    expect(url.pathname).toBe("/search");
+    expect(url.searchParams.get("q")).toBe("新关键词");
+    expect(url.searchParams.get("type")).toBe("episodes");
   });
 
 });
