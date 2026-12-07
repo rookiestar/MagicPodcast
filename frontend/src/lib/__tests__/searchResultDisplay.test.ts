@@ -164,13 +164,12 @@ describe("searchResultDisplay", () => {
     expect(getSearchResultImagePriority(10)).toBe("low");
   });
 
-  it("builds episode metadata without changing date formatting behavior", () => {
-    const publishedDate = "2026-01-01T00:00:00Z";
+  it("uses the site's Chinese date format for search metadata", () => {
+    const publishedDate = new Date(2026, 0, 1, 12).toISOString();
 
     expect(getEpisodeSearchPublishedDateText(null)).toBe("");
-    expect(getEpisodeSearchPublishedDateText(publishedDate)).toBe(
-      new Date(publishedDate).toLocaleDateString(),
-    );
+    expect(getEpisodeSearchPublishedDateText("invalid")).toBe("");
+    expect(getEpisodeSearchPublishedDateText(publishedDate)).toBe("2026/01/01");
     expect(getEpisodeSearchMetadata(makeEpisode())).toBe("Podcast");
     expect(
       getEpisodeSearchMetadata(
@@ -179,7 +178,7 @@ describe("searchResultDisplay", () => {
           published_date: publishedDate,
         }),
       ),
-    ).toBe(`Podcast · ${new Date(publishedDate).toLocaleDateString()}`);
+    ).toBe("Podcast · 2026/01/01");
   });
 
   it("builds search result links", () => {

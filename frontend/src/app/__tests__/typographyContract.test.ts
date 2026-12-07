@@ -136,7 +136,6 @@ describe("typography contract", () => {
       // .import-page .import-eyebrow 已随 #426 提升至 0.75rem（辅助文字档），
       // 不再属于 sub-11px 装饰性小字。
       ".podcast-library-card-cover > .podcast-library-card-new",
-      ".search-workbench-kicker small",
     ]);
     const tinySelectors = new Set<string>();
 

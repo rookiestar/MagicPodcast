@@ -1,5 +1,4 @@
-import { api } from "./client";
-import { handleResponse } from "./client";
+import { api, handleResponse, inlineApiErrorConfig } from "./client";
 import type { ApiResponse, SearchData } from "@/types";
 import type { GenericAbortSignal } from "axios";
 import type { SearchParams } from "./types";
@@ -12,6 +11,7 @@ export const searchApi = {
     options: { signal?: GenericAbortSignal } = {},
   ): Promise<{ data: SearchData }> => {
     const response = await api.get<ApiResponse<SearchData>>(buildSearchPath(params), {
+      ...inlineApiErrorConfig,
       signal: options.signal,
     });
     return { data: handleResponse(response) };

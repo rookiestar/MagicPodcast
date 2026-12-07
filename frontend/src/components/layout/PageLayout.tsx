@@ -24,6 +24,7 @@ interface PageLayoutProps {
   };
   /** 搜索回调 */
   onSearchClick?: () => void;
+  showSearchSidebar?: boolean;
   /** 额外的CSS类名 */
   className?: string;
   /** 页面最外层的CSS类名 */
@@ -53,6 +54,7 @@ export default function PageLayout({
   showBottomNav = true,
   syncStatus,
   onSearchClick,
+  showSearchSidebar = true,
   className = "",
   rootClassName = "",
   maxWidth = true,
@@ -61,7 +63,9 @@ export default function PageLayout({
   const { isSearchOpen, openSearch, closeSearch } = useSearch();
 
   // 默认搜索行为：打开全局搜索侧边栏
-  const handleSearchClick = () => {
+  const handleSearchClick: React.MouseEventHandler<HTMLButtonElement> = (event) => {
+    // WebKit does not focus buttons on click. The drawer needs an opener to restore.
+    event.currentTarget.focus({ preventScroll: true });
     if (onSearchClick) {
       onSearchClick();
     } else {
@@ -122,7 +126,7 @@ export default function PageLayout({
       )}
 
       {/* 全局搜索侧边栏 */}
-      <SearchSidebar isOpen={isSearchOpen} onClose={closeSearch} />
+      {showSearchSidebar && <SearchSidebar isOpen={isSearchOpen} onClose={closeSearch} />}
     </div>
   );
 }

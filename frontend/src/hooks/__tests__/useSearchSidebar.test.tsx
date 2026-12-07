@@ -349,9 +349,11 @@ describe("useSearchSidebar", () => {
     expect(result.current.results).toEqual({ podcasts: [], episodes: [] });
   });
 
-  it("clears results and loading state when search fails", async () => {
+  it("clears results on failure and retries the same query", async () => {
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    search.mockRejectedValueOnce(new Error("network error"));
+    search
+      .mockRejectedValueOnce(new Error("network error"))
+      .mockResolvedValueOnce({ data: makeSearchData() });
 
     const { result } = renderHook(() =>
       useSearchSidebar({ isOpen: true, debounceMs: 10 }),
@@ -366,7 +368,17 @@ describe("useSearchSidebar", () => {
 
     expect(result.current.loading).toBe(false);
     expect(result.current.results).toEqual({ podcasts: [], episodes: [] });
-    expect(result.current.searchError).toBe("搜索失败，请稍后重试");
+    expect(result.current.searchError).toBe("请稍后重试。");
+
+    act(() => result.current.retrySearch());
+    expect(result.current.loading).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(search.mock.calls.map(([params]) => params.q)).toEqual(["科技", "科技"]);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.searchError).toBeNull();
+    expect(result.current.hasResults).toBe(true);
 
     consoleSpy.mockRestore();
   });

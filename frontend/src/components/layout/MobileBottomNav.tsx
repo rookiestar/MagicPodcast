@@ -3,6 +3,7 @@
 import { IconSearch } from "@tabler/icons-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import type { MouseEventHandler } from "react";
 
 const navItems = [
   { label: "首页", href: "/" },
@@ -12,7 +13,7 @@ const navItems = [
 ];
 
 interface MobileBottomNavProps {
-  onSearchClick?: () => void;
+  onSearchClick?: MouseEventHandler<HTMLButtonElement>;
 }
 
 function isCurrentPath(pathname: string, href: string) {
