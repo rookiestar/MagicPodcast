@@ -6741,10 +6741,6 @@ textarea.editorial-field {
   box-shadow: none;
 }
 
-.discovery-stream .workflow-report-body .editorial-rich-text {
-  max-inline-size: 840px;
-}
-
 .workflow-report-continue {
   --editorial-quiet-ink: #98411d;
   margin: 4px 0 0 -8px;
