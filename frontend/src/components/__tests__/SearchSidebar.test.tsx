@@ -130,12 +130,23 @@ describe("SearchSidebar", () => {
 
     render(<SearchSidebar isOpen onClose={vi.fn()} />);
 
-    expect(screen.getByText("搜索失败")).toBeInTheDocument();
+    expect(within(screen.getByRole("alert")).getByText("搜索失败")).toHaveClass("type-body");
     expect(screen.getByText("请稍后重试。")).toBeInTheDocument();
     expect(screen.queryByText("未找到相关结果")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(retrySearch).toHaveBeenCalledOnce();
     expect(screen.getByRole("textbox", { name: "搜索节目和单集" })).toHaveFocus();
+  });
+
+  it("presents the initial search prompt as status text", () => {
+    mockSearchSidebarState({ query: "", isQueryTooShort: true, hasResults: false });
+
+    render(<SearchSidebar isOpen onClose={vi.fn()} />);
+
+    const hint = screen.getByText("输入关键词开始搜索");
+    expect(hint).toHaveClass("type-body");
+    expect(hint.closest("[role=status]")).not.toBeNull();
+    expect(screen.queryByRole("heading", { name: "输入关键词开始搜索" })).not.toBeInTheDocument();
   });
 
   it("switches search result type from the header filters", () => {

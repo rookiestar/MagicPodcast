@@ -74,11 +74,11 @@ export function SearchSidebarContent({
   const visibleCount = visiblePodcasts.length + visibleEpisodes.length;
   const resultTitleTag = showBoth ? "h3" : "h2";
   const notice = panelState === "error"
-    ? { icon: IconAlertCircle, title: "搜索失败", detail: searchError }
+    ? { icon: IconAlertCircle, message: "搜索失败", detail: searchError }
     : panelState === "empty"
-      ? { icon: IconSearchOff, title: "未找到相关结果", detail: "试试更短的关键词，或切换搜索范围。" }
+      ? { icon: IconSearchOff, message: "未找到相关结果", detail: "试试更短的关键词，或切换搜索范围。" }
       : panelState === "prompt"
-        ? { icon: IconSearch, title: query.trim() ? "请输入至少 2 个字符" : "输入关键词开始搜索", detail: null }
+        ? { icon: IconSearch, message: query.trim() ? "请输入至少 2 个字符" : "输入关键词开始搜索", detail: null }
         : null;
 
   return (
@@ -89,7 +89,7 @@ export function SearchSidebarContent({
       {panelState === "history" && (
         <section className="search-history" aria-labelledby="search-history-heading">
           <div className="search-history-heading">
-            <EditorialTitle as="h2" id="search-history-heading" className="type-section-title" fontWaitMs={pageTitleFontWaitMs}>
+            <EditorialTitle as="h2" id="search-history-heading" className="search-section-title" fontWaitMs={pageTitleFontWaitMs}>
               最近搜索
             </EditorialTitle>
             <button type="button" onClick={onClearHistory} className="search-clear-history editorial-quiet-action type-label">
@@ -113,12 +113,10 @@ export function SearchSidebarContent({
       {notice && (
         <div className="search-workbench-state" data-state={panelState}>
           <span className="search-state-icon">
-            <notice.icon size={23} stroke={1.5} aria-hidden="true" />
+            <notice.icon size={18} stroke={1.65} aria-hidden="true" />
           </span>
           <div className="search-state-copy" role={panelState === "error" ? "alert" : "status"}>
-            <EditorialTitle as="h2" className="type-section-title" fontWaitMs={pageTitleFontWaitMs}>
-              {notice.title}
-            </EditorialTitle>
+            <p className="search-state-message type-body">{notice.message}</p>
             {notice.detail && <p className="type-secondary">{notice.detail}</p>}
           </div>
           {panelState === "error" && (
@@ -141,7 +139,7 @@ export function SearchSidebarContent({
           {showPodcasts && (
             <section className="search-results-group search-results-group--podcasts" aria-label="节目结果">
               {showBoth && (
-                <EditorialTitle as="h2" className="search-results-heading type-section-title" fontWaitMs={pageTitleFontWaitMs}>
+                <EditorialTitle as="h2" className="search-results-heading search-section-title" fontWaitMs={pageTitleFontWaitMs}>
                   节目
                 </EditorialTitle>
               )}
@@ -170,7 +168,7 @@ export function SearchSidebarContent({
           {showEpisodes && (
             <section className="search-results-group search-results-group--episodes" aria-label="单集结果">
               {showBoth && (
-                <EditorialTitle as="h2" className="search-results-heading type-section-title" fontWaitMs={pageTitleFontWaitMs}>
+                <EditorialTitle as="h2" className="search-results-heading search-section-title" fontWaitMs={pageTitleFontWaitMs}>
                   单集
                 </EditorialTitle>
               )}
