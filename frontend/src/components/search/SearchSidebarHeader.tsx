@@ -86,7 +86,7 @@ export function SearchSidebarHeader({
             autoComplete="off"
             value={query}
             onChange={(event) => onQueryChange(event.target.value)}
-            placeholder="搜索节目、作者或单集内容"
+            placeholder="搜索节目、作者或单集"
             aria-label="搜索节目和单集"
           />
           {query && (
