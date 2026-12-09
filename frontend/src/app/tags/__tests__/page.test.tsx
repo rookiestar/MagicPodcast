@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Tag } from "@/types";
 
 const getTagMock = vi.hoisted(() => vi.fn());
+const deleteTagMock = vi.hoisted(() => vi.fn());
 const mockTagState = vi.hoisted(() => ({ tags: [] as Tag[] }));
 
 // PageLayout passthrough: applies rootClassName / className / toolbar.className
@@ -36,7 +37,7 @@ vi.mock("@/hooks/usePodcastSWR", () => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  tagApi: { get: getTagMock, create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+  tagApi: { get: getTagMock, create: vi.fn(), update: vi.fn(), delete: deleteTagMock },
   podcastApi: { addTag: vi.fn(), removeTag: vi.fn() },
 }));
 
@@ -59,6 +60,7 @@ import TagsPage from "../page";
 beforeEach(() => {
   mockTagState.tags = [];
   getTagMock.mockReset();
+  deleteTagMock.mockReset();
   window.history.replaceState({}, "", "/tags");
 });
 
@@ -135,10 +137,10 @@ describe("tags page editorial chrome (#53)", () => {
     expect(screen.getByText("排序")).toHaveClass("tag-toolbar-sort-label");
   });
 
-  it("keeps tag editing and deletion as sibling controls", async () => {
-    mockTagState.tags = [
-      { id: 1, name: "技术与产品", color: "#a85432", podcast_count: 3 },
-    ];
+  it("opens editing from the label and starts deletion from its sibling button", async () => {
+    const tag = { id: 1, name: "技术与产品", color: "#a85432", podcast_count: 3 };
+    mockTagState.tags = [tag];
+    getTagMock.mockResolvedValue(tag);
 
     render(<TagsPage />);
     await settleAsyncEffects();
@@ -146,12 +148,26 @@ describe("tags page editorial chrome (#53)", () => {
     const editButton = await screen.findByRole("button", {
       name: "编辑标签 技术与产品",
     });
+    const deleteButton = screen.getByRole("button", { name: "删除标签 技术与产品" });
     const card = editButton.closest(".tag-card");
 
-    expect(card).not.toBeNull();
-    expect(card).not.toHaveAttribute("role", "button");
-    expect(card?.querySelectorAll("button")).toHaveLength(2);
-    expect(card?.querySelector('[role="button"]')).toBeNull();
+    expect(deleteButton.parentElement).toBe(card);
+    expect(screen.queryByRole("button", { name: /更多操作/ })).not.toBeInTheDocument();
+
+    fireEvent.click(editButton);
+    expect(await screen.findByDisplayValue(tag.name)).toBeInTheDocument();
+    expect(deleteTagMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    getTagMock.mockClear();
+
+    deleteTagMock.mockResolvedValue(undefined);
+    fireEvent.click(deleteButton);
+    expect(deleteTagMock).toHaveBeenCalledExactlyOnceWith(tag.id, expect.any(Object));
+    expect(editButton).toBeDisabled();
+    expect(deleteButton).toBeDisabled();
+    await settleAsyncEffects();
+    expect(getTagMock).not.toHaveBeenCalled();
+    expect(tagMutate).toHaveBeenCalledWith(expect.any(Function));
   });
 
   it("keeps tag cards wide enough and exposes the full name on hover", async () => {
