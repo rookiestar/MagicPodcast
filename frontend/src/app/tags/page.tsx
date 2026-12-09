@@ -5,6 +5,7 @@ import { useEffect, useState, useMemo, useCallback, useRef, Suspense } from "rea
 import Link from "next/link";
 import { closeTo, positiveID, singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
 import { tagApi, podcastApi } from "@/lib/api";
+import { inlineApiErrorConfig } from "@/lib/api/client";
 import { usePodcast, usePodcastTags } from "@/hooks/usePodcastSWR";
 import { useTags } from "@/hooks/useTagSWR";
 import { getPodcastCoverSource } from "@/lib/imageProxy";
@@ -12,8 +13,7 @@ import PodcastCover from "@/components/podcasts/PodcastCover";
 import TagInput from "@/components/tags/TagInput";
 import TagFormModal from "@/components/tags/TagFormModal";
 import PageLayout from "@/components/layout/PageLayout";
-import { useMenuPopover } from "@/components/inbox/useMenuPopover";
-import { IconDots, IconEdit, IconTrash } from "@tabler/icons-react";
+import { IconX } from "@tabler/icons-react";
 import { toast } from "@/lib/toast";
 import type { Tag } from "@/types";
 
@@ -35,6 +35,8 @@ interface TagsPageContentProps {
   selectedTags: Set<number>;
   setSelectedTags: React.Dispatch<React.SetStateAction<Set<number>>>;
   isSelectMode: boolean;
+  deletingTagIds: ReadonlySet<number>;
+  onDeleteTag: (id: number) => void;
   sortMode: SortMode;
 }
 
@@ -46,6 +48,8 @@ function TagsPageContent({
   selectedTags,
   setSelectedTags,
   isSelectMode,
+  deletingTagIds,
+  onDeleteTag,
   sortMode,
 }: TagsPageContentProps) {
   // 拼音缓存：避免重复转换相同字符
@@ -131,17 +135,6 @@ function TagsPageContent({
 
   const handleEditTag = (tag: Tag) => {
     setEditModalTag(tag);
-  };
-
-  const handleDeleteTag = async (id: number, name: string) => {
-    if (!confirm(`确定要删除标签"${name}"吗？`)) return;
-
-    try {
-      await tagApi.delete(id);
-      mutate();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "删除失败");
-    }
   };
 
   const handleToggleSelect = (tagId: number) => {
@@ -345,8 +338,9 @@ function TagsPageContent({
                           tag={tag}
                           isSelectMode={isSelectMode}
                           isSelected={selectedTags.has(tag.id)}
+                          isDeleting={deletingTagIds.has(tag.id)}
                           onToggleSelect={() => handleToggleSelect(tag.id)}
-                          onDelete={handleDeleteTag}
+                          onDelete={onDeleteTag}
                           onEdit={handleEditTag}
                         />
                       ))}
@@ -363,8 +357,9 @@ function TagsPageContent({
                   tag={tag}
                   isSelectMode={isSelectMode}
                   isSelected={selectedTags.has(tag.id)}
+                  isDeleting={deletingTagIds.has(tag.id)}
                   onToggleSelect={() => handleToggleSelect(tag.id)}
-                  onDelete={handleDeleteTag}
+                  onDelete={onDeleteTag}
                   onEdit={handleEditTag}
                 />
               ))}
@@ -392,6 +387,7 @@ function TagCard({
   tag,
   isSelectMode,
   isSelected,
+  isDeleting,
   onToggleSelect,
   onDelete,
   onEdit,
@@ -399,12 +395,11 @@ function TagCard({
   tag: Tag;
   isSelectMode: boolean;
   isSelected: boolean;
+  isDeleting: boolean;
   onToggleSelect: () => void;
-  onDelete: (id: number, name: string) => void;
+  onDelete: (id: number) => void;
   onEdit: (tag: Tag) => void;
 }) {
-  const menu = useMenuPopover();
-
   const tagContent = (
     <>
       <span
@@ -446,6 +441,7 @@ function TagCard({
           type="button"
           className="editorial-quiet-action tag-card-action"
           onClick={() => onEdit(tag)}
+          disabled={isDeleting}
           aria-label={`编辑标签 ${tag.name}`}
           title="编辑标签"
         >
@@ -454,44 +450,16 @@ function TagCard({
       )}
 
       {!isSelectMode && (
-        <div className="tag-card-menu">
-          <button
-            ref={menu.triggerRef}
-            type="button"
-            onClick={menu.toggleMenu}
-            className="editorial-quiet-action editorial-quiet-action--icon"
-            title="更多操作"
-            aria-label={`更多操作：${tag.name}`}
-            aria-haspopup="menu"
-            aria-expanded={menu.open}
-            aria-controls={menu.open ? menu.menuId : undefined}
-          >
-            <IconDots size={18} aria-hidden="true" />
-          </button>
-          {menu.open && (
-            <div
-              ref={menu.menuRef}
-              id={menu.menuId}
-              role="menu"
-              aria-label={`${tag.name}的操作`}
-              onKeyDown={menu.handleMenuKeyDown}
-              className="tag-card-menu-panel"
-            >
-              <button type="button" role="menuitem" onClick={() => {
-                menu.closeMenu();
-                onEdit(tag);
-              }}>
-                <IconEdit size={16} aria-hidden="true" />编辑标签
-              </button>
-              <button type="button" role="menuitem" className="is-danger" onClick={() => {
-                menu.closeMenu();
-                onDelete(tag.id, tag.name);
-              }}>
-                <IconTrash size={16} aria-hidden="true" />删除标签
-              </button>
-            </div>
-          )}
-        </div>
+        <button
+          type="button"
+          className="editorial-quiet-action editorial-quiet-action--icon tag-card-delete"
+          onClick={() => onDelete(tag.id)}
+          disabled={isDeleting}
+          title="删除标签"
+          aria-label={`删除标签 ${tag.name}`}
+        >
+          <IconX size={16} aria-hidden="true" />
+        </button>
       )}
     </div>
   );
@@ -518,7 +486,10 @@ export default function TagsPage() {
   const setEditModalTag = (tag: Tag | null) => tag ? updateQuery({ dialog: "edit", tag: String(tag.id) }) : closeForm();
   useEffect(() => {
     setEditError("");
-    if (!requestedTag) return;
+    if (!requestedTag) {
+      setLoadedTag(null);
+      return;
+    }
     let active = true;
     tagApi.get(requestedTag).then((tag) => { if(active) setLoadedTag(tag); }).catch((error: {response?:{status?:number}}) => {
       if(active) setEditError(error.response?.status === 404 ? "标签不存在。" : "标签读取失败，请重试。");
@@ -533,12 +504,29 @@ export default function TagsPage() {
   }, [query, dialog]);
   const [selectedTags, setSelectedTags] = useState<Set<number>>(new Set());
   const [isSelectMode, setIsSelectMode] = useState(false);
+  const [deletingTagIds, setDeletingTagIds] = useState<Set<number>>(new Set());
   const sortMode: SortMode = singleParam(query, "sort_by") === "alphabetical" ? "alphabetical" : "popularity";
   const setSortMode = (sort: SortMode) => updateQuery({sort_by: sort});
 
   // 使用 SWR 获取标签列表（用于工具栏显示数量）
   const { tags, isLoading: tagsLoading, mutate } = useTags();
   const tagCountLabel = !tagsLoading && tags.length > 0 ? `共 ${tags.length} 个标签` : undefined;
+
+  const handleDeleteTag = async (id: number) => {
+    setDeletingTagIds((current) => new Set(current).add(id));
+    try {
+      await tagApi.delete(id, inlineApiErrorConfig);
+      await mutate((current) => current?.filter((tag) => tag.id !== id));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "删除失败");
+    } finally {
+      setDeletingTagIds((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
 
   // 辅助函数
   const handleSelectAll = () => {
@@ -618,6 +606,7 @@ export default function TagsPage() {
               ) : (
                 <button
                   onClick={() => setIsSelectMode(true)}
+                  disabled={deletingTagIds.size > 0}
                   className="editorial-quiet-action"
                 >
                   多选
@@ -673,6 +662,8 @@ export default function TagsPage() {
           selectedTags={selectedTags}
           setSelectedTags={setSelectedTags}
           isSelectMode={isSelectMode}
+          deletingTagIds={deletingTagIds}
+          onDeleteTag={handleDeleteTag}
           sortMode={sortMode}
         />
       </Suspense>

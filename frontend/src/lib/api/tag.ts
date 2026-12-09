@@ -11,7 +11,9 @@ export const tagApi = {
 
   // 获取单个标签详情
   get: async (id: number): Promise<Tag> => {
-    const response = await api.get<ApiResponse<Tag>>(`/api/v1/tags/${id}`);
+    const response = await api.get<ApiResponse<Tag>>(`/api/v1/tags/${id}`, {
+      headers: { "Cache-Control": "no-cache" },
+    });
     return handleResponse(response);
   },
 
@@ -31,8 +33,8 @@ export const tagApi = {
   },
 
   // 删除标签
-  delete: async (id: number): Promise<void> => {
-    const response = await api.delete<ApiResponse<void>>(`/api/v1/tags/${id}`);
+  delete: async (id: number, config?: ApiRequestConfig): Promise<void> => {
+    const response = await api.delete<ApiResponse<void>>(`/api/v1/tags/${id}`, config);
     handleVoidResponse(response);
   },
 };
