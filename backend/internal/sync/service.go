@@ -128,6 +128,7 @@ const (
 
 // EpisodeSyncConfig Episode同步配置
 type EpisodeSyncConfig struct {
+	WorkflowJobID         uint            `json:"-"`
 	Mode                  EpisodeSyncMode // 同步模式
 	MaxEpisodesPerPodcast int             // 单次同步最大episode数（防止单个podcast过大）
 	UpdateExisting        bool            // 是否更新已存在的episode

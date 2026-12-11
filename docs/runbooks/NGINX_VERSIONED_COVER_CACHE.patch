@@ -1,0 +1,29 @@
+--- magicpodcast.conf
++++ magicpodcast.conf
+@@ -19,0 +20,13 @@
++}
++
++# Keep versioned covers reusable in the authenticated browser, including an
++# Nginx cache HIT (there is no upstream status on a HIT). Keep CDN copies off.
++map "$uri:$status" $magicpodcast_cover_cache_control {
++    "~^/images/covers/(?:podcasts|episodes|collection-items)/[0-9]+/[0-9a-f]{8}(?:/small)?:(?:200|304)$" "private, max-age=2592000, immutable";
++    ~^/images/covers/ "no-store";
++    default $cache_control_header;
++}
++
++map $uri $magicpodcast_cover_cdn_control {
++    ~^/images/covers/ "no-store";
++    default $cache_control_header;
+@@ -232,6 +245,6 @@
+-        add_header Cache-Control $cache_control_header always;
+-        add_header CDN-Cache-Control $cache_control_header always;
+-        add_header Cloudflare-CDN-Cache-Control $cache_control_header always;
+-        add_header X-Local-Cache $upstream_cache_status always;
+-    }
+-}
++        add_header Cache-Control $magicpodcast_cover_cache_control always;
++        add_header CDN-Cache-Control $magicpodcast_cover_cdn_control always;
++        add_header Cloudflare-CDN-Cache-Control $magicpodcast_cover_cdn_control always;
++        add_header X-Local-Cache $upstream_cache_status always;
++    }
++}

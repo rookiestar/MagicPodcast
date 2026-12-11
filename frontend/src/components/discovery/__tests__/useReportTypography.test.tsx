@@ -67,3 +67,35 @@ it("keeps the opening readable while preparing the rest, and ignores fonts that 
   expect(result.current.fontFamily).toBeUndefined();
   expect(registered.size).toBe(1);
 });
+
+it("locks in readable fallback once the report font budget expires", async () => {
+  vi.resetModules();
+  const { useReportTypography: useFreshReportTypography } = await import("@/components/reports/useReportTypography");
+  vi.useFakeTimers();
+  const download = deferredFont();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json([
+    { file: "late.woff2", range: "U+7532" },
+  ])));
+  vi.stubGlobal("FontFace", class {
+    constructor(readonly family: string) {}
+    async load() {
+      await download.promise;
+      return this;
+    }
+  });
+  const registered = new Set();
+  Object.defineProperty(document, "fonts", { configurable: true, value: registered });
+  try {
+    const report = { id: 100, content: "甲" };
+    const { result } = renderHook(() => useFreshReportTypography(report, "", report.content));
+    expect(result.current.pending).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(400));
+    expect(result.current.pending).toBe(false);
+    expect(result.current.report).toBe(report);
+    await act(async () => download.resolve());
+    expect(result.current.fontFamily).toBeUndefined();
+    expect(registered.size).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

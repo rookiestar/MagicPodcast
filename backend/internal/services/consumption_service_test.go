@@ -1,7 +1,9 @@
 package services
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -129,6 +131,40 @@ func TestConsumptionService_FocusLimitRequiresExplicitAcknowledgement(t *testing
 	require.NoError(t, err)
 	require.Equal(t, int64(FocusSoftLimit+1), summary.Counts[models.QueueStateFocus])
 	require.True(t, summary.FocusOverLimit)
+}
+
+func TestConsumptionService_CompactQueueKeepsOrderAndDefersDescriptions(t *testing.T) {
+	now := time.Date(2026, 8, 11, 12, 0, 0, 0, time.UTC)
+	service, podcast := setupConsumptionService(t, now)
+	showNotes := strings.Repeat("节目完整介绍。", 700)
+	for _, title := range []string{"第一条", "第二条"} {
+		episode := createDiscoveryEpisode(t, service.db, podcast.ID, title, now, nil)
+		require.NoError(t, service.db.Model(&episode).Update("show_notes", showNotes).Error)
+		_, err := service.SetQueue(episode.ID, models.QueueStateFocus, QueueWriteOptions{})
+		require.NoError(t, err)
+	}
+	full, err := service.ListQueue(models.QueueStateFocus)
+	require.NoError(t, err)
+	compact, err := service.ListQueueRows(models.QueueStateFocus)
+	require.NoError(t, err)
+	require.NotNil(t, compact.Summary)
+	require.Equal(t, int64(2), compact.Summary.Counts[models.QueueStateFocus])
+	require.Equal(t, full.Revision, compact.Revision)
+	require.Len(t, compact.Items, len(full.Items))
+	for index, row := range compact.Items {
+		require.Equal(t, full.Items[index].EpisodeID, row.EpisodeID)
+		require.Equal(t, full.Items[index].EpisodeTitle, row.EpisodeTitle)
+		require.Equal(t, full.Items[index].HasTranscript, row.HasTranscript)
+		require.Empty(t, row.ShowNotes)
+		detail, err := service.GetItem(row.EpisodeID)
+		require.NoError(t, err)
+		require.Equal(t, showNotes, detail.ShowNotes)
+	}
+	encodedFull, err := json.Marshal(full)
+	require.NoError(t, err)
+	encodedCompact, err := json.Marshal(compact)
+	require.NoError(t, err)
+	require.Less(t, len(encodedCompact)*100, len(encodedFull)*40)
 }
 
 func TestConsumptionService_ListQueueUsesStableOrderAndAttentionBoundaries(t *testing.T) {

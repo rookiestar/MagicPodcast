@@ -1,8 +1,8 @@
 # MagicPodcast 性能测试指南
 
-最后更新：2026-08-12
+最后更新：2026-12-11
 
-本文只保留当前可复跑的性能检查方式。基线入口见 [BASELINE.md](BASELINE.md)，最新基线见 [performance/BASELINE_2026-05-31.md](performance/BASELINE_2026-05-31.md)。
+本文只保留当前可复跑的性能检查方式。基线入口见 [BASELINE.md](BASELINE.md)。本轮优化前的生产基线见 [2026-12-11 页面性能基线](performance/BASELINE_2026-12-11.md)。
 
 性能专项开始前先阅读 [性能专项工作手册](optimization/PERFORMANCE_PLAYBOOK.md)，并使用 [性能专项验收模板](optimization/PERFORMANCE_ACCEPTANCE_TEMPLATE.md) 记录用户体验不变量、冷暖态、失败路径和生产证据。
 
@@ -50,8 +50,8 @@ node scripts/performance-audit.mjs --json
 - 页面平均耗时超过 2.5 秒标记为 `SLOW`。
 - API 平均耗时超过 800ms 标记为 `SLOW`。
 - 页面静态资源编码传输量超过约 1.5MB 标记为 `HEAVY`。
-- 请求失败标记为 `FAIL`。
-- 默认每个目标先预热 1 次再采样；如需观察冷态首跳，可设置 `--warmup-runs 0`。
+- 页面、静态资源或接口请求失败标记为 `FAIL`。未发现静态资源时列出告警，严格模式返回非零。
+- 默认每个目标先预热 1 次再采样。页面和接口两路并行，`--warmup-runs 0` 会跳过 HTTP 预热。冷开与回访通过下文的浏览器基线命令采样。
 
 该巡检只测量页面 HTTP 响应、接口和静态资源总量，不能单独证明：
 
@@ -65,7 +65,7 @@ node scripts/performance-audit.mjs --json
 
 - `assets ... transfer` 是服务端按 `br, gzip` 返回的编码字节，供 `--strict` 门禁使用。
 - `source` 是可获得的源资源体积，仅用于定位压缩机会；它不阻塞严格门禁。
-- HTTP 静态包统计只覆盖 HTML 明确引用的 `/_next/static/`、图标和 manifest；不会把响应式图片的 HTML 兜底尺寸当成浏览器实际下载。
+- HTTP 静态包覆盖 HTML 明确引用的 Next.js 静态文件、图标和 manifest，支持发布版本前缀。浏览器实际选择的图片、动态加载的包和字体在浏览器结果中查看。
 - 浏览器缓存命中、动态加载资源、响应式图片和字体仍须用真实浏览器资源检查确认；HTTP 巡检不能代替冷载/热回访验收。
 
 `/podcasts` 当前浏览器预算：
@@ -89,6 +89,26 @@ node scripts/podcasts-resource-audit.mjs \
 浏览器资源巡检会为每轮创建独立冷态 Chrome 配置，并在同一配置内刷新一次测热回访；
 最终用冷、热传输量 P95 对照预算。可通过 `CHROME_BIN` 或 `--browser-bin` 指定
 Chrome/Chromium。
+
+## 真实页面基线
+
+选择已有数据的同一生产构建和入口。浏览器基线命令使用独立 Chromium 会话和真实业务接口。Playwright 工具可以安装到仓库外的临时目录：
+
+```bash
+mp_baseline_tools=$(mktemp -d)
+npm install --prefix "$mp_baseline_tools" --no-save playwright@1.65.1
+"$mp_baseline_tools/node_modules/.bin/playwright" install chromium
+
+NODE_PATH="$mp_baseline_tools/node_modules" \
+  node scripts/performance-baseline.mjs --base-url http://127.0.0.1:8088 \
+  --runs 20 > performance-baseline.json
+```
+
+- `comparisons` 用原 7 个入口逐页核对 HTTP 和浏览器。匹配项对照的是 HTTP 编码正文与浏览器 `encodedBodySize`。浏览器另外记录文档、HTML 已声明资源、同源运行时资源和跨域资源。浏览器 `transferSize` 包含部分响应头开销，缓存命中通常为 0。跨域资源缺少相应许可时会显示 0 字节，外部下载总量需要另核。
+- `routes` 默认每条路径各测 20 次冷开和回访。每对先建新浏览器会话，再用同一会话开新页面。前台从导航起计时，搜索从输入事件起计时。文字进入可见视口后记为可读。每次至少观察 1.5 秒，并等待业务终点出现或超时。资源统计取观察窗口内已完成的请求。
+- `load` 先测空闲时首页最近更新接口，再在慢搜索开始约 120 毫秒后测同一接口。搜索未与首页读取重叠、任一业务接口失败的轮次都保留并标为失败。此组请求在页面采样结束后单独运行。
+- `identity` 和 `business` 核对采样前后的发布、构建、数据环境和代表业务结果。计量只输出路径模板、耗时、计数和状态，不输出原始请求、内容或业务记录编号。
+- 每组列出总数、失败数及成功样本的中位数、P95 和最大值。有失败时检查输出的具体样本。命令会在页面样本失败或基线不完整时返回非零，并在完成取样时保留报告。页面健康检查与生产服务的状态核对按原流程执行。
 
 ## 性能专项固定验收
 

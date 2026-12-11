@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   canPrepareEditorialFonts,
-  editorialFontWaitMs,
   editorialGlyphs,
   editorialNewsreaderFamily,
   loadEditorialFonts,
   registerEditorialFaces,
 } from "@/lib/editorialFonts";
+
+// Keep a single font decision for the visible report instead of swapping it mid-read.
+const reportFontDisplayBudgetMs = 400;
 
 interface PreparedReport<T> {
   report: T;
@@ -43,7 +45,7 @@ export function useReportTypography<T extends { id: number }>(report: T | null, 
         newsreader: newsreader ?? (hasLatinTitle ? false : undefined),
       });
     };
-    const timeout = window.setTimeout(() => finish(), editorialFontWaitMs);
+    const timeout = window.setTimeout(() => finish(), reportFontDisplayBudgetMs);
     if (!needsFonts) {
       finish([]);
     } else if (visible?.fontFailed || !canPrepareEditorialFonts()) {

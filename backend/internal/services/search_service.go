@@ -18,10 +18,15 @@ type SearchService struct {
 	db        *gorm.DB
 	config    config.SearchConfig
 	ftsTables map[string]bool
+	timings   *searchTimings
 }
 
 // NewSearchService 创建搜索服务
 func NewSearchService() *SearchService {
+	return NewConfiguredSearchService(database.GetDB())
+}
+
+func NewConfiguredSearchService(db *gorm.DB) *SearchService {
 	searchConfig := defaultSearchConfig()
 	if cfg := config.Get(); cfg != nil {
 		searchConfig = cfg.Search
@@ -36,7 +41,7 @@ func NewSearchService() *SearchService {
 		}
 	}
 
-	return NewSearchServiceWithDB(database.GetDB(), searchConfig)
+	return NewSearchServiceWithDB(db, searchConfig)
 }
 
 func NewSearchServiceWithDB(db *gorm.DB, searchConfig config.SearchConfig) *SearchService {
@@ -178,6 +183,8 @@ type episodeWithScore struct {
 
 // searchPodcasts 搜索播客
 func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearchResult, int64, error) {
+	ctx := s.db.Statement.Context
+	phases := &s.timings.podcasts
 	keyword := req.Query
 	useFTS := s.canUseFTS(podcastSearchFTSTable, keyword)
 	candidateLimit := buildSearchCandidateLimit(req.Page, req.PageSize)
@@ -190,7 +197,10 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 		}
 
 		// 获取总数
-		if err := query.Count(&total).Error; err != nil {
+		started := time.Now()
+		err := query.Count(&total).Error
+		phases.count = time.Since(started)
+		if err != nil {
 			return nil, 0, err
 		}
 	}
@@ -210,14 +220,24 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 		)
 	}
 
-	var allPodcasts []models.Podcast
-	if err := optimizedQuery.Find(&allPodcasts).Error; err != nil {
+	allPodcasts, err := readSearchCandidates(
+		optimizedQuery, s.db.Model(&models.Podcast{}).
+			Select("podcasts.id, podcasts.title, podcasts.author, podcasts.description, podcasts.cover_url, podcasts.custom_cover_url, podcasts.episode_count, podcasts.newest_episode_date"),
+		"podcasts.id", func(row models.Podcast) uint { return row.ID }, phases,
+	)
+	started := time.Now()
+	if err != nil {
 		return nil, 0, err
 	}
 
+	started = time.Now()
 	// 计算相关性得分
 	results := make([]podcastWithScore, len(allPodcasts))
 	for i, p := range allPodcasts {
+		if err := ctx.Err(); err != nil {
+			phases.scoring = time.Since(started)
+			return nil, 0, err
+		}
 		score := calculatePodcastRelevance(p.Title, p.Author, p.Description, keyword, s.config)
 		results[i] = podcastWithScore{
 			Podcast:        p,
@@ -225,11 +245,17 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 		}
 	}
 
+	phases.scoring = time.Since(started)
+	started = time.Now()
 	// 按相关性得分排序
 	sort.SliceStable(results, func(i, j int) bool {
 		return results[i].RelevanceScore > results[j].RelevanceScore
 	})
 
+	phases.sort = time.Since(started)
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
 	// 过滤低相关性结果
 	filteredResults := make([]podcastWithScore, 0)
 	for _, r := range results {
@@ -253,7 +279,12 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 
 	// 转换为响应格式
 	podcasts := make([]models.PodcastSearchResult, 0, end-offset)
+	started = time.Now()
 	for i := offset; i < end; i++ {
+		if err := ctx.Err(); err != nil {
+			phases.summaries = time.Since(started)
+			return nil, 0, err
+		}
 		r := filteredResults[i]
 
 		matchedFields := extractMatchedFields(r.Podcast.Title, r.Podcast.Author, r.Podcast.Description, keyword, s.config)
@@ -275,11 +306,14 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 		})
 	}
 
+	phases.summaries = time.Since(started)
 	return podcasts, total, nil
 }
 
 // searchEpisodes 搜索单集
 func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearchResult, int64, error) {
+	ctx := s.db.Statement.Context
+	phases := &s.timings.episodes
 	keyword := req.Query
 	useFTS := s.canUseFTS(episodeSearchFTSTable, keyword)
 	candidateLimit := buildSearchCandidateLimit(req.EpisodePage, req.EpisodePageSize)
@@ -292,7 +326,10 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 		}
 
 		// 获取总数
-		if err := query.Count(&total).Error; err != nil {
+		started := time.Now()
+		err := query.Count(&total).Error
+		phases.count = time.Since(started)
+		if err != nil {
 			return nil, 0, err
 		}
 	}
@@ -312,14 +349,25 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 		)
 	}
 
-	var allEpisodes []episodeResult
-	if err := optimizedQuery.Find(&allEpisodes).Error; err != nil {
+	allEpisodes, err := readSearchCandidates(
+		optimizedQuery, s.db.Model(&models.Episode{}).
+			Joins("JOIN podcasts ON podcasts.id = episodes.podcast_id").
+			Select("episodes.id, episodes.podcast_id, episodes.title, episodes.show_notes, episodes.published_date, episodes.duration, podcasts.title AS podcast_title, podcasts.cover_url AS podcast_cover_url"),
+		"episodes.id", func(row episodeResult) uint { return row.ID }, phases,
+	)
+	started := time.Now()
+	if err != nil {
 		return nil, 0, err
 	}
 
+	started = time.Now()
 	// 计算相关性得分
 	results := make([]episodeWithScore, len(allEpisodes))
 	for i := range allEpisodes {
+		if err := ctx.Err(); err != nil {
+			phases.scoring = time.Since(started)
+			return nil, 0, err
+		}
 		score := calculateEpisodeRelevance(allEpisodes[i].Title, allEpisodes[i].ShowNotes, keyword, s.config)
 		results[i] = episodeWithScore{
 			Episode:        allEpisodes[i],
@@ -327,11 +375,17 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 		}
 	}
 
+	phases.scoring = time.Since(started)
+	started = time.Now()
 	// 按相关性得分排序
 	sort.SliceStable(results, func(i, j int) bool {
 		return results[i].RelevanceScore > results[j].RelevanceScore
 	})
 
+	phases.sort = time.Since(started)
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
 	// 过滤低相关性结果
 	filteredResults := make([]episodeWithScore, 0)
 	for _, r := range results {
@@ -355,7 +409,12 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 
 	// 转换为响应格式
 	episodes := make([]models.EpisodeSearchResult, 0, end-offset)
+	started = time.Now()
 	for i := offset; i < end; i++ {
+		if err := ctx.Err(); err != nil {
+			phases.summaries = time.Since(started)
+			return nil, 0, err
+		}
 		r := filteredResults[i]
 		var publishedDate *time.Time
 		if !r.Episode.PublishedDate.IsZero() {
@@ -381,5 +440,40 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 		})
 	}
 
+	phases.summaries = time.Since(started)
 	return episodes, total, nil
+}
+
+// Rank and limit IDs before loading payload columns, keeping the SQLite sort
+// narrow and retaining its order for Go's stable relevance sort.
+func readSearchCandidates[T any](rank, payload *gorm.DB, column string, id func(T) uint, phases *searchBranchTimings) ([]T, error) {
+	var ids []uint
+	started := time.Now()
+	err := rank.Select(column).Scan(&ids).Error
+	phases.candidateRead = time.Since(started)
+	if err != nil {
+		return nil, err
+	}
+	started = time.Now()
+	result := make([]T, 0, len(ids))
+	const chunkSize = 500
+	for start := 0; start < len(ids); start += chunkSize {
+		batch := ids[start:min(start+chunkSize, len(ids))]
+		var rows []T
+		if err := payload.Where(column+" IN ?", batch).Find(&rows).Error; err != nil {
+			phases.hydration = time.Since(started)
+			return nil, err
+		}
+		byID := make(map[uint]T, len(rows))
+		for _, row := range rows {
+			byID[id(row)] = row
+		}
+		for _, key := range batch {
+			if row, ok := byID[key]; ok {
+				result = append(result, row)
+			}
+		}
+	}
+	phases.hydration = time.Since(started)
+	return result, nil
 }

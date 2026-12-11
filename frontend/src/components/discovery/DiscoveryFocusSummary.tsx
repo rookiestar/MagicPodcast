@@ -41,21 +41,9 @@ export default function DiscoveryFocusSummary({
   const [errorMessage, setErrorMessage] = useState("");
 
   const {
-    data: summary,
-    error: summaryError,
-    isLoading: summaryLoading,
-    mutate: mutateSummary,
-  } = useSWR<ConsumptionSummary>(
-    "/api/v1/consumption/summary",
-    consumptionApi.getSummary,
-    {
-      revalidateOnFocus: false,
-      shouldRetryOnError: false,
-    },
-  );
-  const {
     data: focus,
     error: focusError,
+    isLoading: focusLoading,
     mutate: mutateFocus,
   } = useSWR<ConsumptionQueuePayload>(
     FOCUS_KEY,
@@ -65,6 +53,20 @@ export default function DiscoveryFocusSummary({
       shouldRetryOnError: false,
     },
   );
+  const {
+    data: legacySummary,
+    error: summaryError,
+    isLoading: legacySummaryLoading,
+  } = useSWR<ConsumptionSummary>(
+    focus && !focus.summary ? "/api/v1/consumption/summary" : null,
+    consumptionApi.getSummary,
+    {
+      revalidateOnFocus: false,
+      shouldRetryOnError: false,
+    },
+  );
+  const summary = focus?.summary ?? legacySummary;
+  const summaryLoading = focusLoading || legacySummaryLoading;
   const {
     data: inbox,
     error: inboxError,
@@ -135,7 +137,6 @@ export default function DiscoveryFocusSummary({
 
   const refreshQueues = async (item: ConsumptionItem) => {
     await Promise.all([
-      mutateSummary(),
       mutateFocus(),
       mutateInbox(),
       onQueueChange?.(item),

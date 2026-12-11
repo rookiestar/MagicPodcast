@@ -84,6 +84,7 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 
 	// A primary failure may use a public recent list or a verified alternative.
 	// Last-good snapshots remain diagnostic only.
+	fetchStarted := time.Now()
 	var fetchResult *feed.FetchResult
 	var err error
 	trackPrimary := scheduledFeedCycle(ctx) != 0 && feed.TargetDomain(podcast.FeedURL) == feed.XiaoyuzhouFeedDomain
@@ -120,6 +121,10 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 			fetchResult, err = alternative, nil
 		}
 	}
+	if config.WorkflowJobID != 0 {
+		logger.Infof("workflow timing job=%d podcast=%d phase=fetch_and_parse ms=%d ok=%t",
+			config.WorkflowJobID, podcast.ID, time.Since(fetchStarted).Milliseconds(), err == nil)
+	}
 	if fetchResult != nil {
 		result.FeedAccess = &fetchResult.Access
 	}
@@ -134,6 +139,7 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 	if useIncremental || publicList {
 		items = fetchResult.NewItems
 	}
+	writeStarted := time.Now()
 	publicDuplicates := 0
 	usingFallback := result.FeedAccess != nil && result.FeedAccess.SourceType == feed.AccessSourceAlternative
 	if usingFallback && s.feedReviewsEnabled {
@@ -152,6 +158,10 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		config.preservePrimaryCursor = true
 		if len(items) == 0 {
 			result.Skipped = publicDuplicates
+			if config.WorkflowJobID != 0 {
+				logger.Infof("workflow timing job=%d podcast=%d phase=deduplicate_and_store ms=%d created=0 updated=0 skipped=%d ok=true",
+					config.WorkflowJobID, podcast.ID, time.Since(writeStarted).Milliseconds(), result.Skipped)
+			}
 			return result, nil
 		}
 	}
@@ -170,6 +180,10 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 	episodeResult.FeedAccess = result.FeedAccess
 	episodeResult.Skipped += publicDuplicates
 	result = episodeResult
+	if config.WorkflowJobID != 0 {
+		logger.Infof("workflow timing job=%d podcast=%d phase=deduplicate_and_store ms=%d created=%d updated=%d skipped=%d ok=%t",
+			config.WorkflowJobID, podcast.ID, time.Since(writeStarted).Milliseconds(), result.Created, result.Updated, result.Skipped, err == nil)
+	}
 	if err != nil {
 		return result, fmt.Errorf("同步单集并写回播客汇总失败: %w", err)
 	}

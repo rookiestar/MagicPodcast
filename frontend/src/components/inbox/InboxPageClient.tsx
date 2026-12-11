@@ -562,51 +562,6 @@ export default function InboxPageClient() {
     }),
   );
 
-  const loadQueue = useCallback(async (queue: ConsumptionQueue) => {
-    const requestVersion = ++queueRequestVersion.current[queue];
-    updateQueues((previous) => ({
-      ...previous,
-      [queue]: {
-        ...previous[queue],
-        isLoading: true,
-        error: null,
-      },
-    }));
-    try {
-      const payload = await consumptionApi.listQueue(queue);
-      if (requestVersion !== queueRequestVersion.current[queue]) return;
-      const currentRevision = queuesRef.current[queue].revision;
-      if (currentRevision !== null && payload.revision < currentRevision) return;
-      updateQueues((previous) => ({
-        ...previous,
-        [queue]: {
-          items: payload.items,
-          revision: payload.revision,
-          hasMore: payload.has_more,
-          isLoading: false,
-          error: null,
-        },
-      }));
-    } catch (error) {
-      if (requestVersion !== queueRequestVersion.current[queue]) return;
-      updateQueues((previous) => ({
-        ...previous,
-        [queue]: {
-          ...previous[queue],
-          isLoading: false,
-          error: getConsumptionErrorDetails(error).message,
-        },
-      }));
-    }
-  }, [updateQueues]);
-
-  useEffect(() => {
-    // Transcription can finish while the episode is open without changing queue order.
-    if (!route.id && detailItem?.queue_state) {
-      void loadQueue(detailItem.queue_state);
-    }
-  }, [route.id, detailItem?.queue_state, loadQueue]);
-
   const loadSummary = useCallback(async () => {
     const requestVersion = ++summaryRequestVersion.current;
     setSummaryError(null);
@@ -620,12 +575,68 @@ export default function InboxPageClient() {
     }
   }, []);
 
+  const loadQueue = useCallback(async (queue: ConsumptionQueue) => {
+    const requestVersion = ++queueRequestVersion.current[queue];
+    const summaryVersion = summaryRequestVersion.current;
+    updateQueues((previous) => ({
+      ...previous,
+      [queue]: {
+        ...previous[queue],
+        isLoading: true,
+        error: null,
+      },
+    }));
+    try {
+      const payload = await consumptionApi.listQueue(queue);
+      if (requestVersion !== queueRequestVersion.current[queue]) return;
+      const currentRevision = queuesRef.current[queue].revision;
+      if (currentRevision !== null && payload.revision < currentRevision) return;
+      if (queue === "focus" && summaryVersion === summaryRequestVersion.current) {
+        if (payload.summary) {
+          setSummary(payload.summary);
+          setSummaryError(null);
+        } else {
+          void loadSummary();
+        }
+      }
+      updateQueues((previous) => ({
+        ...previous,
+        [queue]: {
+          items: payload.items,
+          revision: payload.revision,
+          hasMore: payload.has_more,
+          isLoading: false,
+          error: null,
+        },
+      }));
+    } catch (error) {
+      if (requestVersion !== queueRequestVersion.current[queue]) return;
+      if (queue === "focus" && summaryVersion === summaryRequestVersion.current) {
+        void loadSummary();
+      }
+      updateQueues((previous) => ({
+        ...previous,
+        [queue]: {
+          ...previous[queue],
+          isLoading: false,
+          error: getConsumptionErrorDetails(error).message,
+        },
+      }));
+    }
+  }, [loadSummary, updateQueues]);
+
   useEffect(() => {
-    void loadSummary();
+    // Transcription can finish while the episode is open without changing queue order.
+    if (!route.id && detailItem?.queue_state) {
+      void loadQueue(detailItem.queue_state);
+    }
+  }, [route.id, detailItem?.queue_state, loadQueue]);
+
+  useEffect(() => {
     for (const queue of CONSUMPTION_QUEUES) {
       void loadQueue(queue);
     }
-  }, [loadQueue, loadSummary]);
+  }, [loadQueue]);
 
   const reconcileItem = useCallback((item: ConsumptionItem) => {
     updateQueues((previous) => updateItemAcrossQueues(previous, item));

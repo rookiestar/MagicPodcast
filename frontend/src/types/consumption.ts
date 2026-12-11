@@ -66,6 +66,7 @@ export interface ConsumptionQueuePayload {
   revision: number;
   items: ConsumptionItem[];
   has_more: boolean;
+  summary?: ConsumptionSummary;
 }
 
 export interface ConsumptionQueuePlacementRequest {

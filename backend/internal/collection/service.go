@@ -827,7 +827,7 @@ func resolveItemEpisodes(db *gorm.DB, items []models.EpisodeCollectionItem) erro
 			seenEIDs[item.ExternalEpisodeID] = true
 			eids = append(eids, item.ExternalEpisodeID)
 		}
-		if !seenLinks[item.EpisodeURL] {
+		if item.EpisodeURL != "" && !seenLinks[item.EpisodeURL] {
 			seenLinks[item.EpisodeURL] = true
 			links = append(links, item.EpisodeURL)
 		}
@@ -854,46 +854,76 @@ func resolveItemEpisodes(db *gorm.DB, items []models.EpisodeCollectionItem) erro
 		}
 	}
 
-	var episodes []struct {
+	type identity struct {
 		ID    uint
 		Link  string
 		GUID  string
 		XYZID string
 	}
-	// 三个身份列合并为一次 OR 查询；任一列超出批次大小则按各自分批续查，
-	// 各批结果合并后与单次大查询等价。
-	for start := 0; start < len(ids) || start < len(links) || start < len(eids); start += identityQueryBatchSize {
-		var batch []struct {
-			ID    uint
-			Link  string
-			GUID  string
-			XYZID string
-		}
-		if err := db.Model(&models.Episode{}).Select("episodes.id, episodes.link, episodes.guid, podcasts.xyz_id").
+	byID := make(map[uint]identity)
+	load := func(table, predicate string, values any) error {
+		var matches []identity
+		if err := db.Model(&models.Episode{}).Table(table).
+			Select("episodes.id, episodes.link, episodes.guid, podcasts.xyz_id").
 			Joins("JOIN podcasts ON podcasts.id = episodes.podcast_id AND podcasts.deleted_at IS NULL").
-			Where("episodes.id IN ? OR episodes.link IN ? OR episodes.guid IN ?",
-				chunkBy(ids, start), chunkBy(links, start), chunkBy(eids, start)).Find(&batch).Error; err != nil {
+			Where("episodes.deleted_at IS NULL").
+			Where(predicate, values).Find(&matches).Error; err != nil {
 			return err
 		}
-		episodes = append(episodes, batch...)
+		for _, match := range matches {
+			byID[match.ID] = match
+		}
+		return nil
+	}
+	// Separate the lookup branches so SQLite can search each identity index.
+	for start := 0; start < len(ids) || start < len(links) || start < len(eids); start += identityQueryBatchSize {
+		if batch := chunkBy(ids, start); len(batch) > 0 {
+			if err := load("episodes NOT INDEXED", "episodes.id IN ?", batch); err != nil {
+				return err
+			}
+		}
+		if batch := chunkBy(links, start); len(batch) > 0 {
+			if err := load("episodes INDEXED BY "+models.EpisodeActiveLinkIndexName, "episodes.link IN ?", batch); err != nil {
+				return err
+			}
+		}
+		if batch := chunkBy(eids, start); len(batch) > 0 {
+			if err := load("episodes INDEXED BY idx_episodes_guid", "episodes.guid IN ?", batch); err != nil {
+				return err
+			}
+		}
+	}
+	byLink := make(map[string][]uint)
+	byGUID := make(map[string]uint)
+	for id, ep := range byID {
+		byLink[ep.Link] = append(byLink[ep.Link], id)
+		byGUID[ep.GUID] = id
 	}
 	for i := range items {
 		item := &items[i]
 		candidates := map[uint]bool{}
-		for _, ep := range episodes {
-			if item.ExternalPodcastID != "" && ep.XYZID != item.ExternalPodcastID {
-				continue
-			}
-			matched := (item.EpisodeID != nil && ep.ID == *item.EpisodeID) || (item.EpisodeURL != "" && ep.Link == item.EpisodeURL) || (item.ExternalPodcastID != "" && ep.GUID == item.ExternalEpisodeID)
-			for _, id := range refIDs[item.ExternalEpisodeID] {
-				if id == ep.ID {
-					matched = true
-				}
-			}
-			if matched {
-				candidates[ep.ID] = true
+		consider := func(id uint) {
+			if ep, ok := byID[id]; ok && (item.ExternalPodcastID == "" || ep.XYZID == item.ExternalPodcastID) {
+				candidates[id] = true
 			}
 		}
+		if item.EpisodeID != nil {
+			consider(*item.EpisodeID)
+		}
+		if item.EpisodeURL != "" {
+			for _, id := range byLink[item.EpisodeURL] {
+				consider(id)
+			}
+		}
+		if item.ExternalPodcastID != "" {
+			if id, ok := byGUID[item.ExternalEpisodeID]; ok {
+				consider(id)
+			}
+		}
+		for _, id := range refIDs[item.ExternalEpisodeID] {
+			consider(id)
+		}
+
 		item.EpisodeID = nil
 		if len(candidates) == 1 {
 			for id := range candidates {

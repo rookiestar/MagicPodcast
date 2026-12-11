@@ -48,7 +48,7 @@ func buildPodcastOptimizedQuery(db *gorm.DB, keyword string, tagIDs []uint, limi
 	keywordLower := fmt.Sprintf("%s%s%s", "%", normalizedKeyword, "%")
 	query := db.Model(&models.Podcast{}).
 		Where("podcasts.deleted_at IS NULL").
-		Where("LOWER(podcasts.title) LIKE ? OR LOWER(podcasts.author) LIKE ? OR LOWER(podcasts.description) LIKE ?",
+		Where("LOWER(podcasts.title) LIKE ? OR LOWER(podcasts.author) LIKE ? OR podcasts.description LIKE ?",
 			keywordLower, keywordLower, keywordLower)
 
 	// 标题优先排序
@@ -129,7 +129,7 @@ func buildEpisodeOptimizedQuery(db *gorm.DB, keyword string, tagIDs []uint, limi
 		Joins("JOIN podcasts ON episodes.podcast_id = podcasts.id").
 		Where("episodes.deleted_at IS NULL").
 		Where("podcasts.deleted_at IS NULL").
-		Where("LOWER(episodes.title) LIKE ? OR LOWER(episodes.show_notes) LIKE ?",
+		Where("LOWER(episodes.title) LIKE ? OR episodes.show_notes LIKE ?",
 			keywordLower, keywordLower)
 
 	// 标题优先排序
@@ -170,7 +170,7 @@ func searchPodcastPredicate(db *gorm.DB, keyword, pattern string) clause.Express
 		score.SQL += " > 0"
 		return clause.And(searchCandidatePredicate(keyword, false), score)
 	}
-	return clause.Expr{SQL: "LOWER(podcasts.title) LIKE ? OR LOWER(podcasts.author) LIKE ? OR LOWER(podcasts.description) LIKE ?", Vars: []interface{}{pattern, pattern, pattern}}
+	return clause.Expr{SQL: "LOWER(podcasts.title) LIKE ? OR LOWER(podcasts.author) LIKE ? OR podcasts.description LIKE ?", Vars: []interface{}{pattern, pattern, pattern}}
 }
 
 func searchEpisodePredicate(db *gorm.DB, keyword, pattern string) clause.Expression {
@@ -179,7 +179,7 @@ func searchEpisodePredicate(db *gorm.DB, keyword, pattern string) clause.Express
 		score.SQL += " > 0"
 		return clause.And(searchCandidatePredicate(keyword, true), score)
 	}
-	return clause.Expr{SQL: "LOWER(episodes.title) LIKE ? OR LOWER(episodes.show_notes) LIKE ?", Vars: []interface{}{pattern, pattern}}
+	return clause.Expr{SQL: "LOWER(episodes.title) LIKE ? OR episodes.show_notes LIKE ?", Vars: []interface{}{pattern, pattern}}
 }
 
 func searchScoreExpression(db *gorm.DB, keyword string, episode bool) clause.Expr {
@@ -220,7 +220,7 @@ func searchCandidatePredicate(keyword string, episode bool) clause.Expr {
 	conditions := make([]string, 0, len(fields))
 	values := make([]interface{}, 0, len(fields))
 	for _, field := range fields {
-		conditions = append(conditions, "LOWER("+field+") LIKE ? ESCAPE '\\'")
+		conditions = append(conditions, field+" LIKE ? ESCAPE '\\'")
 		values = append(values, pattern.String())
 	}
 	return clause.Expr{SQL: "(" + strings.Join(conditions, " OR ") + ")", Vars: values}

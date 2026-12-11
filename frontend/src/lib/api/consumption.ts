@@ -87,7 +87,7 @@ export const consumptionApi = {
     queue: ConsumptionQueue,
   ): Promise<ConsumptionQueuePayload> => {
     const response = await api.get<ApiResponse<ConsumptionQueuePayload>>(
-      `/api/v1/consumption/queues/${queue}`,
+      `/api/v1/consumption/queues/${queue}?view=summary`,
     );
     return handleResponse(response);
   },

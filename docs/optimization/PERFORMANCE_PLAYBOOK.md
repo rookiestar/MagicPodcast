@@ -4,7 +4,7 @@
 
 本文沉淀 MagicPodcast 在全站加载、工作流执行历史、播客分页、图片加载和首页发现台专项中的共同经验。它规定性能专项如何定义问题、选择方案、验证用户体验和完成生产收口。
 
-性能数据会随代码、数据量和运行环境变化。本文记录的是长期方法；当前数值以 [性能基线](../performance/BASELINE_2026-05-31.md) 和重新执行的测试结果为准。
+性能数据会随代码、数据量和运行环境变化。本文记录的是长期方法；当前数值以 [性能基线](../performance/BASELINE_2026-12-11.md) 和重新执行的测试结果为准。
 
 ## 1. 核心定义
 
@@ -202,7 +202,7 @@
 - [性能优化入口](README.md)
 - [性能专项验收模板](PERFORMANCE_ACCEPTANCE_TEMPLATE.md)
 - [性能测试指南](../PERFORMANCE_TESTING_GUIDE.md)
-- [最新性能基线](../performance/BASELINE_2026-05-31.md)
+- [最新性能基线](../performance/BASELINE_2026-12-11.md)
 - [Agent 验证指南](../AGENT_VERIFICATION.md)
 - [发布检查清单](../RELEASE_CHECKLIST.md)
 - [人审队列](../HUMAN_REVIEW_QUEUE.md)

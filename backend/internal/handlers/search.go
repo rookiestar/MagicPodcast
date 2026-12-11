@@ -1,12 +1,14 @@
 package handlers
 
 import (
+	"magicpodcast/internal/database"
 	"magicpodcast/internal/middleware"
 	"magicpodcast/internal/services"
 	"magicpodcast/internal/validation"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // SearchHandler 搜索处理器
@@ -15,9 +17,12 @@ type SearchHandler struct {
 }
 
 // NewSearchHandler 创建搜索处理器
-func NewSearchHandler() *SearchHandler {
+func NewSearchHandler(reader *gorm.DB) *SearchHandler {
+	if reader == nil {
+		reader = database.GetDB()
+	}
 	return &SearchHandler{
-		searchService: services.NewSearchService(),
+		searchService: services.NewConfiguredSearchService(reader),
 	}
 }
 
@@ -76,7 +81,10 @@ func (h *SearchHandler) Search(c *gin.Context) {
 	}
 
 	// 执行搜索
-	result, err := h.searchService.Search(req)
+	result, err := h.searchService.SearchContext(c.Request.Context(), req)
+	if c.Request.Context().Err() != nil {
+		return
+	}
 	if err != nil {
 		middleware.InternalErrorResponseWithCode(c, "SEARCH_ERROR", err.Error())
 		return

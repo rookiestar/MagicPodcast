@@ -181,16 +181,24 @@ func (s *ConsumptionService) updateTimestamp(
 }
 
 func (s *ConsumptionService) ListQueue(queueState string) (QueueSnapshot, error) {
-	return s.listQueueSnapshot(queueState)
+	return s.listQueueSnapshot(queueState, false)
+}
+
+func (s *ConsumptionService) ListQueueRows(queueState string) (QueueSnapshot, error) {
+	return s.listQueueSnapshot(queueState, true)
 }
 
 func (s *ConsumptionService) QueueSummary() (QueueSummary, error) {
+	return readQueueSummary(s.db)
+}
+
+func readQueueSummary(db *gorm.DB) (QueueSummary, error) {
 	type queueCount struct {
 		QueueState string
 		Count      int64
 	}
 	var rows []queueCount
-	if err := s.db.Model(&models.EpisodeTriageDecision{}).
+	if err := db.Model(&models.EpisodeTriageDecision{}).
 		Select("queue_state, COUNT(*) AS count").
 		Where("queue_state IS NOT NULL").
 		Group("queue_state").

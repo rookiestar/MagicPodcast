@@ -3,6 +3,7 @@
 import http from "node:http";
 import https from "node:https";
 import { performance } from "node:perf_hooks";
+import { pathToFileURL } from "node:url";
 import {
   brotliDecompressSync,
   gunzipSync,
@@ -311,7 +312,7 @@ function firstIdFrom(payload) {
   return item?.id ?? item?.ID ?? null;
 }
 
-async function discoverTargets(options) {
+export async function discoverTargets(options) {
   const [podcasts, workflows] = await Promise.all([
     fetchJson(options.apiUrl, "/api/v1/podcasts?page=1&page_size=1&view=summary", options),
     fetchJson(options.apiUrl, "/api/v1/workflows?page=1&page_size=1", options),
@@ -358,42 +359,54 @@ async function discoverTargets(options) {
     );
   }
 
-  return { pages, apiProbes, discovered: { podcastId, workflowId } };
+  for (const target of [...pages, ...apiProbes]) {
+    target.pathTemplate = target.path.split("?")[0].replace(/\/\d+(?=\/|$)/g, "/:id");
+  }
+  return { pages, apiProbes };
 }
 
-function extractStaticAssets(html) {
+export function extractStaticAssets(html, documentUrl) {
+  const origin = new URL(documentUrl).origin;
   const assets = new Set();
-  const attributePattern = /\b(?:href|src)=["']([^"']+)["']/g;
-  let match;
+  const tagPattern = /<(?:link|script)\s+(?:"[^"]*"|'[^']*'|[^'">])*>/gi;
+  const attributePattern = /\s(?:href|src)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
 
-  while ((match = attributePattern.exec(html)) !== null) {
-    const rawValue = match[1].replaceAll("&amp;", "&");
-    if (
-      rawValue.startsWith("/_next/static/") ||
-      rawValue.startsWith("/favicon") ||
-      rawValue.startsWith("/icons/") ||
-      rawValue.startsWith("/manifest")
-    ) {
-      assets.add(rawValue);
+  for (const [tag] of html.matchAll(tagPattern)) {
+    for (const [, doubleQuoted, singleQuoted] of tag.matchAll(attributePattern)) {
+      const rawValue = (doubleQuoted ?? singleQuoted).replaceAll("&amp;", "&");
+      let url;
+      try {
+        url = new URL(rawValue, documentUrl);
+      } catch {
+        continue;
+      }
+      if (
+        url.origin === origin &&
+        (/^\/(?:__magicpodcast\/releases\/[^/]+\/)?_next\/static\//.test(url.pathname) ||
+          /^\/(?:favicon|icons\/|manifest)/.test(url.pathname))
+      ) {
+        assets.add(url.pathname + url.search);
+      }
     }
   }
 
   return [...assets];
 }
 
-async function estimateAssetBytes(baseUrl, assetPaths, options, cache) {
+export async function estimateAssetBytes(baseUrl, assetPaths, options, cache = new Map()) {
   let totalBytes = 0;
   let totalSourceBytes = 0;
   const details = [];
 
   for (const path of assetPaths) {
-    if (!cache.has(path)) {
-      const result = await fetchEncodedAsset(joinUrl(baseUrl, path), {
+    const url = new URL(path, baseUrl).href;
+    if (!cache.has(url)) {
+      const result = await fetchEncodedAsset(url, {
         timeoutMs: options.timeoutMs,
       });
 
       if (result.ok) {
-        cache.set(path, {
+        cache.set(url, {
           bytes: result.encodedBytes,
           sourceBytes: result.sourceBytes ?? result.encodedBytes,
           status: result.status,
@@ -401,7 +414,7 @@ async function estimateAssetBytes(baseUrl, assetPaths, options, cache) {
             getHeader(result.headers, "content-encoding") || "identity",
         });
       } else {
-        cache.set(path, {
+        cache.set(url, {
           bytes: 0,
           sourceBytes: 0,
           status: result.status,
@@ -410,7 +423,7 @@ async function estimateAssetBytes(baseUrl, assetPaths, options, cache) {
       }
     }
 
-    const entry = cache.get(path);
+    const entry = cache.get(url);
     totalBytes += entry.bytes || 0;
     totalSourceBytes += entry.sourceBytes || entry.bytes || 0;
     details.push({ path, ...entry });
@@ -426,6 +439,7 @@ async function auditPages(targets, options) {
   for (const target of targets) {
     const samples = [];
     let html = "";
+    let documentUrl;
 
     await warmupTarget(options.baseUrl, target.path, {
       timeoutMs: options.timeoutMs,
@@ -442,21 +456,25 @@ async function auditPages(targets, options) {
 
       if (result.ok && result.body.length > 0) {
         html = result.body.toString("utf8");
+        documentUrl = result.url;
       }
     }
 
-    const assetPaths = html ? extractStaticAssets(html) : [];
-    const assets = await estimateAssetBytes(options.baseUrl, assetPaths, options, assetCache);
+    const assetPaths = html ? extractStaticAssets(html, documentUrl) : [];
+    const assets = await estimateAssetBytes(documentUrl ?? options.baseUrl, assetPaths, options, assetCache);
     const stats = summarizeSamples(samples);
 
+    const assetFailureCount = assets.details.filter((entry) => entry.status < 200 || entry.status >= 300).length;
     results.push({
-      ...target,
+      name: target.name,
+      path: target.pathTemplate,
       ...stats,
       htmlBytes: latestSuccessfulBytes(samples),
       assetCount: assetPaths.length,
+      assetFailureCount,
       assetBytes: assets.totalBytes,
       assetSourceBytes: assets.totalSourceBytes,
-      status: classifyPage(stats, assets.totalBytes, options),
+      status: assetFailureCount ? "FAIL" : classifyPage(stats, assets.totalBytes, options),
       samples,
     });
   }
@@ -486,7 +504,8 @@ async function auditApis(targets, options) {
 
     const stats = summarizeSamples(samples);
     results.push({
-      ...target,
+      name: target.name,
+      path: target.pathTemplate,
       ...stats,
       bytes: latestSuccessfulBytes(samples),
       status: classifyApi(stats, options),
@@ -513,7 +532,7 @@ function compactFetchResult(result) {
     ttfbMs: round(result.ttfbMs),
     totalMs: round(result.totalMs),
     bytes: result.bytes,
-    error: result.error,
+    error: result.error === "timeout" ? "timeout" : result.error ? "request_error" : undefined,
   };
 }
 
@@ -529,6 +548,9 @@ function summarizeSamples(samples) {
 
   return {
     ok: samples.every((sample) => sample.ok),
+    sampleCount: samples.length,
+    failureCount: samples.filter((sample) => !sample.ok).length,
+    medianTotalMs: round(median(totalTimes)),
     statuses: statusCodes,
     avgTotalMs: round(avg(totalTimes)),
     p95TotalMs: round(percentile(totalTimes, 0.95)),
@@ -554,6 +576,12 @@ function classifyApi(stats, options) {
 function avg(values) {
   if (values.length === 0) return 0;
   return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const midpoint = (sorted.length - 1) / 2;
+  return (sorted[Math.floor(midpoint)] + sorted[Math.ceil(midpoint)]) / 2;
 }
 
 function percentile(values, ratio) {
@@ -611,8 +639,10 @@ function printReport(report) {
       { label: "name", value: (row) => row.name },
       { label: "path", value: (row) => row.path },
       { label: "http", value: (row) => formatStatuses(row.statuses) },
-      { label: "avg", value: (row) => formatMs(row.avgTotalMs) },
+      { label: "median", value: (row) => formatMs(row.medianTotalMs) },
       { label: "p95", value: (row) => formatMs(row.p95TotalMs) },
+      { label: "max", value: (row) => formatMs(row.maxTotalMs) },
+      { label: "fail/total", value: (row) => `${row.failureCount}/${row.sampleCount}` },
       { label: "html", value: (row) => formatBytes(row.htmlBytes) },
       {
         label: "assets",
@@ -635,8 +665,10 @@ function printReport(report) {
       { label: "name", value: (row) => row.name },
       { label: "path", value: (row) => row.path },
       { label: "http", value: (row) => formatStatuses(row.statuses) },
-      { label: "avg", value: (row) => formatMs(row.avgTotalMs) },
+      { label: "median", value: (row) => formatMs(row.medianTotalMs) },
       { label: "p95", value: (row) => formatMs(row.p95TotalMs) },
+      { label: "max", value: (row) => formatMs(row.maxTotalMs) },
+      { label: "fail/total", value: (row) => `${row.failureCount}/${row.sampleCount}` },
       { label: "bytes", value: (row) => formatBytes(row.bytes) },
     ],
     [...report.apis].sort((a, b) => b.avgTotalMs - a.avgTotalMs).slice(0, 5),
@@ -660,7 +692,11 @@ function collectFindings(pages, apis, options) {
 
   for (const page of pages) {
     if (page.status === "FAIL") {
-      failures.push(`Page ${page.name} returned HTTP ${formatStatuses(page.statuses)} (${page.path})`);
+      failures.push(page.assetFailureCount > 0
+        ? `Page ${page.name} failed to load ${page.assetFailureCount} static assets`
+        : `Page ${page.name} returned HTTP ${formatStatuses(page.statuses)} (${page.path})`);
+    } else if (page.assetCount === 0) {
+      warnings.push(`Page ${page.name} has no recognized static assets`);
     } else if (page.status === "SLOW") {
       warnings.push(`Page ${page.name} averaged ${formatMs(page.avgTotalMs)} (${page.path})`);
     } else if (page.status === "HEAVY") {
@@ -689,8 +725,12 @@ async function main() {
   const findings = collectFindings(pages, apis, options);
   const report = {
     generatedAt: new Date().toISOString(),
-    options,
-    discovered: targets.discovered,
+    options: {
+      ...options,
+      baseUrl: new URL(options.baseUrl).origin,
+      apiUrl: new URL(options.apiUrl).origin,
+    },
+    load: "page-and-api-in-parallel",
     pages,
     apis,
     failures: findings.failures,
@@ -706,7 +746,9 @@ async function main() {
   process.exitCode = findings.shouldFail ? 1 : 0;
 }
 
-main().catch((error) => {
-  console.error(error?.stack || error?.message || String(error));
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error(error?.stack || error?.message || String(error));
+    process.exitCode = 1;
+  });
+}

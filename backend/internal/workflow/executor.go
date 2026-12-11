@@ -732,6 +732,7 @@ func (e *Executor) syncPodcastWithAttempts(
 
 	// 构建同步配置
 	syncConfig := syncsvc.DefaultEpisodeSyncConfig
+	syncConfig.WorkflowJobID = jobID
 	syncConfig.UsePublicEpisodeList = true
 
 	var job models.Job
@@ -764,7 +765,10 @@ func (e *Executor) syncPodcastWithAttempts(
 	// 执行同步。同节目并发边界（#462）：等待历史同步任务释放该节目的
 	// 单集同步槽后再执行，避免并发写单集在 GUID 唯一索引上互相造成虚假
 	// 失败；等待受 30 分钟执行 ctx 约束。
+	slotStarted := time.Now()
 	releaseEpisodeSync, err := e.syncSvc.AcquirePodcastEpisodeSync(ctx, podcast.ID)
+	logger.Infof("workflow timing job=%d podcast=%d phase=podcast_slot_wait ms=%d ok=%t",
+		jobID, podcast.ID, time.Since(slotStarted).Milliseconds(), err == nil)
 	if err != nil {
 		execution.Status = models.ExecutionStatusFailed
 		execution.ErrorMessage = fmt.Sprintf("等待节目同步槽失败: %v", err)
