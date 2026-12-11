@@ -137,6 +137,7 @@ func TestLoadAppliesProcessingEnvOverrides(t *testing.T) {
 	t.Setenv("MAGICPODCAST_PROCESSING_SCHEDULE_CRON", "15 3 * * *")
 	t.Setenv("MAGICPODCAST_PROCESSING_SCHEDULE_TIMEZONE", "Asia/Shanghai")
 	t.Setenv("MAGICPODCAST_PROCESSING_SCHEDULE_BATCH_SIZE", "1")
+	t.Setenv("MAGICPODCAST_PROCESSING_SCHEDULE_EPISODE_ID", "69666")
 
 	writeTestConfig(t, configPath, minimalBaseConfigYAML+`
 processing:
@@ -163,6 +164,7 @@ processing:
 	require.Equal(t, "0 15 3 * * *", loaded.Processing.Schedule.Cron)
 	require.Equal(t, "Asia/Shanghai", loaded.Processing.Schedule.Timezone)
 	require.Equal(t, 1, loaded.Processing.Schedule.BatchSize)
+	require.Equal(t, uint(69666), loaded.Processing.Schedule.EpisodeID)
 }
 
 func TestLoadDefaultsServerHostToLoopback(t *testing.T) {

@@ -243,6 +243,7 @@ type ProcessingScheduleConfig struct {
 	Cron      string `mapstructure:"cron"`
 	Timezone  string `mapstructure:"timezone"`
 	BatchSize int    `mapstructure:"batch_size"`
+	EpisodeID uint   `mapstructure:"episode_id"`
 }
 
 var cfg *Config
@@ -354,6 +355,7 @@ func bindProcessingEnvKeys() {
 		"processing.schedule.cron",
 		"processing.schedule.timezone",
 		"processing.schedule.batch_size",
+		"processing.schedule.episode_id",
 	} {
 		_ = viper.BindEnv(key)
 	}

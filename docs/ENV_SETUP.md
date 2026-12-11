@@ -70,6 +70,7 @@ backend/.env
 | `MAGICPODCAST_PROCESSING_SCHEDULE_CRON` | Focus 定时加工 cron；启用时必填 |
 | `MAGICPODCAST_PROCESSING_SCHEDULE_TIMEZONE` | Focus 定时加工 IANA 时区；启用时必填 |
 | `MAGICPODCAST_PROCESSING_SCHEDULE_BATCH_SIZE` | 单次定时选择的最大单集数；启用时至少为 1 |
+| `MAGICPODCAST_PROCESSING_SCHEDULE_EPISODE_ID` | 可选。将定时加工限定为 Focus 中指定的单集，按需准备该集音频。 |
 
 `llm.max_tokens_per_request` 是 LLM 单次生成预算的全局默认值和上限，默认 15000。工作流的 `llm_max_tokens` 留空时使用该值，也可以设置不超过该值的单独覆盖；修改配置后需重启后端。
 
