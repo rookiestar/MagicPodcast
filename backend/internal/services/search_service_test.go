@@ -114,6 +114,30 @@ func TestSearchAllMatchesSeparateSearches(t *testing.T) {
 	assert.Equal(t, episodeResp.Pagination.Episodes, allResp.Pagination.Episodes)
 }
 
+func TestSearchReadsCandidatesAcrossBatches(t *testing.T) {
+	service := newSearchServiceForAllEquivalenceTest(t)
+	var podcast models.Podcast
+	require.NoError(t, service.db.First(&podcast).Error)
+	episodes := make([]models.Episode, 600)
+	published := time.Date(2026, 5, 31, 12, 0, 0, 0, time.UTC)
+	for i := range episodes {
+		episodes[i] = models.Episode{
+			PodcastID: podcast.ID, Title: fmt.Sprintf("AI candidate %d", i),
+			PublishedDate: published, GUID: fmt.Sprintf("search-batch-%d", i),
+		}
+	}
+	require.NoError(t, service.db.CreateInBatches(&episodes, 100).Error)
+	result, err := service.Search(SearchRequest{
+		Query: "AI", Type: "episodes", Page: 1, PageSize: 50,
+		EpisodePage: 11, EpisodePageSize: 50,
+	})
+	require.NoError(t, err)
+	require.Equal(t, len(episodes), result.Pagination.Episodes.Total)
+	require.Len(t, result.Episodes, 50)
+	require.Equal(t, episodes[99].ID, result.Episodes[0].ID)
+	require.Equal(t, episodes[50].ID, result.Episodes[49].ID)
+}
+
 // 测试分页构建
 func TestPaginationBuilder(t *testing.T) {
 	t.Run("buildPaginationInfo", func(t *testing.T) {

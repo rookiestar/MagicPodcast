@@ -1,6 +1,7 @@
 package handlers_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"magicpodcast/internal/services"
@@ -61,7 +62,7 @@ func setupSearchTestDB(t *testing.T) *gorm.DB {
 func setupSearchTestRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	searchHandler := handlers.NewSearchHandler()
+	searchHandler := handlers.NewSearchHandler(nil)
 	router.GET("/api/v1/search", searchHandler.Search)
 	return router
 }
@@ -89,6 +90,45 @@ func createSearchFixture(t *testing.T, db *gorm.DB) models.Podcast {
 	require.NoError(t, db.Create(&episode).Error)
 
 	return podcast
+}
+
+func TestSearchHandler_CancelsWhileWaitingForDatabase(t *testing.T) {
+	for _, keyword := range []string{"AI", "科技"} {
+		t.Run(keyword, func(t *testing.T) {
+			db := setupSearchTestDB(t)
+			createSearchFixture(t, db)
+			router := setupSearchTestRouter()
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			sqlDB.SetMaxOpenConns(1)
+			held, err := sqlDB.Conn(context.Background())
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q="+url.QueryEscape(keyword)+"&include_totals=false", nil).WithContext(ctx)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				router.ServeHTTP(httptest.NewRecorder(), req)
+			}()
+			deadline := time.Now().Add(time.Second)
+			for sqlDB.Stats().WaitCount == 0 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			waiting := sqlDB.Stats().WaitCount
+			cancel()
+			select {
+			case <-done:
+				require.NoError(t, held.Close())
+			case <-time.After(200 * time.Millisecond):
+				require.NoError(t, held.Close())
+				<-done
+				t.Fatal("the canceled search kept waiting for the reserved connection")
+			}
+			require.Positive(t, waiting, "the search must reach the connection pool before canceling")
+		})
+	}
 }
 
 func TestSearchHandler_RejectsBlankQuery(t *testing.T) {

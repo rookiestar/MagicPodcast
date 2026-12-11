@@ -62,7 +62,7 @@ func TestListCollectionsPerfScale(t *testing.T) {
 		time.Since(seedStart).Round(time.Millisecond), perfCollections, perfItems, liveEpisodes, expectedAdopted)
 
 	service := NewService(db)
-	counter := newSQLCounter(db, "FROM `episodes`")
+	counter := newSQLCounter(db, "FROM episodes INDEXED BY "+models.EpisodeActiveLinkIndexName)
 
 	summaries, first := runList(t, service)
 	t.Logf("首轮耗时 %s，命中 %q 的 SQL %d 条（进程内首个请求；数据库文件为本进程新建，不代表操作系统磁盘冷缓存）",
@@ -137,13 +137,13 @@ func TestListPerfPlanUsesExecutedIdentityQuery(t *testing.T) {
 	episode := models.Episode{PodcastID: podcast.ID, GUID: "plan-guid", Link: "https://example.com/plan"}
 	require.NoError(t, db.Create(&episode).Error)
 	items := []models.EpisodeCollectionItem{{ExternalEpisodeID: "plan-guid", ExternalPodcastID: "plan-podcast", EpisodeURL: episode.Link}}
-	counter := newSQLCounter(db, "FROM `episodes`")
+	counter := newSQLCounter(db, "FROM episodes INDEXED BY "+models.EpisodeActiveLinkIndexName)
 	require.NoError(t, resolveItemEpisodes(db, items))
 	require.NotNil(t, items[0].EpisodeID)
 	query := counter.firstQuery.Load()
 	require.NotNil(t, query)
 	// 这里验证诊断工具捕获了实际 SQL，而非约束业务实现的查询形态。
-	require.Contains(t, *query, "`episodes`.`deleted_at` IS NULL")
+	require.Contains(t, *query, "episodes.deleted_at IS NULL")
 	require.Contains(t, *query, episode.Link)
 	count := counter.load()
 	logQueryPlan(t, db, *query)

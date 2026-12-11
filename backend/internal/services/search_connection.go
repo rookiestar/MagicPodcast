@@ -4,60 +4,99 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
+
 	"magicpodcast/internal/config"
+	"magicpodcast/internal/logger"
 
 	"github.com/mattn/go-sqlite3"
 	"gorm.io/gorm"
 )
 
-// Search pins normalization functions to the connection executing this request.
-// No schema or global driver registration is needed, including in temporary databases.
 func (s *SearchService) Search(req SearchRequest) (*SearchResponse, error) {
-	if !hasSearchHan(req.Query) {
-		return s.search(req)
-	}
+	return s.SearchContext(context.Background(), req)
+}
+
+// SearchContext keeps request cancellation in the pool, SQLite reads and ranking.
+func (s *SearchService) SearchContext(ctx context.Context, req SearchRequest) (*SearchResponse, error) {
+	started := time.Now()
 	var result *SearchResponse
-	err := s.db.Connection(func(db *gorm.DB) error {
-		conn, ok := db.Statement.ConnPool.(*sql.Conn)
-		if !ok {
-			return fmt.Errorf("search requires a SQLite connection")
-		}
-		var registered int
-		if err := conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM pragma_function_list WHERE name = 'search_score'").Scan(&registered); err != nil {
-			return err
-		}
-		if registered == 0 {
-			if err := conn.Raw(func(raw interface{}) error {
-				sqlite, ok := raw.(*sqlite3.SQLiteConn)
-				if !ok {
-					return fmt.Errorf("search requires the SQLite driver")
-				}
-				return sqlite.RegisterFunc("search_score", func(title, author, body, keyword string, episode bool, titleWeight, authorWeight, bodyWeight, exact, prefix, contains, occurrence float64) float64 {
-					cfg := config.SearchConfig{}
-					cfg.Weights.PodcastTitle = titleWeight
-					cfg.Weights.EpisodeTitle = titleWeight
-					cfg.Weights.Author = authorWeight
-					cfg.Weights.PodcastDesc = bodyWeight
-					cfg.Weights.EpisodeContent = bodyWeight
-					cfg.MatchMultipliers.Exact = exact
-					cfg.MatchMultipliers.Prefix = prefix
-					cfg.MatchMultipliers.Contains = contains
-					cfg.MatchMultipliers.Occurrence = occurrence
-					if episode {
-						return calculateEpisodeRelevance(title, body, keyword, cfg)
-					}
-					return calculatePodcastRelevance(title, author, body, keyword, cfg)
-				}, true)
-			}); err != nil {
+	var phases searchTimings
+	err := s.db.WithContext(ctx).Connection(func(db *gorm.DB) error {
+		phases.connectionWait = time.Since(started)
+		if hasSearchHan(req.Query) {
+			if err := registerSearchNormalization(ctx, db); err != nil {
 				return err
 			}
 		}
 
-		scoped := *s
-		scoped.db = db.Set("search.config", s.config).Session(&gorm.Session{NewDB: true})
-		var err error
-		result, err = scoped.search(req)
-		return err
+		return db.Transaction(func(tx *gorm.DB) error {
+			scoped := *s
+			scoped.timings = &phases
+			scoped.db = tx.Set("search.config", s.config).Session(&gorm.Session{NewDB: true})
+			var err error
+			result, err = scoped.search(req)
+			return err
+		}, &sql.TxOptions{ReadOnly: true})
 	})
+	if phases.connectionWait == 0 {
+		phases.connectionWait = time.Since(started)
+	}
+	outcome := "complete"
+	if ctx.Err() != nil {
+		outcome = "cancelled"
+	} else if err != nil {
+		outcome = "failed"
+	}
+	logger.Infof("search timing outcome=%s connection_wait=%s elapsed=%s podcasts=%+v episodes=%+v",
+		outcome, phases.connectionWait, time.Since(started), phases.podcasts, phases.episodes)
 	return result, err
+}
+
+type searchBranchTimings struct {
+	count, candidateRead, scoring, sort, hydration, summaries time.Duration
+}
+
+type searchTimings struct {
+	connectionWait     time.Duration
+	podcasts, episodes searchBranchTimings
+}
+
+func registerSearchNormalization(ctx context.Context, db *gorm.DB) error {
+	conn, ok := db.Statement.ConnPool.(*sql.Conn)
+	if !ok {
+		return fmt.Errorf("search requires a SQLite connection")
+	}
+	var registered int
+	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_function_list WHERE name = 'search_score'").Scan(&registered); err != nil {
+		return err
+	}
+	if registered == 0 {
+		if err := conn.Raw(func(raw interface{}) error {
+			sqlite, ok := raw.(*sqlite3.SQLiteConn)
+			if !ok {
+				return fmt.Errorf("search requires the SQLite driver")
+			}
+			return sqlite.RegisterFunc("search_score", func(title, author, body, keyword string, episode bool, titleWeight, authorWeight, bodyWeight, exact, prefix, contains, occurrence float64) float64 {
+				cfg := config.SearchConfig{}
+				cfg.Weights.PodcastTitle = titleWeight
+				cfg.Weights.EpisodeTitle = titleWeight
+				cfg.Weights.Author = authorWeight
+				cfg.Weights.PodcastDesc = bodyWeight
+				cfg.Weights.EpisodeContent = bodyWeight
+				cfg.MatchMultipliers.Exact = exact
+				cfg.MatchMultipliers.Prefix = prefix
+				cfg.MatchMultipliers.Contains = contains
+				cfg.MatchMultipliers.Occurrence = occurrence
+				if episode {
+					return calculateEpisodeRelevance(title, body, keyword, cfg)
+				}
+				return calculatePodcastRelevance(title, author, body, keyword, cfg)
+			}, true)
+		}); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }

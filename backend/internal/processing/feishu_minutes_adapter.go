@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"magicpodcast/internal/logger"
 	"magicpodcast/internal/models"
 )
 
@@ -116,6 +117,15 @@ func newFeishuMinutesAdapterWithRunner(
 		workRoot:   filepath.Clean(resolved),
 		readyAudio: readyAudio,
 	}, nil
+}
+
+// Record local call boundaries. The provider's actual ready time is not exposed.
+func (a *FeishuMinutesAdapter) runFeishuPhase(ctx context.Context, runID uint, phase, dir string, args ...string) ([]byte, error) {
+	started := time.Now()
+	output, err := a.runner.Run(ctx, dir, args...)
+	logger.Infof("processing timing run=%d phase=%s ms=%d command_ok=%t cancelled=%t",
+		runID, phase, time.Since(started).Milliseconds(), err == nil, ctx.Err() != nil)
+	return output, err
 }
 
 func (a *FeishuMinutesAdapter) Name() string {
@@ -259,8 +269,8 @@ func (a *FeishuMinutesAdapter) uploadDriveFile(
 		return TranscriptionProgress{}, err
 	}
 
-	output, commandErr := a.runner.Run(
-		ctx,
+	output, commandErr := a.runFeishuPhase(
+		ctx, request.RunID, "drive_upload",
 		audioDirectory,
 		"drive",
 		"+upload",
@@ -317,8 +327,8 @@ func (a *FeishuMinutesAdapter) createMinute(
 		return TranscriptionProgress{}, err
 	}
 
-	output, commandErr := a.runner.Run(
-		ctx,
+	output, commandErr := a.runFeishuPhase(
+		ctx, request.RunID, "minute_create",
 		runDirectory,
 		"minutes",
 		"+upload",
@@ -375,8 +385,8 @@ func (a *FeishuMinutesAdapter) readMinute(
 			true,
 		)
 	}
-	output, commandErr := a.runner.Run(
-		ctx,
+	output, commandErr := a.runFeishuPhase(
+		ctx, request.RunID, "minute_core_read",
 		runDirectory,
 		"minutes",
 		"+detail",
@@ -1104,8 +1114,8 @@ func (a *FeishuMinutesAdapter) fetchMinuteDetailForEnrichment(
 			true,
 		)
 	}
-	output, commandErr := a.runner.Run(
-		ctx,
+	output, commandErr := a.runFeishuPhase(
+		ctx, request.RunID, "minute_enrichment_read",
 		runDirectory,
 		"minutes",
 		"+detail",

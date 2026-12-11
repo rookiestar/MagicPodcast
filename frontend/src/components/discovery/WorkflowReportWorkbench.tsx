@@ -1,6 +1,6 @@
 "use client";
 
-import { getEpisodeCoverSource } from "@/lib/imageProxy";
+import DiscoveryEpisodeCover from "./DiscoveryEpisodeCover";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   useCallback,
@@ -27,7 +27,6 @@ import { closeTo, positiveID, singleParam, updateQuery, useLocationHref } from "
 import EpisodeLink from "@/components/episodes/EpisodeLink";
 import { OriginalEpisodeActions } from "@/components/common/OriginalEpisodeActions";
 import MarkdownViewer from "@/components/workflows/MarkdownViewer";
-import PlainImage from "@/components/ui/PlainImage";
 import {
   DISCOVERY_REPORT_HISTORY_PATH,
   fetchHomepageReports,
@@ -158,37 +157,6 @@ function isTypingTarget(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true;
   const tag = target.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-}
-
-function EpisodeCover({
-  episode,
-  className,
-}: {
-  episode: HomepageReportEpisode;
-  className: string;
-}) {
-  const cover = getEpisodeCoverSource(episode);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    setFailed(false);
-  }, [cover]);
-
-  if (!cover || failed) {
-    return (
-      <div className={`${className} discovery-cover-missing`}>
-        <span>暂无封面</span>
-      </div>
-    );
-  }
-  return (
-    <PlainImage
-      src={cover}
-      alt={`${episode.podcast_title}封面`}
-      className={`${className} object-cover`}
-      loading="lazy"
-      onError={() => setFailed(true)}
-    />
-  );
 }
 
 const noReports: HomepageReport[] = [];
@@ -786,7 +754,7 @@ export default function WorkflowReportWorkbench({
                       source={`report-${activeReport.job_id}`}
                       href={`/episodes/${episode.episode_id}?from=discovery`}
                     >
-                      <EpisodeCover
+                      <DiscoveryEpisodeCover
                         episode={episode}
                         className="workflow-report-episode-cover"
                       />

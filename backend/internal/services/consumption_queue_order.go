@@ -22,6 +22,7 @@ type QueueSnapshot struct {
 	Revision   int64             `json:"revision"`
 	Items      []ConsumptionItem `json:"items"`
 	HasMore    bool              `json:"has_more"`
+	Summary    *QueueSummary     `json:"summary,omitempty"`
 }
 
 type QueuePlacementOptions struct {
@@ -327,15 +328,25 @@ func (s *ConsumptionService) PlaceQueue(
 	return result, nil
 }
 
-func (s *ConsumptionService) listQueueSnapshot(queueState string) (QueueSnapshot, error) {
+func (s *ConsumptionService) listQueueSnapshot(queueState string, compact bool) (QueueSnapshot, error) {
 	if !ValidQueueState(queueState) {
 		return QueueSnapshot{}, ErrInvalidQueueState
 	}
 	var snapshot QueueSnapshot
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var err error
-		snapshot, err = s.readQueueSnapshot(tx, queueState)
-		return err
+		snapshot, err = s.readQueueSnapshot(tx, queueState, compact)
+		if err != nil {
+			return err
+		}
+		if compact && queueState == models.QueueStateFocus {
+			summary, err := readQueueSummary(tx)
+			if err != nil {
+				return err
+			}
+			snapshot.Summary = &summary
+		}
+		return nil
 	})
 	if err != nil {
 		return QueueSnapshot{}, err
@@ -346,19 +357,18 @@ func (s *ConsumptionService) listQueueSnapshot(queueState string) (QueueSnapshot
 func (s *ConsumptionService) readQueueSnapshot(
 	tx *gorm.DB,
 	queueState string,
+	compact bool,
 ) (QueueSnapshot, error) {
 	revision, err := queueRevision(tx, queueState)
 	if err != nil {
 		return QueueSnapshot{}, err
 	}
 	if queueState == models.QueueStateDone {
-		return s.readRecentCompletionSnapshot(tx, revision)
+		return s.readRecentCompletionSnapshot(tx, revision, compact)
 	}
 	var states []models.EpisodeTriageDecision
-	if err := tx.
+	if err := preloadQueueEpisodes(tx, compact).
 		Joins("JOIN episodes ON episodes.id = episode_triage_decisions.episode_id AND episodes.deleted_at IS NULL").
-		Preload("Episode.Podcast").
-		Preload("Episode.Tags").
 		Where("episode_triage_decisions.queue_state = ?", queueState).
 		Order("episode_triage_decisions.queue_position ASC").
 		Order("episode_triage_decisions.episode_id ASC").
@@ -381,13 +391,12 @@ func (s *ConsumptionService) readQueueSnapshot(
 func (s *ConsumptionService) readRecentCompletionSnapshot(
 	tx *gorm.DB,
 	revision int64,
+	compact bool,
 ) (QueueSnapshot, error) {
 	var states []models.EpisodeTriageDecision
-	if err := tx.
+	if err := preloadQueueEpisodes(tx, compact).
 		Joins("JOIN episodes ON episodes.id = episode_triage_decisions.episode_id AND episodes.deleted_at IS NULL").
 		Joins("JOIN episode_completions ON episode_completions.episode_id = episode_triage_decisions.episode_id").
-		Preload("Episode.Podcast").
-		Preload("Episode.Tags").
 		Where("episode_triage_decisions.queue_state = ?", models.QueueStateDone).
 		Where("episode_completions.completed_at >= ?", s.now().UTC().Add(-RecentCompletionWindow)).
 		Order("episode_completions.completed_at DESC").
@@ -411,6 +420,17 @@ func (s *ConsumptionService) readRecentCompletionSnapshot(
 		Items:      items,
 		HasMore:    hasMore,
 	}, nil
+}
+
+func preloadQueueEpisodes(db *gorm.DB, compact bool) *gorm.DB {
+	if !compact {
+		return db.Preload("Episode.Podcast").Preload("Episode.Tags")
+	}
+	return db.Preload("Episode", func(query *gorm.DB) *gorm.DB {
+		return query.Select("id, podcast_id, title, episode_no, duration, published_date, link, image_url")
+	}).Preload("Episode.Podcast", func(query *gorm.DB) *gorm.DB {
+		return query.Select("id, title, author, cover_url, custom_cover_url")
+	})
 }
 
 func buildQueueItems(db *gorm.DB, states []models.EpisodeTriageDecision, now time.Time) ([]ConsumptionItem, error) {
@@ -445,7 +465,7 @@ func (s *ConsumptionService) snapshotsForQueues(
 ) (QueuePlacementResult, error) {
 	result := QueuePlacementResult{Queues: make(map[string]QueueSnapshot, len(queueStates))}
 	for _, queueState := range queueStates {
-		snapshot, err := s.readQueueSnapshot(tx, queueState)
+		snapshot, err := s.readQueueSnapshot(tx, queueState, false)
 		if err != nil {
 			return QueuePlacementResult{}, err
 		}

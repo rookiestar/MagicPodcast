@@ -35,6 +35,7 @@ var globalScheduler *scheduler.Scheduler
 var globalPromptManager *llm.PromptManager
 
 type routerDependencies struct {
+	searchReader        *gorm.DB
 	processingService   *processing.Service
 	processingCanceler  processing.RunCanceler
 	processingScheduler processing.ScheduleStatusProvider
@@ -67,6 +68,12 @@ func WithEpisodeCopilotModule(module episodecopilot.Module) Option {
 func WithPersonIdentityModule(module personidentity.Module) Option {
 	return func(dependencies *routerDependencies) {
 		dependencies.personIdentity = module
+	}
+}
+
+func WithSearchReader(reader *gorm.DB) Option {
+	return func(dependencies *routerDependencies) {
+		dependencies.searchReader = reader
 	}
 }
 
@@ -106,7 +113,8 @@ func SetupRouter(options ...Option) *gin.Engine {
 
 	// 中间件
 	r.Use(gin.Recovery()) // 恢复 panic
-	r.Use(gin.Logger())   // 请求日志
+	// Search emits timing and outcome without putting private terms in the API request log.
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/api/v1/search"}}))
 	r.Use(responseCompression())
 	r.Use(middleware.CORS()) // CORS 跨域支持
 
@@ -269,7 +277,7 @@ func SetupRouter(options ...Option) *gin.Engine {
 		}
 
 		// Search 路由
-		searchHandler := handlers.NewSearchHandler()
+		searchHandler := handlers.NewSearchHandler(dependencies.searchReader)
 		v1.GET("/search", searchHandler.Search)
 
 		// Tag 路由

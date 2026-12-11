@@ -2,6 +2,7 @@ package database
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -119,6 +120,29 @@ func initDB() (*gorm.DB, error) {
 	logger.Infof("✅ Database connected (journal_mode=WAL, foreign_keys=ON, busy_timeout=%dms, max_open_conns=%d)", busyTimeoutMS, maxOpenConns)
 
 	return db, nil
+}
+
+// OpenSearchReader isolates expensive searches while leaving the runtime writer
+// pool at one connection. The file URI enforces a read-only WAL connection.
+func OpenSearchReader(path string) (*gorm.DB, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	uri := url.URL{Scheme: "file", Path: absolute, RawQuery: "mode=ro&_query_only=on&_busy_timeout=1000"}
+	reader, err := gorm.Open(sqlite.Open(uri.String()), &gorm.Config{
+		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+	})
+	if err != nil {
+		return nil, err
+	}
+	sqlDB, err := reader.DB()
+	if err != nil {
+		return nil, err
+	}
+	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxIdleConns(1)
+	return reader, nil
 }
 
 // VerifySQLiteSettings verifies the per-connection SQLite safety settings.

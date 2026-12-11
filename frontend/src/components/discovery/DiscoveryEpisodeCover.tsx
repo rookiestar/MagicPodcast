@@ -1,0 +1,72 @@
+"use client";
+
+import { useState } from "react";
+import PlainImage from "@/components/ui/PlainImage";
+import { getStoredCoverSource } from "@/lib/imageProxy";
+import type { HomepageReportEpisode } from "@/types/discovery";
+
+export default function DiscoveryEpisodeCover({
+  episode,
+  className,
+}: {
+  episode: Pick<HomepageReportEpisode, "episode_id" | "podcast_id" | "podcast_title" | "image_url" | "podcast_cover_url">;
+  className: string;
+}) {
+  const podcastCover = getStoredCoverSource(
+    "podcasts",
+    episode.podcast_id,
+    episode.podcast_cover_url,
+    "small",
+  );
+  const episodeCover = episode.image_url?.trim() === episode.podcast_cover_url?.trim()
+    ? undefined
+    : getStoredCoverSource("episodes", episode.episode_id, episode.image_url, "small");
+  return (
+    <DiscoveryEpisodeCoverImage
+      key={JSON.stringify([episodeCover, podcastCover])}
+      episodeCover={episodeCover}
+      podcastCover={podcastCover}
+      alt={`${episode.podcast_title}封面`}
+      className={className}
+    />
+  );
+}
+
+function DiscoveryEpisodeCoverImage({
+  episodeCover,
+  podcastCover,
+  alt,
+  className,
+}: {
+  episodeCover?: string;
+  podcastCover?: string;
+  alt: string;
+  className: string;
+}) {
+  const [episodeFailed, setEpisodeFailed] = useState(false);
+  const [podcastFailed, setPodcastFailed] = useState(false);
+  const showingEpisode = Boolean(episodeCover && !episodeFailed);
+  const cover = showingEpisode ? episodeCover : podcastFailed ? undefined : podcastCover;
+
+  if (!cover) {
+    return (
+      <div className={`${className} discovery-cover-missing`}>
+        <span>暂无封面</span>
+      </div>
+    );
+  }
+
+  return (
+    <PlainImage
+      key={cover}
+      src={cover}
+      alt={alt}
+      className={`${className} object-cover`}
+      loading="lazy"
+      onError={() => {
+        if (showingEpisode) setEpisodeFailed(true);
+        else setPodcastFailed(true);
+      }}
+    />
+  );
+}

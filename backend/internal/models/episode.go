@@ -27,6 +27,8 @@ func NormalizeVideoAvailability(value string) string {
 }
 
 const EpisodeDiscoveryRecentLegacyIndexName = "idx_episodes_discovery_recent"
+const EpisodeActiveLinkIndexName = "idx_episodes_active_link"
+
 const EpisodeDiscoveryRecentIndexName = "idx_episodes_discovery_recent_ms"
 
 const EpisodeDiscoveryRecentLegacyIndexSQL = `CREATE INDEX ` + EpisodeDiscoveryRecentLegacyIndexName + `
@@ -53,13 +55,13 @@ type Episode struct {
 	PublishedDate time.Time `json:"published_date"`                 // 发布日期
 
 	// RSS 与播放元数据
-	Duration        int        `gorm:"default:0" json:"duration"`         // 音频时长（秒）
-	Link            string     `gorm:"size:512" json:"link"`              // 单集网页链接
-	Content         string     `gorm:"type:text" json:"content"`          // 完整内容（区别于description）
-	ImageURL        string     `gorm:"size:512" json:"image_url"`         // 单集封面图URL
-	EnclosureType   string     `gorm:"size:100" json:"enclosure_type"`    // 音频MIME类型
-	EnclosureLength int64      `gorm:"default:0" json:"enclosure_length"` // 音频文件大小（字节）
-	UpdatedDate     *time.Time `json:"updated_date"`                      // 更新时间（区别于发布时间）
+	Duration        int        `gorm:"default:0" json:"duration"`                                                    // 音频时长（秒）
+	Link            string     `gorm:"size:512;index:idx_episodes_active_link,where:deleted_at IS NULL" json:"link"` // 单集网页链接
+	Content         string     `gorm:"type:text" json:"content"`                                                     // 完整内容（区别于description）
+	ImageURL        string     `gorm:"size:512" json:"image_url"`                                                    // 单集封面图URL
+	EnclosureType   string     `gorm:"size:100" json:"enclosure_type"`                                               // 音频MIME类型
+	EnclosureLength int64      `gorm:"default:0" json:"enclosure_length"`                                            // 音频文件大小（字节）
+	UpdatedDate     *time.Time `json:"updated_date"`                                                                 // 更新时间（区别于发布时间）
 
 	// 同步相关
 	GUID      string     `gorm:"size:255;uniqueIndex" json:"guid"` // RSS item GUID，用于去重（唯一索引）

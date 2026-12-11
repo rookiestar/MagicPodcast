@@ -38,7 +38,7 @@ const sanitizerSchemaFingerprint = "0c0d06b437566184fd6c2dfdc1516a55c6b02669467a
 // indexes existing episode timestamps. v39 adds the event lookup index and
 // two triggers scoped to processing run creation and state transitions.
 // v40 replaces the expression index and adds triggers for the integer key.
-const sanitizerSchemaObjectsFingerprint = "fa7ee1292c6f2c26189b6508db4ebd2e20d0549a1326cad1a3f2d64f17e11e92"
+const sanitizerSchemaObjectsFingerprint = "dadfb482eae9ade66d3cc4c66651c74cc85a760b10f4ce72b84c525c6414c814"
 
 var richTextURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 

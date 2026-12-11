@@ -1,6 +1,6 @@
 "use client";
 
-import { getStoredCoverSource } from "@/lib/imageProxy";
+import DiscoveryEpisodeCover from "./DiscoveryEpisodeCover";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   Fragment,
@@ -29,7 +29,6 @@ import EpisodeLink from "@/components/episodes/EpisodeLink";
 import { closeTo, positiveID, singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
 import { OriginalEpisodeActions } from "@/components/common/OriginalEpisodeActions";
 import DiscoveryMetadataEditor from "@/components/discovery/DiscoveryMetadataEditor";
-import PlainImage from "@/components/ui/PlainImage";
 import { formatEpisodeNumber } from "@/lib/episodeDisplay";
 import {
   ORIGINAL_EPISODE_MISSING_TEXT,
@@ -188,72 +187,6 @@ function candidateExcerpt(candidate: DiscoveryCandidate) {
     .replace(/<[^>]*>/g, "")
     .trim();
   return showNotesText || "暂无文字摘要";
-}
-
-function CandidateCover({
-  candidate,
-  className,
-}: {
-  candidate: DiscoveryCandidate;
-  className: string;
-}) {
-  const podcastCover = getStoredCoverSource(
-    "podcasts",
-    candidate.podcast_id,
-    candidate.podcast_cover_url,
-    "small",
-  );
-  const episodeCover = candidate.image_url?.trim() === candidate.podcast_cover_url?.trim()
-    ? undefined
-    : getStoredCoverSource("episodes", candidate.episode_id, candidate.image_url, "small");
-  return (
-    <CandidateCoverImage
-      key={JSON.stringify([episodeCover, podcastCover])}
-      episodeCover={episodeCover}
-      podcastCover={podcastCover}
-      alt={`${candidate.podcast_title}封面`}
-      className={className}
-    />
-  );
-}
-
-function CandidateCoverImage({
-  episodeCover,
-  podcastCover,
-  alt,
-  className,
-}: {
-  episodeCover?: string;
-  podcastCover?: string;
-  alt: string;
-  className: string;
-}) {
-  const [episodeFailed, setEpisodeFailed] = useState(false);
-  const [podcastFailed, setPodcastFailed] = useState(false);
-  const showingEpisode = Boolean(episodeCover && !episodeFailed);
-  const cover = showingEpisode ? episodeCover : podcastFailed ? undefined : podcastCover;
-
-  if (!cover) {
-    return (
-      <div className={`${className} discovery-cover-missing`}>
-        <span>暂无封面</span>
-      </div>
-    );
-  }
-
-  return (
-    <PlainImage
-      key={cover}
-      src={cover}
-      alt={alt}
-      className={`${className} object-cover`}
-      loading="lazy"
-      onError={() => {
-        if (showingEpisode) setEpisodeFailed(true);
-        else setPodcastFailed(true);
-      }}
-    />
-  );
 }
 
 export default function DiscoveryDesk({
@@ -948,8 +881,8 @@ export default function DiscoveryDesk({
                               />
                             )}
                           </span>
-                          <CandidateCover
-                            candidate={candidate}
+                          <DiscoveryEpisodeCover
+                            episode={candidate}
                             className="discovery-list-cover"
                           />
                           <span className="discovery-candidate-copy">

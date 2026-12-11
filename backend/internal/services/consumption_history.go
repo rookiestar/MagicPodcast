@@ -249,13 +249,15 @@ func (s *ConsumptionService) ListCompletionHistory(
 }
 
 func completionHistoryBaseQuery(tx *gorm.DB, query string) *gorm.DB {
+	// SQLite keeps CROSS JOIN operands in order. Start with the completed facts
+	// and look up just their episodes and podcasts, even when their indexes look selective.
 	result := tx.
 		Table("episode_completions").
 		Joins(
-			"JOIN episodes ON episodes.id = episode_completions.episode_id AND episodes.deleted_at IS NULL",
+			"CROSS JOIN episodes ON episodes.id = episode_completions.episode_id AND episodes.deleted_at IS NULL",
 		).
 		Joins(
-			"JOIN podcasts ON podcasts.id = episodes.podcast_id AND podcasts.deleted_at IS NULL",
+			"CROSS JOIN podcasts ON podcasts.id = episodes.podcast_id AND podcasts.deleted_at IS NULL",
 		).
 		Joins(
 			"LEFT JOIN episode_triage_decisions ON episode_triage_decisions.episode_id = episode_completions.episode_id",

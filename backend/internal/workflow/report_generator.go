@@ -103,6 +103,11 @@ func ConvertToLLMReportData(data []EpisodeReportData) []llm.EpisodeReportData {
 
 // GenerateForJob 为Job生成报告
 func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) (*models.Report, error) {
+	reportStarted := time.Now()
+	jobID := job.ID
+	defer func() {
+		logger.Infof("workflow timing job=%d phase=report_including_summary ms=%d", jobID, time.Since(reportStarted).Milliseconds())
+	}()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -143,7 +148,10 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 		draft.LLMError = models.LLMErrorDisabled
 	} else {
 		logger.Infof("🤖 开始生成LLM摘要 [JobID=%d]", job.ID)
+		summaryStarted := time.Now()
 		result, err := rg.summarize(ctx, &workflow, reportData)
+		logger.Infof("workflow timing job=%d phase=remote_summary ms=%d ok=%t",
+			job.ID, time.Since(summaryStarted).Milliseconds(), err == nil)
 		ApplyLLMOutcome(draft, result, err, false)
 		if err != nil {
 			logger.Warnf("LLM摘要生成失败 [JobID=%d]: %v", job.ID, err)

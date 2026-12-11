@@ -105,6 +105,13 @@ func main() {
 	if err := database.RequireSchemaReady(db); err != nil {
 		logger.Fatalf("Database schema is not ready: %v", err)
 	}
+	searchReader, err := database.OpenSearchReader(cfg.Database.Path)
+	if err != nil {
+		logger.Fatalf("Failed to initialize read-only search connection: %v", err)
+	}
+	if sqlReader, err := searchReader.DB(); err == nil {
+		defer sqlReader.Close()
+	}
 	if cfg.LLM.Enabled {
 		if err := validatePersistedWorkflowLLMConfigs(db, cfg.LLM); err != nil {
 			logger.Fatalf("Workflow LLM configuration is invalid: %v", err)
@@ -114,7 +121,7 @@ func main() {
 	// 设置路由
 	logger.Info("🔧 Setting up routes...")
 	var (
-		routerOptions             []router.Option
+		routerOptions             = []router.Option{router.WithSearchReader(searchReader)}
 		processingWorker          *processing.Worker
 		processingScheduler       *processing.Scheduler
 		processingRuntime         codexruntime.Runtime

@@ -277,7 +277,11 @@ type undoCompletionRequest struct {
 
 func (h *DiscoveryHandler) ListQueue(c *gin.Context) {
 	queueState := c.Param("queue")
-	snapshot, err := h.consumptionService.ListQueue(queueState)
+	list := h.consumptionService.ListQueue
+	if c.Query("view") == "summary" {
+		list = h.consumptionService.ListQueueRows
+	}
+	snapshot, err := list(queueState)
 	if errors.Is(err, services.ErrInvalidQueueState) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
