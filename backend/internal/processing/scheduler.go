@@ -39,6 +39,7 @@ type SchedulerConfig struct {
 	Cron      string
 	Timezone  string
 	BatchSize int
+	EpisodeID uint
 }
 
 type ScheduleStatusProvider interface {
@@ -50,6 +51,7 @@ type ScheduleStatus struct {
 	Cron      string             `json:"cron"`
 	Timezone  string             `json:"timezone"`
 	BatchSize int                `json:"batch_size"`
+	EpisodeID uint               `json:"episode_id,omitempty"`
 	NextRunAt *time.Time         `json:"next_run_at,omitempty"`
 	LatestRun *ScheduleRunDetail `json:"latest_run,omitempty"`
 }
@@ -259,6 +261,7 @@ func (s *Scheduler) Status(ctx context.Context) (ScheduleStatus, error) {
 		Cron:      s.config.Cron,
 		Timezone:  s.config.Timezone,
 		BatchSize: s.config.BatchSize,
+		EpisodeID: s.config.EpisodeID,
 	}
 	if s.config.Enabled && s.schedule != nil && s.location != nil {
 		next := s.schedule.Next(s.now().In(s.location)).UTC()
@@ -324,13 +327,17 @@ type scheduleCandidate struct {
 	QueuePosition int64
 }
 
-func listFocusCandidates(db *gorm.DB) ([]scheduleCandidate, error) {
+func listFocusCandidates(db *gorm.DB, episodeID uint) ([]scheduleCandidate, error) {
 	candidates := make([]scheduleCandidate, 0)
-	err := db.
+	query := db.
 		Table("episode_triage_decisions").
 		Select("episode_triage_decisions.episode_id, COALESCE(episode_triage_decisions.queue_position, -1) AS queue_position").
 		Joins("JOIN episodes ON episodes.id = episode_triage_decisions.episode_id AND episodes.deleted_at IS NULL").
-		Where("episode_triage_decisions.queue_state = ?", models.QueueStateFocus).
+		Where("episode_triage_decisions.queue_state = ?", models.QueueStateFocus)
+	if episodeID != 0 {
+		query = query.Where("episode_triage_decisions.episode_id = ?", episodeID)
+	}
+	err := query.
 		Order("episode_triage_decisions.queue_position ASC").
 		Order("episode_triage_decisions.episode_id ASC").
 		Scan(&candidates).Error
@@ -351,7 +358,7 @@ func (s *Scheduler) planCandidates(
 	now := s.now().UTC()
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var listErr error
-		candidates, listErr = listFocusCandidates(tx)
+		candidates, listErr = listFocusCandidates(tx, s.config.EpisodeID)
 		if listErr != nil {
 			return listErr
 		}

@@ -249,6 +249,7 @@ func main() {
 				Cron:      cfg.Processing.Schedule.Cron,
 				Timezone:  cfg.Processing.Schedule.Timezone,
 				BatchSize: cfg.Processing.Schedule.BatchSize,
+				EpisodeID: cfg.Processing.Schedule.EpisodeID,
 			},
 		)
 		if err != nil {

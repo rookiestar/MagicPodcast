@@ -125,6 +125,77 @@ func TestSchedulerFailsUnexpectedReadyAudioError(t *testing.T) {
 	require.Zero(t, count)
 }
 
+func TestSchedulerTargetsOnlyTheRequestedReadyFocusEpisode(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		inFocus bool
+		ready   bool
+	}{
+		{name: "ready and in Focus", inFocus: true, ready: true},
+		{name: "audio not ready", inFocus: true},
+		{name: "outside Focus", ready: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			db := openProcessingTestDB(t)
+			now := time.Date(2026, 8, 25, 4, 0, 0, 0, time.UTC)
+			other := createProcessingEpisode(t, db, true, "scheduled-other")
+			target := createProcessingEpisode(t, db, testCase.inFocus, "scheduled-target")
+			setFocusPositions(t, db, other.ID, target.ID)
+			resolver := newEpisodeInputResolver()
+			resolver.SetReady(other.ID)
+			if testCase.ready {
+				resolver.SetReady(target.ID)
+			} else {
+				resolver.SetError(target.ID, ErrProcessingInputUnavailable)
+			}
+			audio := &workerFakeAudio{enqueueResult: AudioEnqueueResult{
+				Asset: models.EpisodeAudioAsset{
+					ID:           23,
+					EpisodeID:    target.ID,
+					SourceDigest: strings.Repeat("a", 64),
+					Status:       models.EpisodeAudioAssetStatusQueued,
+				},
+			}}
+			service := NewService(db, WithProcessingInputResolver(resolver), WithAudioPreparer(audio))
+			scheduler, err := NewScheduler(db, service, SchedulerConfig{
+				Enabled:   true,
+				Cron:      "0 * * * * *",
+				Timezone:  "UTC",
+				BatchSize: 2,
+				EpisodeID: target.ID,
+			}, WithSchedulerClock(func() time.Time { return now }))
+			require.NoError(t, err)
+			status, err := scheduler.Status(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, target.ID, status.EpisodeID)
+
+			detail, reused, err := scheduler.RunAt(context.Background(), now)
+			require.NoError(t, err)
+			require.False(t, reused)
+			require.Equal(t, models.ProcessingScheduleRunStatusCompleted, detail.Run.Status)
+
+			var runs []models.EpisodeProcessingRun
+			require.NoError(t, db.Find(&runs).Error)
+			if !testCase.inFocus {
+				require.Empty(t, detail.Items)
+				require.Empty(t, runs)
+				return
+			}
+			require.Equal(t, []uint{target.ID}, scheduleItemEpisodeIDs(detail.Items))
+			if !testCase.ready {
+				require.Equal(t, scheduleSkipAudioNotReady, detail.Items[0].Reason)
+				require.Empty(t, runs)
+				return
+			}
+			require.Equal(t, 1, detail.Run.StartedCount)
+			require.Len(t, runs, 1)
+			require.Equal(t, target.ID, runs[0].EpisodeID)
+			require.Equal(t, models.ProcessingTriggerScheduled, runs[0].TriggerSource)
+			require.Equal(t, detail.Run.ID, *runs[0].ScheduleRunID)
+		})
+	}
+}
+
 func TestSchedulerFinishRunUsesPersistedItemCounts(t *testing.T) {
 	db := openProcessingTestDB(t)
 	now := time.Date(2026, 8, 25, 3, 15, 0, 0, time.UTC)
