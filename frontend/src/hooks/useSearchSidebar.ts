@@ -43,22 +43,24 @@ export function useSearchSidebar({
   const [loading, setLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [retryAttempt, setRetryAttempt] = useState(0);
+  const activeRequestIdRef = useRef(0);
+  const activeAbortControllerRef = useRef<AbortController | null>(null);
   const queryRef = useRef(query);
   queryRef.current = query;
   const setQuery = useCallback((value: string) => {
     if (queryRef.current === value) return;
+    // Invalidate before React commits the new input. An old promise can settle
+    // before the effect that starts the next debounced request.
+    activeRequestIdRef.current += 1;
+    activeAbortControllerRef.current?.abort();
+    activeAbortControllerRef.current = null;
     queryRef.current = value;
     setQueryState(value);
-    const canSearch = value.trim().length >= minQueryLength;
-    setLoading(canSearch);
-    if (!canSearch) {
-      setAllResults(createEmptySearchData());
-      setSearchError(null);
-    }
+    setLoading(value.trim().length >= minQueryLength);
+    setAllResults(createEmptySearchData());
+    setSearchError(null);
   }, [minQueryLength]);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
-  const activeRequestIdRef = useRef(0);
-  const activeAbortControllerRef = useRef<AbortController | null>(null);
 
   const results = useMemo(
     () => filterSearchResults(allResults, searchType),
@@ -111,7 +113,7 @@ export function useSearchSidebar({
           include_totals: false,
         }, { signal });
 
-        if (requestId !== activeRequestIdRef.current) return;
+        if (signal.aborted || requestId !== activeRequestIdRef.current) return;
 
         setAllResults(normalizeSearchData(response.data));
         setSearchHistory(addToSearchHistory(searchQuery));
@@ -120,13 +122,13 @@ export function useSearchSidebar({
           return;
         }
 
-        if (requestId !== activeRequestIdRef.current) return;
+        if (signal.aborted || requestId !== activeRequestIdRef.current) return;
 
         console.error("Search failed:", error);
         setAllResults(createEmptySearchData());
         setSearchError("请稍后重试。");
       } finally {
-        if (requestId === activeRequestIdRef.current) {
+        if (!signal.aborted && requestId === activeRequestIdRef.current) {
           setLoading(false);
         }
       }

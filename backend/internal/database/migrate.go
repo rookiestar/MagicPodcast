@@ -418,7 +418,7 @@ func migrationRegistry() []Migration {
 			Name:        "active-episode-links",
 			Description: "Index links of active episodes for collection adoption lookup (#533).",
 			Apply: func(db *gorm.DB) error {
-				return db.Exec("CREATE INDEX IF NOT EXISTS " + models.EpisodeActiveLinkIndexName + " ON episodes (link) WHERE deleted_at IS NULL").Error
+				return db.Exec("CREATE INDEX IF NOT EXISTS `" + models.EpisodeActiveLinkIndexName + "` ON `episodes`(`link`) WHERE deleted_at IS NULL").Error
 			},
 			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
 				{Operation: SchemaChangeCreateIndex, Table: "episodes", Object: models.EpisodeActiveLinkIndexName},
