@@ -460,7 +460,8 @@ func readSearchCandidates[T any](rank, payload *gorm.DB, column string, id func(
 	for start := 0; start < len(ids); start += chunkSize {
 		batch := ids[start:min(start+chunkSize, len(ids))]
 		var rows []T
-		if err := payload.Where(column+" IN ?", batch).Find(&rows).Error; err != nil {
+		batchQuery := payload.Session(&gorm.Session{}).Where(column+" IN ?", batch)
+		if err := batchQuery.Find(&rows).Error; err != nil {
 			phases.hydration = time.Since(started)
 			return nil, err
 		}
