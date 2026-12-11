@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import PlainImage from "@/components/ui/PlainImage";
 import { getStoredCoverSource } from "@/lib/imageProxy";
 import type { HomepageReportEpisode } from "@/types/discovery";
@@ -47,6 +47,14 @@ function DiscoveryEpisodeCoverImage({
   const [podcastFailed, setPodcastFailed] = useState(false);
   const showingEpisode = Boolean(episodeCover && !episodeFailed);
   const cover = showingEpisode ? episodeCover : podcastFailed ? undefined : podcastCover;
+  const handleError = useCallback(() => {
+    if (showingEpisode) setEpisodeFailed(true);
+    else setPodcastFailed(true);
+  }, [showingEpisode]);
+  const attachImage = useCallback((image: HTMLImageElement | null) => {
+    // A server-rendered image may finish unsuccessfully before React hears its error.
+    if (image?.complete && image.naturalWidth === 0) handleError();
+  }, [handleError]);
 
   if (!cover) {
     return (
@@ -59,14 +67,12 @@ function DiscoveryEpisodeCoverImage({
   return (
     <PlainImage
       key={cover}
+      ref={attachImage}
       src={cover}
       alt={alt}
       className={`${className} object-cover`}
       loading="lazy"
-      onError={() => {
-        if (showingEpisode) setEpisodeFailed(true);
-        else setPodcastFailed(true);
-      }}
+      onError={handleError}
     />
   );
 }
