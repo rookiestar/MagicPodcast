@@ -439,7 +439,7 @@ func (s *Scheduler) startCandidate(
 	result, err := s.service.StartEpisodeProcessing(ctx, StartRequest{
 		EpisodeID:             candidate.EpisodeID,
 		TriggerSource:         models.ProcessingTriggerScheduled,
-		RequireReadyAudio:     s.config.EpisodeID == 0,
+		RequireReadyAudio:     true,
 		ScheduleRunID:         &scheduleRunID,
 		ScheduleQueuePosition: &queuePosition,
 	})

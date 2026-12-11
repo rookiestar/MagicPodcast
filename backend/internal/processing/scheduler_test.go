@@ -125,21 +125,29 @@ func TestSchedulerFailsUnexpectedReadyAudioError(t *testing.T) {
 	require.Zero(t, count)
 }
 
-func TestSchedulerTargetsOneFocusEpisodeAndPreparesItsAudio(t *testing.T) {
-	for _, targetInFocus := range []bool{true, false} {
-		name := "outside Focus"
-		if targetInFocus {
-			name = "in Focus"
-		}
-		t.Run(name, func(t *testing.T) {
+func TestSchedulerTargetsOnlyTheRequestedReadyFocusEpisode(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		inFocus bool
+		ready   bool
+	}{
+		{name: "ready and in Focus", inFocus: true, ready: true},
+		{name: "audio not ready", inFocus: true},
+		{name: "outside Focus", ready: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
 			db := openProcessingTestDB(t)
 			now := time.Date(2026, 8, 25, 4, 0, 0, 0, time.UTC)
 			other := createProcessingEpisode(t, db, true, "scheduled-other")
-			target := createProcessingEpisode(t, db, targetInFocus, "scheduled-target")
+			target := createProcessingEpisode(t, db, testCase.inFocus, "scheduled-target")
 			setFocusPositions(t, db, other.ID, target.ID)
 			resolver := newEpisodeInputResolver()
 			resolver.SetReady(other.ID)
-			resolver.SetError(target.ID, ErrProcessingInputUnavailable)
+			if testCase.ready {
+				resolver.SetReady(target.ID)
+			} else {
+				resolver.SetError(target.ID, ErrProcessingInputUnavailable)
+			}
 			audio := &workerFakeAudio{enqueueResult: AudioEnqueueResult{
 				Asset: models.EpisodeAudioAsset{
 					ID:           23,
@@ -168,18 +176,22 @@ func TestSchedulerTargetsOneFocusEpisodeAndPreparesItsAudio(t *testing.T) {
 
 			var runs []models.EpisodeProcessingRun
 			require.NoError(t, db.Find(&runs).Error)
-			if !targetInFocus {
+			if !testCase.inFocus {
 				require.Empty(t, detail.Items)
 				require.Empty(t, runs)
 				return
 			}
 			require.Equal(t, []uint{target.ID}, scheduleItemEpisodeIDs(detail.Items))
+			if !testCase.ready {
+				require.Equal(t, scheduleSkipAudioNotReady, detail.Items[0].Reason)
+				require.Empty(t, runs)
+				return
+			}
 			require.Equal(t, 1, detail.Run.StartedCount)
 			require.Len(t, runs, 1)
 			require.Equal(t, target.ID, runs[0].EpisodeID)
 			require.Equal(t, models.ProcessingTriggerScheduled, runs[0].TriggerSource)
 			require.Equal(t, detail.Run.ID, *runs[0].ScheduleRunID)
-			require.Equal(t, StepAudioPreparation, runs[0].CurrentStep)
 		})
 	}
 }
