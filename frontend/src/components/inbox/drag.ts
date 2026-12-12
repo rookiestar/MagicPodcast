@@ -6,9 +6,16 @@ import {
 import type { ConsumptionItem, ConsumptionQueue } from "@/types/consumption";
 
 export const queueCollisionDetection: CollisionDetection = (args) => {
-  const droppableContainers = args.droppableContainers.filter(
-    (container) => container.id !== args.active.id,
-  );
+  const sourceQueue = args.active.data.current?.queue;
+  const droppableContainers = args.droppableContainers.filter((container) => {
+    const target = container.data.current;
+    // Keep the other cards as reorder targets. The source queue itself would
+    // turn a release at the original position or in a gap into a move to the end.
+    return (
+      container.id !== args.active.id &&
+      !(target?.kind === "queue" && target.queue === sourceQueue)
+    );
+  });
   const pointerCollisions = pointerWithin({ ...args, droppableContainers });
   const itemCollision = pointerCollisions.find(
     (collision) =>

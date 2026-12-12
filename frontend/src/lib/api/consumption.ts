@@ -1,4 +1,9 @@
-import { api, handleResponse, inlineApiErrorConfig } from "./client";
+import {
+  api,
+  handleResponse,
+  inlineApiErrorConfig,
+  type ApiRequestConfig,
+} from "./client";
 import { mutate } from "swr";
 import type { ApiResponse } from "@/types";
 import type {
@@ -123,14 +128,19 @@ export const consumptionApi = {
   setQueue: async (
     episodeId: number,
     queueState: ConsumptionQueue,
-    options: { acknowledgeFocusLimit?: boolean } = {},
+    options: { acknowledgeFocusLimit?: boolean } &
+      Pick<ApiRequestConfig, "errorPresentation"> = {},
   ): Promise<ConsumptionItem> => {
+    const requestConfig: ApiRequestConfig = {
+      errorPresentation: options.errorPresentation,
+    };
     const response = await api.put<ApiResponse<ConsumptionItem>>(
       `/api/v1/consumption/episodes/${episodeId}/queue`,
       {
         queue_state: queueState,
         acknowledge_focus_limit: options.acknowledgeFocusLimit ?? false,
       },
+      requestConfig,
     );
     const item = handleResponse(response);
     void revalidateConsumptionSummary();
@@ -144,6 +154,7 @@ export const consumptionApi = {
     const response = await api.put<ApiResponse<ConsumptionQueuePlacementResult>>(
       `/api/v1/consumption/episodes/${episodeId}/placement`,
       request,
+      inlineApiErrorConfig,
     );
     const result = handleResponse(response);
     void revalidateConsumptionSummary();
