@@ -517,3 +517,40 @@ func TestRuntimeWaitKeepsRunningWhileModelIsMakingProgress(t *testing.T) {
 	}()
 	require.NoError(t, suggester.waitForRuntime(ctx, events))
 }
+
+func TestRuntimeWaitAllowsActiveReasoningAfterProgressReportsStop(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		finishWithOutput bool
+	}{
+		{"reasoning eventually returns a result", true},
+		{"reasoning ends but output never arrives", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const inactivity = 40 * time.Millisecond
+			suggester := &RuntimeSuggester{stallTimeout: inactivity}
+			events := make(chan codexruntime.Event, 4)
+			events <- scriptedProgressEvent(codexruntime.CategoryReasoning, codexruntime.ProgressStarted, nil)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			started := time.Now()
+			go func() {
+				// The host can suppress further updates even during active reasoning.
+				time.Sleep(3 * inactivity)
+				events <- scriptedProgressEvent(codexruntime.CategoryReasoning, codexruntime.ProgressCompleted, nil)
+				if test.finishWithOutput {
+					events <- codexruntime.Event{Type: codexruntime.EventOutputDelta, Text: "{}"}
+					events <- codexruntime.Event{Type: codexruntime.EventTerminal}
+					close(events)
+				}
+			}()
+			err := suggester.waitForRuntime(ctx, events)
+			require.GreaterOrEqual(t, time.Since(started), 3*inactivity)
+			if test.finishWithOutput {
+				require.NoError(t, err)
+				return
+			}
+			require.Equal(t, FailureStallBeforeOutput, ClassifyFailure(err).Code)
+		})
+	}
+}

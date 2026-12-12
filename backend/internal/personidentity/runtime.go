@@ -194,6 +194,8 @@ func (s *RuntimeSuggester) waitForRuntime(ctx context.Context, stream <-chan cod
 	defer timer.Stop()
 	stalled := timer.C
 	hasOutput := false
+	terminal := false
+	activeAnalysis := make(map[string]struct{})
 	for {
 		select {
 		case <-ctx.Done():
@@ -212,11 +214,30 @@ func (s *RuntimeSuggester) waitForRuntime(ctx context.Context, stream <-chan cod
 			}
 			observation.observeRuntimeEvent(ctx, event)
 			if event.Type == codexruntime.EventTerminal {
+				terminal = true
+			}
+			progress := event.Progress
+			if progress != nil && (progress.Category == codexruntime.CategoryReasoning || progress.Category == codexruntime.CategoryPlan) {
+				switch progress.State {
+				case codexruntime.ProgressStarted:
+					activeAnalysis[progress.ActivityID] = struct{}{}
+				case codexruntime.ProgressCompleted, codexruntime.ProgressFailed:
+					delete(activeAnalysis, progress.ActivityID)
+				}
+			}
+			if event.Type == codexruntime.EventOutputDelta && event.Text != "" {
+				hasOutput = true
+				clear(activeAnalysis)
+			}
+			// The host can suppress updates during ongoing analysis. Missing
+			// reports during that phase are inconclusive, so the outer deadline
+			// still applies and the silence timer resumes only once it can help.
+			if terminal || len(activeAnalysis) > 0 {
 				timer.Stop()
 				stalled = nil
-			} else if stalled != nil && meaningfulRuntimeProgress(event) {
-				hasOutput = hasOutput || event.Type == codexruntime.EventOutputDelta
+			} else if stalled == nil || meaningfulRuntimeProgress(event) {
 				timer.Reset(s.stallTimeout)
+				stalled = timer.C
 			}
 		}
 	}
