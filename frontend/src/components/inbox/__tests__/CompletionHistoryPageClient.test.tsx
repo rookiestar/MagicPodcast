@@ -160,7 +160,7 @@ describe("CompletionHistoryPageClient", () => {
     const first = { ...historyItem(1, "done", "专题 新单集"), has_transcript: true };
     const second = { ...historyItem(2, "focus", "专题 较早单集"), has_transcript: true };
     const summaryOnly = historyItem(3, "done", "专题 只有纪要");
-    window.history.replaceState({}, "", "/inbox/history?q=专题");
+    window.history.replaceState({}, "", "/inbox/history?q=专题&fromQueue=done&fromTranscript=1");
     apiMocks.listCompletionHistory
       .mockResolvedValueOnce(payload([first, summaryOnly], { transcribed_count: 2 }))
       .mockResolvedValueOnce(payload([first], {
@@ -171,6 +171,7 @@ describe("CompletionHistoryPageClient", () => {
 
     render(<CompletionHistoryPageClient />);
     const filter = await screen.findByRole("button", { name: "已转写 2" });
+    expect(screen.getByRole("link", { name: "返回 Inbox" })).toHaveAttribute("href", "/inbox?queue=done&transcript=1");
     expect(screen.getByRole("link", { name: first.episode_title })).toHaveAccessibleDescription("已转写");
     fireEvent.click(filter);
     await waitFor(() => expect(screen.queryByText(summaryOnly.episode_title)).toBeNull());
@@ -189,7 +190,9 @@ describe("CompletionHistoryPageClient", () => {
     await waitFor(() => expect(apiMocks.listCompletionHistory).toHaveBeenLastCalledWith({
       query: "", transcriptOnly: true,
     }));
-    expect(window.location.search).toBe("?transcript=1");
+    expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({
+      fromQueue: "done", fromTranscript: "1", transcript: "1",
+    });
     expect(screen.getByRole("searchbox")).toHaveFocus();
   });
 

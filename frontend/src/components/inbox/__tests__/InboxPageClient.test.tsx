@@ -835,8 +835,22 @@ describe("InboxPageClient", () => {
 
     const recent = queueSection("done");
     expect(
-      await within(recent).findByRole("link", { name: "查看全部" }),
+      await within(recent).findByRole("link", { name: "完成历史" }),
     ).toHaveAttribute("href", "/inbox/history");
+  });
+
+  it("opens a matching queue and its transcript from the filtered empty state", async () => {
+    const item = { ...inboxItem, queue_state: "focus" as const, has_transcript: true };
+    mockSingleFocusItem(item);
+    window.history.replaceState({}, "", "/inbox?transcript=1");
+    render(<InboxPageClient />);
+    fireEvent.click(await within(queueSection("inbox")).findByRole("button", { name: "查看 Focus 的 1 集" }));
+    expect(new URLSearchParams(window.location.search).get("queue")).toBe("focus");
+    fireEvent.click(within(queueSection("focus")).getByRole("button", { name: `打开 ${item.episode_title} 明细` }));
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("transcript");
+    fireEvent.click(await screen.findByRole("button", { name: "返回列表" }));
+    await waitFor(() => expect(window.location.pathname).toBe("/inbox"));
+    expect(screen.getByRole("button", { name: "已转写 1" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("closes a routed people layer before the episode on Escape", async () => {

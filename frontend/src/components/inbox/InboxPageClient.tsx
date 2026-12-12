@@ -415,11 +415,50 @@ export default function InboxPageClient() {
     if (location.pathname !== "/inbox") return;
     const queue = singleParam(location.searchParams, "queue");
     setMobileQueue(CONSUMPTION_QUEUES.find((candidate) => candidate === queue) ?? "inbox");
+    setTranscriptOnly(singleParam(location.searchParams, "transcript") === "1");
   }, [href]);
+
+  // On tablets several columns share a horizontally scrollable board.
+  const revealQueue = useCallback((queue: ConsumptionQueue, showHeading = false) => {
+    const viewport = boardViewportRef.current;
+    const column = viewport?.querySelector<HTMLElement>(`[data-queue="${queue}"]`);
+    if (!viewport || !column || viewport.scrollWidth <= viewport.clientWidth) return;
+    const panel = column.getBoundingClientRect();
+    const board = viewport.getBoundingClientRect();
+    if (panel.left < board.left || panel.right > board.right) {
+      viewport.scrollLeft += panel.left - board.left;
+    }
+    if (showHeading) {
+      const tabs = document.getElementById(`queue-tab-${queue}`)?.closest("nav");
+      const tabsBottom = tabs?.getBoundingClientRect().bottom ?? 0;
+      if (board.top < tabsBottom) window.scrollBy(0, board.top - tabsBottom);
+    }
+  }, []);
+
+  useEffect(() => { revealQueue(mobileQueue); }, [mobileQueue, revealQueue]);
+
+  useEffect(() => {
+    const viewport = boardViewportRef.current;
+    if (!viewport || activeDrag) return;
+    const syncVisibleQueue = () => {
+      if (viewport.scrollWidth <= viewport.clientWidth) return;
+      const board = viewport.getBoundingClientRect();
+      const visible = CONSUMPTION_QUEUES.filter(queue => {
+        const panel = viewport.querySelector(`[data-queue="${queue}"]`)?.getBoundingClientRect();
+        return panel && panel.left >= board.left - 1 && panel.right <= board.right + 1;
+      });
+      if (!visible.length || visible.includes(mobileQueue)) return;
+      const queue = viewport.scrollLeft < 1 ? visible[0] : visible[visible.length - 1];
+      updateQuery({ queue, episode: null }, true);
+    };
+    viewport.addEventListener("scrollend", syncVisibleQueue);
+    return () => viewport.removeEventListener("scrollend", syncVisibleQueue);
+  }, [activeDrag, mobileQueue]);
 
   const selectMobileQueue = (queue: ConsumptionQueue) => {
     setMobileQueue(queue);
     updateQuery({ queue, episode: null }, true);
+    revealQueue(queue, true);
   };
 
   useEffect(() => {
@@ -529,7 +568,7 @@ export default function InboxPageClient() {
       return;
     }
     if (transcriptOnly && !item.has_transcript) {
-      setTranscriptOnly(false);
+      updateQuery({ transcript: null }, true);
       return;
     }
     const card = document.querySelector<HTMLElement>(
@@ -1180,7 +1219,9 @@ export default function InboxPageClient() {
       returnHref.current = window.location.pathname + window.location.search;
       rememberEpisodeOrigin(item.episode_id, trigger.id);
     }
-    if (!navigate(episodeHref(item.episode_id, { from: "inbox" }))) return;
+    const params: Record<string, string> = { from: "inbox" };
+    if (transcriptOnly && item.has_transcript) params.tab = "transcript";
+    if (!navigate(episodeHref(item.episode_id, params))) return;
     if (openingFromList) detailListSnapshotRef.current = listSnapshot;
     attachEpisodeOrigin(item.episode_id);
     detailTriggerRef.current = trigger;
@@ -1221,6 +1262,14 @@ export default function InboxPageClient() {
     : null;
   // Filtering hides ordering anchors. Move menus remain available.
   const canReorder = dragEnabled && !transcriptOnly;
+  const otherMatches = queueViews.find(view => !view.state.error && view.transcribedCount > 0);
+  const historyParams = new URLSearchParams();
+  if (mobileQueue !== "inbox") historyParams.set("fromQueue", mobileQueue);
+  if (transcriptOnly) {
+    historyParams.set("transcript", "1");
+    historyParams.set("fromTranscript", "1");
+  }
+  const historyHref = historyParams.size ? `/inbox/history?${historyParams}` : "/inbox/history";
   const board = (
     <div className={styles.board} data-active-queue={mobileQueue}>
       {queueViews.map(({ queue, state, items, count }) => (
@@ -1230,6 +1279,19 @@ export default function InboxPageClient() {
           items={items}
           count={count}
           transcriptOnly={transcriptOnly}
+          historyHref={historyHref}
+          emptyAction={transcriptOnly && items.length === 0 && otherMatches && (
+            <button
+              type="button"
+              className={styles.emptyQueueJump}
+              onClick={() => {
+                selectMobileQueue(otherMatches.queue);
+                document.getElementById(`queue-tab-${otherMatches.queue}`)?.focus({ preventScroll: true });
+              }}
+            >
+              查看 {QUEUE_PRESENTATION[otherMatches.queue].label} 的 {otherMatches.transcribedCount} 集
+            </button>
+          )}
           hasMore={state.hasMore}
           isLoading={state.isLoading}
           error={state.error}
@@ -1260,13 +1322,14 @@ export default function InboxPageClient() {
             selected={transcriptOnly}
             count={transcribedCount}
             disabled={activeDrag !== null}
-            onChange={setTranscriptOnly}
+            onChange={selected => updateQuery({ transcript: selected ? "1" : null }, true)}
           />
         </div>
         <nav className={styles.mobileQueueNav} aria-label="行动队列切换">
           {queueViews.map(({ queue, count }) => (
             <button
               key={queue}
+              id={`queue-tab-${queue}`}
               type="button"
               aria-pressed={mobileQueue === queue}
               aria-controls={`queue-panel-${queue}`}
