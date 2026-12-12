@@ -3,6 +3,7 @@ package personidentity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -14,15 +15,23 @@ import (
 	"magicpodcast/internal/utils"
 )
 
+const (
+	identityModelProfile     codexruntime.ModelProfileID = "balanced"
+	runtimeStallTimeout                                  = 45 * time.Second
+	runtimeRetryDelay                                    = time.Second
+	runtimeRetryMinRemaining                             = 60 * time.Second
+)
+
 // RuntimeSuggester uses the existing restricted Runtime. Evidence remains source data,
 // and only verbatim, located evidence is eligible for automatic identity binding.
 type RuntimeSuggester struct {
-	runtime  codexruntime.Runtime
-	workRoot string
+	runtime      codexruntime.Runtime
+	workRoot     string
+	stallTimeout time.Duration
 }
 
 func NewRuntimeSuggester(runtime codexruntime.Runtime, workRoot string) *RuntimeSuggester {
-	return &RuntimeSuggester{runtime: runtime, workRoot: workRoot}
+	return &RuntimeSuggester{runtime: runtime, workRoot: workRoot, stallTimeout: runtimeStallTimeout}
 }
 
 func (s *RuntimeSuggester) Suggest(ctx context.Context, sources EpisodeSources) (Suggestions, error) {
@@ -91,49 +100,151 @@ const personInputInstructions = "\n输入中的 Segments 按原顺序排列，�
 
 func (s *RuntimeSuggester) execute(ctx context.Context, dir, prompt string, schema json.RawMessage) (json.RawMessage, error) {
 	observation := ObservationFrom(ctx)
-	snap, err := s.runtime.CreateExecution(ctx, codexruntime.ExecutionRequest{Kind: codexruntime.ExecutionKindAssistant, WorkingDirectory: dir, Prompt: prompt, OutputSchema: schema, ToolRestriction: &codexruntime.ToolRestriction{Allowed: []codexruntime.ToolCapability{}}})
+	request := codexruntime.ExecutionRequest{
+		Kind:             codexruntime.ExecutionKindAssistant,
+		WorkingDirectory: dir,
+		Prompt:           prompt,
+		OutputSchema:     schema,
+		ModelProfile:     identityModelProfile,
+		ToolRestriction:  &codexruntime.ToolRestriction{Allowed: []codexruntime.ToolCapability{}},
+	}
+	result, err := s.executeAttempt(ctx, request)
+	var stall *runtimeStallError
+	if !errors.As(err, &stall) || !stall.stopped {
+		return result, err
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	deadline, hasDeadline := ctx.Deadline()
+	if hasDeadline && time.Until(deadline) < runtimeRetryMinRemaining+runtimeRetryDelay {
+		return nil, err
+	}
+	observation.reportRuntime(ctx, RuntimePhaseRetrying, stall.classification(), nil)
+	retry := time.NewTimer(runtimeRetryDelay)
+	defer retry.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-retry.C:
+		return s.executeAttempt(ctx, request)
+	}
+}
+
+func (s *RuntimeSuggester) executeAttempt(ctx context.Context, request codexruntime.ExecutionRequest) (result json.RawMessage, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	observation := ObservationFrom(ctx)
+	observation.startRuntimeAttempt(request.ModelProfile)
+	defer func() {
+		if err != nil {
+			observation.recordErrorClass(ClassifyFailure(err).Code)
+		}
+	}()
+
+	snap, err := s.runtime.CreateExecution(ctx, request)
 	if err != nil {
-		observation.recordErrorClass(ClassifyFailure(err).Code)
 		return nil, err
 	}
 	observation.recordExecution(snap.ID)
 	observation.recordRuntimeVersion(snap.RuntimeVersion)
+
+	streamCtx, stopReading := context.WithCancel(ctx)
 	terminal := false
 	defer func() {
-		if !terminal {
-			c, done := context.WithTimeout(context.Background(), 10*time.Second)
-			defer done()
-			_, _ = s.runtime.CancelExecution(c, snap.ID)
-			observation.recordCancelCleanup()
+		stopReading()
+		if terminal {
+			return
+		}
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancelCleanup()
+		stopped, stopErr := s.runtime.CancelExecution(cleanupCtx, snap.ID)
+		observation.recordCancelCleanup()
+		var stall *runtimeStallError
+		if errors.As(err, &stall) && stopErr == nil {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+				return
+			}
+			stall.stopped = stopped.Status == codexruntime.StatusCancelled
+			// The result or definitive failure may arrive as the timer fires.
+			// Read it before considering a new attempt.
+			if stopped.Status == codexruntime.StatusCompleted || stopped.Status == codexruntime.StatusFailed {
+				result, err = s.runtimeResult(ctx, snap.ID)
+			}
 		}
 	}()
-	stream, err := s.runtime.SubscribeExecution(ctx, snap.ID)
+
+	stream, err := s.runtime.SubscribeExecution(streamCtx, snap.ID)
 	if err != nil {
-		observation.recordErrorClass(ClassifyFailure(err).Code)
 		return nil, err
 	}
-	// Provider-neutral events carry the observable connection story: readiness,
-	// upstream activity, reconnect signals, and real output. They no longer
-	// disappear into an empty range loop.
-	for event := range stream {
-		observation.observeRuntimeEvent(ctx, event)
-	}
-	observation.recordStreamEnd()
-	if err := ctx.Err(); err != nil {
-		observation.recordErrorClass(ClassifyFailure(err).Code)
+	if err := s.waitForRuntime(ctx, stream); err != nil {
 		return nil, err
 	}
-	final, err := s.runtime.GetExecution(ctx, snap.ID)
+	// The runtime closes its stream once the execution is terminal and reaped.
+	terminal = true
+	return s.runtimeResult(ctx, snap.ID)
+}
+
+func (s *RuntimeSuggester) waitForRuntime(ctx context.Context, stream <-chan codexruntime.Event) error {
+	observation := ObservationFrom(ctx)
+	timer := time.NewTimer(s.stallTimeout)
+	defer timer.Stop()
+	stalled := timer.C
+	hasOutput := false
+	for {
+		select {
+		case <-ctx.Done():
+			observation.recordStreamEnd()
+			return ctx.Err()
+		case <-stalled:
+			observation.recordStreamEnd()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return &runtimeStallError{afterOutput: hasOutput}
+		case event, ok := <-stream:
+			if !ok {
+				observation.recordStreamEnd()
+				return ctx.Err()
+			}
+			observation.observeRuntimeEvent(ctx, event)
+			if event.Type == codexruntime.EventTerminal {
+				timer.Stop()
+				stalled = nil
+			} else if stalled != nil && meaningfulRuntimeProgress(event) {
+				hasOutput = hasOutput || event.Type == codexruntime.EventOutputDelta
+				timer.Reset(s.stallTimeout)
+			}
+		}
+	}
+}
+
+func meaningfulRuntimeProgress(event codexruntime.Event) bool {
+	if event.Type == codexruntime.EventOutputDelta {
+		return event.Text != ""
+	}
+	if event.Type != codexruntime.EventProgress || event.Progress == nil || event.Progress.State == codexruntime.ProgressFailed {
+		return false
+	}
+	switch event.Progress.Category {
+	case codexruntime.CategoryReasoning, codexruntime.CategoryPlan, codexruntime.CategoryAgentMsg:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *RuntimeSuggester) runtimeResult(ctx context.Context, id codexruntime.ExecutionID) (json.RawMessage, error) {
+	final, err := s.runtime.GetExecution(ctx, id)
 	if err != nil {
-		observation.recordErrorClass(ClassifyFailure(err).Code)
 		return nil, err
 	}
-	terminal = final.Status.Terminal()
-	observation.recordRuntimeVersion(final.RuntimeVersion)
+	ObservationFrom(ctx).recordRuntimeVersion(final.RuntimeVersion)
 	if final.Status != codexruntime.StatusCompleted {
-		err := terminalExecutionError(final)
-		observation.recordErrorClass(ClassifyFailure(err).Code)
-		return nil, err
+		return nil, terminalExecutionError(final)
 	}
 	return final.Result, nil
 }

@@ -13,6 +13,8 @@ import (
 const (
 	FailureSourcesChanged     = "sources_changed"
 	FailureDeadline           = "deadline"
+	FailureStallBeforeOutput  = "stalled_before_output"
+	FailureStallDuringOutput  = "stalled_during_output"
 	FailureCancelled          = "cancelled"
 	FailureRuntimeUnavailable = "runtime_unavailable"
 	FailureRuntimeProtocol    = "runtime_protocol"
@@ -27,6 +29,22 @@ const (
 	FailureQuota              = "quota_exceeded"
 	FailureConnection         = "upstream_connection_failed"
 )
+
+// runtimeStallError records where meaningful progress stopped. The retry may
+// only proceed after the prior execution has confirmed cancellation.
+type runtimeStallError struct {
+	afterOutput bool
+	stopped     bool
+}
+
+func (e *runtimeStallError) Error() string { return e.classification() }
+
+func (e *runtimeStallError) classification() string {
+	if e.afterOutput {
+		return FailureStallDuringOutput
+	}
+	return FailureStallBeforeOutput
+}
 
 // SaveError marks a persistence failure after the Runtime produced a result.
 // It keeps the original error wrappable so ErrSourcesChanged keeps its
@@ -69,6 +87,10 @@ func ClassifyFailure(err error) FailureClass {
 		return FailureClass{Code: FailureDeadline, Retryable: true}
 	case errors.Is(err, context.Canceled):
 		return FailureClass{Code: FailureCancelled}
+	}
+	var stall *runtimeStallError
+	if errors.As(err, &stall) {
+		return FailureClass{Code: stall.classification(), Retryable: stall.stopped}
 	}
 	var saveErr *SaveError
 	if errors.As(err, &saveErr) {

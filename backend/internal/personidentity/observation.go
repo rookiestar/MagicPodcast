@@ -17,6 +17,7 @@ const (
 	RuntimePhaseActive       = "active"
 	RuntimePhaseGenerating   = "generating"
 	RuntimePhaseReconnecting = "reconnecting"
+	RuntimePhaseRetrying     = "retrying"
 )
 
 // Observation collects the safe, structured facts of one preparation run:
@@ -41,8 +42,11 @@ type Observation struct {
 	ResultBytes  int
 
 	// Correlation with the Runtime execution.
-	ExecutionID    string
-	RuntimeVersion string
+	ExecutionID      string
+	RuntimeVersion   string
+	runtimeProfile   codexruntime.ModelProfile
+	runtimeAttempt   int
+	attemptStartedAt time.Time
 
 	// Phase timing markers. A phase that was never entered stays zero and is
 	// reported as null, never as zero duration.
@@ -58,10 +62,11 @@ type Observation struct {
 	saveEndAt       time.Time
 	cancelCleanedAt time.Time
 
-	outputDeltas    int
-	outputBytes     int
-	reconnectEvents int
-	lastProviderAt  time.Time
+	outputDeltas          int
+	outputBytes           int
+	reconnectEvents       int
+	lastProviderAt        time.Time
+	lastRuntimeProgressAt time.Time
 
 	firstErrorClass string
 	lastErrorClass  string
@@ -71,7 +76,6 @@ type Observation struct {
 	finishedAt        time.Time
 	failurePhase      string
 	currentPhase      string
-	connectionClass   string
 }
 
 func NewObservation(requestID string, episodeID uint) *Observation {
@@ -116,6 +120,29 @@ func (o *Observation) recordInputBuilt(promptBytes, schemaBytes, segments, speak
 	o.SchemaBytes = schemaBytes
 	o.SegmentCount = segments
 	o.SpeakerCount = speakers
+}
+
+func (o *Observation) startRuntimeAttempt(profile codexruntime.ModelProfileID) {
+	if o == nil {
+		return
+	}
+	o.runtimeProfile, _ = codexruntime.ResolveModelProfile(profile)
+	o.runtimeAttempt++
+	o.attemptStartedAt = time.Now()
+	o.currentPhase = "runtime_start"
+	o.ExecutionID = ""
+	o.RuntimeVersion = ""
+	o.runtimeReadyAt = time.Time{}
+	o.firstProviderAt = time.Time{}
+	o.lastProviderAt = time.Time{}
+	o.lastRuntimeProgressAt = time.Time{}
+	o.firstOutputAt = time.Time{}
+	o.streamEndedAt = time.Time{}
+	o.cancelCleanedAt = time.Time{}
+	o.outputDeltas = 0
+	o.outputBytes = 0
+	o.lastReportedPhase = ""
+	o.lastReportedAt = time.Time{}
 }
 
 func (o *Observation) recordExecution(id codexruntime.ExecutionID) {
@@ -206,19 +233,26 @@ func (o *Observation) observeRuntimeEvent(ctx context.Context, event codexruntim
 		return
 	}
 	now := time.Now()
+	progress := meaningfulRuntimeProgress(event)
+	connection := event.Type == codexruntime.EventProgress && event.Progress != nil && event.Progress.Category == codexruntime.CategoryConnection
+	if progress || connection {
+		if o.firstProviderAt.IsZero() {
+			o.firstProviderAt = now
+		}
+		o.lastProviderAt = now
+	}
+	if progress {
+		o.lastRuntimeProgressAt = now
+	}
 	switch event.Type {
 	case codexruntime.EventStarted:
 		if o.runtimeReadyAt.IsZero() {
 			o.runtimeReadyAt = now
 			o.currentPhase = "runtime_wait"
-			o.reportRuntime(ctx, RuntimePhaseReady, nil)
+			o.reportRuntime(ctx, RuntimePhaseReady, "", nil)
 		}
 	case codexruntime.EventProgress:
-		if o.firstProviderAt.IsZero() {
-			o.firstProviderAt = now
-		}
-		o.lastProviderAt = now
-		if event.Progress != nil && event.Progress.Category == codexruntime.CategoryConnection {
+		if connection {
 			// Observed reconnect signals only; never presented as the
 			// provider's total attempt count.
 			o.reconnectEvents++
@@ -227,35 +261,33 @@ func (o *Observation) observeRuntimeEvent(ctx context.Context, event codexruntim
 				retry := value == "true"
 				willRetry = &retry
 			}
-			class := event.Progress.Metadata["error_class"]
-			switch class {
+			class := FailureUnknown
+			switch event.Progress.Metadata["error_class"] {
 			case "unauthorized", "authentication_failed":
-				o.connectionClass = FailureAuthentication
+				class = FailureAuthentication
 			case "usage_limit_exceeded", "rate_limit_exceeded", "quota_exceeded":
-				o.connectionClass = FailureQuota
+				class = FailureQuota
 			case "http_connection_failed", "response_stream_connection_failed", "response_stream_disconnected", "response_too_many_failed_attempts", "upstream_connection_failed":
-				o.connectionClass = FailureConnection
-			default:
-				o.connectionClass = FailureUnknown
+				class = FailureConnection
 			}
-			o.recordErrorClass(o.connectionClass)
-			o.reportRuntime(ctx, RuntimePhaseReconnecting, willRetry)
+			o.recordErrorClass(class)
+			o.reportRuntime(ctx, RuntimePhaseReconnecting, class, willRetry)
 			return
 		}
-		// Local turn/user-message activity is not evidence that an upstream
-		// reconnect has recovered.
-		if o.lastReportedPhase == RuntimePhaseReconnecting && (event.Progress == nil || event.Progress.Category == codexruntime.CategoryTurn || event.Progress.Category == codexruntime.CategoryGenericItem) {
-			return
+		// Runtime startup and local user-message events do not prove model activity.
+		if progress {
+			o.reportRuntime(ctx, RuntimePhaseActive, "", nil)
 		}
-		o.reportRuntime(ctx, RuntimePhaseActive, nil)
 	case codexruntime.EventOutputDelta:
+		if !progress {
+			return
+		}
 		if o.firstOutputAt.IsZero() {
 			o.firstOutputAt = now
 		}
 		o.outputDeltas++
 		o.outputBytes += len(event.Text)
-		o.lastProviderAt = now
-		o.reportRuntime(ctx, RuntimePhaseGenerating, nil)
+		o.reportRuntime(ctx, RuntimePhaseGenerating, "", nil)
 	case codexruntime.EventTerminal:
 		if o.streamEndedAt.IsZero() {
 			o.streamEndedAt = now
@@ -266,7 +298,7 @@ func (o *Observation) observeRuntimeEvent(ctx context.Context, event codexruntim
 // reportRuntime forwards a phase change through the existing preparation
 // progress seam. Generating wins over active once real output exists;
 // reconnecting interrupts any waiting state; heartbeats never reach here.
-func (o *Observation) reportRuntime(ctx context.Context, phase string, willRetry *bool) {
+func (o *Observation) reportRuntime(ctx context.Context, phase, classification string, willRetry *bool) {
 	if o == nil {
 		return
 	}
@@ -281,23 +313,25 @@ func (o *Observation) reportRuntime(ctx context.Context, phase string, willRetry
 	if phase == o.lastReportedPhase && phase != RuntimePhaseReconnecting && time.Since(o.lastReportedAt) < time.Second {
 		return
 	}
+	now := time.Now()
+	age := msBetween(o.lastRuntimeProgressAt, now)
 	if phase != o.lastReportedPhase || phase == RuntimePhaseReconnecting {
-		logger.WithFields(map[string]any{"event": "person_identity_runtime", "request_id": o.RequestID, "execution_id": o.ExecutionID,
-			"phase": phase, "elapsed_ms": time.Since(o.startedAt).Milliseconds(), "classification": o.connectionClass,
-			"reconnect_events_observed": o.reconnectEvents}).Info("person identity runtime activity")
+		fields := map[string]any{
+			"event": "person_identity_runtime", "request_id": o.RequestID, "execution_id": o.ExecutionID,
+			"attempt": o.runtimeAttempt, "phase": phase, "elapsed_ms": now.Sub(o.startedAt).Milliseconds(),
+			"classification": classification, "reconnect_events_observed": o.reconnectEvents,
+		}
+		if firstOutput := msBetween(o.runtimeReadyAt, o.firstOutputAt); firstOutput != nil {
+			fields["first_output_ms"] = *firstOutput
+		}
+		if age != nil {
+			fields["last_progress_age_ms"] = *age
+		}
+		logger.WithFields(fields).Info("person identity runtime activity")
 	}
 	o.lastReportedPhase = phase
-	o.lastReportedAt = time.Now()
-	var age *int64
-	if !o.lastProviderAt.IsZero() {
-		value := time.Since(o.lastProviderAt).Milliseconds()
-		age = &value
-	}
-	class := ""
-	if phase == RuntimePhaseReconnecting {
-		class = o.connectionClass
-	}
-	reportRuntimeProgress(ctx, RuntimeProgress{Phase: phase, WillRetry: willRetry, Classification: class, LastActivityAgeMS: age})
+	o.lastReportedAt = now
+	reportRuntimeProgress(ctx, RuntimeProgress{Phase: phase, WillRetry: willRetry, Classification: classification, LastActivityAgeMS: age})
 }
 
 // msBetween reports elapsed milliseconds between two markers as a pointer so
@@ -322,21 +356,28 @@ func (o *Observation) Summary(outcome string, draftSaved *bool) map[string]any {
 		now = time.Now()
 	}
 	fields := map[string]any{
-		"event":             "person_identity_summary",
-		"request_id":        o.RequestID,
-		"episode_id":        o.EpisodeID,
-		"outcome":           outcome,
-		"segment_count":     o.SegmentCount,
-		"speaker_count":     o.SpeakerCount,
-		"prompt_bytes":      o.PromptBytes,
-		"schema_bytes":      o.SchemaBytes,
-		"result_bytes":      o.ResultBytes,
-		"output_bytes":      o.outputBytes,
-		"total_ms":          now.Sub(o.startedAt).Milliseconds(),
-		"release_id":        os.Getenv("MAGICPODCAST_RELEASE_ID"),
-		"requested_profile": "runtime_default",
-		"resolved_model":    "unknown",
-		"resolved_effort":   "unknown",
+		"event":            "person_identity_summary",
+		"request_id":       o.RequestID,
+		"episode_id":       o.EpisodeID,
+		"outcome":          outcome,
+		"segment_count":    o.SegmentCount,
+		"speaker_count":    o.SpeakerCount,
+		"prompt_bytes":     o.PromptBytes,
+		"schema_bytes":     o.SchemaBytes,
+		"result_bytes":     o.ResultBytes,
+		"output_bytes":     o.outputBytes,
+		"total_ms":         now.Sub(o.startedAt).Milliseconds(),
+		"release_id":       os.Getenv("MAGICPODCAST_RELEASE_ID"),
+		"runtime_attempts": o.runtimeAttempt,
+	}
+	if o.runtimeProfile.ID != "" {
+		fields["requested_profile"] = string(o.runtimeProfile.ID)
+		fields["resolved_model"] = o.runtimeProfile.Model
+		fields["resolved_effort"] = o.runtimeProfile.Effort
+		fields["service_tier"] = o.runtimeProfile.ServiceTierName
+	}
+	if age := msBetween(o.lastRuntimeProgressAt, now); age != nil {
+		fields["last_progress_age_ms"] = *age
 	}
 	if o.failurePhase != "" {
 		fields["failure_phase"] = o.failurePhase
@@ -360,7 +401,7 @@ func (o *Observation) Summary(outcome string, draftSaved *bool) map[string]any {
 		"source_read_ms":          msBetween(o.startedAt, o.sourceReadAt),
 		"reservation_ms":          msBetween(o.sourceReadAt, o.reservationAt),
 		"input_build_ms":          msBetween(o.reservationAt, o.inputBuiltAt),
-		"runtime_ready_ms":        msBetween(o.inputBuiltAt, o.runtimeReadyAt),
+		"runtime_ready_ms":        msBetween(o.attemptStartedAt, o.runtimeReadyAt),
 		"first_provider_event_ms": msBetween(o.runtimeReadyAt, o.firstProviderAt),
 		"first_output_ms":         msBetween(o.runtimeReadyAt, o.firstOutputAt),
 		"runtime_wait_ms":         msBetween(o.runtimeReadyAt, o.streamEndedAt),

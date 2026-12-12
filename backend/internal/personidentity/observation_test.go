@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -371,4 +372,148 @@ func TestPreparationActivityRefreshesWhileGeneratingWithoutFakingRecovery(t *tes
 	o.observeRuntimeEvent(ctx, scriptedProgressEvent(codexruntime.CategoryConnection, codexruntime.ProgressStarted, map[string]string{"will_retry": "true"}))
 	o.observeRuntimeEvent(ctx, scriptedProgressEvent(codexruntime.CategoryGenericItem, codexruntime.ProgressCompleted, nil))
 	require.Equal(t, RuntimePhaseReconnecting, (*reports)[len(*reports)-1].Runtime.Phase, "local user-message completion does not prove reconnection")
+}
+
+type stalledRuntime struct {
+	scriptedRuntime
+	outputBeforeStall bool
+	stallEveryAttempt bool
+	cancellationErr   error
+	requests          []codexruntime.ExecutionRequest
+	cancellations     []codexruntime.ExecutionID
+}
+
+func (r *stalledRuntime) CreateExecution(_ context.Context, request codexruntime.ExecutionRequest) (codexruntime.ExecutionSnapshot, error) {
+	r.requests = append(r.requests, request)
+	id := codexruntime.ExecutionID(fmt.Sprintf("attempt-%d", len(r.requests)))
+	return codexruntime.ExecutionSnapshot{ID: id, Status: codexruntime.StatusRunning}, nil
+}
+
+func (r *stalledRuntime) SubscribeExecution(ctx context.Context, id codexruntime.ExecutionID) (<-chan codexruntime.Event, error) {
+	if id != "attempt-1" && !r.stallEveryAttempt {
+		return r.scriptedRuntime.SubscribeExecution(ctx, id)
+	}
+	events := make(chan codexruntime.Event, 3)
+	events <- codexruntime.Event{Type: codexruntime.EventStarted}
+	events <- scriptedProgressEvent(codexruntime.CategoryTurn, codexruntime.ProgressStarted, nil)
+	if r.outputBeforeStall {
+		events <- codexruntime.Event{Type: codexruntime.EventOutputDelta, Text: "incomplete output"}
+	}
+	return events, nil
+}
+
+func (r *stalledRuntime) CancelExecution(_ context.Context, id codexruntime.ExecutionID) (codexruntime.CancellationResult, error) {
+	r.cancellations = append(r.cancellations, id)
+	return codexruntime.CancellationResult{ExecutionID: id, Status: codexruntime.StatusCancelled}, r.cancellationErr
+}
+
+func TestRuntimeSuggesterRecoversFromSilentAttempts(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		afterOutput    bool
+		classification string
+	}{
+		{"before first output", false, FailureStallBeforeOutput},
+		{"after partial output", true, FailureStallDuringOutput},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := &stalledRuntime{outputBeforeStall: test.afterOutput, scriptedRuntime: scriptedRuntime{
+				events:   []codexruntime.Event{{Type: codexruntime.EventStarted}, {Type: codexruntime.EventTerminal}},
+				snapshot: codexruntime.ExecutionSnapshot{Status: codexruntime.StatusCompleted, Result: scriptedIdentityResult},
+			}}
+			suggester := NewRuntimeSuggester(runtime, t.TempDir())
+			suggester.stallTimeout = 35 * time.Millisecond
+			observation := NewObservation("req-recover", 1)
+			var retries []string
+			ctx := WithPreparationProgress(WithObservation(context.Background(), observation), func(progress PreparationProgress) {
+				if progress.Runtime != nil && progress.Runtime.Phase == RuntimePhaseRetrying {
+					require.Equal(t, []codexruntime.ExecutionID{"attempt-1"}, runtime.cancellations)
+					require.Len(t, runtime.requests, 1, "the previous attempt is stopped before publishing recovery progress")
+					retries = append(retries, progress.Runtime.Classification)
+				}
+			})
+
+			suggestions, err := suggester.Suggest(ctx, scriptedSources())
+			require.NoError(t, err)
+			require.Len(t, suggestions.Matches, 1)
+			require.Equal(t, "林言", suggestions.Matches[0].DisplayName)
+			require.Equal(t, []string{test.classification}, retries)
+			require.Len(t, runtime.requests, 2)
+			require.Equal(t, runtime.requests[0], runtime.requests[1])
+			require.Equal(t, codexruntime.ModelProfileID("balanced"), runtime.requests[0].ModelProfile)
+			summary := observation.Summary("completed", nil)
+			require.Equal(t, 2, summary["runtime_attempts"])
+			require.Equal(t, test.classification, summary["first_error_class"])
+			require.Equal(t, "attempt-2", summary["execution_id"])
+			require.NotContains(t, summary, "first_output_ms", "attempt 1 output must not appear in attempt 2")
+			profile, ok := codexruntime.ResolveModelProfile(identityModelProfile)
+			require.True(t, ok)
+			require.Equal(t, profile.Model, summary["resolved_model"])
+			require.Equal(t, profile.Effort, summary["resolved_effort"])
+			require.Equal(t, profile.ServiceTierName, summary["service_tier"])
+		})
+	}
+}
+
+func TestRuntimeSuggesterStopsRetrying(t *testing.T) {
+	for _, test := range []struct {
+		name                       string
+		tightDeadline, userCancels bool
+		cancelErr                  error
+		wantClass                  string
+		wantAttempts               int
+	}{
+		{name: "both attempts stall", wantClass: FailureStallBeforeOutput, wantAttempts: 2},
+		{name: "caller budget is nearly spent", tightDeadline: true, wantClass: FailureStallBeforeOutput, wantAttempts: 1},
+		{name: "user cancels during backoff", userCancels: true, wantClass: FailureCancelled, wantAttempts: 1},
+		{name: "previous attempt could not be stopped", cancelErr: errors.New("cleanup failed"), wantClass: FailureStallBeforeOutput, wantAttempts: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := &stalledRuntime{stallEveryAttempt: true, cancellationErr: test.cancelErr}
+			suggester := NewRuntimeSuggester(runtime, t.TempDir())
+			suggester.stallTimeout = 35 * time.Millisecond
+			budget := 90 * time.Second
+			if test.tightDeadline {
+				budget = 2 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), budget)
+			defer cancel()
+			ctx = WithPreparationProgress(WithObservation(ctx, NewObservation("req-actions", 1)), func(progress PreparationProgress) {
+				if test.userCancels && progress.Runtime != nil && progress.Runtime.Phase == RuntimePhaseRetrying {
+					cancel()
+				}
+			})
+			suggestions, err := suggester.Suggest(ctx, scriptedSources())
+			require.Error(t, err)
+			require.Empty(t, suggestions.Matches)
+			require.Equal(t, test.wantClass, ClassifyFailure(err).Code)
+			require.Len(t, runtime.requests, test.wantAttempts)
+			require.Len(t, runtime.cancellations, test.wantAttempts)
+		})
+	}
+}
+
+func TestRuntimeWaitKeepsRunningWhileModelIsMakingProgress(t *testing.T) {
+	suggester := &RuntimeSuggester{stallTimeout: 200 * time.Millisecond}
+	events := make(chan codexruntime.Event)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	go func() {
+		defer close(events)
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for range 6 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			select {
+			case events <- scriptedProgressEvent(codexruntime.CategoryReasoning, codexruntime.ProgressUpdated, nil):
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	require.NoError(t, suggester.waitForRuntime(ctx, events))
 }
