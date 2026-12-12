@@ -10,6 +10,8 @@ export const INITIAL_DISCOVERY_REPORTS_PATH = `${DISCOVERY_REPORTS_PATH}?view=in
 export const DISCOVERY_REPORT_HISTORY_PATH =
   `${DISCOVERY_REPORTS_PATH}?view=history&history_limit=${HOMEPAGE_HISTORY_METADATA_LIMIT}`;
 
+type ReportRequestOptions = { baseURL?: string; signal?: AbortSignal };
+
 export async function fetchHomepageReports(
   path = INITIAL_DISCOVERY_REPORTS_PATH,
 ): Promise<HomepageReportsData> {
@@ -26,11 +28,12 @@ export async function fetchHomepageReports(
 /** On-demand full body for a history (or any) publishable report (#95). */
 export async function fetchHomepageReportDetail(
   reportID: number,
+  options?: ReportRequestOptions,
 ): Promise<HomepageReport> {
   const response = await apiClient.get<{
     success: boolean;
     data: HomepageReport;
-  }>(`${DISCOVERY_REPORTS_PATH}/${reportID}`);
+  }>(`${DISCOVERY_REPORTS_PATH}/${reportID}`, options);
   if (!response.data.success || !response.data.data) {
     throw new Error("Failed to load homepage report detail");
   }
@@ -38,11 +41,14 @@ export async function fetchHomepageReportDetail(
 }
 
 /** Resolve the public job identity before reading the publishable homepage projection. */
-export async function fetchHomepageReportByJob(jobID: number): Promise<HomepageReport> {
-  const response = await apiClient.get<{ success: boolean; data: { id: number; job_id: number } }>(`/api/v1/jobs/${jobID}/report`);
+export async function fetchHomepageReportByJob(
+  jobID: number,
+  options?: ReportRequestOptions,
+): Promise<HomepageReport> {
+  const response = await apiClient.get<{ success: boolean; data: { id: number; job_id: number } }>(`/api/v1/jobs/${jobID}/report`, options);
   const saved = response.data.data;
   if (!response.data.success || saved.job_id !== jobID) throw new Error("报告执行归属不匹配");
-  const report = await fetchHomepageReportDetail(saved.id);
+  const report = await fetchHomepageReportDetail(saved.id, options);
   if (report.job_id !== jobID) throw new Error("报告执行归属不匹配");
   return report;
 }
