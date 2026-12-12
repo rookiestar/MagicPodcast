@@ -58,6 +58,8 @@ interface ConsumptionQueueColumnProps {
   items: ConsumptionItem[];
   count: number;
   transcriptOnly: boolean;
+  historyHref: string;
+  emptyAction: ReactNode;
   hasMore: boolean;
   isLoading: boolean;
   error: string | null;
@@ -242,7 +244,6 @@ function ConsumptionCard({
       aria-busy={busy}
       data-episode-id={item.episode_id}
     >
-      {dragHandle}
       <button
         type="button"
         className={styles.cardMain}
@@ -329,6 +330,7 @@ function ConsumptionCard({
         </div>
 
         <div className={styles.cardActions}>
+          {dragHandle}
           {currentQueue !== "done" && (
             <button
               type="button"
@@ -610,6 +612,8 @@ export default function ConsumptionQueueColumn({
   items,
   count,
   transcriptOnly,
+  historyHref,
+  emptyAction,
   hasMore,
   isLoading,
   error,
@@ -643,15 +647,16 @@ export default function ConsumptionQueueColumn({
             <QueueIcon queue={queue} />
           </span>
           <EditorialTitle as="h2" id={`consumption-queue-${queue}`}>{presentation.label}</EditorialTitle>
+          {queue === "done" && <small className={styles.recentPeriod}>近 7 天</small>}
         </div>
         <div className={styles.queueHeaderActions}>
           {queue === "done" && (
             <Link
-              href="/inbox/history"
+              href={historyHref}
               prefetch={false}
               className={styles.historyLink}
             >
-              查看全部
+              完成历史
             </Link>
           )}
           <span className={styles.queueCount} aria-label={`${count} 项${transcriptOnly ? "已转写" : ""}`}>
@@ -702,7 +707,8 @@ export default function ConsumptionQueueColumn({
           }`}
         >
           <p className={styles.queueEmpty}>
-            {transcriptOnly ? "此队列暂无已转写的单集。" : presentation.empty}
+            <span>{transcriptOnly ? "此队列暂无已转写的单集。" : presentation.empty}</span>
+            {emptyAction}
           </p>
         </div>
       ) : (

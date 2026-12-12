@@ -39,6 +39,7 @@ import type {
   CompletionHistoryStatus,
   ConsumptionQueue,
 } from "@/types/consumption";
+import { CONSUMPTION_QUEUES } from "@/types/consumption";
 import { formatCompletedDate, QUEUE_PRESENTATION } from "./presentation";
 import { TranscriptFilter, TranscriptStatus } from "./TranscriptControls";
 import { useMenuPopover } from "./useMenuPopover";
@@ -238,6 +239,11 @@ export default function CompletionHistoryPageClient() {
   const queryParams = new URL(href || "/", "http://navigation.local").searchParams;
   const activeQuery = (singleParam(queryParams, "q") ?? "").trim();
   const transcriptOnly = singleParam(queryParams, "transcript") === "1";
+  const boardParams = new URLSearchParams();
+  const fromQueue = CONSUMPTION_QUEUES.find(queue => queue === singleParam(queryParams, "fromQueue"));
+  if (fromQueue) boardParams.set("queue", fromQueue);
+  if (singleParam(queryParams, "fromTranscript") === "1") boardParams.set("transcript", "1");
+  const boardHref = boardParams.size ? `/inbox?${boardParams}` : "/inbox";
   const locationReady = Boolean(href);
   const [totalCount, setTotalCount] = useState<number | null>(null);
   const [matchCount, setMatchCount] = useState<number | null>(null);
@@ -481,7 +487,7 @@ export default function CompletionHistoryPageClient() {
       <main className={styles.page}>
         <header>
           <nav className={styles.contextNav} aria-label="完成历史路径">
-            <Link href="/inbox" prefetch={false} className="editorial-quiet-action">
+            <Link href={boardHref} prefetch={false} className="editorial-quiet-action">
               <IconArrowLeft size={16} stroke={1.9} aria-hidden="true" />
               返回 Inbox
             </Link>
@@ -641,7 +647,7 @@ export default function CompletionHistoryPageClient() {
                         <EpisodeLink
                           episodeID={item.episode_id}
                           source="history"
-                          href={`/episodes/${item.episode_id}?from=history`}
+                          href={`/episodes/${item.episode_id}?from=history${transcriptOnly && item.has_transcript ? "&tab=transcript" : ""}`}
                           aria-describedby={item.has_transcript ? transcriptStatusId : undefined}
                         >
                           {item.episode_title}
