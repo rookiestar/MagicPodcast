@@ -284,48 +284,48 @@ function ConsumptionCard({
             <span aria-hidden="true">·</span>
             {formatPublishedDate(item.published_date)}
           </span>
-          {item.has_transcript && (
-            <span className={styles.transcriptSignal}>
-              <TranscriptStatus id={transcriptStatusId} />
-            </span>
-          )}
         </span>
       </button>
 
       <div className={styles.cardFooter}>
-        <div className={styles.cardSignals}>
-          {item.in_progress_at && currentQueue !== "done" && (
-            <span className={styles.progressSignal}>
-              <IconArrowRight size={14} stroke={1.8} aria-hidden="true" />
-              进行中
-            </span>
-          )}
-          {currentQueue === "done" && item.completed_at && (
-            <span className={styles.completedSignal}>
-              <IconCircleCheck size={14} stroke={1.8} aria-hidden="true" />
-              完成于 {formatCompletedDate(item.completed_at)}
-            </span>
-          )}
-          {item.attention === "stale" && (
-            <span className={styles.staleSignal}>
-              <IconClock size={14} stroke={1.8} aria-hidden="true" />
-              已放置 7 天
-            </span>
-          )}
-          {item.attention === "review" && (
-            <span className={styles.reviewSignal}>
-              <IconAlertTriangle size={14} stroke={1.8} aria-hidden="true" />
-              需要复盘
-            </span>
-          )}
-          {currentQueue !== "done" &&
-            !item.in_progress_at &&
-            !item.attention &&
-            item.activity_at && (
-            <span className={styles.activitySignal}>
-              更新于 {formatActivityDate(item.activity_at)}
-            </span>
+        <div className={styles.cardStatus}>
+          <div className={styles.cardSignals}>
+            {item.in_progress_at && currentQueue !== "done" && (
+              <span className={styles.progressSignal}>
+                <IconArrowRight size={14} stroke={1.8} aria-hidden="true" />
+                进行中
+              </span>
             )}
+            {currentQueue === "done" && item.completed_at && (
+              <span className={styles.completedSignal}>
+                <IconCircleCheck size={14} stroke={1.8} aria-hidden="true" />
+                完成于 {formatCompletedDate(item.completed_at)}
+              </span>
+            )}
+            {item.attention === "stale" && (
+              <span className={styles.staleSignal}>
+                <IconClock size={14} stroke={1.8} aria-hidden="true" />
+                已放置 7 天
+              </span>
+            )}
+            {item.attention === "review" && (
+              <span className={styles.reviewSignal}>
+                <IconAlertTriangle size={14} stroke={1.8} aria-hidden="true" />
+                需要复盘
+              </span>
+            )}
+            {currentQueue !== "done" &&
+              !item.in_progress_at &&
+              !item.attention &&
+              item.activity_at && (
+                <span className={styles.activitySignal}>
+                  更新于 {formatActivityDate(item.activity_at)}
+                </span>
+              )}
+          </div>
+          {item.has_transcript && (
+            <TranscriptStatus id={transcriptStatusId} iconOnly />
+          )}
         </div>
 
         <div className={styles.cardActions}>
@@ -338,25 +338,23 @@ function ConsumptionCard({
               aria-label={`将 ${item.episode_title} 标记完成`}
               title="标记完成"
             >
-              <IconCircleCheck size={18} stroke={1.8} aria-hidden="true" />
+              <IconCircleCheck size={16} stroke={1.8} aria-hidden="true" />
             </button>
           )}
-          <div>
-            <button
-              ref={menuTriggerRef}
-              type="button"
-              className="editorial-quiet-action editorial-quiet-action--icon"
-              disabled={busy}
-              onClick={toggleMenu}
-              aria-label={`将 ${item.episode_title} 移动到其他队列`}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              aria-controls={menuOpen ? menuId : undefined}
-              title="移动到其他队列"
-            >
-              <IconArrowsExchange size={18} stroke={1.8} aria-hidden="true" />
-            </button>
-          </div>
+          <button
+            ref={menuTriggerRef}
+            type="button"
+            className="editorial-quiet-action editorial-quiet-action--icon"
+            disabled={busy}
+            onClick={toggleMenu}
+            aria-label={`将 ${item.episode_title} 移动到其他队列`}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-controls={menuOpen ? menuId : undefined}
+            title="移动到其他队列"
+          >
+            <IconArrowsExchange size={16} stroke={1.8} aria-hidden="true" />
+          </button>
         </div>
       </div>
       {menuOpen && menuPosition && typeof document !== "undefined"

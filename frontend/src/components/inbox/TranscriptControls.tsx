@@ -37,11 +37,17 @@ export function TranscriptFilter({
   );
 }
 
-export function TranscriptStatus({ id }: { id: string }) {
+export function TranscriptStatus({
+  id,
+  iconOnly = false,
+}: {
+  id: string;
+  iconOnly?: boolean;
+}) {
   return (
-    <span className={styles.status} id={id}>
+    <span className={styles.status} id={id} title={iconOnly ? "已转写" : undefined}>
       <IconFileCheck size={14} stroke={1.8} aria-hidden="true" />
-      已转写
+      <span className={iconOnly ? "sr-only" : undefined}>已转写</span>
     </span>
   );
 }
