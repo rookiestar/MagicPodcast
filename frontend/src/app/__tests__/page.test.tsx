@@ -1,5 +1,8 @@
 import { render, screen } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { apiClient } from "@/lib/fetcher";
+import type { HomepageReport } from "@/types/discovery";
 import Home from "../discovery/page";
 
 const candidates = [
@@ -36,6 +39,36 @@ const candidates = [
 
 const mutateMock = vi.hoisted(() => vi.fn());
 
+const pastReport: HomepageReport = {
+  id: 8,
+  job_id: 42,
+  workflow_id: 1,
+  workflow_name: "往期精选样本",
+  report_type: "daily",
+  title: "往期精选样本",
+  completed_at: "2026-12-11T23:30:00Z",
+  generated_at: "2026-12-11T23:30:00Z",
+  episode_count: 1,
+  episodes: [{
+    episode_id: 7,
+    order: 1,
+    podcast_id: 1,
+    podcast_title: "往期报告里的节目",
+    episode_title: "这个报告对应的单集",
+    decision_state: "pending",
+  }],
+  content: "指定往期报告的可读正文",
+};
+
+function mockInitialDiscovery() {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json({
+    success: true,
+    data: url.includes("/discovery/reports")
+      ? { date: "2026-12-12", timezone: "Asia/Shanghai", today: [] }
+      : candidates,
+  })));
+}
+
 vi.mock("swr", () => ({
   default: (
     _key: string,
@@ -58,11 +91,73 @@ vi.mock("@/components/layout/PageLayout", () => ({
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   mutateMock.mockClear();
   window.sessionStorage.clear();
 });
 
 describe("default page", () => {
+  it("renders a linked report and episode in the initial HTML without waiting for fonts", async () => {
+    mockInitialDiscovery();
+    const get = vi.spyOn(apiClient, "get")
+      .mockResolvedValueOnce({ data: { success: true, data: { id: 8, job_id: 42 } } })
+      .mockResolvedValueOnce({ data: { success: true, data: pastReport } });
+
+    const page = await Home({ searchParams: Promise.resolve({ report: "42" }) });
+    const html = renderToStaticMarkup(page);
+
+    expect(html).toContain("指定往期报告的可读正文");
+    expect(html).toContain("这个报告对应的单集");
+    expect(html).toContain("2026/12/12 07:30");
+    expect(html).not.toContain("正在读取指定报告");
+    expect(html).not.toMatch(/class="workflow-report-preview"[^>]*data-font-pending/);
+    expect(get.mock.calls.map(([url]) => url)).toEqual([
+      "/api/v1/jobs/42/report",
+      "/api/v1/discovery/reports/8",
+    ]);
+    expect(get.mock.calls[1]?.[1]?.signal).toBe(get.mock.calls[0]?.[1]?.signal);
+  });
+
+  it("keeps the linked report readable when the default report list is still pending", async () => {
+    vi.useFakeTimers();
+    let completeList!: (response: Response) => void;
+    const delayedList = new Promise<Response>((resolve) => { completeList = resolve; });
+    vi.stubGlobal("fetch", vi.fn((url: string) =>
+      url.includes("/discovery/reports")
+        ? delayedList
+        : Promise.resolve(Response.json({ success: true, data: candidates })),
+    ));
+    vi.spyOn(apiClient, "get")
+      .mockResolvedValueOnce({ data: { success: true, data: { id: 8, job_id: 42 } } })
+      .mockResolvedValueOnce({ data: { success: true, data: pastReport } });
+
+    const pendingPage = Home({ searchParams: Promise.resolve({ report: "42" }) });
+    await vi.advanceTimersByTimeAsync(24);
+    const html = renderToStaticMarkup(await pendingPage);
+    completeList(Response.json({ success: true, data: { today: [] } }));
+
+    expect(html).toContain("指定往期报告的可读正文");
+    expect(html).toContain("默认首页最近更新");
+    expect(html).not.toContain("正在读取精选报告");
+  });
+
+  it("shows a missing linked report in the initial HTML without substituting the default", async () => {
+    mockInitialDiscovery();
+    vi.spyOn(apiClient, "get")
+      .mockResolvedValueOnce({ data: {
+        success: true,
+        data: { id: 8, job_id: 42, content: "尚未发布的内部报告内容" },
+      } })
+      .mockRejectedValueOnce({ response: { status: 404 } });
+
+    const page = await Home({ searchParams: Promise.resolve({ report: "42" }) });
+    const html = renderToStaticMarkup(page);
+
+    expect(html).toContain("报告不存在或尚未发布。");
+    expect(html).not.toContain("正在读取指定报告");
+    expect(html).not.toContain("尚未发布的内部报告内容");
+  });
+
   it("renders server-provided candidates while client revalidation is pending", async () => {
     const fetchMock = vi.fn(async (url: string) => ({
       ok: true,

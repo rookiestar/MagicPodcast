@@ -15,7 +15,7 @@ import Link from "next/link";
 import { positiveID, singleParam, useLocationHref } from "@/lib/navigation";
 import DiscoveryDesk from "@/components/discovery/DiscoveryDesk";
 import DiscoveryFocusSummary from "@/components/discovery/DiscoveryFocusSummary";
-import WorkflowReportWorkbench, { HomepageReportLoading } from "@/components/discovery/WorkflowReportWorkbench";
+import WorkflowReportWorkbench, { HomepageReportLoading, type InitialRequestedReport } from "@/components/discovery/WorkflowReportWorkbench";
 import { SimplePageLayout } from "@/components/layout/PageLayout";
 import {
   DISCOVERY_CANDIDATES_PATH,
@@ -42,6 +42,7 @@ import type { ConsumptionItem } from "@/types/consumption";
 interface DiscoveryPageClientProps {
   initialCandidates?: DiscoveryCandidate[];
   initialReports?: HomepageReportsData | Promise<HomepageReportsData | undefined>;
+  initialRequestedReport?: InitialRequestedReport;
   initialHref?: string;
   headingFontClassName?: string;
 }
@@ -79,7 +80,7 @@ function applyConsumptionToCandidate(
 function DiscoveryReports({
   initialReports,
   ...props
-}: Pick<DiscoveryPageClientProps, "initialReports" | "initialHref"> &
+}: Pick<DiscoveryPageClientProps, "initialReports" | "initialRequestedReport" | "initialHref"> &
   Pick<React.ComponentProps<typeof WorkflowReportWorkbench>, "onDecision" | "decisionOverrides" | "consumptionOverrides">) {
   const initialData = initialReports && "then" in initialReports
     ? use(initialReports)
@@ -218,6 +219,7 @@ function DiscoveryPageSkeleton({
 export default function DiscoveryPageClient({
   initialCandidates,
   initialReports,
+  initialRequestedReport,
   initialHref = "",
   headingFontClassName = "",
 }: DiscoveryPageClientProps) {
@@ -499,6 +501,7 @@ export default function DiscoveryPageClient({
   const reports = (
     <DiscoveryReports
       initialReports={initialReports}
+      initialRequestedReport={initialRequestedReport}
       initialHref={initialHref}
       onDecision={(episodeID, state) => saveDecision(episodeID, state, state === "pending")}
       decisionOverrides={decisionOverrides}
