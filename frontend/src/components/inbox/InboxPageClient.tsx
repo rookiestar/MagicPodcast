@@ -34,6 +34,7 @@ import {
   updateQuery,
 } from "@/lib/navigation";
 import PageLayout from "@/components/layout/PageLayout";
+import { inlineApiErrorConfig } from "@/lib/api/client";
 import {
   consumptionApi,
   getConsumptionErrorDetails,
@@ -42,6 +43,7 @@ import {
 } from "@/lib/api/consumption";
 import {
   CONSUMPTION_QUEUES,
+  type ConsumptionErrorDetails,
   type ConsumptionItem,
   type ConsumptionQueue,
   type ConsumptionSummary,
@@ -83,17 +85,33 @@ interface FailedAction {
   item: ConsumptionItem;
   target: ConsumptionQueue;
   acknowledgeFocusLimit: boolean;
-  message: string;
+  message?: string;
+  details?: ConsumptionErrorDetails;
   placement?: QueuePlacementPreview;
   isQueueOrderConflict?: boolean;
 }
 
-function failedActionMessage(action: FailedAction) {
-  if (action.isQueueOrderConflict) return action.message;
-  if (action.placement && action.item.queue_state === action.target) {
-    return `《${action.item.episode_title}》调整失败，已恢复原顺序：${action.message}`;
-  }
-  return `《${action.item.episode_title}》移动失败，已恢复原队列：${action.message}`;
+function FailedActionContent({ action }: { action: FailedAction }) {
+  const message =
+    action.message ??
+    (action.placement
+      ? "这次调整没有保存，卡片已回到原位。请刷新页面后再试。"
+      : "这次移动没有保存，单集仍在原队列。请刷新页面后再试。");
+  const details = action.details;
+
+  return (
+    <>
+      <p className={styles.queueFailureMessage}>{message}</p>
+      {details && (
+        <details className={styles.queueFailureDetails}>
+          <summary>排障详情</summary>
+          {details.status !== undefined && <div>HTTP {details.status}</div>}
+          {details.code && <div>{details.code}</div>}
+          <div>{details.message}</div>
+        </details>
+      )}
+    </>
+  );
 }
 
 interface ActiveQueueDrag {
@@ -734,7 +752,7 @@ export default function InboxPageClient() {
         const canonical = await consumptionApi.setQueue(
           item.episode_id,
           target,
-          { acknowledgeFocusLimit },
+          { acknowledgeFocusLimit, ...inlineApiErrorConfig },
         );
         const canonicalItem = { ...canonical, completion_undo: undefined };
         reconcileItem(canonicalItem);
@@ -768,7 +786,7 @@ export default function InboxPageClient() {
             item,
             target,
             acknowledgeFocusLimit,
-            message: details.message,
+            details,
           });
         }
 
@@ -911,6 +929,7 @@ export default function InboxPageClient() {
             placement,
             isQueueOrderConflict: true,
             message: "队列顺序已在另一设备修改，请重新拖放。",
+            details,
           });
         } else {
           setFailedAction({
@@ -918,7 +937,7 @@ export default function InboxPageClient() {
             target,
             acknowledgeFocusLimit,
             placement,
-            message: details.message,
+            details,
           });
         }
 
@@ -1066,7 +1085,7 @@ export default function InboxPageClient() {
           target,
           acknowledgeFocusLimit: true,
           placement: prompt.placement,
-          message: details.message,
+          details,
         });
         void Promise.allSettled([
           ...affectedQueues(prompt.item.queue_state, target).map((queue) =>
@@ -1360,7 +1379,9 @@ export default function InboxPageClient() {
         {failedAction && failedAction !== detailFailedAction && (
           <div className={styles.actionError} role="alert">
             <IconAlertTriangle size={18} stroke={1.8} aria-hidden="true" />
-            <span>{failedActionMessage(failedAction)}</span>
+            <div className={styles.queueFailureContent}>
+              <FailedActionContent action={failedAction} />
+            </div>
             {!failedAction.isQueueOrderConflict && (
               <button
                 type="button"
@@ -1456,7 +1477,7 @@ export default function InboxPageClient() {
           isQueueBusy={busyEpisodes.has(detailItem.episode_id)}
           queueMoveFailure={
             detailFailedAction
-              ? failedActionMessage(detailFailedAction)
+              ? <FailedActionContent action={detailFailedAction} />
               : undefined
           }
           onClose={closeDetail}

@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import {
   IconArrowLeft,
@@ -70,7 +71,7 @@ interface ConsumptionDetailPanelProps {
   routeState?: EpisodeRoute;
   item: ConsumptionItem;
   isQueueBusy: boolean;
-  queueMoveFailure?: string;
+  queueMoveFailure?: ReactNode;
   onClose: () => void;
   onItemChange: (item: ConsumptionItem) => void;
   onMove: (
@@ -1174,7 +1175,7 @@ export default function ConsumptionDetailPanel({
 
           {queueMoveFailure && (
             <div className={styles.detailNotice} role="alert">
-              <span>{queueMoveFailure}</span>
+              <div className={styles.queueFailureContent}>{queueMoveFailure}</div>
               {onRetryQueueMove && (
                 <button
                   type="button"

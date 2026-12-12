@@ -11,6 +11,7 @@ import InboxPageClient from "../InboxPageClient";
 import { CompletionUndoProvider } from "../CompletionUndoProvider";
 import {
   CONSUMPTION_QUEUES,
+  type ConsumptionErrorDetails,
   type ConsumptionItem,
   type ConsumptionQueue,
   type ConsumptionQueuePayload,
@@ -36,7 +37,7 @@ const apiMocks = vi.hoisted(() => ({
   placeQueue: vi.fn(),
   undoCompletion: vi.fn(),
   markInProgress: vi.fn(),
-  getConsumptionErrorDetails: vi.fn((error: unknown) => ({
+  getConsumptionErrorDetails: vi.fn((error: unknown): ConsumptionErrorDetails => ({
     message: error instanceof Error ? error.message : "请求失败",
   })),
   requiresFocusConfirmation: vi.fn(() => false),
@@ -588,7 +589,10 @@ describe("InboxPageClient", () => {
     fireEvent.click(screen.getByRole("button", { name: "将 focus 已保存 移动到其他队列" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "移至 Someday" }));
     await waitFor(() => {
-      expect(apiMocks.setQueue).toHaveBeenCalledWith(104, "someday", { acknowledgeFocusLimit: false });
+      expect(apiMocks.setQueue).toHaveBeenCalledWith(104, "someday", {
+        acknowledgeFocusLimit: false,
+        errorPresentation: "inline",
+      });
       expect(within(queueSection("someday")).getByRole("button", { name: "打开 focus 已保存 明细" })).toBeVisible();
       expect(within(queueSection("focus")).getByText("此队列暂无已转写的单集。")).toBeVisible();
     });
@@ -1222,7 +1226,7 @@ describe("InboxPageClient", () => {
     );
 
     expect(
-      await screen.findByText(/移动失败，已恢复原队列/),
+      await screen.findByText("这次移动没有保存，单集仍在原队列。请刷新页面后再试。"),
     ).toBeInTheDocument();
     expect(
       within(queueSection("inbox")).getByText("可处理单集"),
@@ -1260,8 +1264,11 @@ describe("InboxPageClient", () => {
     );
 
     const failure = await within(dialog).findByRole("alert");
-    expect(failure).toHaveTextContent("移动失败，已恢复原队列：保存失败");
-    expect(screen.getAllByText(/移动失败，已恢复原队列/)).toHaveLength(1);
+    expect(within(failure).getByText(
+      "这次移动没有保存，单集仍在原队列。请刷新页面后再试。",
+    )).toBeVisible();
+    expect(within(failure).getByText("保存失败")).not.toBeVisible();
+    expect(screen.getAllByText("排障详情")).toHaveLength(1);
 
     fireEvent.click(
       within(failure).getByRole("button", {
@@ -1271,6 +1278,7 @@ describe("InboxPageClient", () => {
     await waitFor(() => expect(apiMocks.setQueue).toHaveBeenCalledTimes(2));
     expect(apiMocks.setQueue).toHaveBeenLastCalledWith(101, "someday", {
       acknowledgeFocusLimit: false,
+      errorPresentation: "inline",
     });
     const savingTrigger = within(dialog).getByRole("button", {
       name: "当前队列 Inbox，正在保存队列",
@@ -1322,6 +1330,7 @@ describe("InboxPageClient", () => {
     await waitFor(() => {
       expect(apiMocks.setQueue).toHaveBeenCalledWith(101, "focus", {
         acknowledgeFocusLimit: true,
+        errorPresentation: "inline",
       });
     });
   });
@@ -3422,6 +3431,52 @@ describe("InboxPageClient", () => {
       "打开 第一项 明细",
     ]);
     expect(apiMocks.setQueue).not.toHaveBeenCalled();
+  });
+
+  it("拖放保存失败时恢复顺序，默认只显示中文提示", async () => {
+    const second = { ...inboxItem, episode_id: 102, episode_title: "第二集" };
+    const rawMessage = "Request failed with status code 405";
+    apiMocks.listQueue.mockImplementation(async (queue: ConsumptionQueue) => ({
+      ...queuePayload(queue),
+      items: queue === "inbox" ? [inboxItem, second] : [],
+    }));
+    apiMocks.placeQueue.mockRejectedValueOnce(new Error(rawMessage));
+    apiMocks.getConsumptionErrorDetails.mockReturnValueOnce({
+      message: rawMessage,
+      status: 405,
+    });
+    dragMediaMatches = true;
+
+    render(<InboxPageClient />);
+    await screen.findByRole("button", { name: "拖动《第二集》调整队列" });
+
+    act(() => {
+      dndMocks.onDragStart?.(
+        dragEvent({ source: "inbox", activeEpisodeId: 101, target: "inbox" }),
+      );
+      dndMocks.onDragEnd?.(
+        dragEvent({
+          source: "inbox",
+          activeEpisodeId: 101,
+          target: "inbox",
+          overEpisodeId: second.episode_id,
+          activeTop: 100,
+        }),
+      );
+    });
+
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText(
+      "这次调整没有保存，卡片已回到原位。请刷新页面后再试。",
+    )).toBeVisible();
+    const details = within(alert).getByText("排障详情").closest("details");
+    expect(details).not.toHaveAttribute("open");
+    expect(within(alert).getByText("HTTP 405")).not.toBeVisible();
+    expect(within(alert).getByText(rawMessage)).not.toBeVisible();
+    expect(
+      within(queueSection("inbox")).getAllByRole("button", { name: /打开 .* 明细/ })
+        .map((card) => card.getAttribute("aria-label")),
+    ).toEqual(["打开 可处理单集 明细", "打开 第二集 明细"]);
   });
 
   it("支持跨泳道落入空队列", async () => {

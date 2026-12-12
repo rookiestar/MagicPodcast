@@ -730,9 +730,33 @@
   flex: 0 0 auto;
 }
 
-.summaryError > span,
-.actionError > span {
+.summaryError > span {
   flex: 1 1 auto;
+}
+
+.queueFailureContent {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.queueFailureMessage {
+  margin: 0;
+}
+
+.queueFailureDetails {
+  margin-block-start: 4px;
+}
+
+.queueFailureDetails > summary {
+  inline-size: fit-content;
+  padding-block: 5px;
+  cursor: pointer;
+}
+
+.queueFailureDetails > summary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 .pageFooter {

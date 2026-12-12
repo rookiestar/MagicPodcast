@@ -114,9 +114,13 @@ describe("queueCollisionDetection", () => {
   it("preserves fallback without pointer coordinates", () => {
     expect(queueCollisionDetection(args(null, false))[0]?.id).toBe("item:someday");
   });
-  it("excludes the active card", () => {
-    const input = args({ x: 650, y: 650 });
+  it.each([
+    ["over its original card", { x: 650, y: 650 }],
+    ["over blank space in its source queue", { x: 650, y: 480 }],
+  ])("finds no drop target %s", (_label, pointer) => {
+    const input = args(pointer);
     input.active.id = "item:someday";
-    expect(queueCollisionDetection(input)[0]?.id).toBe("queue:someday");
+    input.active.data.current = { kind: "item", queue: "someday", episodeId: 1 };
+    expect(queueCollisionDetection(input)).toEqual([]);
   });
 });
