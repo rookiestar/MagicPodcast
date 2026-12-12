@@ -21,6 +21,8 @@ const targets = [
       reportBody: ".workflow-report-body p, .workflow-report-body li",
       recentTitle: ".discovery-candidate-card a",
     },
+    // The daily report can place the first recent item below the initial viewport.
+    requiredEndpoints: ["reportBody"],
     apis: /^\/api\/v1\/discovery\/(reports|candidates)(\/|$)/,
   },
   {
@@ -179,6 +181,7 @@ function assetKey(url) {
 
 async function visit(context, baseUrl, target, timeoutMs, cacheAudit) {
   const page = await context.newPage();
+  const requiredEndpoints = target.requiredEndpoints ?? Object.keys(target.endpoints);
   const failures = new Set();
   const checks = [];
   let resourceFailures = 0;
@@ -214,9 +217,9 @@ async function visit(context, baseUrl, target, timeoutMs, cacheAudit) {
       if (target.input && response?.ok()) {
         await page.locator(target.input).fill(SEARCH_TERM, { timeout: timeoutMs });
       }
-      if (Object.keys(target.endpoints).length && response?.ok()) {
-        await page.waitForFunction(() => Object.values(window.auditContent).every((time) => time !== null),
-          null, { timeout: timeoutMs });
+      if (requiredEndpoints.length && response?.ok()) {
+        await page.waitForFunction((names) => names.every((name) => window.auditContent?.[name] != null),
+          requiredEndpoints, { timeout: timeoutMs });
       }
     } catch {
       failures.add("operation_timeout_or_error");
@@ -237,7 +240,7 @@ async function visit(context, baseUrl, target, timeoutMs, cacheAudit) {
       const ms = timing.marks[name] ?? null;
       return [name, { ms, ok: ms !== null }];
     }));
-    if (Object.values(endpoints).some((mark) => !mark.ok)) failures.add("no_visible_content");
+    if (requiredEndpoints.some((name) => !endpoints[name].ok)) failures.add("no_visible_content");
     if (!declared.size) failures.add("no_static_assets");
     if (!timing.document) failures.add("no_document_timing");
     await Promise.race([Promise.all(checks), delay(500)]);
@@ -286,6 +289,7 @@ async function visit(context, baseUrl, target, timeoutMs, cacheAudit) {
 function summarizeVisits(target, samples) {
   return {
     path: target.pathTemplate ?? target.path,
+    requiredEndpoints: target.requiredEndpoints ?? Object.keys(target.endpoints),
     total: samples.length,
     failures: samples.filter((row) => !row.ok).length,
     document: summarize(samples.map((row) => ({ ok: row.ok, ms: row.document.totalMs }))),
