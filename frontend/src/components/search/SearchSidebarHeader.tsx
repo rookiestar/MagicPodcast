@@ -1,7 +1,7 @@
 "use client";
 
 import { IconArrowsDiagonal, IconSearch, IconX } from "@tabler/icons-react";
-import type { RefObject } from "react";
+import { useRef, useState, type RefObject } from "react";
 import EditorialTitle, { pageTitleFontWaitMs } from "@/components/layout/EditorialTitle";
 import {
   getSearchTypeOptionConfigs,
@@ -40,6 +40,9 @@ export function SearchSidebarHeader({
   onSubmit,
 }: SearchSidebarHeaderProps) {
   const counts = { podcastCount, episodeCount };
+  const isComposing = useRef(false);
+  const [compositionText, setCompositionText] = useState<string | null>(null);
+  const inputValue = compositionText ?? query;
 
   return (
     <header className="search-workbench-header">
@@ -72,7 +75,7 @@ export function SearchSidebarHeader({
         className="search-workbench-query"
         onSubmit={(event) => {
           event.preventDefault();
-          onSubmit();
+          if (!isComposing.current) onSubmit();
         }}
       >
         <div className="search-query-field">
@@ -84,12 +87,28 @@ export function SearchSidebarHeader({
             inputMode="search"
             enterKeyHint="search"
             autoComplete="off"
-            value={query}
-            onChange={(event) => onQueryChange(event.target.value)}
+            value={inputValue}
+            onCompositionStart={() => {
+              isComposing.current = true;
+            }}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              // Keep the IME draft in the input until the user confirms it.
+              if (isComposing.current) {
+                setCompositionText(value);
+              } else {
+                onQueryChange(value);
+              }
+            }}
+            onCompositionEnd={(event) => {
+              isComposing.current = false;
+              setCompositionText(null);
+              onQueryChange(event.currentTarget.value);
+            }}
             placeholder="搜索节目、作者或单集"
             aria-label="搜索节目和单集"
           />
-          {query && (
+          {inputValue && (
             <button
               type="button"
               className="search-clear-query editorial-quiet-action editorial-quiet-action--icon"
