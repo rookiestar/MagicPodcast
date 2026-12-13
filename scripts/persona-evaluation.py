@@ -83,22 +83,20 @@ def quantile(samples, fraction):
 SCENARIO = ("device", "browser_state", "model_state", "load", "expected_path")
 
 
-def confirmed_paragraph_time(row, review, default_source, require_verified_source=False):
-    """Time the reviewed paragraph under one frame-source convention.
+def confirmed_paragraph_time(row, review, visible_rule=True):
+    """Time the reviewed paragraph under one timing rule.
 
-    An unspecified review times paragraphs the reader could actually see.
-    Painted text alone may sit offscreen or under another layer, so it never
-    substitutes for a visible record: the wait stays unresolved with a gap
-    reason instead of adopting the earlier layout time. New samples also
-    refuse to time a round whose recorded citation failed verification; the
-    recorded rule keeps scoring historical rounds exactly as they were.
+    The visible rule times only paragraphs the reader could actually see,
+    whatever frame source the review recorded. Painted text alone may sit
+    offscreen or under another layer, so it never substitutes for a visible
+    record: the wait stays unresolved with a gap reason instead of adopting
+    the earlier layout time. A round whose recorded citation failed
+    verification is not timed either. The recorded rule reproduces how
+    historical reviews were scored: their own frame source, painted text by
+    default.
     """
-    if require_verified_source and row.get("preview_verified") is False:
-        return None, review.get("frame_source", default_source), (
-            "unverified_citation_in_round"
-        )
-    source = review.get("frame_source", default_source)
-    if source not in ("viewport_paragraphs", "paragraphs"):
+    recorded_source = review.get("frame_source", "paragraphs")
+    if recorded_source not in ("viewport_paragraphs", "paragraphs"):
         raise ValueError("unknown browser paragraph source")
 
     def matching(frames):
@@ -109,21 +107,26 @@ def confirmed_paragraph_time(row, review, default_source, require_verified_sourc
             == review.get("paragraph_sha256")
         ]
 
+    never_painted = "selected text was never painted for " + review["attempt"]
+    if not visible_rule:
+        matches = matching(recorded_source)
+        if not matches:
+            raise ValueError(never_painted)
+        return min(matches), recorded_source, None
+    source = "viewport_paragraphs"
+    if row.get("preview_verified") is False:
+        return None, source, "unverified_citation_in_round"
     matches = matching(source)
     if matches:
         return min(matches), source, None
-    if source == "paragraphs":
-        raise ValueError("selected text was never painted for " + review["attempt"])
-    if "viewport_paragraphs" not in row:
-        gap = "no_visible_paragraph_record"
-    elif matching("paragraphs"):
-        gap = "painted_but_never_visible"
-    else:
-        raise ValueError("selected text was never painted for " + review["attempt"])
-    return None, source, gap
+    if not matching("paragraphs"):
+        raise ValueError(never_painted)
+    if source not in row:
+        return None, source, "no_visible_paragraph_record"
+    return None, source, "painted_but_never_visible"
 
 
-def apply_frame_reviews(attempts, reviews):
+def apply_frame_reviews(attempts, reviews, visible_rule=True):
     by_id = {row["attempt"]: row for row in attempts}
     seen = set()
     for review in reviews:
@@ -137,15 +140,14 @@ def apply_frame_reviews(attempts, reviews):
         ):
             raise ValueError("each frame review needs a reviewer and a reason")
         row = by_id[attempt]
+        row.pop("effective_answer_source", None)
+        row.pop("effective_answer_gap", None)
         if review["status"] == "no_supported_answer":
             row["effective_answer_ms"] = None
             continue
         if review["status"] != "supported":
             raise ValueError("unknown frame review status")
-        ms, source, gap = confirmed_paragraph_time(
-            row, review, default_source="viewport_paragraphs",
-            require_verified_source=True,
-        )
+        ms, source, gap = confirmed_paragraph_time(row, review, visible_rule)
         row["effective_answer_ms"] = ms
         row["effective_answer_source"] = source
         if gap:
@@ -155,83 +157,65 @@ def apply_frame_reviews(attempts, reviews):
 FIRST_ANSWER_RULES = (
     (
         "recorded_rule",
-        "paragraphs",
-        "reviews without a frame source were timed on painted paragraphs, "
+        False,
+        "each review's own frame source, painted paragraphs by default, "
         "including text a reader may never have seen",
     ),
     (
         "visible_rule",
-        "viewport_paragraphs",
-        "reviews without a frame source are timed on paragraphs the reader "
-        "could actually see",
+        True,
+        "only paragraphs the reader could actually see, in rounds whose "
+        "citation was not rejected",
     ),
 )
 
 
-def first_answer_recalculation(attempts, reviews, categories):
-    """Recompute recorded first-answer waits under both timing conventions.
+def first_answer_recalculation(attempts, reviews, categories, schedule=None):
+    """Recompute recorded first-answer waits under both timing rules.
 
-    Historical records stay in a separate table from new samples. The
-    recorded rule reproduces the original numbers so the uniform results
-    remain traceable; the visible rule shows which waits the same records can
-    still prove. Attempts that cannot prove a visible time keep their slot in
-    the denominator with the reason, instead of falling back to layout times.
+    Historical records stay in a separate table from new samples. Each rule
+    is scored per cell by the same timing report as new samples, so the
+    recorded rule reproduces the original uniform 30-second results; the
+    visible rule shows which waits the same records can still prove.
+    Attempts that cannot prove a visible time keep their slot in the
+    denominator with the reason, instead of falling back to layout times.
     """
-    by_id = {row["attempt"]: row for row in attempts}
-    seen = set()
-    for review in reviews:
-        if review["attempt"] not in by_id or review["attempt"] in seen:
-            raise ValueError("unknown or duplicate frame review")
-        seen.add(review["attempt"])
-
-    def budget(group, limit):
-        values = [
-            r["effective_ms"]
-            if not r["failed"] and r["actual_path"] == "library"
-            else None
-            for r in group
-        ]
-        return {
-            "limit_ms": limit,
-            "of": len(values),
-            "within": sum(v is not None and v <= limit for v in values),
-            "missing": values.count(None),
-        }
-
+    statuses = {review["attempt"]: review["status"] for review in reviews}
     tables = {}
-    for name, default_source, description in FIRST_ANSWER_RULES:
-        rows = []
-        for review in sorted(reviews, key=lambda r: r["attempt"]):
-            row = by_id[review["attempt"]]
-            if review["status"] == "no_supported_answer":
-                ms, source, gap = None, None, "no_supported_answer"
-            elif review["status"] != "supported":
-                raise ValueError("unknown frame review status")
-            else:
-                ms, source, gap = confirmed_paragraph_time(
-                    row, review, default_source,
-                    require_verified_source=name == "visible_rule",
-                )
-            rows.append(
-                {
-                    "attempt": review["attempt"],
-                    "question": row.get("question"),
-                    "category": categories.get(row.get("question"), "unknown"),
-                    "effective_ms": ms,
-                    "frame_source": source,
-                    "gap": gap,
-                    "failed": any(
-                        row.get(k) for k in ("error", "failure", "timeout")
-                    ),
-                    "actual_path": row.get("actual_path"),
-                }
-            )
-
-        samples = [
-            r["effective_ms"]
-            if not r["failed"] and r["actual_path"] == "library"
-            else None
-            for r in rows
+    for name, visible_rule, description in FIRST_ANSWER_RULES:
+        scored = [
+            {k: v for k, v in row.items() if not k.startswith("effective_answer")}
+            for row in attempts
+        ]
+        apply_frame_reviews(scored, reviews, visible_rule)
+        rows = [
+            {
+                "attempt": row["attempt"],
+                "question": row.get("question"),
+                "category": categories.get(row.get("question"), "unknown"),
+                "effective_ms": row.get("effective_answer_ms"),
+                "frame_source": row.get("effective_answer_source"),
+                "gap": "no_supported_answer"
+                if statuses[row["attempt"]] == "no_supported_answer"
+                else row.get("effective_answer_gap"),
+                "failed": any(row.get(k) for k in ("error", "failure", "timeout")),
+                "actual_path": row.get("actual_path"),
+            }
+            for row in sorted(scored, key=lambda r: r["attempt"])
+            if row["attempt"] in statuses
+        ]
+        cells = [
+            {
+                **{k: cell[k] for k in ("arm", *SCENARIO, "measurement")},
+                "answer": cell["answer"],
+                **(
+                    {"answer_by_question_budget": cell["answer_by_question_budget"]}
+                    if "answer_by_question_budget" in cell
+                    else {}
+                ),
+            }
+            for cell in timing_report(scored, schedule, question_categories=categories)
+            if "answer" in cell
         ]
         tables[name] = {
             "description": description,
@@ -245,19 +229,7 @@ def first_answer_recalculation(attempts, reviews, categories):
                     ).items()
                 )
             ),
-            "p50_ms": quantile(samples, 0.5),
-            "p95_ms": quantile(samples, 0.95),
-            "budgets": {
-                "uniform_30s": budget(rows, 30000),
-                "by_type": {
-                    "ordinary": budget(
-                        [r for r in rows if r["category"] != "cross"], 30000
-                    ),
-                    "cross_episode": budget(
-                        [r for r in rows if r["category"] == "cross"], 40000
-                    ),
-                },
-            },
+            "cells": cells,
         }
     recorded = {
         r["attempt"]: r["effective_ms"] for r in tables["recorded_rule"]["rows"]
@@ -672,25 +644,25 @@ def timing_report(rows, schedule=None, background_events=(), question_categories
         else:
             row["complete_relative_gate"] = comparisons["A_aux"]["gate"] is True
             relative_ok = row["complete_relative_gate"]
-        absolute_gates = (
-            row.get("background", {}).get("verified", True)
+        # The uniform 30-second answer P95 and the pre-labelled 30/40-second
+        # budgets are alternative first-answer rules, so each verdict below
+        # takes exactly one of them on top of the shared gates.
+        shared_gates = (
+            relative_ok
+            and row.get("background", {}).get("verified", True)
             and not row["wrong_destinations"]
             and all(
                 row[k]["gate"]
-                for k in ("source", "answer", "complete", "link")
+                for k in ("source", "complete", "link")
                 if k in row
             )
         )
-        row["speed_gates_passed"] = absolute_gates and relative_ok
+        row["speed_gates_passed"] = shared_gates and (
+            "answer" not in row or row["answer"]["gate"]
+        )
         if "answer_by_question_budget" in row:
             row["speed_gates_with_cross_budget_passed"] = (
-                absolute_gates
-                and row["answer_by_question_budget"]["gate"]
-                and (
-                    row["complete_relative_gate"] is True
-                    if row["expected_path"] == "library"
-                    else True
-                )
+                shared_gates and row["answer_by_question_budget"]["gate"]
             )
     return report
 
@@ -938,6 +910,8 @@ def main():
             for line in args.timings.read_text().splitlines()
             if line.strip()
         ]
+        schedule = json.loads(args.schedule.read_text()) if args.schedule else None
+        categories = {q["id"]: q["category"] for q in questions}
         if args.frame_reviews:
             apply_frame_reviews(
                 observations, json.loads(args.frame_reviews.read_text())
@@ -947,7 +921,8 @@ def main():
                 first_answer_recalculation(
                     observations,
                     json.loads(args.legacy_frame_reviews.read_text()),
-                    {q["id"]: q["category"] for q in questions},
+                    categories,
+                    schedule,
                 )
             )
         report["preview_reference_alignment"] = preview_reference_report(
@@ -956,7 +931,7 @@ def main():
         report["relevant_quote_waits"] = relevant_quote_waits(questions, observations)
         report["timings"] = timing_report(
             observations,
-            json.loads(args.schedule.read_text()) if args.schedule else None,
+            schedule,
             [
                 json.loads(line)
                 for line in args.background_events.read_text().splitlines()
@@ -964,7 +939,7 @@ def main():
             ]
             if args.background_events
             else [],
-            question_categories={q["id"]: q["category"] for q in questions},
+            question_categories=categories,
         )
     print(json.dumps(report, indent=2, ensure_ascii=False))
 

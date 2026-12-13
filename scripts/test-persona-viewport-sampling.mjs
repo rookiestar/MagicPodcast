@@ -83,14 +83,16 @@ const replica = `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 
 // Stage sources are reconstructed inside the page. All paragraphs keep their
 // layout from the start (visibility only), so reveals never shift the
-// geometry. The distractor becomes visible before the answering paragraph,
+// geometry. An empty card is painted first and must leave no record; the
+// distractor becomes visible before the answering paragraph,
 // the overlay sits over the covered paragraph before it renders, and the
 // reveals (scroll, overlay removal) happen well after painting. The sampler
 // recomputes visibility when text or scroll changes, so the later paragraph
 // delivers the frame that captures the occlusion being lifted while the
 // covered paragraph is still on screen.
 const stages = [
-  [80, "document.getElementById('empty').style.visibility = 'visible'; document.getElementById('distractor').style.visibility = 'visible'"],
+  [30, "document.getElementById('empty').style.visibility = 'visible'"],
+  [80, "document.getElementById('distractor').style.visibility = 'visible'"],
   [130, "document.querySelector('[role=status]').style.visibility = 'visible'"],
   [180, `
     const target = document.getElementById('covered');
@@ -135,9 +137,17 @@ try {
   const findFrame = (frames, needle) =>
     frames.find((f) => f.text.includes(needle));
 
-  // Empty cards never produce a paragraph record at all.
+  // The empty card is painted before any text, yet produces no record: the
+  // first painted and the first visible frames hold the distractor alone.
+  for (const frames of [timing.paragraphs, timing.viewport_paragraphs]) {
+    assert.equal(
+      frames[0]?.text,
+      "相关但未答题的背景文字",
+      "an empty card produced the first paragraph record",
+    );
+  }
   assert(
-    !timing.paragraphs.some((f) => f.text.includes("  ") && !f.text.trim()),
+    timing.paragraphs.every((f) => f.text.trim()),
     "an empty card produced a paragraph record",
   );
   // Painted record: every paragraph renders, in appearance order.

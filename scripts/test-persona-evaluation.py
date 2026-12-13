@@ -51,8 +51,12 @@ class Evaluation(unittest.TestCase):
         self.assertEqual(1800, attempts[0]["effective_answer_ms"])
         self.assertEqual("viewport_paragraphs", attempts[0]["effective_answer_source"])
         self.assertNotIn("effective_answer_gap", attempts[0])
+        # A review that names the painted record still cannot time a new
+        # sample on layout; only the recorded rule may reproduce that.
         review["frame_source"] = "paragraphs"
         module["apply_frame_reviews"](attempts, [review])
+        self.assertEqual(1800, attempts[0]["effective_answer_ms"])
+        module["apply_frame_reviews"](attempts, [review], visible_rule=False)
         self.assertEqual(950, attempts[0]["effective_answer_ms"])
         review["frame_source"] = "timeline"
         with self.assertRaises(ValueError):
@@ -292,22 +296,9 @@ class Evaluation(unittest.TestCase):
             changed["a-visible"],
         )
         self.assertEqual(["a-visible", "b-legacy"], sorted(changed))
-        self.assertEqual(
-            {"uniform_30s": 2, "ordinary": 2, "cross_episode": 0},
-            {
-                "uniform_30s": recorded["budgets"]["uniform_30s"]["within"],
-                "ordinary": recorded["budgets"]["by_type"]["ordinary"]["within"],
-                "cross_episode": recorded["budgets"]["by_type"]["cross_episode"]["within"],
-            },
-        )
-        self.assertEqual(
-            {"uniform_30s": 1, "ordinary": 1, "cross_episode": 0},
-            {
-                "uniform_30s": visible["budgets"]["uniform_30s"]["within"],
-                "ordinary": visible["budgets"]["by_type"]["ordinary"]["within"],
-                "cross_episode": visible["budgets"]["by_type"]["cross_episode"]["within"],
-            },
-        )
+        self.assertEqual(1, recorded["failures"])
+        self.assertEqual(2, recorded["timed"])
+        self.assertEqual(1, visible["timed"])
         self.assertEqual(
             {"no_supported_answer": 1, "no_visible_paragraph_record": 1},
             visible["gaps"],
@@ -325,6 +316,7 @@ class Evaluation(unittest.TestCase):
             {
                 "attempt": f"t{n}",
                 "question": "q",
+                "expected_path": "library",
                 "actual_path": "library",
                 "paragraphs": [{"ms": 28000, "text": text}],
                 "viewport_paragraphs": [{"ms": 29000, "text": text}],
@@ -347,8 +339,60 @@ class Evaluation(unittest.TestCase):
         )
         self.assertEqual([], result["changed"])
         for table in result["tables"].values():
-            self.assertEqual(20, table["budgets"]["uniform_30s"]["within"])
-            self.assertEqual(29000, table["p50_ms"])
+            (cell,) = table["cells"]
+            self.assertEqual(29000, cell["answer"]["p50_ms"])
+            self.assertTrue(cell["answer"]["gate"])
+            self.assertEqual(20, cell["answer_by_question_budget"]["within_budget"])
+
+    def test_recalculation_reproduces_the_original_per_cell_results(self):
+        # Legacy records from several cells: the original painted scoring
+        # gave each arm and route its own P95, failures included.
+        def legacy(arm, n, ms, path="library", **extra):
+            text = f"{arm}-{path}-{n}"
+            row = {
+                "arm": arm, "attempt": f"{arm}-{path}-{n}", "question": "q",
+                "device": "desktop", "browser_state": "warm",
+                "model_state": "normal", "load": "idle",
+                "expected_path": path, "actual_path": path,
+                "paragraphs": [{"ms": ms, "text": text}], **extra,
+            }
+            review = {
+                "attempt": row["attempt"], "status": "supported",
+                "reviewer": "评阅人", "reason": "旧记录",
+                "paragraph_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            }
+            return row, review
+
+        pairs = [legacy("A", n, 45000) for n in range(20)]
+        pairs += [legacy("B", n, 9000, **({"timeout": True} if n == 0 else {})) for n in range(20)]
+        pairs += [legacy("B", n, 60000, path="web") for n in range(20)]
+        attempts = [row for row, _ in pairs]
+        reviews = [review for _, review in pairs]
+        result = module["first_answer_recalculation"](attempts, reviews, {"q": "exact"})
+        original = [dict(row, effective_answer_ms=row["paragraphs"][0]["ms"]) for row in attempts]
+        expected = {
+            (c["arm"], c["expected_path"]): c["answer"]
+            for c in module["timing_report"](original)
+        }
+        cells = {
+            (c["arm"], c["expected_path"]): c["answer"]
+            for c in result["tables"]["recorded_rule"]["cells"]
+        }
+        self.assertEqual(expected, cells)
+        self.assertEqual(
+            {("A", "library"): False, ("B", "library"): True, ("B", "web"): True},
+            {key: answer["gate"] for key, answer in cells.items()},
+        )
+        # Without visible records, the visible rule proves no wait at all.
+        for cell in result["tables"]["visible_rule"]["cells"]:
+            self.assertIsNone(cell["answer"]["p95_ms"])
+            self.assertFalse(cell["answer"]["gate"])
+        self.assertEqual(
+            {"no_visible_paragraph_record": 60},
+            result["tables"]["visible_rule"]["gaps"],
+        )
+        # Scoring copies leaves the caller's records untouched.
+        self.assertTrue(all("effective_answer_ms" not in row for row in attempts))
 
 
     def test_first_verified_quote_may_still_be_unrelated(self):
@@ -699,6 +743,33 @@ class Evaluation(unittest.TestCase):
         self.assertEqual(19, result["relative_to"]["A_aux"]["matched_actual_path"]["valid_pairs"])
         self.assertEqual(1, result["relative_to"]["A_aux"]["matched_actual_path"]["unmatched_new_attempts"])
         self.assertFalse(result["speed_gates_passed"])
+
+    def test_cross_budget_verdict_is_not_blocked_by_the_uniform_answer_p95(self):
+        questions = [f"o{n}" for n in range(18)] + ["c0", "c1"]
+        categories = {q: "cross" if q.startswith("c") else "exact" for q in questions}
+        data = [
+            self.timed_library_row(
+                arm, n, 20000 if arm == "A_aux" else 15000, question=q,
+                effective_answer_ms=35000 if q.startswith("c") else 8000,
+            )
+            for arm in ("A_aux", "B")
+            for n, q in enumerate(questions)
+        ]
+        result = module["timing_report"](data, question_categories=categories)[-1]
+        self.assertFalse(result["answer"]["gate"])
+        self.assertTrue(result["answer_by_question_budget"]["gate"])
+        self.assertTrue(result["complete_relative_gate"])
+        self.assertFalse(result["speed_gates_passed"])
+        self.assertTrue(result["speed_gates_with_cross_budget_passed"])
+        # One late cross answer still leaves ⌈0.95 × 20⌉ = 19 within budget;
+        # a second one fails the typed verdict.
+        late = [r for r in data if r["arm"] == "B" and r["question"].startswith("c")]
+        late[0]["effective_answer_ms"] = 40001
+        result = module["timing_report"](data, question_categories=categories)[-1]
+        self.assertTrue(result["speed_gates_with_cross_budget_passed"])
+        late[1]["effective_answer_ms"] = 40001
+        result = module["timing_report"](data, question_categories=categories)[-1]
+        self.assertFalse(result["speed_gates_with_cross_budget_passed"])
 
     def test_web_route_is_judged_by_absolute_deadlines_alone(self):
         def web_row(arm, n, answer_ms, complete_ms):
