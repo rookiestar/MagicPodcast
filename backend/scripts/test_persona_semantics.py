@@ -20,7 +20,7 @@ from unittest.mock import Mock
 
 from persona_comparison import comparison_sources
 from persona_reranker import comparison_facets
-from persona_semantics import Encoder, MODEL_SHA, rpc
+from persona_semantics import Encoder, MODEL_SHA, TranscriptIndex, rpc
 from persona_shortlist import ShortlistReranker
 
 SCRIPT = Path(__file__).with_name("persona_semantics.py")
@@ -111,6 +111,77 @@ class ShortlistRequests(unittest.TestCase):
         for invalid in ([2], [-1], [True], 3):
             with self.assertRaises(ValueError):
                 ranker.order("问题", ["一", "二"], [0, 1], invalid, lambda: True)
+
+
+class WorkerResilience(unittest.TestCase):
+    """The update worker must survive any fault and never vanish silently."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="mp-worker-", dir="/tmp")
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        state = object.__new__(TranscriptIndex)
+        state.source, state.path = root / "corpus.sqlite", root / "index.sqlite"
+        with contextlib.closing(sqlite3.connect(state.source)) as db, db:
+            db.executescript("""
+            CREATE TABLE episodes(id INTEGER PRIMARY KEY,podcast_id INTEGER,deleted_at TEXT);
+            CREATE TABLE podcasts(id INTEGER PRIMARY KEY,deleted_at TEXT);
+            CREATE TABLE episode_artifact_sets(id INTEGER PRIMARY KEY,episode_id INTEGER,is_current INTEGER);
+            CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY,episode_id INTEGER,current INTEGER,source_kind TEXT,source_version TEXT,fragment_order INTEGER,text TEXT);
+            INSERT INTO podcasts VALUES (1,NULL);
+            INSERT INTO episodes VALUES (1,1,NULL);
+            INSERT INTO content_search_fragments VALUES (1,1,1,'transcript','v1',1,'尚未编码的原话。');
+            """)
+        with contextlib.closing(sqlite3.connect(state.path)) as db, db:
+            db.executescript("""
+            CREATE TABLE source_fragments(episode_id INTEGER,kind TEXT,version TEXT,fragment_order INTEGER,hash TEXT NOT NULL,PRIMARY KEY(episode_id,kind,version,fragment_order)) WITHOUT ROWID;
+            CREATE TABLE embeddings(generation TEXT, hash TEXT, vectors BLOB NOT NULL, PRIMARY KEY(generation,hash)) WITHOUT ROWID;
+            CREATE TABLE generations(id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0, last_complete REAL, error TEXT);
+            INSERT INTO generations(id) VALUES ('g');
+            """)
+        state.generation, state.failure = "g", None
+        state.lexicon = state.reranker = None
+        state.started_at, state.rank_requests = time.time(), 0
+        state.encoded_texts, state.encode_seconds = 0, 0.0
+        state.stopping = threading.Event()
+        # Waits return at once so retries run without real delays.
+        state.wakeup = SimpleNamespace(clear=lambda: None, set=lambda: None, wait=lambda *_: False)
+        state.retry_delay = lambda attempts: 0.0
+        self.state = state
+
+    def test_unexpected_fault_backs_off_and_retries_in_place(self):
+        calls = []
+
+        def execute(sql):
+            calls.append(sql)
+            if len(calls) == 1:
+                raise TypeError("unexpected")
+            self.state.stopping.set()
+            raise sqlite3.OperationalError("database is locked")
+
+        self.state.follow_source(SimpleNamespace(execute=execute))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.state.failure["attempts"], 2)
+        self.assertEqual(self.state.failure["error"], "OperationalError")
+
+    def test_lost_monitor_reconnects_and_exited_worker_reports_stall(self):
+        opened = []
+
+        def follow(monitor):
+            opened.append(monitor)
+            if len(opened) == 1:
+                raise TypeError("monitor lost")
+            raise SystemExit
+
+        self.state.follow_source = follow
+        with self.assertRaises(SystemExit):
+            self.state.reconcile()
+        self.assertEqual(len(opened), 2)
+        status = self.state.handle({"op": "status"})
+        self.assertEqual(status["state"], "failed", status)
+        self.assertTrue(status["stalled"], status)
+        self.assertTrue(status["failure"]["worker_exited"], status)
+        self.assertEqual(status["backlog"], 1, status)
 
 
 @unittest.skipUnless(

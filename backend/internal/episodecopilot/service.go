@@ -694,7 +694,13 @@ func (s *Service) run(
 		}
 	}
 	answerDoneAt := s.now().UTC()
-	if !emitAnswerDelta(citationGate.Write(outputFilter.Flush())) {
+	// The filter tail must pass the stance gate too: emitting it directly would
+	// skip the check and jump ahead of sentences the gate still holds.
+	filteredTail := citationGate.Write(outputFilter.Flush())
+	if stanceGate != nil {
+		filteredTail = stanceGate.Write(filteredTail)
+	}
+	if !emitAnswerDelta(filteredTail) {
 		return
 	}
 	if !activities.announce(

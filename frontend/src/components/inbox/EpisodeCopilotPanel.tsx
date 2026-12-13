@@ -319,7 +319,6 @@ export default function EpisodeCopilotPanel({
     setSubmissionAnnouncement("");
     setCopyState("idle");
  setPersonSelectionInvalid(false);
-    setSourceNotice(null);
     setDeadEvidence(new Set());
     crossReadingToken.current += 1;
     setCrossReading(null);
@@ -331,7 +330,12 @@ export default function EpisodeCopilotPanel({
     terminalStreamErrorHandled.current = false;
     void loadScope();
     const scopeRequest = scopeGeneration;
-    return () => { scopeRequest.current++; activeRequest.current?.abort(); };
+    return () => {
+      scopeRequest.current++;
+      activeRequest.current?.abort();
+      // A source check still in flight belongs to the episode being left.
+      crossReadingToken.current += 1;
+    };
   }, [dismissContextMenu, dismissProfileMenu, loadScope]);
 
   useEffect(() => {
@@ -834,6 +838,9 @@ export default function EpisodeCopilotPanel({
         return;
       }
     }
+    // A newer click, a closed reading area or a left episode supersedes this
+    // check: it must not move the reader to an older source.
+    if (clickedReading !== crossReadingToken.current) return;
     // A success that arrives after the reader moved on must never change the
     // reading position, errors or waiting state of a newer round.
     if (roundToken.current !== clickedRound) {
@@ -859,16 +866,15 @@ export default function EpisodeCopilotPanel({
       }
       // Another episode opens in the panel's own reading area; navigating
       // away would unmount this conversation and cancel a running answer.
-      if (clickedReading !== crossReadingToken.current) return;
       openCrossEpisodeReading(source, hit, facts);
       return;
     }
     if (source.sourceVersion && !facts) {
       const current = await episodeCopilotApi.getPeople(source.episodeId);
       if (current.source_version !== source.sourceVersion) throw new Error("source changed");
+      if (clickedReading !== crossReadingToken.current) return;
     }
     if (source.episodeId !== item.episode_id && hit) {
-      if (clickedReading !== crossReadingToken.current) return;
       openCrossEpisodeReading(source, hit, facts);
       return;
     }

@@ -378,4 +378,56 @@ describe("late citation checks keep independent rounds intact", () => {
     expect(await screen.findByText(/暂时无法核对/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /重试/ })).not.toBeInTheDocument();
   });
+
+  it("ignores an earlier click in the same round that returns after a newer one", async () => {
+    const onOpenSourceEpisode = vi.fn();
+    const hit201b: EpisodeLibraryEvidence = { ...hit201, fragment_order: 5, text: "第二条本期原话。" };
+    let releaseFirstCheck: ((value: EpisodePeoplePayload) => void) | undefined;
+    copilotMocks.getPeople.mockImplementationOnce(
+      () =>
+        new Promise<EpisodePeoplePayload>((resolve) => {
+          releaseFirstCheck = resolve;
+        }),
+    );
+    const sameEpisode = factsFor(201, "artifact-9", [
+      { ...fact(201, "artifact-9", 3), text: hit201.text },
+      { ...fact(201, "artifact-9", 5), text: hit201b.text },
+    ]);
+    copilotMocks.getPeople.mockResolvedValue(sameEpisode);
+
+    render(
+      <StrictMode>
+        <EpisodeCopilotPanel item={item} onOpenSourceEpisode={onOpenSourceEpisode} />
+      </StrictMode>,
+    );
+    await askAndComplete("问：怎么复盘？", [hit201, hit201b], "答：他会先听录音。 [库内 S1] [库内 S2]");
+    const chips = screen.getAllByRole("button", { name: /打开来源 .* 本期/ });
+    fireEvent.click(chips[0]); // S1, held
+    fireEvent.click(chips[1]); // S2, answers at once
+    await waitFor(() => expect(onOpenSourceEpisode).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      releaseFirstCheck!(sameEpisode);
+    });
+    // The older click must not pull the reader back to S1.
+    expect(onOpenSourceEpisode).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not navigate when a source check returns after the panel is gone", async () => {
+    const onOpenSourceEpisode = vi.fn();
+    let releaseCheck: ((value: EpisodePeoplePayload) => void) | undefined;
+    copilotMocks.getPeople.mockImplementationOnce(
+      () =>
+        new Promise<EpisodePeoplePayload>((resolve) => {
+          releaseCheck = resolve;
+        }),
+    );
+    const view = render(<EpisodeCopilotPanel item={item} onOpenSourceEpisode={onOpenSourceEpisode} />);
+    await askAndComplete("问：怎么复盘？", [hit201], "答：他会先听录音。 [库内 S1]");
+    fireEvent.click(screen.getAllByRole("button", { name: /打开来源 .* 本期/ })[0]);
+    view.unmount();
+    await act(async () => {
+      releaseCheck!(factsFor(201, "artifact-9", [{ ...fact(201, "artifact-9", 3), text: hit201.text }]));
+    });
+    expect(onOpenSourceEpisode).not.toHaveBeenCalled();
+  });
 });

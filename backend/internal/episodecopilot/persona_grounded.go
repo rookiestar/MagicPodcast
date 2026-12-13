@@ -24,6 +24,65 @@ const stanceSentenceMinRunes = 6
 // ordinary words (无限制, 非常, 未来, 别人, 休息) and would corrupt parity.
 var stanceNegationMarkers = "不没莫勿"
 
+// Written negations that are unambiguous as whole words. They are folded to a
+// single negation rune before counting, so 并未/绝非 flip polarity while 未来
+// and 非常 stay neutral.
+var stanceNegationWords = []string{"并未", "从未", "尚未", "未曾", "绝非", "并非", "决非", "毫无", "从无"}
+
+// Opposing stance verbs: a conclusion that swaps one for its opposite over the
+// same object reverses the speaker even though neither side carries a
+// negation morpheme.
+var stanceAntonyms = [][2]string{
+	{"赞成", "反对"}, {"支持", "反对"}, {"同意", "反对"}, {"喜欢", "讨厌"},
+	{"接受", "拒绝"},
+}
+
+// personaWithheldNotice replaces a cited sentence the stance gate withholds,
+// so the reader sees that part of the answer was held back rather than a
+// silent gap.
+const personaWithheldNotice = "（此处一句与所引原话立场不符，已略去。）"
+
+func foldNegationWords(text string) string {
+	for _, word := range stanceNegationWords {
+		text = strings.ReplaceAll(text, word, "不")
+	}
+	return text
+}
+
+// stanceAntonymSwapped reports whether the claim uses the opposite stance verb
+// of one the utterance uses.
+func stanceAntonymSwapped(utterance, claim string) bool {
+	for _, pair := range stanceAntonyms {
+		for _, way := range [][2]string{{pair[0], pair[1]}, {pair[1], pair[0]}} {
+			if strings.Contains(utterance, way[0]) && !strings.Contains(utterance, way[1]) &&
+				strings.Contains(claim, way[1]) && !strings.Contains(claim, way[0]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stanceNegatedAfter reports whether the sentence carrying the span ends in a
+// bare negated reply ("赞成加班？我不。"), which reverses the stance named
+// before it.
+func stanceNegatedAfter(text []rune, end int) bool {
+	trim := func(value string) string {
+		return strings.Trim(strings.TrimSpace(value), "。！？!?.，, ")
+	}
+	stop := sentenceEnd(text, end)
+	tail := trim(string(text[end:stop]))
+	if tail == "" && stop < len(text) {
+		tail = trim(string(text[stop:sentenceEnd(text, stop)]))
+	}
+	for _, reply := range []string{"我不", "不", "我没有", "没有", "我不会", "不会"} {
+		if tail == reply {
+			return true
+		}
+	}
+	return false
+}
+
 var stanceClauseDelimiters = "。！？；，,、\n：:！?"
 
 var stanceSentenceDelimiters = "。！？\n；"
@@ -54,7 +113,6 @@ func stanceRunes(text string) []rune {
 	return []rune(text)
 }
 
-// longestSharedSpan returns the longest common run that can carry a stance.
 // longestSharedSpan returns the longest common run that can carry a stance.
 // The run stops at clause punctuation instead of spanning it, so an anchor
 // never binds two clauses together.
@@ -264,6 +322,7 @@ func numeralRuns(text string) []string {
 // quoteStanceSupported decides whether the claim is grounded in the quotation
 // inside this exact utterance, at any occurrence of the quotation.
 func quoteStanceSupported(utterance, quote, claim string) bool {
+	utterance, quote, claim = foldNegationWords(utterance), foldNegationWords(quote), foldNegationWords(claim)
 	utteranceRunes := stanceRunes(utterance)
 	quoteRunes := stanceRunes(quote)
 	claimRunes := stanceRunes(claim)
@@ -308,6 +367,14 @@ func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen 
 		return false
 	}
 	if quoteReportsOthers(utterance, quoteStart, utterance[quoteStart:quoteEnd]) {
+		return false
+	}
+	sentence := string(utterance[sentenceStart(utterance, quoteStart):sentenceEnd(utterance, quoteEnd)])
+	if stanceAntonymSwapped(sentence, string(claim)) {
+		return false
+	}
+	// "赞成加班？我不。" names a stance only to reject it.
+	if stanceNegatedAfter(utterance, quoteEnd) && countNegations(string(claim))%2 == 0 {
 		return false
 	}
 	// Numbers in the conclusion must match the utterance's own numerals
@@ -390,6 +457,10 @@ func indexRunes(haystack, needle []rune) int {
 // occurrence of the anchor in the utterance is tried, so an anchor that also
 // appears in an unrelated clause cannot misbind the comparison.
 func sentenceGroundedInSource(utterance, sentence string) bool {
+	utterance, sentence = foldNegationWords(utterance), foldNegationWords(sentence)
+	if stanceAntonymSwapped(utterance, sentence) {
+		return false
+	}
 	utteranceRunes := stanceRunes(utterance)
 	sentenceRunes := stanceRunes(sentence)
 	shared := longestSharedSpan(sentenceRunes, utteranceRunes)
@@ -410,6 +481,9 @@ func sentenceGroundedInSource(utterance, sentence string) bool {
 	sentenceNegations, sentenceTime := scanBack(sentenceRunes, shared.start)
 	for at := indexRunes(utteranceRunes, core); at >= 0; {
 		utteranceNegations, utteranceTime := scanBack(utteranceRunes, at)
+		if stanceNegatedAfter(utteranceRunes, at+len(core)) {
+			utteranceNegations++
+		}
 		polarity := (sentenceNegations%2 == 0) == (utteranceNegations%2 == 0)
 		droppedTime := utteranceTime != "" && sentenceTime == "" &&
 			containsAny(string(core), stanceStanceVerbs)
@@ -441,7 +515,20 @@ var stanceCitationPattern = regexp.MustCompile(`\[库内 S\d+\]|\[E\d+\]`)
 
 var stanceLibraryCitation = regexp.MustCompile(`\[库内 S(\d+)\]`)
 
-var stanceTrailingCitation = regexp.MustCompile(`^\s*\[库内 S\d+\]`)
+var stanceTrailingCitation = regexp.MustCompile(`^[ \t]*\[库内 S\d+\]`)
+
+const stanceCitationOpening = "[库内 S"
+
+// citationMayFollow reports whether the text after a finished sentence could
+// still grow into that sentence's trailing citation marker.
+func citationMayFollow(rest []rune) bool {
+	text := strings.TrimLeft(string(rest), " \t")
+	if len(text) <= len(stanceCitationOpening) {
+		return strings.HasPrefix(stanceCitationOpening, text)
+	}
+	return strings.HasPrefix(text, stanceCitationOpening) &&
+		strings.Trim(text[len(stanceCitationOpening):], "0123456789") == ""
+}
 
 // personaStanceGate streams the answer sentence by sentence. A sentence that
 // cites library evidence and contradicts that utterance — reversed polarity,
@@ -471,6 +558,7 @@ func (g *personaStanceGate) Write(delta string) string {
 		if cut < 0 {
 			break
 		}
+		lineBreak := g.pending[cut-1] == '\n'
 		// A citation marker that trails the sentence-final punctuation ("结论。")
 		// belongs to that sentence: pull it into the verified span instead of
 		// letting the bare marker pass as its own sentence.
@@ -480,6 +568,13 @@ func (g *personaStanceGate) Write(delta string) string {
 				break
 			}
 			cut += len(stanceRunes(trailing[0]))
+		}
+		// Models stream token by token: the marker for a sentence that ended
+		// on 。 often arrives in a later delta. Hold the sentence until the
+		// text after it can no longer become that marker. A line break ends
+		// the sentence outright.
+		if !lineBreak && citationMayFollow(g.pending[cut:]) {
+			break
 		}
 		sentence := string(g.pending[:cut])
 		g.pending = g.pending[cut:]
@@ -500,20 +595,20 @@ func (g *personaStanceGate) verifySentence(sentence string) string {
 		return sentence
 	}
 	bare := stanceCitationPattern.ReplaceAllString(sentence, "")
-	cited := false
 	for _, match := range stanceLibraryCitation.FindAllStringSubmatch(sentence, -1) {
 		n, err := strconv.Atoi(match[1])
 		if err != nil || n < 1 || n > len(g.hits) {
 			continue
 		}
-		cited = true
 		// Every cited utterance must support the sentence; one contradiction
 		// withholds it even when another citation happens to agree.
 		if !sentenceGroundedInSource(g.hits[n-1].Text, bare) {
-			return ""
+			if strings.HasSuffix(sentence, "\n") {
+				return personaWithheldNotice + "\n"
+			}
+			return personaWithheldNotice
 		}
 	}
 	// Uncited sentences are outside deterministic reach and stay released.
-	_ = cited
 	return sentence
 }

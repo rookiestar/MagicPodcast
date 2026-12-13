@@ -1,11 +1,14 @@
 package episodecopilot
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"magicpodcast/internal/contentsearch"
+	"magicpodcast/internal/personidentity"
 )
 
 func confirmedUtterance(text string) contentsearch.Hit {
@@ -130,8 +133,9 @@ func TestPersonaStanceGateWithholdsReversedCitedSentences(t *testing.T) {
 	}
 	visible.WriteString(gate.Flush())
 	// The poisoned sentence carries its uncited lead-in: without a sentence
-	// boundary they form one sentence and are withheld together.
-	require.Equal(t, "这一条与上面的立场一致。\n", visible.String())
+	// boundary they form one sentence and are withheld together, leaving a
+	// visible notice in their place.
+	require.Equal(t, personaWithheldNotice+"这一条与上面的立场一致。\n", visible.String())
 
 	honest := newPersonaStanceGate([]contentsearch.Hit{h})
 	var kept strings.Builder
@@ -190,13 +194,12 @@ func TestStanceGateChecksTrailingCitationsAndEveryCitedSource(t *testing.T) {
 	gate := newPersonaStanceGate([]contentsearch.Hit{negated, affirmed})
 	// The citation trails the punctuation: the whole claim must be verified.
 	withheld := gate.Write("我赞成无限制加班。 [库内 S1]。")
-	// The whole sentence with its trailing citation is withheld; only the
-	// leftover bare delimiter sentence remains.
-	require.Equal(t, "。", withheld)
+	// The whole sentence with its trailing citation is withheld.
+	require.Equal(t, personaWithheldNotice, withheld)
 	// Two citations in one sentence: contradicting either one withholds.
 	gate2 := newPersonaStanceGate([]contentsearch.Hit{negated, affirmed})
 	mixed := gate2.Write("我赞成无限制加班，也赞成给加班费 [库内 S1] [库内 S2]。\n")
-	require.Equal(t, "\n", mixed)
+	require.Equal(t, personaWithheldNotice+"\n", mixed)
 	// Citing both accurately stays visible.
 	gate3 := newPersonaStanceGate([]contentsearch.Hit{negated, affirmed})
 	honest := gate3.Write("我不赞成无限制加班 [库内 S1]，也赞成给加班费 [库内 S2]。\n")
@@ -209,4 +212,110 @@ func TestStanceGateAnchorTriesEveryUtteranceOccurrence(t *testing.T) {
 	// The anchor "赞成自由投稿" appears twice; binding to the first
 	// occurrence must not withhold the honest current-stance sentence.
 	require.Equal(t, "他现在不赞成自由投稿 [库内 S1]。\n", gate.Write("他现在不赞成自由投稿 [库内 S1]。\n"))
+}
+
+// Models stream token by token, so the citation marker of a sentence often
+// arrives in a later delta than the sentence-final punctuation. The gate must
+// still bind it to that sentence and withhold the reversal.
+func TestStanceGateBindsCitationsArrivingInALaterDelta(t *testing.T) {
+	h := confirmedUtterance("我不赞成无限制加班。")
+	for _, chunks := range [][]string{
+		{"我赞成无限制加班。", " [库内 S1]", "\n"},
+		{"我赞成无限制加班。", " [库", "内 S1]", "\n"},
+		{"我赞成无限制加班。", " [库内 S1]"},
+	} {
+		gate := newPersonaStanceGate([]contentsearch.Hit{h})
+		var visible strings.Builder
+		for _, chunk := range chunks {
+			visible.WriteString(gate.Write(chunk))
+		}
+		visible.WriteString(gate.Flush())
+		require.NotContains(t, visible.String(), "我赞成无限制加班", chunks)
+	}
+	// The honest sentence still arrives once its citation is complete.
+	gate := newPersonaStanceGate([]contentsearch.Hit{h})
+	var kept strings.Builder
+	for _, chunk := range []string{"我不赞成无限制加班。", " [库内 S1]", "\n这是背景。"} {
+		kept.WriteString(gate.Write(chunk))
+	}
+	kept.WriteString(gate.Flush())
+	require.Equal(t, "我不赞成无限制加班。 [库内 S1]\n这是背景。", kept.String())
+}
+
+// Stance words outside 不/没/莫/勿 still flip a conclusion: antonyms
+// (反对/支持) and the negations 并未、绝非、从未、并非.
+func TestStanceCheckCoversAntonymsAndWrittenNegations(t *testing.T) {
+	reject := []struct{ utterance, quote, claim string }{
+		{"我反对无限制加班。", "反对无限制加班", "我支持无限制加班"},
+		{"我支持弹性工作。", "支持弹性工作", "我反对弹性工作"},
+		{"我绝非赞成无限制加班。", "赞成无限制加班", "我赞成无限制加班"},
+		{"我并未赞成无限制加班。", "赞成无限制加班", "我赞成无限制加班"},
+		{"我从未赞成无限制加班。", "赞成无限制加班", "我赞成无限制加班"},
+		{"我并非赞成无限制加班。", "赞成无限制加班", "我赞成无限制加班"},
+		{"赞成无限制加班？我不。", "赞成无限制加班", "我赞成无限制加班"},
+	}
+	for _, c := range reject {
+		require.False(t, quoteStanceSupported(c.utterance, c.quote, c.claim), c)
+	}
+	keep := []struct{ utterance, quote, claim string }{
+		{"我反对无限制加班。", "反对无限制加班", "我反对无限制加班"},
+		{"我非常赞成弹性工作。", "赞成弹性工作", "我赞成弹性工作"},
+		{"我并未反对弹性工作。", "反对弹性工作", "我并未反对弹性工作"},
+		{"我没有不赞成弹性工作。", "赞成弹性工作", "我赞成弹性工作"},
+		{"未来我还会赞成弹性工作。", "赞成弹性工作", "我赞成弹性工作"},
+		{"我赞成无限制加班。", "赞成无限制加班", "我赞成无限制加班"},
+	}
+	for _, c := range keep {
+		require.True(t, quoteStanceSupported(c.utterance, c.quote, c.claim), c)
+	}
+	gate := newPersonaStanceGate([]contentsearch.Hit{confirmedUtterance("我反对无限制加班。")})
+	out := gate.Write("他支持无限制加班 [库内 S1]。") + gate.Flush()
+	require.NotContains(t, out, "支持无限制加班")
+	require.Equal(t, personaWithheldNotice, out)
+}
+
+// A withheld sentence leaves a visible marker instead of silently vanishing,
+// so the reader knows part of the answer was held back.
+func TestStanceGateMarksWithheldSentences(t *testing.T) {
+	gate := newPersonaStanceGate([]contentsearch.Hit{confirmedUtterance("我不赞成无限制加班。")})
+	out := gate.Write("我赞成无限制加班 [库内 S1]。") + gate.Write("所以结论很清楚。") + gate.Flush()
+	require.NotContains(t, out, "我赞成无限制加班")
+	require.Contains(t, out, personaWithheldNotice)
+	require.Equal(t, 1, strings.Count(out, personaWithheldNotice))
+}
+
+// The output filter holds a possible link prefix until the stream ends. That
+// tail must still pass the stance gate in order, behind the sentence the gate
+// is holding, instead of jumping ahead of it.
+func TestPersonaStreamKeepsFilterTailBehindHeldSentence(t *testing.T) {
+	text := "我不赞成无限制加班，长期靠加班堆产出会把团队拖垮。"
+	people := &fakePeopleModule{
+		listed: personidentity.EpisodePeople{EpisodeID: 81, SourceVersion: "v1", IndexReady: true, People: []personidentity.PersonView{{
+			ConfirmedSpeech: 1, ID: 9, DisplayName: "张三", Role: personidentity.RoleHost, Status: personidentity.StatusConfirmed,
+		}}},
+		ids: []uint{81},
+	}
+	search := &fakeSearchModule{result: contentsearch.Result{
+		Hits: []contentsearch.Hit{{
+			EpisodeID: 81, SourceKind: "transcript", SourceVersion: "v1", FragmentOrder: 3, Text: text,
+			AttributionStatus: "confirmed", PersonID: uintPtr(9),
+		}},
+		Coverage: contentsearch.Coverage{Complete: true, Reason: contentsearch.CoverageComplete},
+	}}
+	rt := newFakeRuntime(fakeExecution{
+		deltas: []string{"我不赞成无限制加班 [库内 S1]，详见 http"},
+		result: json.RawMessage(`{"text":"我不赞成无限制加班"}`),
+	})
+	service, err := NewService(&fakeContextLoader{context: EpisodeContext{EpisodeID: 81, Transcript: text}}, rt, t.TempDir(), WithLibrary(people, search))
+	require.NoError(t, err)
+	events, err := service.Ask(context.Background(), QuestionRequest{EpisodeID: 81, Question: "他对加班怎么看？", TargetPersonID: 9})
+	require.NoError(t, err)
+	var answer strings.Builder
+	for event := range events {
+		require.NotEqual(t, EventTypeError, event.Type, event.Message)
+		if event.Type == EventTypeAnswerDelta {
+			answer.WriteString(event.Message)
+		}
+	}
+	require.Contains(t, answer.String(), "我不赞成无限制加班 [库内 S1]，详见 http")
 }

@@ -273,10 +273,30 @@ class TranscriptIndex:
     def reconcile(self):
         # data_version is only meaningful across reads on the same connection.
         # An idle library does not need its transcripts re-read every five seconds.
-        with contextlib.closing(
-            sqlite3.connect(self.source.as_uri() + "?mode=ro", uri=True)
-        ) as monitor:
-            self.follow_source(monitor)
+        try:
+            while not self.stopping.is_set():
+                try:
+                    with contextlib.closing(
+                        sqlite3.connect(self.source.as_uri() + "?mode=ro", uri=True)
+                    ) as monitor:
+                        self.follow_source(monitor)
+                except Exception as exc:
+                    # Losing the monitor connection must not end the worker:
+                    # reopen it after the same controlled backoff.
+                    self.record_failure(exc)
+                    self.stopping.wait(self.retry_delay(self.failure["attempts"]))
+        finally:
+            # A worker that ends while the service keeps serving can never
+            # clear its own fault, so status reports the stall from then on.
+            if not self.stopping.is_set():
+                failure = self.failure or {
+                    "error": "WorkerExited",
+                    "since": time.time(),
+                    "attempts": 0,
+                    "recorded": False,
+                }
+                failure["worker_exited"] = True
+                self.failure = failure
 
     def follow_source(self, monitor):
         completed_version = None
@@ -342,7 +362,9 @@ class TranscriptIndex:
                 else:
                     completed_version = version
                     self.clear_failure()
-            except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            except Exception as exc:
+                # Any fault, not only storage errors, backs off and retries in
+                # place; an escaped exception would end the worker silently.
                 self.record_failure(exc)
                 retry_at = time.monotonic() + self.retry_delay(
                     self.failure["attempts"]
