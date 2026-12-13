@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -8,7 +8,7 @@ const routes = ['/ready', '/discovery', '/api/v1/consumption/summary'];
 const maxExamples = 24;
 const asset = /\/__magicpodcast\/releases\/[A-Za-z0-9_-]+\/_next\/static\/[^\s"<>]+\.js/;
 
-export async function recordContinuity(origin, file, command, {
+export async function recordContinuity(origin, file, deploy, {
   interval = 1000, timeout = 2000, extraOrigins = [], followupMs = 0, requireHealthyStart = false,
 } = {}) {
   const origins = [origin, ...extraOrigins].map(value => {
@@ -63,16 +63,16 @@ export async function recordContinuity(origin, file, command, {
     report.rounds++;
   }
 
+  let deploymentError;
   await round(true);
   if (requireHealthyStart && report.failedRequests > 0) {
     report.deploymentExit = 1;
   } else {
     let done = false;
-    const child = spawn(command[0], command.slice(1), { stdio: 'inherit' });
-    const deployment = new Promise(resolve => {
-      child.once('error', () => resolve(127));
-      child.once('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
-    }).then(code => { done = true; return code; });
+    const deployment = Promise.resolve().then(deploy).catch(error => {
+      deploymentError = error;
+      return 1;
+    }).finally(() => { done = true; });
     while (!done) {
       await Promise.race([sleep(interval, undefined, { ref: false }), deployment]);
       if (!done) await round();
@@ -102,7 +102,28 @@ export async function recordContinuity(origin, file, command, {
     if (requireHealthyStart) throw error;
     console.error(`Could not persist cutover evidence: ${error.message}`);
   }
+  if (deploymentError) throw deploymentError;
   return report;
+}
+
+function runCommand([executable, ...args]) {
+  return new Promise(resolve => {
+    const child = spawn(executable, args, { stdio: 'inherit' });
+    child.once('error', () => resolve(127));
+    child.once('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
+  });
+}
+
+async function runWithCutoverReport(command, file) {
+  const exit = await runCommand(command);
+  const report = await readFile(file, 'utf8').catch(error => {
+    // A failure during preparation never enters the cutover window.
+    if (exit && error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (report === null) return { deploymentExit: exit };
+  const evidence = JSON.parse(report);
+  return { ...evidence, deploymentExit: exit || evidence.deploymentExit };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
@@ -114,12 +135,16 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     try {
       const requireContinuity = process.env.MAGICPODCAST_ROLLING_RELEASE === 'true';
       const clientOrigin = process.env.MAGICPODCAST_CUTOVER_CLIENT_ORIGIN;
-      const report = await recordContinuity(origin, file, command, {
-        extraOrigins: clientOrigin ? [clientOrigin] : [],
-        followupMs: requireContinuity ? 60000 : 0,
-        requireHealthyStart: requireContinuity,
-      });
-      const summary = `Cutover probes: ${report.requests} requests, ${report.failedRequests} failures, ${report.rounds} rounds.`;
+      const report = process.env.MAGICPODCAST_CUTOVER_REPORT === file
+        ? await runWithCutoverReport(command, file)
+        : await recordContinuity(origin, file, () => runCommand(command), {
+          extraOrigins: clientOrigin ? [clientOrigin] : [],
+          followupMs: requireContinuity ? 60000 : 0,
+          requireHealthyStart: requireContinuity,
+        });
+      const summary = report.rounds === undefined
+        ? 'Cutover probes did not run before deployment stopped.'
+        : `Cutover probes: ${report.requests} requests, ${report.failedRequests} failures, ${report.rounds} rounds.`;
       console.log(summary);
       if (report.failedRequests && process.env.GITHUB_ACTIONS) console.log(`::warning::${summary}`);
       if (process.env.GITHUB_STEP_SUMMARY) {

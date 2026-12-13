@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { recordContinuity } from '../record-release-continuity.mjs';
 import { retainReleaseAssets } from '../retain-release-assets.mjs';
@@ -131,13 +132,76 @@ test('samples before, during and after deployment, records 502 and returns the o
     res.end(JSON.stringify({ success: true, data: { counts: {} } }));
   });
   const reportPath = join(root, 'cutover.json');
-  const report = await recordContinuity(url(fixture.address().port, '/'), reportPath,
-    [process.execPath, '-e', 'setTimeout(() => process.exit(7), 160)'], { interval: 20 });
+  const report = await recordContinuity(url(fixture.address().port, '/'), reportPath, async () => {
+    await sleep(160);
+    return 7;
+  }, { interval: 20 });
   assert.equal(report.deploymentExit, 7);
   assert.equal(report.previousAssetChecked, true);
   assert.ok(report.rounds >= 3);
   assert.deepEqual(report.failures.map(item => [item.route, item.status]), [['/ready', 502], [assetFor('old'), 404]]);
   assert.deepEqual(JSON.parse(await readFile(reportPath, 'utf8')), report);
+});
+
+test('the deploy launcher reports only probes recorded by the cutover, including when earlier preparation fails', async t => {
+  const root = await temp(t);
+  const requests = [];
+  let phase = 'build';
+  const fixture = await listen(t, (req, res) => {
+    if (req.url === '/prepared') {
+      phase = 'before cutover';
+      return res.end();
+    }
+    if (req.url === '/publish') {
+      phase = 'after cutover';
+      return res.end();
+    }
+    requests.push([phase, req.url]);
+    if (req.url === '/ready') return res.end(JSON.stringify({ status: 'ok' }));
+    if (req.url === '/discovery') {
+      return res.end(`<script src="${assetFor(phase === 'before cutover' ? 'old' : 'new')}"></script>`);
+    }
+    if (req.url === assetFor('old')) return res.end('archived');
+    res.end(JSON.stringify({ success: true, data: { counts: {} } }));
+  });
+  const origin = url(fixture.address().port, '/');
+  const reportPath = join(root, 'cutover.json');
+  const recorder = new URL('../record-release-continuity.mjs', import.meta.url);
+  const command = (source, ...args) => exec(process.execPath, [
+    fileURLToPath(recorder), origin, reportPath, '--',
+    process.execPath, '--input-type=module', '-e', source, ...args,
+  ], { env: {
+    ...process.env, MAGICPODCAST_CUTOVER_REPORT: reportPath, MAGICPODCAST_ROLLING_RELEASE: 'true',
+    GITHUB_STEP_SUMMARY: '',
+  } });
+
+  await assert.rejects(command('process.exitCode = 7'), error => {
+    assert.equal(error.code, 7);
+    assert.match(error.stdout, /Cutover probes did not run/);
+    return true;
+  });
+  assert.deepEqual(requests, []);
+  await assert.rejects(readFile(reportPath), { code: 'ENOENT' });
+
+  const result = await command(`
+    import { setTimeout as sleep } from 'node:timers/promises';
+    const [module, origin, reportPath] = process.argv.slice(1);
+    const { recordContinuity } = await import(module);
+    await sleep(1100);
+    await fetch(new URL('/prepared', origin));
+    await recordContinuity(origin, reportPath, async () => {
+      await fetch(new URL('/publish', origin));
+      return 0;
+    }, { interval: 20, followupMs: 40, requireHealthyStart: true });
+  `, recorder.href, origin, reportPath);
+  const report = JSON.parse(await readFile(reportPath, 'utf8'));
+  assert.equal(report.failedRequests, 0);
+  assert.equal(report.requests, requests.length);
+  assert.ok(requests.every(([phase]) => phase !== 'build'));
+  assert.ok(requests.some(([phase, path]) => phase === 'before cutover' && path === '/ready'));
+  assert.ok(requests.some(([phase, path]) => phase === 'after cutover' && path === '/ready'));
+  assert.deepEqual(requests.at(-1), ['after cutover', assetFor('old')]);
+  assert.match(result.stdout, /Cutover probes: \d+ requests, 0 failures/);
 });
 
 async function fixturePair(t, releaseId, directory) {
