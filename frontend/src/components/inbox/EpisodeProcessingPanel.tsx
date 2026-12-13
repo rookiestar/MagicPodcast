@@ -593,6 +593,8 @@ function EpisodeProcessingPanel({
       ? "episode_notes"
       : null;
   const transcriptAvailable = currentArtifact?.capabilities.transcript === true;
+  const audioRetrying = run?.current_step === "audio_prepare" && Boolean(run.next_attempt_at);
+  const audioRetryLabel = "音频下载中断，正在重试";
   const audioPreparing =
     run?.current_step === "audio_prepare" ||
     audioAsset?.status === "queued" ||
@@ -689,8 +691,9 @@ function EpisodeProcessingPanel({
     : scheduleStatus.enabled
       ? `已启用 · 每批 ${scheduleStatus.batch_size} 集`
       : "未启用";
-  const processingStatusLabel =
-    isLoading && !run && !audioAsset
+  const processingStatusLabel = audioRetrying
+    ? audioRetryLabel
+    : isLoading && !run && !audioAsset
       ? "正在读取"
       : run
         ? run.current_step === "audio_prepare"
@@ -925,8 +928,10 @@ function EpisodeProcessingPanel({
             ? "等待智能纪要"
             : run?.status === "waiting_external"
               ? "等待妙记"
-              : audioPreparing
-                ? "准备音频"
+              : audioRetrying
+                ? "重试下载"
+                : audioPreparing
+                  ? "准备音频"
                 : "转写中",
       };
     }
@@ -948,6 +953,7 @@ function EpisodeProcessingPanel({
   }, [
     audioAsset,
     audioPreparing,
+    audioRetrying,
     currentArtifact,
     isLoading,
     isMinutesResyncFailure,
@@ -1095,6 +1101,7 @@ function EpisodeProcessingPanel({
     if (run?.status === "failed") return isMinutesResyncFailure ? "智能纪要同步失败" : "转写失败";
     if (run?.status === "cancelled") return "转写已取消";
     if (run?.status === "completed") return "转写已完成";
+    if (audioRetrying) return audioRetryLabel;
     if (audioPreparing) return "正在准备音频";
     if (run?.status === "queued") return "转写已排队";
     if (isActive(run)) {
@@ -1467,7 +1474,7 @@ function EpisodeProcessingPanel({
             {currentArtifact && runActive && (
               <span className={styles.processingUpdate} role="status">
                 <IconClock size={16} aria-hidden="true" />
-                {isMutating || !selectedArtifactContent || historicalSource
+                {isMutating || audioRetrying || !selectedArtifactContent || historicalSource
                   ? processingStateTitle
                   : run?.current_step === "minutes_enrichment"
                     ? "等待飞书智能纪要"
@@ -1595,14 +1602,14 @@ function EpisodeProcessingPanel({
               </div>
             )}
 
-            {isActive(run) && run.next_attempt_at && (
+            {isActive(run) && run.next_attempt_at && !audioRetrying && (
               <div className={styles.processingHint} role="status">
                 自动重试：{formatUpdatedAt(run.next_attempt_at)}（已尝试{" "}
                 {run.attempt_count}/{run.max_attempts} 次）
               </div>
             )}
 
-            {run?.error_message && (
+            {run?.error_message && !audioRetrying && (
               <div
                 className={
                   run.status === "cancelled"

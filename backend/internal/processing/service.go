@@ -297,6 +297,10 @@ func (s *Service) completeAudioPreparation(
 				"audio_digest":     input.AudioDigest,
 				"pipeline_version": input.PipelineVersion,
 				"current_step":     "",
+				"next_attempt_at":  nil,
+				"error_code":       "",
+				"error_message":    "",
+				"error_retryable":  false,
 				"updated_at":       s.now().UTC(),
 			})
 		if update.Error != nil {
@@ -318,16 +322,7 @@ func (s *Service) failAudioPreparation(
 	message string,
 	retryable bool,
 ) error {
-	var run models.EpisodeProcessingRun
-	err := s.db.WithContext(ctx).
-		Where(
-			"episode_id = ? AND status = ? AND current_step = ?",
-			episodeID,
-			models.ProcessingRunStatusQueued,
-			StepAudioPreparation,
-		).
-		Order("created_at DESC, id DESC").
-		First(&run).Error
+	run, err := s.findAudioPreparationRun(ctx, episodeID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
 	}
@@ -343,6 +338,14 @@ func (s *Service) failAudioPreparation(
 		message = "episode audio preparation failed"
 	}
 	return s.failRun(ctx, run.ID, code, message, retryable, s.now().UTC())
+}
+
+func (s *Service) findAudioPreparationRun(ctx context.Context, episodeID uint) (models.EpisodeProcessingRun, error) {
+	var run models.EpisodeProcessingRun
+	err := s.db.WithContext(ctx).
+		Where("episode_id = ? AND status = ? AND current_step = ?", episodeID, models.ProcessingRunStatusQueued, StepAudioPreparation).
+		First(&run).Error
+	return run, err
 }
 
 func (s *Service) listAudioPreparationRuns(
@@ -698,6 +701,10 @@ func processingActionSuggestion(
 	externalResultUnresolved bool,
 ) string {
 	switch run.ErrorCode {
+	case AudioErrorHTTPStatus:
+		return "音频来源拒绝访问或文件已下架，请检查原音频链接。"
+	case AudioErrorFormatUnsupported, AudioErrorContentTypeInvalid:
+		return "音频来源返回了不支持的格式，请检查原音频链接。"
 	case "audio_not_ready", "audio_digest_mismatch":
 		return "请重新准备受管音频后再开始加工。"
 	case "lark_cli_unavailable":
@@ -1127,6 +1134,16 @@ func (s *Service) CancelProcessingRun(
 			})
 		if update.Error != nil {
 			return fmt.Errorf("cancel processing run: %w", update.Error)
+		}
+		if run.CurrentStep == StepAudioPreparation && run.NextAttemptAt != nil {
+			if err := tx.Model(&models.EpisodeAudioAsset{}).
+				Where("episode_id = ? AND status = ?", run.EpisodeID, models.EpisodeAudioAssetStatusQueued).
+				Updates(map[string]any{
+					"status":     models.EpisodeAudioAssetStatusFailed,
+					"updated_at": now,
+				}).Error; err != nil {
+				return fmt.Errorf("cancel pending audio download: %w", err)
+			}
 		}
 		if err := loadProcessingRun(tx, runID, &run); err != nil {
 			return fmt.Errorf("reload cancelled processing run: %w", err)

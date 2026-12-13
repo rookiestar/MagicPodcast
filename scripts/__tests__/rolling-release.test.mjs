@@ -1,0 +1,194 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { execFile, spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
+import test from 'node:test';
+import { promisify } from 'node:util';
+import { recordContinuity } from '../record-release-continuity.mjs';
+import { retainReleaseAssets } from '../retain-release-assets.mjs';
+import { releaseTargetFile, switchReleasePair } from '../switch-release-pair.mjs';
+
+const exec = promisify(execFile);
+const url = (port, route) => `http://127.0.0.1:${port}${route}`;
+const assetFor = release => `/__magicpodcast/releases/${release}/_next/static/page.js`;
+
+async function temp(t) {
+  const root = await mkdtemp(join(tmpdir(), 'release-switch-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  return root;
+}
+
+async function listen(t, handler) {
+  const server = createServer(handler);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  return server;
+}
+
+function ready(pair) {
+  return { status: 'ok', database: 'ok', release_id: pair.releaseId, frontend_build_id: pair.frontendBuildId,
+    schema_version: pair.schemaVersion, data_profile: 'fixture' };
+}
+
+test('publishes immutable static files atomically and rejects symlinks and path traversal', async t => {
+  const root = await temp(t);
+  const built = join(root, 'build');
+  await mkdir(join(built, 'static'), { recursive: true });
+  await writeFile(join(built, 'static/page.js'), 'first');
+  const store = join(root, 'asset-store');
+  await Promise.all([retainReleaseAssets(store, 'release-a', built), retainReleaseAssets(store, 'release-a', built)]);
+  const saved = join(store, 'release-a', '_next/static/page.js');
+  assert.equal(await readFile(saved, 'utf8'), 'first');
+  await writeFile(join(built, 'static/page.js'), 'changed');
+  await retainReleaseAssets(store, 'release-a', built);
+  assert.equal(await readFile(saved, 'utf8'), 'first');
+  await assert.rejects(retainReleaseAssets(store, '../invalid', built), /Invalid release ID/);
+  await symlink('/dev/null', join(built, 'static/link.js'));
+  await assert.rejects(retainReleaseAssets(store, 'release-b', built), /only files and directories/);
+  await assert.rejects(readFile(join(store, 'release-b/_next/static/page.js')), { code: 'ENOENT' });
+});
+
+test('samples before, during and after deployment, records 502 and returns the original deployment status', async t => {
+  const root = await temp(t);
+  let checks = 0;
+  const fixture = await listen(t, (req, res) => {
+    if (req.url === '/ready') {
+      checks++;
+      res.statusCode = checks === 2 ? 502 : 200;
+      return res.end(JSON.stringify({ status: 'ok' }));
+    }
+    if (req.url === '/discovery') return res.end(`<script src="${assetFor('old')}"></script>`);
+    if (req.url === assetFor('old')) {
+      res.statusCode = 404;
+      return res.end();
+    }
+    res.end(JSON.stringify({ success: true, data: { counts: {} } }));
+  });
+  const reportPath = join(root, 'cutover.json');
+  const report = await recordContinuity(url(fixture.address().port, '/'), reportPath,
+    [process.execPath, '-e', 'setTimeout(() => process.exit(7), 160)'], { interval: 20 });
+  assert.equal(report.deploymentExit, 7);
+  assert.equal(report.previousAssetChecked, true);
+  assert.ok(report.rounds >= 3);
+  assert.deepEqual(report.failures.map(item => [item.route, item.status]), [['/ready', 502], [assetFor('old'), 404]]);
+  assert.deepEqual(JSON.parse(await readFile(reportPath, 'utf8')), report);
+});
+
+async function fixturePair(t, releaseId, directory) {
+  const pair = { releaseId, frontendBuildId: `build-${releaseId}`, schemaVersion: 41 };
+  let accepting = true;
+  let brokenViaProxy = false;
+  let openStream;
+  const streamStarted = new Promise(resolve => { openStream = resolve; });
+  const handler = (req, res) => {
+    if (req.url === '/ready') {
+      res.statusCode = accepting && !(brokenViaProxy && req.headers.host === 'frontend') ? 200 : 503;
+      return res.end(JSON.stringify(ready(pair)));
+    }
+    if (req.url === '/discovery') return res.end(`<script src="${assetFor(releaseId)}"></script>`);
+    if (req.url === assetFor(releaseId)) return res.end(releaseId);
+    if (req.url === '/api/v1/stream') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('data: start\n\n');
+      openStream();
+      setTimeout(() => res.end('data: finish\n\n'), 900);
+      return;
+    }
+    res.end(JSON.stringify({ success: true, data: { counts: {} } }));
+  };
+  pair.frontendPort = (await listen(t, handler)).address().port;
+  pair.backendPort = (await listen(t, handler)).address().port;
+  await mkdir(join(directory, releaseId, '_next/static'), { recursive: true });
+  await writeFile(join(directory, releaseId, '_next/static/page.js'), releaseId);
+  return {
+    pair, streamStarted,
+    accepting: value => { accepting = value; },
+    brokenViaProxy: value => { brokenViaProxy = value; },
+  };
+}
+
+test('real nginx keeps requests, previous assets and streams available through cutover and rollback', async t => {
+  let nginxBin;
+  try {
+    nginxBin = (await exec('sh', ['-c', 'command -v nginx'])).stdout.trim();
+  } catch {
+    t.skip('nginx is not installed');
+    return;
+  }
+  const root = await temp(t);
+  const assets = join(root, 'assets');
+  const incumbent = await fixturePair(t, 'old', assets);
+  const candidate = await fixturePair(t, 'new', assets);
+  const reserved = [createServer(), createServer(), createServer()];
+  for (const held of reserved) {
+    held.listen(0, '127.0.0.1');
+    await once(held, 'listening');
+  }
+  const [ingressPort, frontendProxy, backendProxy] = reserved.map(held => held.address().port);
+  for (const held of reserved) await new Promise(resolve => held.close(resolve));
+  const targetFile = join(root, 'targets.json');
+  const nginxConfig = join(root, 'nginx.conf');
+  await writeFile(targetFile, releaseTargetFile(incumbent.pair));
+  const proxyBin = join(root, 'release-proxy');
+  await exec('go', ['-C', 'backend', 'build', '-o', proxyBin, './cmd/release-proxy'], { timeout: 120_000 });
+  const proxy = spawn(proxyBin, ['-targets', targetFile, '-frontend-port', String(frontendProxy),
+    '-backend-port', String(backendProxy)], { stdio: 'ignore' });
+  t.after(() => proxy.kill('SIGTERM'));
+  await writeFile(nginxConfig, [
+    `pid ${root}/nginx.pid;`, `error_log ${root}/error.log;`, 'events { worker_connections 128; }',
+    `http { access_log off; server { listen 127.0.0.1:${ingressPort};`,
+    `location ^~ /__magicpodcast/releases/ { alias ${assets}/; }`,
+    `location /api/v1/ { proxy_pass http://127.0.0.1:${backendProxy}; proxy_buffering off; }`,
+    `location / { proxy_set_header Host frontend; proxy_pass http://127.0.0.1:${frontendProxy}; } } }`,
+  ].join('\n'));
+  const nginx = spawn(nginxBin, ['-p', root, '-c', nginxConfig, '-g', 'daemon off;'], { stdio: 'ignore' });
+  t.after(async () => {
+    if (nginx.exitCode !== null || nginx.signalCode !== null) return;
+    const stopped = once(nginx, 'exit');
+    nginx.kill('SIGTERM');
+    await Promise.race([stopped, sleep(2000, undefined, { ref: false })]);
+    if (nginx.exitCode === null && nginx.signalCode === null) nginx.kill('SIGKILL');
+  });
+  for (let attempt = 0; attempt < 40; attempt++) {
+    try {
+      if ((await fetch(url(ingressPort, '/ready'))).ok) break;
+    } catch { /* nginx is starting */ }
+    await sleep(25);
+  }
+  const config = {
+    previous: incumbent.pair, candidate: candidate.pair, profile: 'fixture', targetFile, ingressPort,
+  };
+  candidate.accepting(false);
+  await assert.rejects(switchReleasePair(config), /HTTP 503/);
+  assert.equal(await readFile(targetFile, 'utf8'), releaseTargetFile(incumbent.pair));
+  candidate.accepting(true);
+  candidate.brokenViaProxy(true);
+  await assert.rejects(switchReleasePair(config), /HTTP 503/);
+  assert.equal(await readFile(targetFile, 'utf8'), releaseTargetFile(incumbent.pair));
+  assert.equal((await (await fetch(url(ingressPort, '/ready'))).json()).release_id, 'old');
+  candidate.brokenViaProxy(false);
+
+  const stream = fetch(url(ingressPort, '/api/v1/stream')).then(response => response.text());
+  await incumbent.streamStarted;
+  const traffic = Promise.all(Array.from({ length: 4 }, async () => {
+    for (let i = 0; i < 90; i++) {
+      const route = ['/ready', '/api/v1/consumption/summary', assetFor('old')][i % 3];
+      const response = await fetch(url(ingressPort, route));
+      assert.equal(response.status, 200);
+      await response.text();
+      await sleep(15);
+    }
+  }));
+  await switchReleasePair(config);
+  assert.equal(await (await fetch(url(ingressPort, assetFor('old')))).text(), 'old');
+  assert.equal((await (await fetch(url(ingressPort, '/ready'))).json()).release_id, 'new');
+  assert.equal(await stream, 'data: start\n\ndata: finish\n\n');
+  await switchReleasePair({ ...config, previous: candidate.pair, candidate: incumbent.pair });
+  await traffic;
+  assert.equal((await (await fetch(url(ingressPort, '/ready'))).json()).release_id, 'old');
+});

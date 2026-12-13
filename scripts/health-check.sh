@@ -242,7 +242,7 @@ echo "-------------------------------------------"
 # When the daily launchd job is configured, reuse its non-secret destination
 # settings so an interactive health check does not report a false
 # "unconfigured" state merely because the shell has no launchd environment.
-backup_plist="$HOME/Library/LaunchAgents/com.magicpodcast.backup.plist"
+backup_plist="${MAGICPODCAST_BACKUP_PLIST:-$HOME/Library/LaunchAgents/com.magicpodcast.backup.plist}"
 if [ -z "${MAGICPODCAST_OFFSITE_DIR:-}" ] && [ "$(uname)" = "Darwin" ] && command -v plutil >/dev/null 2>&1 && [ -f "$backup_plist" ]; then
   launchd_offsite_dir="$(plutil -extract EnvironmentVariables.MAGICPODCAST_OFFSITE_DIR raw -o - "$backup_plist" 2>/dev/null || true)"
   launchd_recipient_file="$(plutil -extract EnvironmentVariables.MAGICPODCAST_AGE_RECIPIENT_FILE raw -o - "$backup_plist" 2>/dev/null || true)"

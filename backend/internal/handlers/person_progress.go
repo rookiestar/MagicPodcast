@@ -159,6 +159,12 @@ func personPreparationError(err error) (string, string) {
 		return "PERSON_SOURCE_CHANGED", "人物资料或逐字稿已更新，请重新读取后核对。"
 	case personidentity.FailureDeadline:
 		return "PERSON_PREPARATION_TIMEOUT", "识别超时，请核对已保存结果后重试。"
+	case personidentity.FailureStallBeforeOutput:
+		return "PERSON_PREPARATION_STALLED", "识别服务迟迟没有开始输出，请核对已保存结果后重试。"
+	case personidentity.FailureStallDuringOutput:
+		return "PERSON_PREPARATION_STALLED", "识别输出中途停住了，请核对已保存结果后重试。"
+	case personidentity.FailureProfileUnavailable:
+		return "PERSON_RUNTIME_UNAVAILABLE", "当前账号暂时无法使用人物识别所需的模型，请检查账号权限。"
 	case personidentity.FailureRuntimeUnavailable:
 		return "PERSON_RUNTIME_UNAVAILABLE", "识别服务暂时无法连接，已有结果保留，可稍后重试。"
 	case personidentity.FailureAuthentication:

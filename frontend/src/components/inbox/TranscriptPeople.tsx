@@ -33,13 +33,14 @@ const preparationStages = [
 ] as const;
 
 // Waiting states mirror provider-neutral runtime phases. Heartbeats never
-// advance them: only the ready, activity, output, and reconnect signals do.
+// advance them: only the recognition and recovery signals do.
 const waitingPhases: Record<string, string> = {
   "": "正在连接识别服务",
   ready: "已提交，等待识别结果",
-  active: "已提交，等待识别结果",
+  active: "识别服务正在分析",
   generating: "正在生成建议",
   reconnecting: "连接暂时中断，正在重连",
+  retrying: "正在自动重试",
 };
 
 type PreparationState = {
@@ -47,7 +48,26 @@ type PreparationState = {
   started: number;
   phase: PersonRuntimePhase | "";
   willRetry?: boolean;
+  classification?: string;
+  retryReason?: string;
 };
+
+function recognitionRetryReason(classification?: string) {
+  if (classification === "stalled_before_output") return "上次识别迟迟没有开始输出";
+  if (classification === "stalled_during_output") return "上次识别输出中途停住了";
+  return "上次识别长时间没有新进展";
+}
+
+function recognitionWaitingMessage(preparation: PreparationState) {
+  if (preparation.phase !== "reconnecting" || preparation.willRetry !== false) {
+    return waitingPhases[preparation.phase] ?? waitingPhases[""];
+  }
+  switch (preparation.classification) {
+    case "authentication_failed": return "识别服务需要重新授权，正在核对已保存结果";
+    case "quota_exceeded": return "识别服务额度或频率受限，正在核对已保存结果";
+    default: return "识别服务连接失败，正在核对结果";
+  }
+}
 
 function beginPersonReadback(requestId: string | undefined, episodeId: number) {
   const started = performance.now();
@@ -57,7 +77,7 @@ function beginPersonReadback(requestId: string | undefined, episodeId: number) {
   });
 }
 
-function PreparationStatus({ preparation }: { preparation: PreparationState }) {
+function PreparationStatus({ preparation, requestId }: { preparation: PreparationState; requestId?: string }) {
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
     const update = () => setNow(performance.now());
@@ -69,11 +89,13 @@ function PreparationStatus({ preparation }: { preparation: PreparationState }) {
   const index = preparationStages.findIndex(([key]) => key === preparation.stage);
   const identifying = index < 0 || preparation.stage === "identify";
   const status = identifying
-    ? preparation.phase === "reconnecting" && preparation.willRetry === false ? "识别服务连接失败，正在核对结果" : waitingPhases[preparation.phase] ?? waitingPhases[""]
+    ? recognitionWaitingMessage(preparation)
     : `正在${preparationStages[index][1]}`;
   return <section className={styles.progress} aria-label="人物识别进度">
     <div className={styles.progressHeading}><span className={styles.spinner} aria-hidden="true" />
       <div><strong role="status">{status}</strong>
+        {identifying && preparation.retryReason && <p>{preparation.retryReason}</p>}
+        {requestId && (preparation.retryReason || preparation.phase === "reconnecting") && <p>识别编号 {requestId}</p>}
         <p aria-live="off">已用时 {String(Math.floor(elapsed / 60)).padStart(2, "0")}:{String(elapsed % 60).padStart(2, "0")}</p></div></div>
     <ol>{preparationStages.map(([key, title], i) => <li key={key} data-state={i < index ? "done" : i === index ? "active" : "waiting"}>
       <span className={styles.stepDot} aria-hidden="true">{i < index ? "✓" : ""}</span>
@@ -323,6 +345,7 @@ export function useTranscriptPeople(
     request.current = controller;
     const version = ++generation.current;
     let streamID: string | undefined;
+    let retried = false;
     recognitionRequestId.current = undefined;
     setOpen(true);
     setBusy("正在识别人物…");
@@ -344,7 +367,12 @@ export function useTranscriptPeople(
           setProgress((p) => p ? {...p, stage: event.stage!} : null);
         }
         if (event.type === "runtime" && event.runtime) {
-          setProgress((p) => p ? {...p, phase: event.runtime!.phase, willRetry: event.runtime!.will_retry} : null);
+          const { phase, will_retry: willRetry, classification } = event.runtime;
+          if (phase === "retrying") retried = true;
+          setProgress((p) => p ? {
+            ...p, phase, willRetry, classification,
+            retryReason: phase === "retrying" ? recognitionRetryReason(classification) : p.retryReason,
+          } : null);
         }
       });
       if (generation.current !== version || controller.signal.aborted) return;
@@ -355,9 +383,12 @@ export function useTranscriptPeople(
     } catch (e) {
       if (generation.current === version) {
         if (e instanceof PersonPreparationFailure && e.requestId) recognitionRequestId.current = e.requestId;
-        const failureText = e instanceof PersonPreparationFailure
-          ? `${e.message}（识别编号 ${e.requestId ?? "未知"}）`
+        const failureMessage = e instanceof PersonPreparationFailure
+          ? e.message
           : "识别连接中断，请核对已保存结果。";
+        const requestId = recognitionRequestId.current;
+        const failureText = failureMessage + (retried ? "本次已自动重试。" : "")
+          + (requestId ? `（识别编号 ${requestId}）` : "");
         await reconcile(version, controller.signal.aborted, people?.draft, failureText);
       }
     } finally {
@@ -608,7 +639,7 @@ export function useTranscriptPeople(
                 </button>
               </p>
             )}
-            {progress && <PreparationStatus preparation={progress} />}
+            {progress && <PreparationStatus preparation={progress} requestId={recognitionRequestId.current} />}
             <div hidden={!!progress}>
             <div className={styles.overview}>
               <span>{speakers.length} 位说话人</span>

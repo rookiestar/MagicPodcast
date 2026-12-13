@@ -1,8 +1,10 @@
 import { fixedCjk } from "../fixedCjk";
 import DiscoveryPageClient from "@/components/discovery/DiscoveryPageClient";
+import type { InitialRequestedReport } from "@/components/discovery/WorkflowReportWorkbench";
 import { resolveApiBaseUrl } from "@/lib/apiBaseUrl";
 import { getReportOpening } from "@/lib/discoveryReportOpening";
-import { INITIAL_DISCOVERY_REPORTS_PATH } from "@/lib/discoveryReports";
+import { fetchHomepageReportByJob, INITIAL_DISCOVERY_REPORTS_PATH } from "@/lib/discoveryReports";
+import { positiveID, singleParam } from "@/lib/navigationParams";
 import type { DiscoveryCandidate, HomepageReportsData } from "@/types/discovery";
 
 const INITIAL_CANDIDATE_LIMIT = 5;
@@ -70,6 +72,19 @@ async function loadInitialReports(showOpening: boolean): Promise<HomepageReports
   }
 }
 
+async function loadRequestedReport(jobID: number): Promise<InitialRequestedReport> {
+  try {
+    const report = await fetchHomepageReportByJob(jobID, {
+      baseURL: resolveApiBaseUrl(false),
+      signal: AbortSignal.timeout(INITIAL_FETCH_TIMEOUT_MS),
+    });
+    return { jobID, report };
+  } catch (error) {
+    const status = (error as { response?: { status?: number } } | null)?.response?.status;
+    return { jobID, failure: status === 404 ? "not-found" : "unavailable" };
+  }
+}
+
 async function reportWithin(
   report: Promise<HomepageReportsData | undefined>,
   budgetMs: number,
@@ -95,20 +110,38 @@ export default async function DiscoveryPage({ searchParams }: {
   for (const [key, value] of Object.entries(params)) {
     for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, item);
   }
+  const requestedJob = positiveID(singleParam(query, "report"));
   const pendingReports = loadInitialReports(!query.has("report"));
   // SQLite uses one connection. A short head start lets the report read
   // finish before the recent-candidate scan can occupy that connection.
   const earlyReports = await reportWithin(pendingReports, REPORT_HEAD_START_MS);
-  const initialCandidates = await loadInitialCandidates();
+  const defaultReports = earlyReports === REPORT_PENDING
+    ? undefined
+    : earlyReports?.today.length ? earlyReports.today : earlyReports?.latest;
+  const alreadyLoaded = defaultReports?.some(
+    (report) => report.job_id === requestedJob && !report.metadata_only && !report.opening_only,
+  );
+  const pendingRequestedReport = requestedJob && !alreadyLoaded
+    ? loadRequestedReport(requestedJob)
+    : undefined;
+  const [initialCandidates, initialRequestedReport] = await Promise.all([
+    loadInitialCandidates(),
+    pendingRequestedReport,
+  ]);
   // Include a report that finishes just after the candidates in the HTML.
   // A genuinely slow report can still stream independently.
   const initialReports = earlyReports === REPORT_PENDING
     ? await reportWithin(pendingReports, REPORT_JOIN_BUDGET_MS)
     : earlyReports;
+  // A late default list must not suspend the report already ready for this URL.
+  const reportList = initialReports === REPORT_PENDING
+    ? (initialRequestedReport ? undefined : pendingReports)
+    : initialReports;
   return (
     <DiscoveryPageClient
       initialCandidates={initialCandidates}
-      initialReports={initialReports === REPORT_PENDING ? pendingReports : initialReports}
+      initialReports={reportList}
+      initialRequestedReport={initialRequestedReport}
       initialHref={`/discovery${query.size ? `?${query}` : ""}`}
       headingFontClassName={fixedCjk.variable}
     />

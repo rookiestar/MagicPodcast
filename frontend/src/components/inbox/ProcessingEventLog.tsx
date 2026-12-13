@@ -28,6 +28,10 @@ const eventLabels: Record<string, string> = {
   failed: "失败", cancelled: "已取消", retry_scheduled: "等待重试",
 };
 
+function isAudioRetry(row: ProcessingRunEvent) {
+  return row.step === "audio_prepare" && row.kind === "retry_scheduled";
+}
+
 function rowsFor(detail: ProcessingRunDetail | null, audio: EpisodeAudioAsset | null) {
   const rows = [...(detail?.events ?? [])];
   const run = detail?.run;
@@ -48,12 +52,18 @@ function rowsFor(detail: ProcessingRunDetail | null, audio: EpisodeAudioAsset | 
   }
   // The API already orders sub-millisecond events by their full timestamps.
   // Stable sort keeps that precision when merging older lifecycle records.
-  return rows.sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at));
+  let attempt = rows.filter(isAudioRetry).length;
+  return rows
+    .sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at))
+    .map(row => isAudioRetry(row) ? { ...row, attempt: attempt-- } : row);
 }
 
 function eventText(row: ProcessingRunEvent) {
   const name = stepLabels[row.step] || row.step || "转写任务";
   if (row.kind === "milestone") return name;
+  if (isAudioRetry(row)) {
+    return `音频下载 · 第 ${row.attempt} 次失败`;
+  }
   if (row.kind === "started" && (row.attempt ?? 0) > 1) {
     return `${name} · 第 ${row.attempt} 次尝试`;
   }

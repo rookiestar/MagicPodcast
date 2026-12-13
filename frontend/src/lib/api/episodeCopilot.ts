@@ -45,7 +45,7 @@ function errorCode(error: unknown) {
   return undefined;
 }
 
-export type PersonRuntimePhase = "ready" | "active" | "generating" | "reconnecting";
+export type PersonRuntimePhase = "ready" | "active" | "generating" | "reconnecting" | "retrying";
 
 export type PersonPreparationEvent = {
   type: "stage" | "heartbeat" | "runtime" | "complete" | "error";

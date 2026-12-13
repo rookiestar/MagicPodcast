@@ -62,9 +62,15 @@ import type {
   TriageDecisionState,
 } from "@/types/discovery";
 
+export type InitialRequestedReport = { jobID: number } & (
+  | { report: HomepageReport; failure?: never }
+  | { report?: never; failure: "not-found" | "unavailable" }
+);
+
 export interface WorkflowReportWorkbenchProps {
   todayReports: HomepageReport[];
   initialHref?: string;
+  initialRequestedReport?: InitialRequestedReport;
   historyReports?: HomepageReport[];
   latestReports?: HomepageReport[];
   loadHistory?: boolean;
@@ -160,6 +166,9 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 const noReports: HomepageReport[] = [];
+const reportNotFound = "报告不存在或尚未发布。";
+const reportUnavailable = "报告读取失败，请重试。";
+
 export function HomepageReportLoading() {
   return (
     <section
@@ -175,6 +184,7 @@ export function HomepageReportLoading() {
 export default function WorkflowReportWorkbench({
   todayReports,
   initialHref = "",
+  initialRequestedReport,
   historyReports: initialHistory = noReports,
   latestReports,
   loadHistory = false,
@@ -267,7 +277,12 @@ export default function WorkflowReportWorkbench({
 
   const knownReport = defaultReports.find((report) => report.job_id === requestedJob)
     ?? historyReports.find((report) => report.job_id === requestedJob);
-  const requestedReport = requestedJob ? requestedDetails[requestedJob] ?? knownReport : undefined;
+  const initialSelection = initialRequestedReport?.jobID === requestedJob
+    ? initialRequestedReport
+    : undefined;
+  const requestedReport = requestedJob
+    ? requestedDetails[requestedJob] ?? initialSelection?.report ?? knownReport
+    : undefined;
   const activeIndex = requestedJob ? defaultReports.findIndex((report) => report.job_id === requestedJob) : 0;
   const historySelection = requestedJob && activeIndex < 0 ? requestedReport ?? null : null;
   const safeIndex = Math.max(activeIndex, 0);
@@ -277,9 +292,13 @@ export default function WorkflowReportWorkbench({
   const needsRequestedDetail = Boolean(
     requestedJob && (!requestedReport || requestedReport.metadata_only || requestedReport.opening_only),
   );
+  const initialLoadError = needsRequestedDetail && reportRetry === 0 && initialSelection?.failure
+    ? initialSelection.failure === "not-found" ? reportNotFound : reportUnavailable
+    : "";
+  const requestedReportError = historyLoadError || initialLoadError;
   useEffect(() => {
     setHistoryLoadError("");
-    if (!requestedJob || !needsRequestedDetail) {
+    if (!requestedJob || !needsRequestedDetail || initialLoadError) {
       setHistoryLoading(false);
       return;
     }
@@ -292,10 +311,10 @@ export default function WorkflowReportWorkbench({
       if (report.job_id !== requestedJob) throw new Error("报告执行归属不匹配");
       if (active) setRequestedDetails((current) => ({ ...current, [requestedJob]: report }));
     }).catch((error: { response?: { status?: number } }) => {
-      if (active) setHistoryLoadError(error.response?.status === 404 ? "报告不存在或尚未发布。" : "报告读取失败，请重试。");
+      if (active) setHistoryLoadError(error.response?.status === 404 ? reportNotFound : reportUnavailable);
     }).finally(() => { if (active) setHistoryLoading(false); });
     return () => { active = false; };
-  }, [requestedJob, needsRequestedDetail, knownReportId, reportRetry]);
+  }, [requestedJob, needsRequestedDetail, knownReportId, reportRetry, initialLoadError]);
 
   const defaultBodyId = !requestedJob && activeReport &&
     (activeReport.opening_only || (!hasToday && activeReport.metadata_only))
@@ -582,10 +601,11 @@ export default function WorkflowReportWorkbench({
 
   if (!activeReport) {
     if (!query.has("report")) return historyDrawer;
-    return <section aria-label="精选报告"><p role={historyLoadError || !requestedJob ? "alert" : "status"}>{!requestedJob ? "报告地址无效，无法定位。" : historyLoadError || "正在读取指定报告…"}</p>{requestedJob && <button onClick={() => setReportRetry((value) => value + 1)}>重试读取报告</button>}<button onClick={clearHistorySelection}>查看默认报告</button>{historyDrawer}</section>;
+    return <section aria-label="精选报告"><p role={requestedReportError || !requestedJob ? "alert" : "status"}>{!requestedJob ? "报告地址无效，无法定位。" : requestedReportError || "正在读取指定报告…"}</p>{requestedJob && <button onClick={() => setReportRetry((value) => value + 1)}>重试读取报告</button>}<button onClick={clearHistorySelection}>查看默认报告</button>{historyDrawer}</section>;
   }
 
   const previewReport = typography.report ?? activeReport;
+  const waitForFonts = typography.pending && !requestedJob;
   const hasEpisodes = previewReport.episodes.length > 0;
   const reportTitle = reportDisplayTitle(previewReport);
   const reportMeta = reportMetadataLine(previewReport, timezone);
@@ -698,25 +718,29 @@ export default function WorkflowReportWorkbench({
       <div
         id={previewID}
         className="workflow-report-preview"
-        data-font-pending={typography.pending || undefined}
+        data-font-pending={waitForFonts || undefined}
         style={{
           "--report-wenkai": typography.fontFamily,
           "--report-newsreader": typography.newsreader,
         } as CSSProperties}
       >
-        {typography.pending && (
+        {waitForFonts && (
           <p className="workflow-report-font-status" role="status">正在准备报告排版…</p>
         )}
         <div className="workflow-report-title">
-          <EditorialTitle as="h3" className="workflow-report-heading type-section-title">
-            {reportTitle}
-          </EditorialTitle>
+          {requestedJob ? (
+            <h3 className="workflow-report-heading type-section-title">{reportTitle}</h3>
+          ) : (
+            <EditorialTitle as="h3" className="workflow-report-heading type-section-title">
+              {reportTitle}
+            </EditorialTitle>
+          )}
           <p className="workflow-report-heading-meta">{reportMeta}</p>
         </div>
 
-        {historyLoadError && (
+        {requestedReportError && (
           <div className="workflow-report-inline-error" role="alert">
-            {historyLoadError}<button onClick={() => setReportRetry((value) => value + 1)}>重试读取报告</button>
+            {requestedReportError}<button onClick={() => setReportRetry((value) => value + 1)}>重试读取报告</button>
           </div>
         )}
         {latestHistoryLoading && !openingOnly && activeReport.metadata_only && (

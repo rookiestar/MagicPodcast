@@ -446,6 +446,41 @@ describe("人物识别进度与恢复", () => {
     expect(episodeCopilotApi.preparePeople).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["stalled_before_output", "上次识别迟迟没有开始输出"],
+    ["stalled_during_output", "上次识别输出中途停住了"],
+  ])("explains %s while retrying and keeps the request number after failure", async (classification, reason) => {
+    let report!: NonNullable<Parameters<typeof episodeCopilotApi.preparePeople>[2]>;
+    let reject!: (error: Error) => void;
+    vi.mocked(episodeCopilotApi.preparePeople).mockImplementation((_id, _signal, callback) => {
+      report = callback!;
+      return new Promise((_resolve, fail) => { reject = fail; });
+    });
+    render(<Player />);
+    fireEvent.click(await screen.findByRole("button", { name: "识别人物" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始识别" }));
+    const event = { type: "runtime" as const, episode_id: 7, request_id: "req-retry", source_version: "artifact-8" };
+    act(() => report({ ...event, runtime: { phase: "retrying", classification } }));
+    expect(screen.getByText("正在自动重试")).toBeVisible();
+    expect(screen.getByText(reason)).toBeVisible();
+    expect(screen.getByText("识别编号 req-retry")).toBeVisible();
+    act(() => report({ ...event, runtime: { phase: "ready" } }));
+    expect(screen.getByText(reason)).toBeVisible();
+
+    vi.mocked(episodeCopilotApi.getPeople).mockResolvedValueOnce(empty);
+    await act(async () => reject(new PersonPreparationFailure({
+      message: "识别输出中途停住了，请核对已保存结果后重试。",
+      classification: "stalled_during_output",
+      requestId: event.request_id,
+    })));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("识别输出中途停住了");
+    expect(alert).toHaveTextContent("本次已自动重试");
+    expect(alert).toHaveTextContent("识别编号 req-retry");
+    expect(screen.getByText("已核对：本次未生成新草稿，已有结果保留。")).toBeVisible();
+    expect(episodeCopilotApi.preparePeople).toHaveBeenCalledTimes(1);
+  });
+
   it("recovers a committed draft after losing completion without applying or rerunning", async () => {
     render(<Player />);
     fireEvent.click(await screen.findByRole("button", { name: "识别人物" }));

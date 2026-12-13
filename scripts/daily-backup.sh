@@ -5,7 +5,8 @@ set -euo pipefail
 
 PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="${MAGICPODCAST_PROJECT_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 LOG_DIR="$PROJECT_DIR/logs"
 LOCK_DIR="${TMPDIR:-/tmp}/magicpodcast-backup.lock"
 BACKUP_DIR="${BACKUP_DIR:-$PROJECT_DIR/backend/data/backups}"
@@ -30,7 +31,7 @@ if [ -n "${MAGICPODCAST_OFFSITE_DIR:-}" ] || [ -n "${MAGICPODCAST_AGE_RECIPIENT_
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] No local backup found for offsite encryption." >&2
     exit 1
   }
-  "$PROJECT_DIR/scripts/offsite-backup.sh" "$latest_backup"
+  MAGICPODCAST_PROJECT_DIR="$PROJECT_DIR" "$SCRIPT_DIR/offsite-backup.sh" "$latest_backup"
 else
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] Offsite encryption is not configured; local backup only."
 fi

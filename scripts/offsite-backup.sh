@@ -4,7 +4,7 @@
 set -euo pipefail
 
 PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PROJECT_DIR="${MAGICPODCAST_PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 BACKUP_DIR="${MAGICPODCAST_BACKUP_DIR:-$PROJECT_DIR/backend/data/backups}"
 OFFSITE_DIR="${MAGICPODCAST_OFFSITE_DIR:-}"
 RECIPIENT_FILE="${MAGICPODCAST_AGE_RECIPIENT_FILE:-}"
@@ -116,18 +116,29 @@ chmod 600 "$tmp_dir/$encrypted_name.meta"
 cp "$tmp_dir/$encrypted_name.meta" "$cloud_meta_tmp" || fail "could not copy encrypted metadata to offsite directory"
 mv "$cloud_meta_tmp" "$encrypted_file.meta" || fail "could not finalize encrypted metadata"
 
-# Some macOS cloud file providers reject the metadata calls that `find` makes
-# while still allowing exact-path reads and shell glob expansion. Enumerate
-# only the script-owned backup names so retention does not turn a successful
-# upload into a failed launchd run.
-shopt -s nullglob
-offsite_backups=("$OFFSITE_DIR"/magicpodcast_*.db.gz.age)
-if [ "${#offsite_backups[@]}" -gt "$OFFSITE_KEEP" ]; then
-  IFS=$'\n' sorted_backups=($(printf '%s\n' "${offsite_backups[@]}" | sort -r))
-  for old_file in "${sorted_backups[@]:OFFSITE_KEEP}"; do
-    rm -f "$old_file" "$old_file.sha256" "$old_file.meta" ||
-      echo "warning: could not remove expired offsite backup: $old_file" >&2
+# Fixed-width timestamps make filename order chronological. Use an array of
+# individual paths so spaces and macOS Bash 3.2 array slicing cannot join them.
+prune_expired_backups() {
+  local LC_ALL=C
+  local -a archives
+  local archive expired index=0
+  archives=()
+  for archive in "$OFFSITE_DIR"/magicpodcast_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9].db.gz.age; do
+    [ -f "$archive" ] && [ ! -L "$archive" ] || continue
+    archives+=("$archive")
   done
+
+  expired=$(( ${#archives[@]} - 10#$OFFSITE_KEEP ))
+  while [ "$index" -lt "$expired" ]; do
+    archive="${archives[$index]}"
+    rm -f "$archive.sha256" "$archive.meta" && rm -f "$archive" || return 1
+    index=$((index + 1))
+  done
+}
+
+if ! prune_expired_backups; then
+  write_status error "$backup_name" "$encrypted_name" "$encrypted_sha"
+  fail "encrypted copy saved, but expired backup cleanup failed"
 fi
 
 write_status ok "$backup_name" "$encrypted_name" "$encrypted_sha"

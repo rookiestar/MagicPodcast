@@ -8,7 +8,8 @@ import { promisify } from 'node:util';
 const exec = promisify(execFile);
 const backend = 'http://127.0.0.1:8080';
 const origin = 'http://127.0.0.1:8088';
-const observationSeconds = 60;
+const standardSeconds = 60;
+const shortSeconds = 30;
 const intervalSeconds = 3;
 const captureRequestTimeoutMs = 5000;
 const captureRetryDelayMs = 1000;
@@ -113,10 +114,32 @@ export async function capture(run, sha, {
   }
 }
 
+export async function observationDuration(directory, previousSha, targetSha) {
+  if (previousSha === targetSha || ![previousSha, targetSha].every(sha => /^[0-9a-f]{40}$/.test(sha))) {
+    return standardSeconds;
+  }
+  try {
+    const config = { cwd: directory, timeout: 5000 };
+    await exec('git', ['merge-base', '--is-ancestor', previousSha, targetSha], config);
+    const { stdout } = await exec('git', ['diff', '--name-only', '--no-renames', '-z', previousSha, targetSha, '--'], config);
+    const paths = stdout.split('\0').slice(0, -1);
+    if (paths.length && paths.every(name => /^frontend\/(?:src\/(?:components|styles)|public)\//.test(name))) {
+      return shortSeconds;
+    }
+  } catch {
+    // When the previous release cannot be established, use the full observation.
+  }
+  return standardSeconds;
+}
+
 export async function observe(baseline, run, {
+  observationSeconds = standardSeconds,
   readProcess = backendProcess, get = load, now = () => performance.now(), delay = sleep, log = console.log,
 } = {}) {
   checkBaseline(baseline, run);
+  if (observationSeconds !== standardSeconds && observationSeconds !== shortSeconds) {
+    throw new Error('Observation must run for 30 or 60 seconds');
+  }
   const release = { release_id: baseline.releaseId, frontend_build_id: baseline.frontendBuildId };
   const failures = [];
   let passed = 0;
@@ -165,19 +188,24 @@ export async function observe(baseline, run, {
 }
 
 async function main() {
-  const [mode, file] = process.argv.slice(2);
+  const [mode, file, ...args] = process.argv.slice(2);
   const run = { runId: process.env.DEPLOY_RUN_ID, runAttempt: process.env.DEPLOY_RUN_ATTEMPT };
-  if (mode === 'capture' && file) {
+  if (mode === 'duration' && file && args.length === 2) {
+    console.log(await observationDuration(file, ...args));
+  } else if (mode === 'capture' && file) {
     const baseline = await capture(run, process.env.DEPLOY_SHA);
     await writeFile(file, JSON.stringify(baseline) + '\n', { mode: 0o600 });
     console.log(`Captured ${baseline.releaseId}, backend PID ${baseline.pid}`);
   } else if (mode === 'observe' && file) {
     const baseline = JSON.parse(await readFile(file, 'utf8'));
-    const { passed, total, elapsed, failures, supersededBy } = await observe(baseline, run);
+    const { passed, total, elapsed, failures, supersededBy } = await observe(baseline, run, {
+      observationSeconds: args.length ? Number(args[0]) : standardSeconds,
+    });
     if (supersededBy) {
       const summary = `Post-deploy observation skipped: ${baseline.releaseId} was superseded by ${supersededBy} before observation and was not verified.`;
       console.log(`::notice::${summary}`);
       if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary + '\n');
+      process.exitCode = 1;
       return;
     }
     const summary = `Post-deploy observation: ${failures.length ? 'FAILED' : 'passed'} in ${elapsed.toFixed(1)}s; ${passed}/${total} requests passed; baseline PID ${baseline.pid}.`;
@@ -185,7 +213,7 @@ async function main() {
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary + '\n');
     if (failures.length) process.exitCode = 1;
   } else {
-    throw new Error('Usage: observe-production-release.mjs capture|observe <baseline.json>');
+    throw new Error('Usage: observe-production-release.mjs capture|observe <baseline.json> [seconds] or duration <repo> <previous-sha> <target-sha>');
   }
 }
 

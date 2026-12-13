@@ -7,6 +7,7 @@ import { SearchSidebarContent } from "@/components/search/SearchSidebarContent";
 import { SearchSidebarHeader } from "@/components/search/SearchSidebarHeader";
 import { useSearchSidebar } from "@/hooks/useSearchSidebar";
 import { getSearchSidebarPanelState } from "@/lib/searchSidebarState";
+import { readSearchReturn, saveSearchReturn } from "@/lib/searchReturnState";
 
 const SEARCH_EXPANSION_KEY = "magicpodcastSearchExpansion";
 const COLLAPSED_RESULTS = { podcasts: false, episodes: false };
@@ -15,6 +16,11 @@ interface SearchExpansion {
   query: string;
   type: SearchType;
   groups: typeof COLLAPSED_RESULTS;
+}
+
+function readExpansion(query: string, type: SearchType) {
+  const saved = window.history.state?.[SEARCH_EXPANSION_KEY] as SearchExpansion | undefined;
+  return saved?.query === query && saved.type === type ? saved.groups : COLLAPSED_RESULTS;
 }
 
 interface SearchSidebarProps {
@@ -29,6 +35,7 @@ export default function SearchSidebar({ isOpen, onClose, standalone = false }: S
   const committedQuery = (singleParam(params, "q") ?? "").trim();
   const rawType = singleParam(params, "type");
   const searchType: SearchType = rawType === "podcasts" || rawType === "episodes" ? rawType : "all";
+  const returnedResults = useMemo(() => isOpen && href ? readSearchReturn(href) : undefined, [isOpen, href]);
   // Search opened as an overlay should keep one history entry while the user
   // refines the query/type, so closing it returns directly to its source page.
   // The standalone search page keeps normal back-navigation between queries.
@@ -46,7 +53,9 @@ export default function SearchSidebar({ isOpen, onClose, standalone = false }: S
   const searchInputRef = useRef<HTMLInputElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const [expandedGroups, setExpandedGroups] = useState(COLLAPSED_RESULTS);
+  const [expandedGroups, setExpandedGroups] = useState(
+    () => returnedResults ? readExpansion(committedQuery, searchType) : COLLAPSED_RESULTS,
+  );
   const {
     query,
     setQuery,
@@ -61,8 +70,16 @@ export default function SearchSidebar({ isOpen, onClose, standalone = false }: S
     selectHistory,
     clearHistory,
     retrySearch,
-  } = useSearchSidebar({ isOpen, type: searchType });
-  useEffect(() => { if (isOpen) setQuery(committedQuery); }, [committedQuery, isOpen, setQuery]);
+  } = useSearchSidebar({
+    isOpen,
+    type: searchType,
+    initialReturn: returnedResults && { query: committedQuery, results: returnedResults },
+  });
+  useEffect(() => {
+    if (!isOpen) return;
+    if (returnedResults) setQuery(committedQuery, returnedResults);
+    else setQuery(committedQuery);
+  }, [committedQuery, isOpen, returnedResults, setQuery]);
   const submitQuery = () =>
     query.trim() === committedQuery || updateSearchQuery({ q: query.trim() || null });
 
@@ -79,12 +96,7 @@ export default function SearchSidebar({ isOpen, onClose, standalone = false }: S
   }, [isOpen, standalone]);
 
   useEffect(() => {
-    const saved = window.history.state?.[SEARCH_EXPANSION_KEY] as SearchExpansion | undefined;
-    setExpandedGroups(
-      isOpen && saved?.query === query.trim() && saved.type === searchType
-        ? saved.groups
-        : COLLAPSED_RESULTS,
-    );
+    setExpandedGroups(isOpen ? readExpansion(query.trim(), searchType) : COLLAPSED_RESULTS);
     if (contentRef.current) contentRef.current.scrollTop = 0;
   }, [isOpen, query, searchType]);
 
@@ -138,8 +150,12 @@ export default function SearchSidebar({ isOpen, onClose, standalone = false }: S
 
   const handleOpenEpisode = () => {
     if (!submitQuery()) return;
-    const expansion: SearchExpansion = { query: query.trim(), type: searchType, groups: expandedGroups };
-    window.history.replaceState({ ...window.history.state, [SEARCH_EXPANSION_KEY]: expansion }, "");
+    const savedGroups = readExpansion(query.trim(), searchType);
+    if (savedGroups.podcasts !== expandedGroups.podcasts || savedGroups.episodes !== expandedGroups.episodes) {
+      const expansion: SearchExpansion = { query: query.trim(), type: searchType, groups: expandedGroups };
+      window.history.replaceState({ ...window.history.state, [SEARCH_EXPANSION_KEY]: expansion }, "");
+    }
+    saveSearchReturn(allResults);
   };
 
   if (!isOpen) return null;
