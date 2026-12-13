@@ -361,3 +361,33 @@ func TestComparisonSourcesMapsDistinctWorkerErrors(t *testing.T) {
 		}
 	}
 }
+func TestSearchReportsCandidateCountsOnlyWhenTruncated(t *testing.T) {
+	db := openSearchDB(t)
+	service, err := NewService(db)
+	require.NoError(t, err)
+	library := indexBaseline(t, db, service)
+
+	// More qualifying candidates than the limit: the counts carry the real
+	// numbers so the reader can be told how many were selected.
+	truncated, err := service.Search(context.Background(), Request{
+		Query: "加班",
+		Scope: Scope{EpisodeIDs: library.allEpisodeIDs},
+		Limit: 1,
+	})
+	require.NoError(t, err)
+	require.Len(t, truncated.Hits, 1)
+	require.True(t, truncated.Coverage.Truncated)
+	require.Greater(t, truncated.Coverage.CandidatesExamined, 1)
+	require.Equal(t, 1, truncated.Coverage.CandidatesSelected)
+
+	// A limit that admits every candidate is not a truncation: no counts.
+	full, err := service.Search(context.Background(), Request{
+		Query: "加班",
+		Scope: Scope{EpisodeIDs: library.allEpisodeIDs},
+		Limit: truncated.Coverage.CandidatesExamined,
+	})
+	require.NoError(t, err)
+	require.False(t, full.Coverage.Truncated)
+	require.Zero(t, full.Coverage.CandidatesExamined)
+	require.Zero(t, full.Coverage.CandidatesSelected)
+}

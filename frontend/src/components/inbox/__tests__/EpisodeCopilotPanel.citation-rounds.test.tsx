@@ -353,6 +353,72 @@ describe("late citation checks keep independent rounds intact", () => {
     expect(screen.queryByRole("button", { name: /重试/ })).not.toBeInTheDocument();
   });
 
+  it("announces examined-versus-selected candidates only when truncated", async () => {
+    copilotMocks.getPeople.mockResolvedValue(factsFor(202, "artifact-4", [fact(202, "artifact-4", 7)]));
+    const hitExtra = { ...hit201, fragment_order: 5, text: "另一条候选原话。" };
+    render(
+      <StrictMode>
+        <EpisodeCopilotPanel item={item} />
+      </StrictMode>,
+    );
+    // 3 examined, 2 selected: the notice names the real numbers.
+    const input = await screen.findByRole("textbox", { name: "向单集助手提问" });
+    fireEvent.change(input, { target: { value: "问：怎么复盘？" } });
+    fireEvent.click(screen.getByRole("button", { name: "提问" }));
+    await waitFor(() => expect(emitEvent).not.toBeNull());
+    const onEvent = emitEvent!;
+    const base = { transcript_used: true, private_note_included: false };
+    await act(async () => {
+      onEvent({
+        ...base,
+        type: "library_evidence",
+        semantic_status: "ready",
+        candidates_examined: 3,
+        candidates_selected: 2,
+        evidence: [hit201, hitExtra],
+      });
+    });
+    expect(await screen.findByText(/从 3 条候选中选取了其中 2 条/)).toBeInTheDocument();
+    await act(async () => {
+      onEvent({ ...base, type: "complete", message: "" });
+      releaseAsk!();
+    });
+    // The notice does not linger into the next round.
+    await askAndComplete("问：那次外访？", [hit201], "答：他会先听录音。 [库内 S1]");
+    expect(screen.queryByText(/从 .* 条候选中选取/)).not.toBeInTheDocument();
+  });
+
+  it("stays silent when every candidate was selected", async () => {
+    const hitExtra = { ...hit201, fragment_order: 5, text: "另一条候选原话。" };
+    copilotMocks.getPeople.mockResolvedValue(factsFor(202, "artifact-4", [fact(202, "artifact-4", 7)]));
+    render(
+      <StrictMode>
+        <EpisodeCopilotPanel item={item} />
+      </StrictMode>,
+    );
+    const input = await screen.findByRole("textbox", { name: "向单集助手提问" });
+    fireEvent.change(input, { target: { value: "问：怎么复盘？" } });
+    fireEvent.click(screen.getByRole("button", { name: "提问" }));
+    await waitFor(() => expect(emitEvent).not.toBeNull());
+    const onEvent = emitEvent!;
+    const base = { transcript_used: true, private_note_included: false };
+    await act(async () => {
+      onEvent({
+        ...base,
+        type: "library_evidence",
+        semantic_status: "ready",
+        candidates_examined: 2,
+        candidates_selected: 2,
+        evidence: [hit201, hitExtra],
+      });
+    });
+    expect(screen.queryByText(/候选中选取/)).not.toBeInTheDocument();
+    await act(async () => {
+      onEvent({ ...base, type: "complete", message: "" });
+      releaseAsk!();
+    });
+  });
+
   it("reports a late network error without clearing or blocking the new round", async () => {
     let rejectFirstCheck: ((reason: unknown) => void) | undefined;
     copilotMocks.getPeople.mockImplementationOnce(

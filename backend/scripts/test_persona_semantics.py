@@ -174,7 +174,27 @@ class ShortlistRequests(unittest.TestCase):
 @unittest.skipUnless(
     os.environ.get("PERSONA_EMBEDDING_MODEL"), "requires the pinned local BGE model"
 )
-class LocalIndexLifecycle(unittest.TestCase):
+class ShortlistPromptSpace(unittest.TestCase):
+    """#587: question, selection and each candidate keep separate spaces."""
+
+    def test_long_selection_crowds_out_documents(self):
+        from persona_shortlist import ShortlistReranker
+        ranker = object.__new__(ShortlistReranker)
+        # 484-char selection sample plus the 12,000-char cap sample: both are
+        # truncated to the context head, never past the question into the
+        # candidate document.
+        for selection_len in (25, 484, 11_000, 12_000):
+            context = "选" * selection_len
+            doc_a = ShortlistReranker.build_prompt("指令", "问题", context, "候选原话甲：我不赞成无限制加班。")
+            doc_b = ShortlistReranker.build_prompt("指令", "问题", context, "候选原话乙：我赞成弹性加班。")
+            with self.subTest(selection_len=selection_len):
+                self.assertIn("候选原话甲：我不赞成无限制加班。", doc_a)
+                self.assertIn("候选原话乙：我赞成弹性加班。", doc_b)
+                self.assertNotEqual(doc_a, doc_b)
+                self.assertIn("<Document>: 候选原话", doc_a)
+                self.assertIn("<Context>: " + "选" * min(selection_len, ShortlistReranker.CONTEXT_MAX_CHARS), doc_a)
+
+class ShortlistRequests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="mp-vec-", dir="/tmp")
         self.addCleanup(temporary.cleanup)

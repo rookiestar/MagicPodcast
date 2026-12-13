@@ -251,6 +251,8 @@ func (s *Service) Search(ctx context.Context, request Request) (Result, error) {
 	}
 	truncated := len(rankedHits) > limit
 	if truncated {
+		coverage.CandidatesExamined = len(rankedHits)
+		coverage.CandidatesSelected = limit
 		rankedHits = rankedHits[:limit]
 		coverage.Truncated = true
 		if coverage.Reason == "" || coverage.Reason == CoverageComplete || coverage.Reason == CoverageMiss {

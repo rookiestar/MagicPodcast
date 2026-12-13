@@ -44,6 +44,22 @@ class ShortlistReranker:
             add_special_tokens=False,
         )
 
+    # The reader's selection is kept in its own labelled segment with its own
+    # budget so a long selection cannot crowd the candidate passage out of
+    # the model input. The head carries what "这里/这个" refers to.
+    CONTEXT_MAX_CHARS = 120
+
+    @classmethod
+    def build_prompt(cls, instruction, query, context, passage):
+        parts = [
+            f"<Instruct>: {instruction}",
+            f"<Query>: {query}",
+        ]
+        if context:
+            parts.append(f"<Context>: {context[:cls.CONTEXT_MAX_CHARS]}")
+        parts.append(f"<Document>: {passage}")
+        return "\n".join(parts)
+
     def order(
         self,
         query,
@@ -52,6 +68,7 @@ class ShortlistReranker:
         semantic_indices,
         connected,
         preview=None,
+        context="",
     ):
         if not isinstance(semantic_indices, list) or not all(
             type(i) is int and 0 <= i < len(passages) for i in semantic_indices
@@ -75,13 +92,13 @@ class ShortlistReranker:
                 + semantic_indices[:6]
             )
         )
-        return self.score_candidates(query, passages, selected, first_choices, connected, preview)
+        return self.score_candidates(query, passages, selected, first_choices, connected, preview, context)
 
-    def score_candidates(self, query, passages, selected, first_choices, connected, preview=None):
+    def score_candidates(self, query, passages, selected, first_choices, connected, preview=None, context=""):
         if not selected:
             return []
         prompts = [
-            f"<Instruct>: {INSTRUCTION}\n<Query>: {query}\n<Document>: {passages[i]}"
+            self.build_prompt(INSTRUCTION, query, context, passages[i])
             for i in selected
         ]
         tokens = self.tokenizer(

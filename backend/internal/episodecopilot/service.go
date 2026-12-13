@@ -264,6 +264,8 @@ func (s *Service) run(
 			// may select different episodes while this evidence is on screen.
 			event := withEvent(baseEvent, EventTypeEvidence, StageLibrarySearch, "")
 			event.SemanticStatus = coverage.Semantic
+			event.CandidatesExamined = coverage.CandidatesExamined
+			event.CandidatesSelected = coverage.CandidatesSelected
 			event.SemanticFailure = coverage.SemanticFailure
 			event.RerankingStatus = coverage.Reranking
 			event.Evidence = hits
