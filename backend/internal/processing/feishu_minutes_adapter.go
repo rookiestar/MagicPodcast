@@ -187,7 +187,14 @@ func (a *FeishuMinutesAdapter) Resume(
 	case feishuPhaseMinutesEnrichment:
 		return a.waitForMinutesEnrichment(ctx, request, checkpoint, nil, nil)
 	case feishuPhaseTranscriptStored:
-		return a.readStoredResult(ctx, request.PipelineVersion, checkpoint)
+		progress, err := a.readStoredResult(ctx, request.PipelineVersion, checkpoint)
+		var adapterErr *AdapterError
+		if errors.As(err, &adapterErr) && adapterErr.ErrorCode == transcriptTimelineInvalidCode {
+			// A malformed snapshot may have been corrected on the original Minute.
+			checkpoint.Phase = feishuPhaseMinutesCreated
+			return a.readMinute(ctx, request, checkpoint)
+		}
+		return progress, err
 	default:
 		return TranscriptionProgress{}, NewAdapterError(
 			"invalid_external_checkpoint",

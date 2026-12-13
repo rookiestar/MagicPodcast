@@ -332,7 +332,7 @@ func (r *recordingLibraryIndexer) RemoveIndexedEpisode(context.Context, uint) er
 	return nil
 }
 
-func TestEnginePreservesStoredMinutesCheckpointWhenTimelineValidationFails(t *testing.T) {
+func TestEngineRetriesStoredMinutesAfterTimelineValidationFails(t *testing.T) {
 	db := openProcessingTestDB(t)
 	now := time.Date(2026, 8, 29, 13, 30, 0, 0, time.UTC)
 	service, resolver := newProcessingServiceWithResolver(
@@ -408,6 +408,26 @@ func TestEnginePreservesStoredMinutesCheckpointWhenTimelineValidationFails(t *te
 	require.NotEmpty(t, storedState.DetailRelativePath)
 	require.FileExists(t, filepath.Join(workRoot, storedState.TranscriptRelativePath))
 	require.FileExists(t, filepath.Join(workRoot, storedState.DetailRelativePath))
+
+	// Use a readable snapshot to model recovery after support for its format ships.
+	transcript := "2026-08-30 08:13:51 CST|1h 7s\n\nSpeaker 1 00:00:01.890\n开场"
+	require.NoError(t, os.WriteFile(filepath.Join(workRoot, storedState.TranscriptRelativePath),
+		[]byte(transcript), 0o600))
+
+	retry, err := service.RetryProcessingRun(context.Background(), run.ID)
+	require.NoError(t, err)
+	copied, err := engine.loadCheckpoint(context.Background(), retry.Run.ID, StepTranscription)
+	require.NoError(t, err)
+	require.Equal(t, stored.StateJSON, copied.StateJSON)
+	require.Equal(t, stored.StateHash, copied.StateHash)
+
+	completed, err := engine.Advance(context.Background(), retry.Run.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.ProcessingRunStatusCompleted, completed.Status)
+	detail, err := service.GetProcessingRun(context.Background(), completed.ID)
+	require.NoError(t, err)
+	require.NotNil(t, detail.CurrentArtifact)
+	require.Equal(t, completed.ID, detail.CurrentArtifact.RunID)
 }
 
 func TestNewEngineRejectsIncompleteAdapterIdentity(t *testing.T) {

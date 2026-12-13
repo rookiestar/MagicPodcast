@@ -554,7 +554,7 @@ func TestServiceRetryNativeMinutesCheckpointPolicy(t *testing.T) {
 		restartTranscription bool
 	}{
 		{
-			name:                 "invalid timeline",
+			name:                 "invalid timeline without a replayable Feishu snapshot",
 			errorCode:            "transcript_timeline_invalid",
 			restartTranscription: true,
 		},
