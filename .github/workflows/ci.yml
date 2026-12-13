@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: 22
       - name: Install SQLite and process inspection tools
-        run: sudo apt-get update && sudo apt-get install -y sqlite3 lsof python3
+        run: sudo apt-get update && sudo apt-get install -y sqlite3 lsof python3 jq
       - name: Verify release scripts in isolation
         run: bash scripts/check-release-scripts.sh
 
@@ -76,7 +76,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline
 
       - name: Run frontend tests
         run: npm run test:run -- --shard=${{ matrix.shard }}/2
@@ -100,7 +100,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline
 
       - name: Run TypeScript check
         run: npm run type-check
@@ -130,3 +130,36 @@ jobs:
           test "$RELEASE_SCRIPTS_RESULT" = "success"
           test "$FRONTEND_TESTS_RESULT" = "success"
           test "$FRONTEND_BUILD_RESULT" = "success"
+
+  request-release:
+    name: Send selected release to approval
+    needs: [backend, frontend]
+    continue-on-error: true
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Request approval for the selected main commit
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+            echo "For a re-run, request production approval from Production deploy."
+            exit 0
+          fi
+          matching_prs="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --paginate --slurp)"
+          if ! jq -e --arg sha "$GITHUB_SHA" '
+            flatten(1) | any(
+              .merged_at != null and .base.ref == "main" and .merge_commit_sha == $sha
+              and any(.labels[]; .name == "production-release")
+            )
+          ' <<< "$matching_prs" >/dev/null; then
+            echo "This commit was not selected for production release."
+            exit 0
+          fi
+          gh workflow run production-deploy.yml --repo "$GITHUB_REPOSITORY" --ref main -f "commit_sha=$GITHUB_SHA" -f observation=short

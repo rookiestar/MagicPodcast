@@ -8,6 +8,15 @@ on:
         required: false
         default: ""
         type: string
+      observation:
+        description: Request a 30-second observation for eligible UI changes
+        type: choice
+        options: [standard, short]
+        default: standard
+      parallel_build:
+        description: Build frontend and backend together on the production Mac mini
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -16,6 +25,7 @@ permissions:
 concurrency:
   group: magicpodcast-production
   cancel-in-progress: false
+  queue: max
 
 jobs:
   preflight:
@@ -26,18 +36,10 @@ jobs:
       deploy_sha: ${{ steps.validate.outputs.deploy_sha }}
       short_sha: ${{ steps.validate.outputs.short_sha }}
     steps:
-      - name: Check out main for SHA resolution
-        uses: actions/checkout@v7
-        with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-
       - name: Require main SHA and green CI
         id: validate
         env:
           DEPLOY_SHA: ${{ inputs.commit_sha || github.sha }}
-          REQUESTED_SHA: ${{ inputs.commit_sha }}
           GH_TOKEN: ${{ github.token }}
           CI_WAIT_TIMEOUT_SECONDS: 180
           CI_POLL_INTERVAL_SECONDS: 5
@@ -52,16 +54,11 @@ jobs:
             exit 1
           }
           DEPLOY_SHA="$(printf '%s' "$DEPLOY_SHA" | tr '[:upper:]' '[:lower:]')"
-          if [ -n "$REQUESTED_SHA" ]; then
-            git checkout --detach "$DEPLOY_SHA"
-          fi
-          [ "$(git rev-parse HEAD)" = "$DEPLOY_SHA" ] || {
-            echo "The checkout did not resolve the requested SHA." >&2
-            exit 1
-          }
-          git fetch --no-tags origin main --quiet
-          git merge-base --is-ancestor "$DEPLOY_SHA" origin/main || {
-            echo "Requested SHA is not an ancestor of origin/main." >&2
+          comparison="$(gh api --method GET "repos/$GITHUB_REPOSITORY/compare/$DEPLOY_SHA...main" -f per_page=1)"
+          jq -e --arg sha "$DEPLOY_SHA" '
+            .merge_base_commit.sha == $sha and (.status == "ahead" or .status == "identical")
+          ' <<<"$comparison" >/dev/null || {
+            echo "Requested SHA is not an ancestor of main." >&2
             exit 1
           }
 
@@ -70,8 +67,8 @@ jobs:
           ci_wait_attempts=$((CI_WAIT_TIMEOUT_SECONDS / CI_POLL_INTERVAL_SECONDS + 1))
           for attempt in $(seq 1 "$ci_wait_attempts"); do
             ci_runs="$(
-              gh run list --workflow ci.yml --commit "$DEPLOY_SHA" --limit 20 \
-                --json databaseId,status,conclusion,headSha
+              gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$DEPLOY_SHA" --limit 20 \
+                --branch main --event push --json databaseId,status,conclusion,headSha
             )"
             ci_run_id="$(
               jq -r --arg sha "$DEPLOY_SHA" \
@@ -118,6 +115,11 @@ jobs:
     name: Deploy ${{ needs.preflight.outputs.short_sha }} on production Mac mini
     needs: preflight
     runs-on: [self-hosted, macos, magicpodcast-production]
+    outputs:
+      observation_dir: ${{ steps.baseline.outputs.directory }}
+      deploy_attempt: ${{ steps.baseline.outputs.attempt }}
+      runner_name: ${{ steps.baseline.outputs.runner_name }}
+      observation_seconds: ${{ steps.baseline.outputs.seconds }}
     environment:
       name: production
     timeout-minutes: 30
@@ -152,13 +154,17 @@ jobs:
           }
 
       - name: Deploy fixed SHA
+        id: release
         env:
           MAGICPODCAST_DIAGNOSTICS_DIR: ${{ vars.MAGICPODCAST_PRODUCTION_DIR }}/.magicpodcast-releases/diagnostics/actions-${{ github.run_id }}-${{ github.run_attempt }}
           DEPLOY_SHA: ${{ needs.preflight.outputs.deploy_sha }}
+          MAGICPODCAST_RELEASE_PARALLEL_BUILD: ${{ inputs.parallel_build }}
           MAGICPODCAST_PRODUCTION_DIR: ${{ vars.MAGICPODCAST_PRODUCTION_DIR }}
         run: |
           set -euo pipefail
+          previous_sha="$(git -C "$PRODUCTION_DIR" rev-parse HEAD)"
           "$GITHUB_WORKSPACE/scripts/production-deploy.sh" deploy "$DEPLOY_SHA"
+          echo "previous_sha=$previous_sha" >> "$GITHUB_OUTPUT"
 
       - name: Check out observation tools for a historical release
         if: needs.preflight.outputs.deploy_sha != github.sha
@@ -169,29 +175,39 @@ jobs:
           persist-credentials: false
 
       - name: Record backend before runner cleanup
+        id: baseline
         env:
           DEPLOY_SHA: ${{ needs.preflight.outputs.deploy_sha }}
+          PREVIOUS_SHA: ${{ steps.release.outputs.previous_sha }}
           DEPLOY_RUN_ID: ${{ github.run_id }}
           DEPLOY_RUN_ATTEMPT: ${{ github.run_attempt }}
+          REQUESTED_OBSERVATION: ${{ inputs.observation }}
           WORKFLOW_TOOLS: ${{ needs.preflight.outputs.deploy_sha == github.sha && '.' || 'release-workflow' }}
         run: |
           set -euo pipefail
           [ "$(git -C "$PRODUCTION_DIR" rev-parse HEAD)" = "$DEPLOY_SHA" ]
-          node "$WORKFLOW_TOOLS/scripts/observe-production-release.mjs" capture "$RUNNER_TEMP/backend-${DEPLOY_RUN_ID}-${DEPLOY_RUN_ATTEMPT}.json"
-
-      - name: Publish observation baseline
-        uses: actions/upload-artifact@v7
-        with:
-          name: backend-baseline-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/backend-${{ github.run_id }}-${{ github.run_attempt }}.json
-          if-no-files-found: error
-          retention-days: 7
+          umask 077
+          evidence="$PRODUCTION_DIR/.magicpodcast-releases/diagnostics/actions-$DEPLOY_RUN_ID-$DEPLOY_RUN_ATTEMPT"
+          mkdir -p "$evidence"
+          directory="$(mktemp -d "$evidence/observation.XXXXXX")"
+          cp "$WORKFLOW_TOOLS/scripts/observe-production-release.mjs" "$directory/observe.mjs"
+          node "$directory/observe.mjs" capture "$directory/backend.json"
+          seconds=60
+          if [ "$REQUESTED_OBSERVATION" = short ]; then
+            seconds="$(node "$directory/observe.mjs" duration "$PRODUCTION_DIR" "$PREVIOUS_SHA" "$DEPLOY_SHA")"
+          fi
+          {
+            echo "directory=$directory"
+            echo "attempt=$DEPLOY_RUN_ATTEMPT"
+            echo "runner_name=$RUNNER_NAME"
+            echo "seconds=$seconds"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Preserve release diagnostics
         id: diagnostics
         continue-on-error: true
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ vars.MAGICPODCAST_PRODUCTION_DIR }}/.magicpodcast-releases/diagnostics/actions-${{ github.run_id }}-${{ github.run_attempt }}/*.json
@@ -201,3 +217,27 @@ jobs:
       - name: Report diagnostics upload failure separately
         if: ${{ always() && steps.diagnostics.outcome == 'failure' }}
         run: echo 'Diagnostics upload failed; release outcome is unchanged. Inspect the preserved local evidence.' >> "$GITHUB_STEP_SUMMARY"
+
+  observe:
+    name: Post-deploy observation
+    needs: deploy
+    runs-on: [self-hosted, macos, magicpodcast-production]
+    permissions: {}
+    timeout-minutes: 5
+    env:
+      OBSERVATION_DIR: ${{ needs.deploy.outputs.observation_dir }}
+      DEPLOY_RUN_ID: ${{ github.run_id }}
+      DEPLOY_RUN_ATTEMPT: ${{ needs.deploy.outputs.deploy_attempt }}
+      DEPLOY_RUNNER: ${{ needs.deploy.outputs.runner_name }}
+      OBSERVATION_SECONDS: ${{ needs.deploy.outputs.observation_seconds }}
+    steps:
+      - name: Verify original backend and production requests after runner cleanup
+        run: |
+          set -euo pipefail
+          [ -n "$DEPLOY_RUNNER" ] && [ "$RUNNER_NAME" = "$DEPLOY_RUNNER" ] || {
+            echo "Post-deploy observation must run on the same runner as deployment." >&2
+            exit 1
+          }
+          [ -n "$OBSERVATION_DIR" ] && [ -n "$DEPLOY_RUN_ATTEMPT" ]
+          case "$OBSERVATION_SECONDS" in 30|60) ;; *) exit 1 ;; esac
+          node "$OBSERVATION_DIR/observe.mjs" observe "$OBSERVATION_DIR/backend.json" "$OBSERVATION_SECONDS"

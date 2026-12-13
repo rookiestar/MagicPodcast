@@ -2,7 +2,7 @@
 # Run only isolated release tests; never start the application's services.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-for tool in node sqlite3 git lsof python3; do
+for tool in node sqlite3 git jq lsof python3; do
   command -v "$tool" >/dev/null || { echo "Missing test dependency: $tool" >&2; exit 1; }
 done
 printf 'platform=%s node=%s sqlite=%s\n' "$(uname -s)" "$(node --version)" "$(sqlite3 --version)"

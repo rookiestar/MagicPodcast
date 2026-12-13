@@ -304,13 +304,30 @@ verify_schema_ready() {
   printf '%s\n' "$ready" | grep -Fq '"data_profile":"production"' || return 1
 }
 
+build_backend() {
+  local stage="$1" release_id="$2" started_seconds
+
+  started_seconds=$SECONDS
+  if ! (cd "$BACKEND_DIR" && "$GO_BIN" build -o "$stage/backend.api" ./cmd/api > "$stage/backend-build.log" 2>&1); then
+    log ERROR "backend build failed release=$release_id"
+    error "后端构建失败；当前运行版本未停止"
+    return 1
+  fi
+  if [ ! -x "$stage/backend.api" ]; then
+    log ERROR "backend artifact missing release=$release_id"
+    error "后端构建未生成可执行产物；当前运行版本未停止"
+    return 1
+  fi
+  record_timing backend_build "$started_seconds"
+}
+
 build_release() {
   local release_id="$1"
   local stage="$RELEASE_ROOT/$release_id"
   local frontend_dist_name=".next-release-$release_id"
   local frontend_dist="$FRONTEND_DIR/$frontend_dist_name"
   local frontend_build_id backend_sha commit schema_version worktree_clean asset_prefix
-  local phase_started_seconds
+  local phase_started_seconds backend_job="" backend_ok=true frontend_ok=true
 
   worktree_clean=false
   if git -C "$PROJECT_DIR" diff --quiet --ignore-submodules -- &&
@@ -325,19 +342,6 @@ build_release() {
   mkdir -p "$stage"
   log INFO "build started release=$release_id"
 
-  phase_started_seconds=$SECONDS
-  if ! (cd "$BACKEND_DIR" && "$GO_BIN" build -o "$stage/backend.api" ./cmd/api > "$stage/backend-build.log" 2>&1); then
-    log ERROR "backend build failed release=$release_id"
-    error "后端构建失败；当前运行版本未停止"
-    return 1
-  fi
-  if [ ! -x "$stage/backend.api" ]; then
-    log ERROR "backend artifact missing release=$release_id"
-    error "后端构建未生成可执行产物；当前运行版本未停止"
-    return 1
-  fi
-  record_timing backend_build "$phase_started_seconds"
-
   if ! cp "$FRONTEND_DIR/tsconfig.json" "$stage/tsconfig.before-build"; then
     log ERROR "frontend tsconfig backup failed release=$release_id"
     error "无法保存前端构建配置；当前运行版本未停止"
@@ -349,22 +353,41 @@ build_release() {
     restore_frontend_tsconfig "$stage" || true
     return 1
   fi
-  rm -rf "$frontend_dist"
+  rm -rf "$frontend_dist" || return 1
+  if [ "${MAGICPODCAST_RELEASE_PARALLEL_BUILD:-false}" = true ]; then
+    (trap - EXIT; build_backend "$stage" "$release_id") &
+    backend_job=$!
+  elif ! build_backend "$stage" "$release_id"; then
+    return 1
+  fi
+
   DIAGNOSTIC_PHASE=frontend_build
   phase_started_seconds=$SECONDS
-  if ! (cd "$FRONTEND_DIR" && \
+  if (cd "$FRONTEND_DIR" && \
     MAGICPODCAST_NEXT_DIST_DIR="$frontend_dist_name" \
     MAGICPODCAST_RELEASE_ID="$release_id" \
     MAGICPODCAST_SERVER_MODE=release \
     NEXT_PUBLIC_IMAGE_OPTIMIZER_PATH="$IMAGE_OPTIMIZER_PATH" \
     "$NPM_BIN" run build > "$stage/frontend-build.log" 2>&1); then
-    log ERROR "frontend build failed release=$release_id"
+    record_timing frontend_build "$phase_started_seconds"
+  else
+    frontend_ok=false
+  fi
+  if [ -n "$backend_job" ] && ! wait "$backend_job"; then
+    backend_ok=false
+  fi
+  if [ "$frontend_ok" = false ] || [ "$backend_ok" = false ]; then
+    if [ "$frontend_ok" = false ]; then
+      log ERROR "frontend build failed release=$release_id"
+      error "前端构建失败；当前运行版本未停止"
+    fi
+    if [ "$backend_ok" = false ]; then
+      DIAGNOSTIC_PHASE=backend_build
+    fi
     restore_frontend_tsconfig "$stage" || true
     rm -rf "$frontend_dist"
-    error "前端构建失败；当前运行版本未停止"
     return 1
   fi
-  record_timing frontend_build "$phase_started_seconds"
   DIAGNOSTIC_PHASE=stage_verification
   phase_started_seconds=$SECONDS
   if ! "$NODE_BIN" "$IMAGE_OPTIMIZER_VERIFIER" "$frontend_dist" "$IMAGE_OPTIMIZER_PATH" >> "$stage/frontend-build.log" 2>&1; then
