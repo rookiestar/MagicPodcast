@@ -37,6 +37,7 @@ import type {
   EpisodeCopilotQuestion,
   EpisodeCopilotSelectionSource,
   EpisodeCopilotStreamEvent,
+  EpisodePeoplePayload,
   EpisodePersonCandidate,
 } from "@/types/episodeCopilot";
 import EpisodeCopilotMark from "./EpisodeCopilotMark";
@@ -84,6 +85,28 @@ interface EpisodeCopilotPanelProps {
 interface CapturedSelection {
   text: string;
   source: EpisodeCopilotSelectionSource;
+}
+
+// Independent reading area for another episode's quotation. Opening it never
+// changes the route, so the original question and a running answer survive.
+interface CrossEpisodeReading {
+  episodeId: number;
+  sourceVersion: string;
+  fragmentOrder: number;
+  /** The cited speaker and wording; a reassigned or edited fragment closes it. */
+  personId?: number | null;
+  citedText?: string;
+  title: string;
+  date: string;
+  personName: string;
+  startMs: number;
+  fragments: {
+    order: number;
+    speaker: string;
+    text: string;
+    startMs: number;
+    isTarget: boolean;
+  }[];
 }
 
 type RequestPhase =
@@ -159,6 +182,18 @@ export default function EpisodeCopilotPanel({
   const [semanticStatus, setSemanticStatus] = useState<EpisodeCopilotStreamEvent["semantic_status"] | "reranking_unavailable">();
   const [requestError, setRequestError] = useState<string | null>(null);
   const [requestCanRetry, setRequestCanRetry] = useState(false);
+  // A source check that finished after the reader moved on explains itself
+  // here instead of overriding the active round's errors or answers.
+  const [sourceNotice, setSourceNotice] = useState<string | null>(null);
+  const [crossReading, setCrossReading] = useState<CrossEpisodeReading | null>(
+    null,
+  );
+  const crossReadingToken = useRef(0);
+  // Retrieved-but-uncited hits whose attribution died: their preview cards
+  // come down, while the answer body that never cited them stays.
+  const [deadEvidence, setDeadEvidence] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
   const [localRejectedProfileIDs, setLocalRejectedProfileIDs] = useState<
     ReadonlySet<EpisodeCopilotProfileID>
   >(new Set());
@@ -185,6 +220,15 @@ export default function EpisodeCopilotPanel({
   const activeRequest = useRef<AbortController | null>(null);
   const retryRequest = useRef<EpisodeCopilotQuestion | null>(null);
   const terminalStreamErrorHandled = useRef(false);
+  // Citation verifications outlive the click that started them. The round
+  // token identifies which conversation round each check belongs to, and the
+  // live-state mirrors let a late result act on what is actually on screen.
+  const roundToken = useRef(0);
+  const pendingWithdrawal = useRef(false);
+  const answerRef = useRef("");
+  const evidenceRef = useRef<EpisodeLibraryEvidence[]>([]);
+  answerRef.current = answer;
+  evidenceRef.current = evidence;
   const copyTimer = useRef<number | null>(null);
   const conversationRef = useRef<HTMLDivElement | null>(null);
   const currentAnswerRef = useRef<HTMLDivElement | null>(null);
@@ -272,11 +316,15 @@ export default function EpisodeCopilotPanel({
     setSemanticStatus(undefined);
     setRequestError(null);
     setRequestCanRetry(false);
+    setSourceNotice(null);
     setIsSlow(false);
     setRun(null);
     setSubmissionAnnouncement("");
     setCopyState("idle");
  setPersonSelectionInvalid(false);
+    setDeadEvidence(new Set());
+    crossReadingToken.current += 1;
+    setCrossReading(null);
     setTargetPerson(null);
     setMentionOpen(false);
     dismissProfileMenu();
@@ -285,7 +333,12 @@ export default function EpisodeCopilotPanel({
     terminalStreamErrorHandled.current = false;
     void loadScope();
     const scopeRequest = scopeGeneration;
-    return () => { scopeRequest.current++; activeRequest.current?.abort(); };
+    return () => {
+      scopeRequest.current++;
+      activeRequest.current?.abort();
+      // A source check still in flight belongs to the episode being left.
+      crossReadingToken.current += 1;
+    };
   }, [dismissContextMenu, dismissProfileMenu, loadScope]);
 
   useEffect(() => {
@@ -345,6 +398,53 @@ export default function EpisodeCopilotPanel({
     },
     [],
   );
+
+  // The reading area keeps the source honest: when the cited episode's facts
+  // change underneath, close it instead of showing withdrawn text.
+  useEffect(() => {
+    if (!crossReading) return;
+    let alive = true;
+    const check = async () => {
+      try {
+        const facts = await episodeCopilotApi.getPeople(crossReading.episodeId);
+        if (!alive) return;
+        const invalid = facts.source_version !== crossReading.sourceVersion ||
+          !facts.attributions.some((fact) =>
+            fact.fragment_order === crossReading.fragmentOrder &&
+            fact.source_version === crossReading.sourceVersion &&
+            fact.status === "confirmed" && fact.user_confirmed &&
+            (crossReading.personId === undefined || fact.person_id === crossReading.personId) &&
+            (crossReading.citedText === undefined || fact.text === crossReading.citedText));
+        if (invalid) {
+          crossReadingToken.current += 1;
+          setCrossReading(null);
+          setSourceNotice("原话所在版本已更新，已关闭跨集阅读。");
+        }
+      } catch {
+        // A network hiccup must not close what the reader is reading.
+      }
+    };
+    window.addEventListener("episode-people-changed", check);
+    window.addEventListener("focus", check);
+    return () => {
+      alive = false;
+      window.removeEventListener("episode-people-changed", check);
+      window.removeEventListener("focus", check);
+    };
+  }, [crossReading]);
+
+  useEffect(() => {
+    if (!crossReading) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        crossReadingToken.current += 1;
+        setCrossReading(null);
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [crossReading]);
 
   // Keep the newest message visible while the reader stays near the bottom;
   // scrolling up to re-read keeps the position stable.
@@ -466,6 +566,9 @@ export default function EpisodeCopilotPanel({
     profileMenu.dismissMenu();
     contextMenu.dismissMenu();
     terminalStreamErrorHandled.current = false;
+    roundToken.current += 1;
+    pendingWithdrawal.current = false;
+    setDeadEvidence(new Set());
     const controller = new AbortController();
     activeRequest.current = controller;
     const previousRequest = retryRequest.current;
@@ -538,10 +641,21 @@ export default function EpisodeCopilotPanel({
       if (activeRequest.current !== controller) return;
       if (!requestToRetry) setQuestion((draft) => draft || normalizedQuestion);
       if (isEpisodeCopilotCancellation(error)) {
-        setEvidence([]);
-        setFinding(undefined);
-        setPhase("cancelled");
-        setStatusMessage("已取消；问题、选区和已有答案已保留。");
+        if (pendingWithdrawal.current) {
+          // The cancellation came from withdrawing a dead citation, not from
+          // the reader: report the withdrawal and keep retry available.
+          pendingWithdrawal.current = false;
+          setPhase("failed");
+          setIsSlow(false);
+          setStatusMessage("");
+          setRequestCanRetry(true);
+          setRequestError("引用的发言已更新，请重新提问核对。");
+        } else {
+          setEvidence([]);
+          setFinding(undefined);
+          setPhase("cancelled");
+          setStatusMessage("已取消；问题、选区和已有答案已保留。");
+        }
         setRun((current) =>
           current ? cancelRun(current, Date.now()) : current,
         );
@@ -684,11 +798,16 @@ export default function EpisodeCopilotPanel({
   const showRetry =
     (phase === "failed" && requestCanRetry) || phase === "cancelled";
   const answerComplete = phase === "completed";
+  const evidenceKey = (hit: EpisodeLibraryEvidence) =>
+    `${hit.episode_id}/${hit.source_version}/${hit.fragment_order}/${hit.person_id}`;
   const findingHit = (phase === "waiting" || phase === "streaming") && finding && Number.isInteger(finding.source)
     ? evidence[finding.source - 1] : undefined;
   const previewEvidence = findingHit && finding
     ? [{ hit: findingHit, index: finding.source }]
-    : evidence.slice(0, maxEvidencePreviews).map((hit, index) => ({ hit, index: index + 1 }));
+    : evidence
+      .filter((hit) => !deadEvidence.has(evidenceKey(hit)))
+      .slice(0, maxEvidencePreviews)
+      .map((hit, index) => ({ hit, index: evidence.indexOf(hit) + 1 }));
 
   const activityCard = run && (
     <EpisodeCopilotActivityCard
@@ -701,24 +820,37 @@ export default function EpisodeCopilotPanel({
 
   type LibrarySource = ReturnType<typeof parseLibrarySources>[number];
   const openSource = async (source: LibrarySource, hit?: EpisodeLibraryEvidence) => {
+    const clickedRound = roundToken.current;
+    const clickedReading = ++crossReadingToken.current;
+    let facts: EpisodePeoplePayload | null = null;
     if (hit) {
-      const facts = await episodeCopilotApi.getPeople(source.episodeId);
-      if (facts.source_version !== hit.source_version || !facts.people.some((person) => person.id === hit.person_id && person.status === "confirmed") || !facts.attributions.some((fact) =>
-        fact.fragment_order === hit.fragment_order && fact.person_id === hit.person_id &&
-        fact.source_version === hit.source_version && fact.status === "confirmed" &&
-        fact.user_confirmed && fact.text === hit.text)) {
-        const containsHit = (sources: EpisodeLibraryEvidence[]) => sources.some((entry) =>
-          entry.episode_id === hit.episode_id && entry.source_version === hit.source_version &&
-          entry.fragment_order === hit.fragment_order && entry.person_id === hit.person_id);
-        if (containsHit(evidence)) {
-          setEvidence([]);
-          setFinding(undefined);
-          setAnswer("");
+      try {
+        facts = await episodeCopilotApi.getPeople(source.episodeId);
+      } catch {
+        if (clickedReading === crossReadingToken.current) {
+          setSourceNotice("该出处暂时无法核对，请稍后重试。");
         }
-        setEarlierTurns((turns) => turns.map((turn) => containsHit(turn.evidence)
-          ? { ...turn, answer: "", evidence: [], completed: false } : turn));
-        throw new Error("source changed");
+        return;
       }
+      const invalid = facts.source_version !== hit.source_version ||
+        !facts.people.some((person) => person.id === hit.person_id && person.status === "confirmed") ||
+        !facts.attributions.some((fact) =>
+          fact.fragment_order === hit.fragment_order && fact.person_id === hit.person_id &&
+          fact.source_version === hit.source_version && fact.status === "confirmed" &&
+          fact.user_confirmed && fact.text === hit.text);
+      if (invalid) {
+        withdrawCitation(hit);
+        return;
+      }
+    }
+    // A newer click, a closed reading area or a left episode supersedes this
+    // check: it must not move the reader to an older source.
+    if (clickedReading !== crossReadingToken.current) return;
+    // A success that arrives after the reader moved on must never change the
+    // reading position, errors or waiting state of a newer round.
+    if (roundToken.current !== clickedRound) {
+      setSourceNotice("出处核对完成，但你已开始新一轮提问；可再次点击打开。");
+      return;
     }
 
     if (routeState) {
@@ -730,17 +862,156 @@ export default function EpisodeCopilotPanel({
         });
         return;
       }
-      navigate(episodeHref(source.episodeId, {
-        tab: "transcript", artifact: "transcript",
-        source: source.sourceVersion, fragment: String(source.fragmentOrder),
-      }));
+      if (source.episodeId === item.episode_id) {
+        navigate(episodeHref(source.episodeId, {
+          tab: "transcript", artifact: "transcript",
+          source: source.sourceVersion, fragment: String(source.fragmentOrder),
+        }));
+        return;
+      }
+      // Another episode opens in the panel's own reading area; navigating
+      // away would unmount this conversation and cancel a running answer.
+      openCrossEpisodeReading(source, hit, facts);
       return;
     }
-    if (source.sourceVersion) {
+    if (source.sourceVersion && !facts) {
       const current = await episodeCopilotApi.getPeople(source.episodeId);
       if (current.source_version !== source.sourceVersion) throw new Error("source changed");
+      if (clickedReading !== crossReadingToken.current) return;
+    }
+    if (source.episodeId !== item.episode_id && hit) {
+      openCrossEpisodeReading(source, hit, facts);
+      return;
     }
     await jumpToLibrarySource(source, { openEpisode: onOpenSourceEpisode });
+  };
+
+  /** Withdraw exactly the content that still depends on the dead source. */
+  const withdrawCitation = (hit: EpisodeLibraryEvidence) => {
+    const dead = (entry: {
+      episode_id: number;
+      source_version: string;
+      fragment_order: number;
+      person_id?: number | null;
+    }) =>
+      entry.episode_id === hit.episode_id &&
+      entry.source_version === hit.source_version &&
+      entry.fragment_order === hit.fragment_order &&
+      entry.person_id === hit.person_id;
+    // Dependence means the answer BODY cites the hit inline. The source
+    // appendix lists every retrieved hit with a clickable chip, so an
+    // appendix listing alone must not erase the answer.
+    const answerDepends = (text: string, evidence: EpisodeLibraryEvidence[]) => {
+      const cut = text.indexOf("## 模拟说明");
+      const body = cut >= 0 ? text.slice(0, cut) : text;
+      const cited = [...body.matchAll(/\[库内 S(\d+)\]/g)].map((m) => Number(m[1]));
+      return cited.some((n) => n >= 1 && n <= evidence.length && dead(evidence[n - 1]));
+    };
+    setEarlierTurns((turns) => turns.map((turn) => {
+      const used = answerDepends(turn.answer, turn.evidence);
+      return used ? { ...turn, answer: "", evidence: [], completed: false } : turn;
+    }));
+    // The withdrawal scope follows what is actually on screen right now: a
+    // round whose body cites the dead version and fragment is withdrawn and
+    // stopped; a round that only retrieved the hit loses the preview card
+    // and its early conclusion; an independent answer keeps its body,
+    // previews and reading place. Same fragment order under a new version is
+    // kept.
+    const liveDependent = answerDepends(answerRef.current, evidenceRef.current);
+    const previewDead = evidenceRef.current.some(dead);
+    if (liveDependent) {
+      pendingWithdrawal.current = true;
+      setEvidence([]);
+      setFinding(undefined);
+      setAnswer("");
+      activeRequest.current?.abort();
+      setPhase("failed");
+      setIsSlow(false);
+      setStatusMessage("");
+      setRequestCanRetry(true);
+      setRequestError("引用的发言已更新，请重新提问核对。");
+      return;
+    }
+    if (previewDead) {
+      setDeadEvidence((current) => new Set([
+        ...current,
+        `${hit.episode_id}/${hit.source_version}/${hit.fragment_order}/${hit.person_id}`,
+      ]));
+      setFinding((current) => {
+        if (!current) return current;
+        const entry = evidenceRef.current[current.source - 1];
+        return entry && dead(entry) ? undefined : current;
+      });
+    }
+    setSourceNotice("该出处已更新，依赖它的旧回答已撤下；当前回答不受影响。");
+  };
+
+  /**
+   * Show another episode's quotation in the panel's own reading area. The
+   * route stays on this episode, so the conversation and a running answer
+   * keep streaming underneath; this episode's citations still jump in place.
+   */
+  const openCrossEpisodeReading = (
+    source: LibrarySource,
+    hit: EpisodeLibraryEvidence | undefined,
+    facts: EpisodePeoplePayload | null,
+  ) => {
+    const episodeId = source.episodeId;
+    const order = source.fragmentOrder;
+    const version = source.sourceVersion;
+    const attributions = (facts?.attributions ?? [])
+      .filter((fact) => fact.source_kind === "transcript" && fact.source_version === version)
+      .slice()
+      .sort((a, b) => a.fragment_order - b.fragment_order);
+    const speakerOf = (fact: (typeof attributions)[number]) =>
+      facts?.people.find((person) => person.id === fact.person_id)?.display_name ??
+      fact.display_name ??
+      fact.speaker_label;
+    const windowed = attributions.length
+      ? attributions.filter(
+          (fact) => Math.abs(fact.fragment_order - order) <= 2,
+        )
+      : [];
+    const fragments = (windowed.length
+      ? windowed
+      : hit
+        ? [{
+            id: 0,
+            person_id: hit.person_id,
+            display_name: undefined,
+            source_kind: "transcript",
+            source_version: hit.source_version,
+            fragment_order: hit.fragment_order,
+            speaker_label: "",
+            start_ms: hit.start_ms,
+            text: hit.text,
+            status: "confirmed",
+          }]
+        : []
+    ).map((fact) => ({
+      order: fact.fragment_order,
+      speaker: speakerOf(fact),
+      text: fact.text,
+      startMs: fact.start_ms,
+      isTarget: fact.fragment_order === order,
+    }));
+    setCrossReading({
+      episodeId,
+      sourceVersion: version,
+      fragmentOrder: order,
+      ...(hit ? { personId: hit.person_id, citedText: hit.text } : {}),
+      title: hit?.episode_title ?? source.title ?? `单集 ${episodeId}`,
+      date: hit?.published_at ?? source.date ?? "",
+      personName:
+        (hit && facts?.people.find((person) => person.id === hit.person_id)?.display_name) ?? "",
+      startMs: hit?.start_ms ?? 0,
+      fragments,
+    });
+  };
+
+  const closeCrossEpisodeReading = () => {
+    crossReadingToken.current += 1;
+    setCrossReading(null);
   };
   const renderLibrarySource = (source: LibrarySource, hit?: EpisodeLibraryEvidence) => {
     const title = source.title || `单集 ${source.episodeId}`;
@@ -753,7 +1024,7 @@ export default function EpisodeCopilotPanel({
         data-episode-id={source.episodeId}
         data-fragment-order={source.fragmentOrder}
         data-person-id={hit?.person_id}
-        onClick={() => void openSource(source, hit).catch(() => setScopeError("来源已更新或暂时无法定位，请重新提问核对。"))}>
+        onClick={() => void openSource(source, hit).catch(() => setSourceNotice("该出处暂时无法定位，请稍后重试。"))}>
         <IconFileText size={14} stroke={1.7} aria-hidden="true" />
         {hit ? (
           <span className={styles.copilotEvidenceContent}>
@@ -889,6 +1160,9 @@ export default function EpisodeCopilotPanel({
               </span>
             )}
 
+            {sourceNotice && (
+              <p className={styles.copilotNotice} role="status">{sourceNotice}</p>
+            )}
             {semanticStatus === "unavailable" && <p className={styles.copilotNotice}>本地语义检索暂时不可用，本次使用关键词检索。</p>}
             {semanticStatus === "reranking_unavailable" && <p className={styles.copilotNotice}>本次按关键词和语义匹配度展示出处，精排暂时不可用。</p>}
             {semanticStatus === "not_ready" && <p className={styles.copilotNotice}>本次检索范围的语义索引尚未就绪，已使用关键词检索。</p>}
@@ -1185,6 +1459,65 @@ export default function EpisodeCopilotPanel({
 
           </div>
         </>
+      )}
+
+      {crossReading && (
+        <div
+          className={styles.copilotReadingOverlay}
+          role="presentation"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closeCrossEpisodeReading();
+          }}
+        >
+          <section
+            className={styles.copilotReadingCard}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`阅读另一集原话：${crossReading.title}`}
+            data-copilot-reading="true"
+            data-source-version={crossReading.sourceVersion}
+          >
+            <header className={styles.copilotReadingHeader}>
+              <div className={styles.copilotReadingTitles}>
+                <strong>{crossReading.title}</strong>
+                <span>
+                  {crossReading.date || "日期未知"} · 版本 {crossReading.sourceVersion}
+                </span>
+              </div>
+              <button
+                type="button"
+                className={styles.iconButton}
+                aria-label="关闭跨集原话阅读"
+                onClick={closeCrossEpisodeReading}
+              >
+                <IconX size={15} stroke={1.8} aria-hidden="true" />
+              </button>
+            </header>
+            <div className={styles.copilotReadingBody}>
+              {crossReading.fragments.map((fragment) => (
+                <div
+                  key={fragment.order}
+                  className={styles.copilotReadingFragment}
+                  data-copilot-source="transcript"
+                  data-copilot-episode-id={crossReading.episodeId}
+                  data-reading-target={fragment.isTarget || undefined}
+                >
+                  <div
+                    className={styles.copilotReadingQuote}
+                    data-fragment-order={fragment.order}
+                    data-reading-start-ms={fragment.startMs}
+                  >
+                    <span className={styles.copilotReadingMeta}>
+                      {fragment.isTarget ? "引用片段" : "邻段"} · {fragment.speaker} ·{" "}
+                      {formatPlaybackTime(fragment.startMs / 1000)}
+                    </span>
+                    <p>{fragment.text}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
       )}
     </section>
   );

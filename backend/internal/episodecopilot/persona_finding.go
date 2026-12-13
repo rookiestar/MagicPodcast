@@ -63,7 +63,8 @@ func (v findingVerdict) checked(person uint, hits []contentsearch.Hit) *comparis
 		h.SourceKind != contentsearch.SourceTranscript ||
 		h.SourceVersion == "" ||
 		h.AttributionStatus != "confirmed" ||
-		!strings.Contains(h.Text, quote) {
+		!strings.Contains(h.Text, quote) ||
+		!quoteStanceSupported(h.Text, quote, text) {
 		return nil
 	}
 	return &comparisonFinding{hit: h, text: text}

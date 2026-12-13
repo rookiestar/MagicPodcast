@@ -181,6 +181,9 @@ class TranscriptIndex:
         self.rank_requests = 0
         self.encode_seconds = 0.0
         self.encoded_texts = 0
+        # Faults stay visible in memory even when recording them into the
+        # index database fails for the same reason as the original error.
+        self.failure = None
         with index(self.path) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute(
@@ -195,6 +198,48 @@ class TranscriptIndex:
             db.execute(
                 "INSERT OR IGNORE INTO generations(id) VALUES (?)", (self.generation,)
             )
+
+    def record_failure(self, exc):
+        """Remember the fault in memory, then try to persist it once."""
+        failure = self.failure or {
+            "error": type(exc).__name__,
+            "since": time.time(),
+            "attempts": 0,
+            "recorded": False,
+        }
+        failure["attempts"] += 1
+        failure["error"] = type(exc).__name__
+        self.failure = failure
+        if failure["recorded"]:
+            return
+        try:
+            with index(self.path) as db:
+                db.execute(
+                    "UPDATE generations SET error=? WHERE id=?",
+                    (failure["error"], self.generation),
+                )
+            failure["recorded"] = True
+        except (OSError, sqlite3.Error):
+            # The write failed for the same reason as the original fault; the
+            # in-memory record above still reports it through status.
+            pass
+
+    def clear_failure(self):
+        self.failure = None
+        try:
+            with index(self.path) as db:
+                db.execute(
+                    "UPDATE generations SET last_complete=?,error=NULL WHERE id=?",
+                    (time.time(), self.generation),
+                )
+        except (OSError, sqlite3.Error):
+            pass
+
+    def retry_delay(self, attempts):
+        """Controlled backoff: no busy spinning, recovery still within budget."""
+        # 2 * 1.5**5 already exceeds the cap; bounding the exponent keeps a
+        # long outage from overflowing the float and ending the worker.
+        return min(15.0, 2.0 * (1.5 ** min(max(attempts - 1, 0), 6)))
 
     def reconcile_links(self):
         # Serialize observations across rebuilding workers. Never let an older
@@ -230,16 +275,44 @@ class TranscriptIndex:
     def reconcile(self):
         # data_version is only meaningful across reads on the same connection.
         # An idle library does not need its transcripts re-read every five seconds.
-        with contextlib.closing(
-            sqlite3.connect(self.source.as_uri() + "?mode=ro", uri=True)
-        ) as monitor:
-            self.follow_source(monitor)
+        try:
+            while not self.stopping.is_set():
+                try:
+                    with contextlib.closing(
+                        sqlite3.connect(self.source.as_uri() + "?mode=ro", uri=True)
+                    ) as monitor:
+                        self.follow_source(monitor)
+                except Exception as exc:
+                    # Losing the monitor connection must not end the worker:
+                    # reopen it after the same controlled backoff.
+                    self.record_failure(exc)
+                    self.stopping.wait(self.retry_delay(self.failure["attempts"]))
+        finally:
+            # A worker that ends while the service keeps serving can never
+            # clear its own fault, so status reports the stall from then on.
+            if not self.stopping.is_set():
+                failure = self.failure or {
+                    "error": "WorkerExited",
+                    "since": time.time(),
+                    "attempts": 0,
+                    "recorded": False,
+                }
+                failure["worker_exited"] = True
+                self.failure = failure
 
     def follow_source(self, monitor):
         completed_version = None
+        retry_at = 0.0
         while not self.stopping.is_set():
             self.wakeup.clear()
             try:
+                # A failing round backs off before retrying; earlier wakeups
+                # (pause/resume/foreground rank pressure) still cut the wait.
+                if self.failure:
+                    remaining = retry_at - time.monotonic()
+                    if remaining > 0:
+                        self.wakeup.wait(min(2.0, remaining))
+                        continue
                 version = monitor.execute("PRAGMA data_version").fetchone()[0]
                 if version == completed_version:
                     self.wakeup.wait(2)
@@ -290,20 +363,21 @@ class TranscriptIndex:
                     self.stopping.wait(0.015)
                 else:
                     completed_version = version
-                    with index(self.path) as db:
-                        db.execute(
-                            "UPDATE generations SET last_complete=?,error=NULL WHERE id=?",
-                            (time.time(), self.generation),
-                        )
-            except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
-                with index(self.path) as db:
-                    db.execute(
-                        "UPDATE generations SET error=? WHERE id=?",
-                        (type(exc).__name__, self.generation),
-                    )
+                    self.clear_failure()
+            except Exception as exc:
+                # Any fault, not only storage errors, backs off and retries in
+                # place; an escaped exception would end the worker silently.
+                self.record_failure(exc)
+                retry_at = time.monotonic() + self.retry_delay(
+                    self.failure["attempts"]
+                )
                 print(
                     "index reconcile failed:",
                     type(exc).__name__,
+                    "attempt",
+                    self.failure["attempts"],
+                    "recorded",
+                    self.failure["recorded"],
                     file=sys.stderr,
                     flush=True,
                 )
@@ -347,13 +421,31 @@ class TranscriptIndex:
                     (self.generation,),
                 ).fetchone()
             present = self.materialized()
+            ready = sum(key in present for key in links.values())
+            failure = self.failure
+            backlog = len(links) - ready
+            # Old results stay served while the update path is blocked; the
+            # state distinguishes serving-old-plus-updating from stalled and
+            # paused, and carries the reason, the last success and the backlog.
+            if paused:
+                state = "paused"
+            elif failure:
+                state = "failed"
+            elif backlog > 0 or mapped != links:
+                state = "updating"
+            else:
+                state = "ready"
             return {
                 "generation": self.generation,
                 "eligible": len(links),
                 "links_reconciled": mapped == links,
                 "process_started_at": self.started_at,
                 "rank_requests": self.rank_requests,
-                "ready": sum(key in present for key in links.values()),
+                "ready": ready,
+                "state": state,
+                "stalled": bool(failure),
+                "backlog": backlog,
+                "failure": dict(failure) if failure else None,
                 "unique_texts": len(texts),
                 "process_peak_rss_bytes": resource.getrusage(
                     resource.RUSAGE_SELF

@@ -593,14 +593,23 @@ async function measure(context, trial, question, result) {
         '"]';
       await page.waitForFunction(
         ({ selector, version, order }) => {
-          const node = document.querySelector(selector),
-            params = new URLSearchParams(location.search);
-          if (
-            !node ||
-            params.get("source") !== version ||
-            params.get("fragment") !== order
-          )
-            return false;
+          const node = document.querySelector(selector);
+          if (!node) return false;
+          // Same-episode citations locate in the transcript tab through URL
+          // parameters. A cross-episode citation locates inside the assistant's
+          // own reading area, whose container carries the verified version.
+          const reading = node.closest("[data-copilot-reading]");
+          const versionOk = reading
+            ? reading.getAttribute("data-source-version") === version &&
+              node.closest(`[data-reading-target]`) !== null
+            : (() => {
+                const params = new URLSearchParams(location.search);
+                return (
+                  params.get("source") === version &&
+                  params.get("fragment") === order
+                );
+              })();
+          if (!versionOk) return false;
           const rect = node.getBoundingClientRect();
           return rect.height > 0 && rect.top < innerHeight && rect.bottom > 0;
         },

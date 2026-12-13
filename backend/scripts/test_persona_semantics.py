@@ -20,7 +20,7 @@ from unittest.mock import Mock
 
 from persona_comparison import comparison_sources
 from persona_reranker import comparison_facets
-from persona_semantics import Encoder, MODEL_SHA, rpc
+from persona_semantics import Encoder, MODEL_SHA, TranscriptIndex, rpc
 from persona_shortlist import ShortlistReranker
 
 SCRIPT = Path(__file__).with_name("persona_semantics.py")
@@ -111,6 +111,83 @@ class ShortlistRequests(unittest.TestCase):
         for invalid in ([2], [-1], [True], 3):
             with self.assertRaises(ValueError):
                 ranker.order("问题", ["一", "二"], [0, 1], invalid, lambda: True)
+
+
+class WorkerResilience(unittest.TestCase):
+    """The update worker must survive any fault and never vanish silently."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="mp-worker-", dir="/tmp")
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        state = object.__new__(TranscriptIndex)
+        state.source, state.path = root / "corpus.sqlite", root / "index.sqlite"
+        with contextlib.closing(sqlite3.connect(state.source)) as db, db:
+            db.executescript("""
+            CREATE TABLE episodes(id INTEGER PRIMARY KEY,podcast_id INTEGER,deleted_at TEXT);
+            CREATE TABLE podcasts(id INTEGER PRIMARY KEY,deleted_at TEXT);
+            CREATE TABLE episode_artifact_sets(id INTEGER PRIMARY KEY,episode_id INTEGER,is_current INTEGER);
+            CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY,episode_id INTEGER,current INTEGER,source_kind TEXT,source_version TEXT,fragment_order INTEGER,text TEXT);
+            INSERT INTO podcasts VALUES (1,NULL);
+            INSERT INTO episodes VALUES (1,1,NULL);
+            INSERT INTO content_search_fragments VALUES (1,1,1,'transcript','v1',1,'尚未编码的原话。');
+            """)
+        with contextlib.closing(sqlite3.connect(state.path)) as db, db:
+            db.executescript("""
+            CREATE TABLE source_fragments(episode_id INTEGER,kind TEXT,version TEXT,fragment_order INTEGER,hash TEXT NOT NULL,PRIMARY KEY(episode_id,kind,version,fragment_order)) WITHOUT ROWID;
+            CREATE TABLE embeddings(generation TEXT, hash TEXT, vectors BLOB NOT NULL, PRIMARY KEY(generation,hash)) WITHOUT ROWID;
+            CREATE TABLE generations(id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0, last_complete REAL, error TEXT);
+            INSERT INTO generations(id) VALUES ('g');
+            """)
+        state.generation, state.failure = "g", None
+        state.lexicon = state.reranker = None
+        state.started_at, state.rank_requests = time.time(), 0
+        state.encoded_texts, state.encode_seconds = 0, 0.0
+        state.stopping = threading.Event()
+        # Waits return at once so retries run without real delays.
+        state.wakeup = SimpleNamespace(clear=lambda: None, set=lambda: None, wait=lambda *_: False)
+        state.retry_delay = lambda attempts: 0.0
+        self.state = state
+
+    def test_backoff_stays_capped_through_a_long_outage(self):
+        delay = TranscriptIndex.retry_delay
+        self.assertEqual(delay(self.state, 1), 2.0)
+        self.assertEqual(delay(self.state, 7), 15.0)
+        self.assertEqual(delay(self.state, 5000), 15.0)
+
+    def test_unexpected_fault_backs_off_and_retries_in_place(self):
+        calls = []
+
+        def execute(sql):
+            calls.append(sql)
+            if len(calls) == 1:
+                raise TypeError("unexpected")
+            self.state.stopping.set()
+            raise sqlite3.OperationalError("database is locked")
+
+        self.state.follow_source(SimpleNamespace(execute=execute))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.state.failure["attempts"], 2)
+        self.assertEqual(self.state.failure["error"], "OperationalError")
+
+    def test_lost_monitor_reconnects_and_exited_worker_reports_stall(self):
+        opened = []
+
+        def follow(monitor):
+            opened.append(monitor)
+            if len(opened) == 1:
+                raise TypeError("monitor lost")
+            raise SystemExit
+
+        self.state.follow_source = follow
+        with self.assertRaises(SystemExit):
+            self.state.reconcile()
+        self.assertEqual(len(opened), 2)
+        status = self.state.handle({"op": "status"})
+        self.assertEqual(status["state"], "failed", status)
+        self.assertTrue(status["stalled"], status)
+        self.assertTrue(status["failure"]["worker_exited"], status)
+        self.assertEqual(status["backlog"], 1, status)
 
 
 @unittest.skipUnless(
@@ -238,6 +315,58 @@ class LocalIndexLifecycle(unittest.TestCase):
             self.assertTrue(all(shape[1] == 512 for shape in first.result()))
             self.assertTrue(all(shape[1] == 512 for shape in second.result()))
             self.assertEqual(writer.result(), [8, 8, 8])
+
+    def test_write_blocking_reports_stall_and_catches_up_without_restart(self):
+        """A held write lock must be visible, retried, and recovered in place."""
+        first = self.root / "a.sock"
+        texts = {
+            1: "占用前已就绪的原话，讲的是山间回声。",
+            2: "占用期间新增的原话，讲的是渡口重建。",
+            3: "解锁之后新增的原话，讲的是冬天修路。",
+        }
+        # Only fragment 1 exists before the hold; 2 and 3 arrive around it.
+        self.publish(1, texts[1])
+        p = self.start(first, 480)
+        self.wait(lambda: self.rank(first, texts[1]) is not None)
+        self.assertEqual(self.activate(first).returncode, 0)
+
+        # Hold the index database's write lock from a separate connection.
+        holder = sqlite3.connect(self.index, timeout=1)
+        holder.execute("BEGIN EXCLUSIVE")
+        self.publish(2, texts[2])
+        time.sleep(9.5)
+
+        # The service still answers old questions and reports the stall.
+        status = rpc(first, {"op": "status"})
+        self.assertEqual(status["ready"], 1, status)
+        self.assertTrue(status.get("stalled"), status)
+        self.assertEqual(status.get("state"), "failed", status)
+        self.assertTrue(status.get("failure", {}).get("attempts", 0) >= 1, status)
+        self.assertIsNotNone(status.get("last_complete"))
+        self.assertGreaterEqual(status.get("backlog", 0), 1, status)
+
+        holder.rollback()
+        holder.close()
+        self.publish(3, texts[3])
+
+        # No manual restart or manual trigger: the same worker catches up.
+        self.wait(
+            lambda: (
+                self.rank(first, texts[2]) is not None
+                and self.rank(first, texts[3]) is not None
+            ),
+            65,
+        )
+        status = rpc(first, {"op": "status"})
+        self.assertEqual(status["ready"], 3, status)
+        self.assertIsNone(p.poll())
+        self.assertFalse(status.get("stalled"), status)
+        self.assertEqual(status.get("state"), "ready", status)
+        self.assertEqual(status.get("backlog"), 0, status)
+        with sqlite3.connect(self.index) as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM embeddings").fetchone()[0], 3
+            )
 
     def test_updates_replay_generations_and_recovery(self):
         first = self.root / "a.sock"

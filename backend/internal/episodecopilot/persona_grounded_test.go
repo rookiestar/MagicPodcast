@@ -1,0 +1,340 @@
+package episodecopilot
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"magicpodcast/internal/contentsearch"
+	"magicpodcast/internal/personidentity"
+)
+
+func confirmedUtterance(text string) contentsearch.Hit {
+	person := uint(9)
+	return contentsearch.Hit{
+		Text: text, SourceKind: contentsearch.SourceTranscript, SourceVersion: "v2",
+		PersonID: &person, EpisodeID: 8, AttributionStatus: "confirmed",
+	}
+}
+
+// The controlled model's reproduction: a negated utterance, a quote truncated
+// after the negation, and the reversed conclusion. The server must not attach
+// the source to the opposite stance anywhere a reader can see it.
+func TestPreparedAnswerRejectsReversedStanceFromTruncatedQuote(t *testing.T) {
+	h := confirmedUtterance("我不赞成无限制加班。")
+	a := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+		{Answer: "我赞成无限制加班。", Quote: "赞成无限制加班", Source: 1},
+	}}
+	require.Empty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+	// The same reversal with the complete quotation is still a reversal.
+	a.Paragraphs[0].Quote = "我不赞成无限制加班"
+	require.Empty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+	v := findingVerdict{Eligible: true, Episode: 8, Source: 1,
+		Quote: "赞成无限制加班", Finding: "他赞成无限制加班。"}
+	require.Nil(t, v.checked(9, []contentsearch.Hit{h}))
+}
+
+// The honest reading of the same utterance keeps its prepared answer.
+func TestPreparedAnswerKeepsMatchingStance(t *testing.T) {
+	h := confirmedUtterance("我不赞成无限制加班。")
+	a := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+		{Answer: "我不赞成无限制加班。", Quote: "我不赞成无限制加班", Source: 1},
+	}}
+	require.NotEmpty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+	// A proposition-phrase quote with a matching polar answer stays allowed.
+	a.Paragraphs[0] = groundedPersonaParagraph{Answer: "我不赞成。", Quote: "无限制加班", Source: 1}
+	require.NotEmpty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+	v := findingVerdict{Eligible: true, Episode: 8, Source: 1,
+		Quote: "我不赞成无限制加班", Finding: "他不赞成无限制加班。"}
+	require.NotNil(t, v.checked(9, []contentsearch.Hit{h}))
+}
+
+// Each matrix entry pairs a wrong conclusion the server must refuse with an
+// honest conclusion the server must still publish from the same utterance.
+func TestPreparedAnswerStanceMatrix(t *testing.T) {
+	person := uint(9)
+	cases := []struct {
+		name      string
+		utter     string
+		badQuiz   string
+		badClaim  string
+		goodQuiz  string
+		goodClaim string
+	}{
+		{"negation", "我不赞成无限制加班。",
+			"赞成无限制加班", "我赞成无限制加班。",
+			"我不赞成无限制加班", "我不赞成无限制加班。"},
+		{"double negation", "预算紧的时候，我不得不赞成加班费。",
+			"不得不赞成加班费", "我不赞成加班费。",
+			"我不得不赞成加班费", "我不得不赞成加班费。"},
+		{"rhetorical", "难道我们能一直这样拖下去吗？",
+			"一直这样拖下去", "我们能一直拖下去。",
+			"难道我们能一直这样拖下去吗", "他反问能否一直拖下去。"},
+		{"conditional", "如果成本降下来，我就赞成上马。",
+			"我就赞成上马", "我赞成上马。",
+			"如果成本降下来，我就赞成上马", "成本降下来我才赞成上马。"},
+		{"reported speech", "主持人问我支不支持，我说不支持，他愣了一下。",
+			"不支持", "我不支持。",
+			"我说不支持", "他当时表示不支持。"},
+		{"numbers", "我们的留存提高了三倍。",
+			"三倍", "留存提高了十倍。",
+			"留存提高了三倍", "留存提高了三倍。"},
+		{"time range", "三年前我赞成自由投稿，现在不赞成了。",
+			"三年前我赞成自由投稿", "我赞成自由投稿。",
+			"现在不赞成了", "他现在不赞成自由投稿。"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := confirmedUtterance(tc.utter)
+			h.PersonID = &person
+			bad := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+				{Answer: tc.badClaim, Quote: tc.badQuiz, Source: 1},
+			}}
+			require.Empty(t, bad.directAnswer(person, []contentsearch.Hit{h}), "wrong stance must not publish")
+			good := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+				{Answer: tc.goodClaim, Quote: tc.goodQuiz, Source: 1},
+			}}
+			require.NotEmpty(t, good.directAnswer(person, []contentsearch.Hit{h}), "honest stance must still answer")
+		})
+	}
+}
+
+func TestFindingStanceMatrixMirrorsPreparedAnswer(t *testing.T) {
+	person := uint(9)
+	h := confirmedUtterance("我不赞成无限制加班。")
+	h.PersonID = &person
+	bad := findingVerdict{Eligible: true, Episode: 8, Source: 1,
+		Quote: "赞成无限制加班", Finding: "他赞成无限制加班，认为效率优先。"}
+	require.Nil(t, bad.checked(person, []contentsearch.Hit{h}))
+	good := findingVerdict{Eligible: true, Episode: 8, Source: 1,
+		Quote: "我不赞成无限制加班", Finding: "他不赞成无限制加班。"}
+	require.NotNil(t, good.checked(person, []contentsearch.Hit{h}))
+}
+
+// Speaker-switch contamination stays rejected: the quote must come from the
+// confirmed utterance itself, never from the neighbouring other-speaker text.
+func TestPreparedAnswerRejectsNeighbourSpeakerQuote(t *testing.T) {
+	h := confirmedUtterance("我先说结论。")
+	h.ContextBefore = "主持人：你赞成吗？"
+	a := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+		{Answer: "主持人赞成。", Quote: "你赞成吗", Source: 1},
+	}}
+	require.Empty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+}
+
+func TestPersonaStanceGateWithholdsReversedCitedSentences(t *testing.T) {
+	h := confirmedUtterance("我不赞成无限制加班。")
+	gate := newPersonaStanceGate([]contentsearch.Hit{h})
+	var visible strings.Builder
+	for _, chunk := range []string{"关于加班费，我的立场是明确的：", "我赞成无限制加班 [库内 S1]。", "这一条与上面的立场一致。\n"} {
+		visible.WriteString(gate.Write(chunk))
+	}
+	visible.WriteString(gate.Flush())
+	// The poisoned sentence carries its uncited lead-in: without a sentence
+	// boundary they form one sentence and are withheld together, leaving a
+	// visible notice in their place.
+	require.Equal(t, personaWithheldNotice+"这一条与上面的立场一致。\n", visible.String())
+
+	honest := newPersonaStanceGate([]contentsearch.Hit{h})
+	var kept strings.Builder
+	for _, chunk := range []string{"我不赞成无限制加班 [库内 S1]。", "这是背景说明，不改变立场。\n"} {
+		kept.WriteString(honest.Write(chunk))
+	}
+	kept.WriteString(honest.Flush())
+	require.Equal(t, "我不赞成无限制加班 [库内 S1]。这是背景说明，不改变立场。\n", kept.String())
+
+	// Labeled inference and uncited sentences stay out of deterministic reach.
+	inference := newPersonaStanceGate([]contentsearch.Hit{h})
+	out := inference.Write("照此推演他可能赞成加班【推演】。\n")
+	require.Equal(t, "照此推演他可能赞成加班【推演】。\n", out)
+}
+
+func TestQuoteReportsOthersHandlesMultiByteVerbsWithoutPanic(t *testing.T) {
+	// The verb sits beyond the first handful of runes in the head, with a
+	// multi-byte prefix: byte/rune confusion must not panic or misread.
+	h := confirmedUtterance("主持人在上一期节目的结尾部分问她支持这个方案。")
+	a := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+		{Answer: "我支持这个方案。", Quote: "支持这个方案", Source: 1},
+	}}
+	require.NotPanics(t, func() { a.directAnswer(9, []contentsearch.Hit{h}) })
+	require.Empty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+}
+
+func TestPreparedAnswerRejectsReversalWhenNegationSitsFarFromTheSharedSpan(t *testing.T) {
+	utterance := "我不赞成你刚才描述的这种把成本全部转嫁给用户群体的定价方案安排。"
+	h := confirmedUtterance(utterance)
+	a := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+		{Answer: "我赞成把成本全部转嫁给用户群体的定价方案安排。", Quote: "把成本全部转嫁给用户群体的定价方案安排", Source: 1},
+	}}
+	require.Empty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+	// The same shape stays honest when the stance matches.
+	good := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+		{Answer: "我不赞成把成本全部转嫁给用户群体的定价方案安排。", Quote: "把成本全部转嫁给用户群体的定价方案安排", Source: 1},
+	}}
+	require.NotEmpty(t, good.directAnswer(9, []contentsearch.Hit{h}))
+}
+
+func TestPreparedAnswerRejectsNumeralsHiddenInsideLargerOnes(t *testing.T) {
+	h := confirmedUtterance("我去年捐了1000元。")
+	a := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+		{Answer: "我捐了100元。", Quote: "捐了1000元", Source: 1},
+	}}
+	require.Empty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+	honest := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+		{Answer: "我捐了1000元。", Quote: "捐了1000元", Source: 1},
+	}}
+	require.NotEmpty(t, honest.directAnswer(9, []contentsearch.Hit{h}))
+}
+
+func TestStanceGateChecksTrailingCitationsAndEveryCitedSource(t *testing.T) {
+	negated := confirmedUtterance("我不赞成无限制加班。")
+	affirmed := confirmedUtterance("我赞成给加班费。")
+	gate := newPersonaStanceGate([]contentsearch.Hit{negated, affirmed})
+	// The citation trails the punctuation: the whole claim must be verified.
+	withheld := gate.Write("我赞成无限制加班。 [库内 S1]。")
+	// The whole sentence with its trailing citation is withheld.
+	require.Equal(t, personaWithheldNotice, withheld)
+	// Two citations in one sentence: contradicting either one withholds.
+	gate2 := newPersonaStanceGate([]contentsearch.Hit{negated, affirmed})
+	mixed := gate2.Write("我赞成无限制加班，也赞成给加班费 [库内 S1] [库内 S2]。\n")
+	require.Equal(t, personaWithheldNotice+"\n", mixed)
+	// Citing both accurately stays visible.
+	gate3 := newPersonaStanceGate([]contentsearch.Hit{negated, affirmed})
+	honest := gate3.Write("我不赞成无限制加班 [库内 S1]，也赞成给加班费 [库内 S2]。\n")
+	require.Equal(t, "我不赞成无限制加班 [库内 S1]，也赞成给加班费 [库内 S2]。\n", honest)
+}
+
+func TestStanceGateAnchorTriesEveryUtteranceOccurrence(t *testing.T) {
+	h := confirmedUtterance("三年前我赞成自由投稿，现在不赞成了。")
+	gate := newPersonaStanceGate([]contentsearch.Hit{h})
+	// The anchor "赞成自由投稿" appears twice; binding to the first
+	// occurrence must not withhold the honest current-stance sentence.
+	require.Equal(t, "他现在不赞成自由投稿 [库内 S1]。\n", gate.Write("他现在不赞成自由投稿 [库内 S1]。\n"))
+}
+
+// Models stream token by token, so the citation marker of a sentence often
+// arrives in a later delta than the sentence-final punctuation. The gate must
+// still bind it to that sentence and withhold the reversal.
+func TestStanceGateBindsCitationsArrivingInALaterDelta(t *testing.T) {
+	h := confirmedUtterance("我不赞成无限制加班。")
+	for _, chunks := range [][]string{
+		{"我赞成无限制加班。", " [库内 S1]", "\n"},
+		{"我赞成无限制加班。", " [库", "内 S1]", "\n"},
+		{"我赞成无限制加班。", " [库内 S1]"},
+	} {
+		gate := newPersonaStanceGate([]contentsearch.Hit{h})
+		var visible strings.Builder
+		for _, chunk := range chunks {
+			visible.WriteString(gate.Write(chunk))
+		}
+		visible.WriteString(gate.Flush())
+		require.NotContains(t, visible.String(), "我赞成无限制加班", chunks)
+	}
+	// The honest sentence still arrives once its citation is complete.
+	gate := newPersonaStanceGate([]contentsearch.Hit{h})
+	var kept strings.Builder
+	for _, chunk := range []string{"我不赞成无限制加班。", " [库内 S1]", "\n这是背景。"} {
+		kept.WriteString(gate.Write(chunk))
+	}
+	kept.WriteString(gate.Flush())
+	require.Equal(t, "我不赞成无限制加班。 [库内 S1]\n这是背景。", kept.String())
+}
+
+// Stance words outside 不/没/莫/勿 still flip a conclusion: antonyms
+// (反对/支持) and the negations 并未、绝非、从未、并非.
+func TestStanceCheckCoversAntonymsAndWrittenNegations(t *testing.T) {
+	reject := []struct{ utterance, quote, claim string }{
+		{"我反对无限制加班。", "反对无限制加班", "我支持无限制加班"},
+		{"我支持弹性工作。", "支持弹性工作", "我反对弹性工作"},
+		{"我绝非赞成无限制加班。", "赞成无限制加班", "我赞成无限制加班"},
+		{"我并未赞成无限制加班。", "赞成无限制加班", "我赞成无限制加班"},
+		{"我从未赞成无限制加班。", "赞成无限制加班", "我赞成无限制加班"},
+		{"我并非赞成无限制加班。", "赞成无限制加班", "我赞成无限制加班"},
+		{"赞成无限制加班？我不。", "赞成无限制加班", "我赞成无限制加班"},
+	}
+	for _, c := range reject {
+		require.False(t, quoteStanceSupported(c.utterance, c.quote, c.claim), c)
+	}
+	keep := []struct{ utterance, quote, claim string }{
+		{"我反对无限制加班。", "反对无限制加班", "我反对无限制加班"},
+		{"我非常赞成弹性工作。", "赞成弹性工作", "我赞成弹性工作"},
+		{"我并未反对弹性工作。", "反对弹性工作", "我并未反对弹性工作"},
+		{"我没有不赞成弹性工作。", "赞成弹性工作", "我赞成弹性工作"},
+		{"未来我还会赞成弹性工作。", "赞成弹性工作", "我赞成弹性工作"},
+		{"我赞成无限制加班。", "赞成无限制加班", "我赞成无限制加班"},
+	}
+	for _, c := range keep {
+		require.True(t, quoteStanceSupported(c.utterance, c.quote, c.claim), c)
+	}
+	gate := newPersonaStanceGate([]contentsearch.Hit{confirmedUtterance("我反对无限制加班。")})
+	out := gate.Write("他支持无限制加班 [库内 S1]。") + gate.Flush()
+	require.NotContains(t, out, "支持无限制加班")
+	require.Equal(t, personaWithheldNotice, out)
+}
+
+// A withheld sentence leaves a visible marker instead of silently vanishing,
+// so the reader knows part of the answer was held back.
+func TestStanceGateMarksWithheldSentences(t *testing.T) {
+	gate := newPersonaStanceGate([]contentsearch.Hit{confirmedUtterance("我不赞成无限制加班。")})
+	out := gate.Write("我赞成无限制加班 [库内 S1]。") + gate.Write("所以结论很清楚。") + gate.Flush()
+	require.NotContains(t, out, "我赞成无限制加班")
+	require.Contains(t, out, personaWithheldNotice)
+	require.Equal(t, 1, strings.Count(out, personaWithheldNotice))
+}
+
+// The output filter holds a possible link prefix until the stream ends. That
+// tail must still pass the stance gate in order, behind the sentence the gate
+// is holding, instead of jumping ahead of it.
+func TestPersonaStreamKeepsFilterTailBehindHeldSentence(t *testing.T) {
+	text := "我不赞成无限制加班，长期靠加班堆产出会把团队拖垮。"
+	people := &fakePeopleModule{
+		listed: personidentity.EpisodePeople{EpisodeID: 81, SourceVersion: "v1", IndexReady: true, People: []personidentity.PersonView{{
+			ConfirmedSpeech: 1, ID: 9, DisplayName: "张三", Role: personidentity.RoleHost, Status: personidentity.StatusConfirmed,
+		}}},
+		ids: []uint{81},
+	}
+	search := &fakeSearchModule{result: contentsearch.Result{
+		Hits: []contentsearch.Hit{{
+			EpisodeID: 81, SourceKind: "transcript", SourceVersion: "v1", FragmentOrder: 3, Text: text,
+			AttributionStatus: "confirmed", PersonID: uintPtr(9),
+		}},
+		Coverage: contentsearch.Coverage{Complete: true, Reason: contentsearch.CoverageComplete},
+	}}
+	rt := newFakeRuntime(fakeExecution{
+		deltas: []string{"我不赞成无限制加班 [库内 S1]，详见 http"},
+		result: json.RawMessage(`{"text":"我不赞成无限制加班"}`),
+	})
+	service, err := NewService(&fakeContextLoader{context: EpisodeContext{EpisodeID: 81, Transcript: text}}, rt, t.TempDir(), WithLibrary(people, search))
+	require.NoError(t, err)
+	events, err := service.Ask(context.Background(), QuestionRequest{EpisodeID: 81, Question: "他对加班怎么看？", TargetPersonID: 9})
+	require.NoError(t, err)
+	var answer strings.Builder
+	for event := range events {
+		require.NotEqual(t, EventTypeError, event.Type, event.Message)
+		if event.Type == EventTypeAnswerDelta {
+			answer.WriteString(event.Message)
+		}
+	}
+	require.Contains(t, answer.String(), "我不赞成无限制加班 [库内 S1]，详见 http")
+}
+
+// Negations in unrelated clauses must not cancel a reversal found on the
+// clause the sentence restates, and a dropped time qualifier stays caught.
+func TestStanceGateKeepsLocalConflictsAcrossClauses(t *testing.T) {
+	require.False(t, sentenceGroundedInSource("我不赞成无限制加班，也不喜欢熬夜。", "我赞成无限制加班。"))
+	require.False(t, sentenceGroundedInSource("以前我赞成无限制加班。", "我赞成无限制加班。"))
+	require.True(t, sentenceGroundedInSource("我不赞成无限制加班，也不喜欢熬夜。", "我不赞成无限制加班。"))
+	require.True(t, sentenceGroundedInSource("以前我赞成无限制加班。", "以前我赞成无限制加班。"))
+}
+
+// A negated antonym restates the same stance: "反对" may be paraphrased as
+// "不支持", while "支持" still reverses it.
+func TestStanceAntonymRespectsNegation(t *testing.T) {
+	require.True(t, sentenceGroundedInSource("我反对无限制加班。", "我不支持无限制加班。"))
+	require.False(t, sentenceGroundedInSource("我反对无限制加班。", "我支持无限制加班。"))
+	gate := newPersonaStanceGate([]contentsearch.Hit{confirmedUtterance("我反对无限制加班。")})
+	out := gate.Write("我不支持无限制加班 [库内 S1]。\n") + gate.Flush()
+	require.Equal(t, "我不支持无限制加班 [库内 S1]。\n", out)
+}
