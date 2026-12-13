@@ -5,6 +5,15 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$PROJECT_DIR/scripts/production-maintenance.sh"
+if [ -f "${MAGICPODCAST_RELEASE_ROOT:-$PROJECT_DIR/.magicpodcast-releases}/rolling-targets.json" ]; then
+  if production_maintenance_context_matches; then
+    case "$(production_maintenance_value operation)" in
+      migration|recovery) exec node "$PROJECT_DIR/scripts/rolling-production.mjs" maintenance-stop ;;
+    esac
+  fi
+  printf '%s\n' '停止双版本生产服务需要迁移或恢复维护窗口。' >&2
+  exit 1
+fi
 FRONTEND_DIR="$PROJECT_DIR/frontend"
 FRONTEND_PID_FILE="${MAGICPODCAST_FRONTEND_PID_FILE:-/tmp/magicpodcast-frontend.pid}"
 BACKEND_PID_FILE="${MAGICPODCAST_BACKEND_PID_FILE:-/tmp/magicpodcast-backend.pid}"

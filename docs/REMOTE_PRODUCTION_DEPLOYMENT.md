@@ -4,7 +4,7 @@
 
 本方案解决“不在 Mac mini 局域网内也能安全发布”的问题。仓库负责发布逻辑；Mac mini 上的 Runner、GitHub Environment 审批人和生产目录仍需一次人工配置。本方案不会自动切换数据 Profile、执行数据库迁移或保存生产凭据。
 
-切换期间的访问监测、旧静态资源归档与双版本演练见[生产发布不中断手册](runbooks/ROLLING_PRODUCTION_RELEASE.md)。
+同数据库结构的正式发布采用双版本切换。切换期间的访问监测、后台任务交接、旧静态资源和数据库维护见[生产发布不中断手册](runbooks/ROLLING_PRODUCTION_RELEASE.md)。
 
 ## 发布链路
 

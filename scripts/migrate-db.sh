@@ -9,6 +9,10 @@ BACKEND_DIR="$PROJECT_DIR/backend"
 CONFIG_PATH="${CONFIG_PATH:-$BACKEND_DIR/configs/config.yaml}"
 DB_PATH="${DB_PATH:-$BACKEND_DIR/data/magicpodcast.db}"
 RELEASE_ROOT="${MAGICPODCAST_RELEASE_ROOT:-$PROJECT_DIR/.magicpodcast-releases}"
+migration_listener_ports=(3000 8080)
+if [ -f "$RELEASE_ROOT/rolling-targets.json" ]; then
+  migration_listener_ports+=(13001 18081 13002 18082)
+fi
 TARGET_RELEASE_STAGE="${MAGICPODCAST_MIGRATION_RELEASE_STAGE:-}"
 MIGRATION_CONFIRMATION="I_UNDERSTAND_THIS_WRITES_DATA"
 RELEASE_CONFIRMATION="I_UNDERSTAND_THIS_SWITCHES_RELEASE"
@@ -130,11 +134,15 @@ verify_started_migration_service() {
   local attempts="${MAGICPODCAST_MIGRATION_HEALTH_ATTEMPTS:-30}"
   local interval="${MAGICPODCAST_MIGRATION_HEALTH_INTERVAL:-1}"
   local health=""
+  local frontend_port backend_port=8080
   local attempt=1
   [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || return 1
   [[ "$interval" =~ ^[0-9]+$ ]] || return 1
+  if [ -f "$RELEASE_ROOT/rolling-targets.json" ]; then
+    read -r frontend_port backend_port <<< "$(node "$PROJECT_DIR/scripts/rolling-production.mjs" ports)"
+  fi
   while [ "$attempt" -le "$attempts" ]; do
-    health="$($CURL_BIN --fail --silent --show-error --max-time 5 http://127.0.0.1:8080/ready 2>/dev/null || true)"
+    health="$($CURL_BIN --fail --silent --show-error --max-time 5 "http://127.0.0.1:$backend_port/ready" 2>/dev/null || true)"
     if printf '%s\n' "$health" | grep -Fq '"status":"ok"' &&
       printf '%s\n' "$health" | grep -Fq "\"schema_version\":$expected_schema" &&
       printf '%s\n' "$health" | grep -Fq "\"release_id\":\"$expected_release_id\"" &&
@@ -275,7 +283,7 @@ migration_cleanup() {
       fi
       if [ "$service_stopped" = true ]; then
         service_state=stopped
-        for port in 3000 8080; do
+        for port in "${migration_listener_ports[@]}"; do
           if "$LSOF_BIN" -tiTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
             service_state=unknown
             break
@@ -305,7 +313,7 @@ hold_for_recovery=true
 "$STOP_SCRIPT"
 service_stopped=true
 
-for port in 3000 8080; do
+for port in "${migration_listener_ports[@]}"; do
   if "$LSOF_BIN" -tiTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
     service_stopped=false
     echo "拒绝执行真实迁移：端口 $port 仍有服务监听" >&2

@@ -168,10 +168,16 @@ jobs:
           DEPLOY_SHA: ${{ needs.preflight.outputs.deploy_sha }}
           MAGICPODCAST_RELEASE_PARALLEL_BUILD: ${{ inputs.parallel_build }}
           MAGICPODCAST_RELEASE_ASSETS_DIR: ${{ vars.MAGICPODCAST_RELEASE_ASSETS_DIR }}
+          MAGICPODCAST_ROLLING_RELEASE: 'true'
+          MAGICPODCAST_CUTOVER_CLIENT_ORIGIN: http://127.0.0.1:18089
           WORKFLOW_TOOLS: ${{ needs.preflight.outputs.deploy_sha == github.sha && '.' || 'release-workflow' }}
           MAGICPODCAST_PRODUCTION_DIR: ${{ vars.MAGICPODCAST_PRODUCTION_DIR }}
         run: |
           set -euo pipefail
+          test -f "$GITHUB_WORKSPACE/scripts/rolling-production.mjs" || {
+            echo "This commit predates the production rolling release controller." >&2
+            exit 1
+          }
           previous_sha="$(git -C "$PRODUCTION_DIR" rev-parse HEAD)"
           node "$WORKFLOW_TOOLS/scripts/record-release-continuity.mjs" http://127.0.0.1:8088 \
             "$MAGICPODCAST_DIAGNOSTICS_DIR/cutover.json" -- \
@@ -195,6 +201,10 @@ jobs:
           mkdir -p "$evidence"
           directory="$(mktemp -d "$evidence/observation.XXXXXX")"
           cp "$WORKFLOW_TOOLS/scripts/observe-production-release.mjs" "$directory/observe.mjs"
+          targets="$PRODUCTION_DIR/.magicpodcast-releases/rolling-targets.json"
+          if [ -f "$targets" ]; then
+            export MAGICPODCAST_OBSERVE_BACKEND_PORT="$(jq -er .backendPort "$targets")"
+          fi
           node "$directory/observe.mjs" capture "$directory/backend.json"
           seconds=60
           if [ "$REQUESTED_OBSERVATION" = short ]; then

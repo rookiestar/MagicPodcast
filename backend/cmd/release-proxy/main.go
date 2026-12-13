@@ -16,7 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
-	"sync/atomic"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -52,6 +52,7 @@ func main() {
 	file := flag.String("targets", "", "path to the atomic release target file")
 	frontendPort := flag.Int("frontend-port", 0, "stable frontend listener on 127.0.0.1")
 	backendPort := flag.Int("backend-port", 0, "stable backend listener on 127.0.0.1")
+	statusPort := flag.Int("status-port", 0, "optional loopback listener for in-flight request counts")
 	flag.Parse()
 	if *file == "" || !validPort(*frontendPort) || !validPort(*backendPort) || *frontendPort == *backendPort {
 		log.Fatal("a targets file and two distinct loopback listener ports are required")
@@ -61,23 +62,15 @@ func main() {
 		log.Fatalf("load initial targets: %v", err)
 	}
 
-	var current atomic.Value
-	current.Store(initial)
+	current := initial
+	active := make(map[int]int)
+	var mu sync.Mutex
 	// One decision per request. Requests already proxied retain their upstream,
 	// including event streams, even while the file is atomically replaced.
 	handler := func(frontend bool) http.Handler {
-		return &httputil.ReverseProxy{
+		proxy := &httputil.ReverseProxy{
 			Rewrite: func(request *httputil.ProxyRequest) {
-				target, err := readTargets(*file, *frontendPort, *backendPort)
-				if err != nil {
-					target = current.Load().(releaseTargets)
-				} else {
-					current.Store(target)
-				}
-				port := target.BackendPort
-				if frontend {
-					port = target.FrontendPort
-				}
+				port := request.In.Context().Value(targetPortKey{}).(int)
 				request.SetURL(&url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", port)})
 				request.Out.Host = request.In.Host
 				// The loopback reverse proxy is the trusted ingress. Its forwarded
@@ -89,20 +82,57 @@ func main() {
 				}
 			},
 		}
+		return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			mu.Lock()
+			if targets, err := readTargets(*file, *frontendPort, *backendPort); err == nil {
+				current = targets
+			}
+			port := current.BackendPort
+			if frontend {
+				port = current.FrontendPort
+			}
+			active[port]++
+			mu.Unlock()
+			defer func() {
+				mu.Lock()
+				if active[port]--; active[port] == 0 {
+					delete(active, port)
+				}
+				mu.Unlock()
+			}()
+			proxy.ServeHTTP(w, request.WithContext(context.WithValue(request.Context(), targetPortKey{}, port)))
+		})
 	}
 
 	type listener struct {
 		net.Listener
 		server *http.Server
 	}
-	listeners := make([]listener, 0, 2)
-	for _, port := range []int{*frontendPort, *backendPort} {
+	handlers := map[int]http.Handler{*frontendPort: handler(true), *backendPort: handler(false)}
+	if *statusPort != 0 {
+		if !validPort(*statusPort) || handlers[*statusPort] != nil ||
+			*statusPort == initial.FrontendPort || *statusPort == initial.BackendPort {
+			log.Fatal("status listener must use its own loopback port")
+		}
+		handlers[*statusPort] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/active" {
+				http.NotFound(w, r)
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(active)
+		})
+	}
+	listeners := make([]listener, 0, len(handlers))
+	for port, handler := range handlers {
 		bind, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 		if err != nil {
 			log.Fatalf("listen on port %d: %v", port, err)
 		}
 		listeners = append(listeners, listener{bind, &http.Server{
-			Handler: handler(port == *frontendPort), ReadHeaderTimeout: 5 * time.Second,
+			Handler: handler, ReadHeaderTimeout: 5 * time.Second,
 		}})
 	}
 	errs := make(chan error, len(listeners))
@@ -130,3 +160,5 @@ func main() {
 		}
 	}
 }
+
+type targetPortKey struct{}

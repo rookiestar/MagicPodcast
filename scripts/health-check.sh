@@ -7,8 +7,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="${MAGICPODCAST_PROJECT_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 DB_FILE="${MAGICPODCAST_DB_FILE:-$PROJECT_DIR/backend/data/magicpodcast.db}"
 BACKUP_DIR="${MAGICPODCAST_BACKUP_DIR:-$PROJECT_DIR/backend/data/backups}"
-BACKEND_HEALTH_URL="${MAGICPODCAST_BACKEND_HEALTH_URL:-http://localhost:8080/health}"
-FRONTEND_URL="${MAGICPODCAST_FRONTEND_URL:-http://localhost:3000}"
+frontend_port=3000
+backend_port=8080
+if [ -f "${MAGICPODCAST_RELEASE_ROOT:-$PROJECT_DIR/.magicpodcast-releases}/rolling-targets.json" ]; then
+  read -r frontend_port backend_port <<< "$(node "$SCRIPT_DIR/rolling-production.mjs" ports)"
+fi
+BACKEND_HEALTH_URL="${MAGICPODCAST_BACKEND_HEALTH_URL:-http://localhost:$backend_port/health}"
+FRONTEND_URL="${MAGICPODCAST_FRONTEND_URL:-http://localhost:$frontend_port}"
 CURL_BIN="${MAGICPODCAST_CURL_BIN:-curl}"
 HTTP_TIMEOUT_SECONDS="${MAGICPODCAST_HEALTH_HTTP_TIMEOUT:-5}"
 MAX_REDIRECTS="${MAGICPODCAST_HEALTH_MAX_REDIRECTS:-3}"

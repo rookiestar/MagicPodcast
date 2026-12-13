@@ -187,16 +187,28 @@ run_release_dry_run() {
 
 run_release() {
   export_production_environment
-  (cd "$PROJECT_DIR" && "$PROJECT_DIR/scripts/restart.sh" --prod)
+  if [ "${MAGICPODCAST_ROLLING_RELEASE:-false}" = true ] || [ -f "$RELEASE_ROOT/rolling-targets.json" ]; then
+    (cd "$PROJECT_DIR" && node scripts/rolling-production.mjs deploy)
+  else
+    (cd "$PROJECT_DIR" && "$PROJECT_DIR/scripts/restart.sh" --prod)
+  fi
 }
 
 run_rollback() {
   export_production_environment
-  (cd "$PROJECT_DIR" && "$PROJECT_DIR/scripts/release.sh" --rollback)
+  if [ -f "$RELEASE_ROOT/rolling-targets.json" ]; then
+    (cd "$PROJECT_DIR" && node scripts/rolling-production.mjs rollback)
+  else
+    (cd "$PROJECT_DIR" && "$PROJECT_DIR/scripts/release.sh" --rollback)
+  fi
 }
 
 verify_production_health() {
   local release_id frontend_build_id health
+  if [ -f "$RELEASE_ROOT/rolling-targets.json" ]; then
+    (cd "$PROJECT_DIR" && node scripts/rolling-production.mjs verify)
+    return
+  fi
   release_id="$(manifest_value release_id "$CURRENT_FILE")"
   frontend_build_id="$(manifest_value frontend_build_id "$CURRENT_FILE")"
   [ -n "$release_id" ] || fail "current release metadata has no release_id"
@@ -234,6 +246,13 @@ OPERATION_SUCCEEDED=false
 finish() {
   local status=$?
   if [ "$ACTION" = deploy ] && [ "$SOURCE_SWITCHED" = true ] && [ "$OPERATION_SUCCEEDED" = false ]; then
+    if [ -f "$RELEASE_ROOT/rolling-targets.json" ] &&
+      [ "$(jq -r .sha "$RELEASE_ROOT/rolling-targets.json")" = "$TARGET_SHA" ]; then
+      printf 'new traffic target is already published; keep its checkout and let the supervisor complete recovery\n' >&2
+      write_source_state "$ORIGINAL_SOURCE_SHA" "$TARGET_SHA" || true
+      release_lock || status=1
+      exit "$status"
+    fi
     if [ "$RELEASE_SUCCEEDED" = true ]; then
       capture_diagnostic health failed
       printf 'post-release verification failed; attempting paired artifact rollback\n' >&2

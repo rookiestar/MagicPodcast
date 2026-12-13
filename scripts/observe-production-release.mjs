@@ -6,7 +6,6 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
-const backend = 'http://127.0.0.1:8080';
 const origin = 'http://127.0.0.1:8088';
 const standardSeconds = 60;
 const shortSeconds = 30;
@@ -16,11 +15,15 @@ const captureRetryDelayMs = 1000;
 const captureAttempts = 3;
 const releaseIdPattern = /^(\d{8}T\d{6}Z)-([0-9a-f]{7,40})-\d+$/;
 
-async function backendProcess() {
-  const { stdout } = await exec('lsof', ['-nP', '-t', '-iTCP:8080', '-sTCP:LISTEN'], { timeout: 3000 });
+const backend = port => `http://127.0.0.1:${port}`;
+const validBackendPort = port => [8080, 18081, 18082].includes(port);
+
+async function backendProcess(port) {
+  if (!validBackendPort(port)) throw new Error('Invalid backend listener port');
+  const { stdout } = await exec('lsof', ['-nP', '-t', `-iTCP:${port}`, '-sTCP:LISTEN'], { timeout: 3000 });
   const pids = new Set(stdout.trim().split(/\s+/));
   const [pid] = pids;
-  if (pids.size !== 1 || !/^[1-9]\d*$/.test(pid)) throw new Error('Expected one backend listener on port 8080');
+  if (pids.size !== 1 || !/^[1-9]\d*$/.test(pid)) throw new Error(`Expected one backend listener on port ${port}`);
   const { stdout: started } = await exec('ps', ['-p', pid, '-o', 'lstart='], {
     timeout: 3000, env: { ...process.env, LC_ALL: 'C' },
   });
@@ -86,13 +89,14 @@ function isTransientCaptureError(error) {
 }
 
 export async function capture(run, sha, {
-  readProcess = backendProcess, get = load, delay = sleep, log = console.log,
+  backendPort = 8080, readProcess = () => backendProcess(backendPort), get = load, delay = sleep, log = console.log,
 } = {}) {
+  if (!validBackendPort(backendPort)) throw new Error('Invalid backend listener port');
   const first = await readProcess();
   for (let attempt = 1; ; attempt++) {
     let ready;
     try {
-      ready = await get(`${backend}/ready`, 'json', captureRequestTimeoutMs);
+      ready = await get(`${backend(backendPort)}/ready`, 'json', captureRequestTimeoutMs);
     } catch (error) {
       const failure = `Deployment baseline /ready attempt ${attempt}/${captureAttempts}: ${error.cause?.code ?? error.message}`;
       if (!isTransientCaptureError(error) || attempt === captureAttempts) {
@@ -108,6 +112,7 @@ export async function capture(run, sha, {
     await checkCaptureProcess(first, readProcess);
     const baseline = {
       ...run, sha, releaseId: ready.release_id, frontendBuildId: ready.frontend_build_id, ...first,
+      ...(backendPort !== 8080 && { backendPort }),
     };
     checkBaseline(baseline, run);
     return baseline;
@@ -134,9 +139,11 @@ export async function observationDuration(directory, previousSha, targetSha) {
 
 export async function observe(baseline, run, {
   observationSeconds = standardSeconds,
-  readProcess = backendProcess, get = load, now = () => performance.now(), delay = sleep, log = console.log,
+  readProcess = () => backendProcess(baseline.backendPort ?? 8080), get = load, now = () => performance.now(), delay = sleep, log = console.log,
 } = {}) {
   checkBaseline(baseline, run);
+  const backendPort = baseline.backendPort ?? 8080;
+  if (!validBackendPort(backendPort)) throw new Error('Invalid backend listener port');
   if (observationSeconds !== standardSeconds && observationSeconds !== shortSeconds) {
     throw new Error('Observation must run for 30 or 60 seconds');
   }
@@ -144,7 +151,7 @@ export async function observe(baseline, run, {
   const failures = [];
   let passed = 0;
   const checks = [
-    ['/ready (backend)', () => get(`${backend}/ready`)],
+    ['/ready (backend)', () => get(`${backend(backendPort)}/ready`)],
     ['/ready (origin)', () => get(`${origin}/ready`)],
     ['/api/v1/consumption/summary', async () => {
       const data = await get(`${origin}/api/v1/consumption/summary`);
@@ -193,7 +200,9 @@ async function main() {
   if (mode === 'duration' && file && args.length === 2) {
     console.log(await observationDuration(file, ...args));
   } else if (mode === 'capture' && file) {
-    const baseline = await capture(run, process.env.DEPLOY_SHA);
+    const baseline = await capture(run, process.env.DEPLOY_SHA, {
+      backendPort: Number(process.env.MAGICPODCAST_OBSERVE_BACKEND_PORT || 8080),
+    });
     await writeFile(file, JSON.stringify(baseline) + '\n', { mode: 0o600 });
     console.log(`Captured ${baseline.releaseId}, backend PID ${baseline.pid}`);
   } else if (mode === 'observe' && file) {

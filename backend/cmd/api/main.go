@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -121,17 +123,21 @@ func main() {
 	// 设置路由
 	logger.Info("🔧 Setting up routes...")
 	var (
-		routerOptions             = []router.Option{router.WithSearchReader(searchReader)}
-		processingWorker          *processing.Worker
-		processingScheduler       *processing.Scheduler
-		processingRuntime         codexruntime.Runtime
-		processingCancel          context.CancelFunc
-		processingScheduleCancel  context.CancelFunc
-		processingWorkerErr       chan error
-		processingScheduleErr     chan error
-		processingStopped         bool
-		processingScheduleStopped bool
+		processingWorker    *processing.Worker
+		processingScheduler *processing.Scheduler
+		processingRuntime   codexruntime.Runtime
+		startRouterJobs     func() error
+		backgroundReady     atomic.Bool
 	)
+	activation := os.Getenv("MAGICPODCAST_BACKGROUND_ACTIVATION")
+	ownershipLock := os.Getenv("MAGICPODCAST_BACKGROUND_LOCK")
+	routerOptions := []router.Option{
+		router.WithSearchReader(searchReader),
+		router.WithBackgroundStartup(func(start func() error) { startRouterJobs = start }),
+	}
+	if activation != "" {
+		routerOptions = append(routerOptions, router.WithBackgroundReadiness(backgroundReady.Load))
+	}
 	if cfg.Processing.Enabled {
 		audioStore, err := processing.NewDiskAudioStore(db, cfg.Processing.AudioRoot)
 		if err != nil {
@@ -255,9 +261,6 @@ func main() {
 		if err != nil {
 			logger.Fatalf("Failed to initialize Focus processing scheduler: %v", err)
 		}
-		if err := processingScheduler.RecoverIncompleteRuns(context.Background(), time.Now().UTC()); err != nil {
-			logger.Fatalf("Failed to recover interrupted Focus processing schedules: %v", err)
-		}
 		copilotContextLoader, err := episodecopilot.NewGORMContextLoader(
 			db,
 			artifactStore,
@@ -287,22 +290,47 @@ func main() {
 	}
 	r := router.SetupRouter(routerOptions...)
 
-	if processingWorker != nil {
-		var workerContext context.Context
-		workerContext, processingCancel = context.WithCancel(context.Background())
-		processingWorkerErr = make(chan error, 1)
-		go func() {
-			processingWorkerErr <- processingWorker.Run(workerContext)
+	quit, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	backgroundContext, cancelBackground := context.WithCancel(context.Background())
+	defer cancelBackground()
+	backgroundErr := make(chan error, 1)
+	go func() {
+		backgroundErr <- func() error {
+			lease, err := acquireBackgroundLease(backgroundContext, activation, ownershipLock)
+			if err != nil {
+				return err
+			}
+			backgroundLease = lease
+			if processingScheduler != nil {
+				if err := processingScheduler.RecoverIncompleteRuns(backgroundContext, time.Now().UTC()); err != nil {
+					return err
+				}
+			}
+			if startRouterJobs != nil {
+				if err := startRouterJobs(); err != nil {
+					if activation != "" {
+						return err
+					}
+					logger.Errorf("Workflow scheduler failed to start: %v", err)
+				}
+			}
+			var tasks []func(context.Context) error
+			if processingWorker != nil {
+				tasks = append(tasks, processingWorker.Run)
+			}
+			if processingScheduler != nil && cfg.Processing.Schedule.Enabled {
+				tasks = append(tasks, processingScheduler.Run)
+			}
+			return runBackgroundTasks(backgroundContext, func() error {
+				backgroundReady.Store(true)
+				if activation != "" {
+					return os.WriteFile(activation+".owner", []byte(strconv.Itoa(os.Getpid())), 0600)
+				}
+				return nil
+			}, tasks)
 		}()
-	}
-	if processingScheduler != nil && cfg.Processing.Schedule.Enabled {
-		var scheduleContext context.Context
-		scheduleContext, processingScheduleCancel = context.WithCancel(context.Background())
-		processingScheduleErr = make(chan error, 1)
-		go func() {
-			processingScheduleErr <- processingScheduler.Run(scheduleContext)
-		}()
-	}
+	}()
 
 	listenAddress := net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port))
 
@@ -326,63 +354,32 @@ func main() {
 		}
 	}()
 
-	// 优雅关闭
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	if processingWorkerErr == nil && processingScheduleErr == nil {
-		<-quit
-	} else {
-		select {
-		case <-quit:
-		case workerErr := <-processingWorkerErr:
-			processingStopped = true
-			if workerErr != nil {
-				logger.Errorf("Processing worker stopped: %v", workerErr)
-			}
-		case scheduleErr := <-processingScheduleErr:
-			processingScheduleStopped = true
-			if scheduleErr != nil {
-				logger.Errorf("Focus processing scheduler stopped: %v", scheduleErr)
-			}
+	backgroundStopped := false
+	select {
+	case <-quit.Done():
+	case err := <-backgroundErr:
+		backgroundStopped = true
+		if err != nil {
+			logger.Errorf("Background jobs stopped: %v", err)
 		}
 	}
 
 	logger.Info("\n🛑 Shutting down server...")
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	// Stop future cron selection before waiting for HTTP connections to drain.
-	// A shutdown window must not create a new scheduled processing run.
-	if processingScheduleCancel != nil {
-		processingScheduleCancel()
-	}
+	backgroundReady.Store(false)
+	cancelBackground()
 	if err := srv.Shutdown(ctx); err != nil {
-		logger.Fatalf("Server forced to shutdown: %v", err)
+		logger.Errorf("Server forced to shutdown: %v", err)
 	}
-	if processingCancel != nil {
-		processingCancel()
-		if !processingStopped {
-			select {
-			case workerErr := <-processingWorkerErr:
-				if workerErr != nil {
-					logger.Errorf("Processing worker shutdown failed: %v", workerErr)
-				}
-			case <-time.After(10 * time.Second):
-				logger.Error("Processing worker shutdown timed out")
+	if !backgroundStopped {
+		select {
+		case err := <-backgroundErr:
+			if err != nil && !errors.Is(err, context.Canceled) {
+				logger.Errorf("Background shutdown failed: %v", err)
 			}
-		}
-	}
-	if processingScheduleCancel != nil {
-		if !processingScheduleStopped {
-			select {
-			case scheduleErr := <-processingScheduleErr:
-				if scheduleErr != nil {
-					logger.Errorf("Focus processing scheduler shutdown failed: %v", scheduleErr)
-				}
-			case <-time.After(10 * time.Second):
-				logger.Error("Focus processing scheduler shutdown timed out")
-			}
+		case <-time.After(10 * time.Second):
+			logger.Error("Background shutdown timed out")
 		}
 	}
 	if processingRuntime != nil {

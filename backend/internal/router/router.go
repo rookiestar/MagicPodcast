@@ -41,9 +41,25 @@ type routerDependencies struct {
 	processingScheduler processing.ScheduleStatusProvider
 	episodeCopilot      episodecopilot.Module
 	personIdentity      personidentity.Module
+	startBackground     func(func() error)
+	backgroundReady     func() bool
 }
 
 type Option func(*routerDependencies)
+
+// WithBackgroundStartup hands scheduler startup to the API process, which can
+// wait for release ownership while the router is already serving requests.
+func WithBackgroundStartup(start func(func() error)) Option {
+	return func(dependencies *routerDependencies) {
+		dependencies.startBackground = start
+	}
+}
+
+func WithBackgroundReadiness(ready func() bool) Option {
+	return func(dependencies *routerDependencies) {
+		dependencies.backgroundReady = ready
+	}
+}
 
 func WithProcessingModule(
 	service *processing.Service,
@@ -121,6 +137,14 @@ func SetupRouter(options ...Option) *gin.Engine {
 	// 单人服务的高成本操作采用进程内准入控制：不信任客户端身份头，
 	// 通过稳定的 409/413/429 错误让前端能明确区分冲突、超限和过快请求。
 	resourceLimiter := middleware.NewOperationLimiter()
+	backgroundOperation := func(c *gin.Context) {
+		if dependencies.backgroundReady != nil && !dependencies.backgroundReady() {
+			middleware.ConflictResponse(c, "BACKGROUND_HANDOVER", "正在交接后台任务，请稍后重试")
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
 	syncOperation := resourceLimiter.Middleware("sync", middleware.OperationPolicy{
 		MaxConcurrent: 1,
 		MaxRequests:   2,
@@ -384,31 +408,31 @@ func SetupRouter(options ...Option) *gin.Engine {
 		workflowHandler := handlers.NewWorkflowHandler(workflowExecutor, globalScheduler, summarizer)
 		workflows := v1.Group("/workflows")
 		{
-			workflows.GET("", workflowHandler.List)                                                   // 获取工作流列表
-			workflows.POST("", workflowHandler.Create)                                                // 创建工作流
-			workflows.GET("/:id", workflowHandler.Get)                                                // 获取工作流详情
-			workflows.PUT("/:id", workflowHandler.Update)                                             // 更新工作流
-			workflows.DELETE("/:id", workflowHandler.Delete)                                          // 删除工作流
-			workflows.POST("/:id/toggle", workflowHandler.Toggle)                                     // 启用/禁用工作流
-			workflows.GET("/:id/jobs", workflowHandler.ListJobs)                                      // 获取工作流执行历史
-			workflows.POST("/:id/podcasts/append", workflowOperation, workflowHandler.AppendPodcasts) // 追加指定节目成员（#418）
-			workflows.POST("/:id/trigger", workflowOperation, workflowHandler.Trigger)                // 手动触发工作流
+			workflows.GET("", workflowHandler.List)                                                         // 获取工作流列表
+			workflows.POST("", backgroundOperation, workflowHandler.Create)                                 // 创建工作流
+			workflows.GET("/:id", workflowHandler.Get)                                                      // 获取工作流详情
+			workflows.PUT("/:id", backgroundOperation, workflowHandler.Update)                              // 更新工作流
+			workflows.DELETE("/:id", backgroundOperation, workflowHandler.Delete)                           // 删除工作流
+			workflows.POST("/:id/toggle", backgroundOperation, workflowHandler.Toggle)                      // 启用/禁用工作流
+			workflows.GET("/:id/jobs", workflowHandler.ListJobs)                                            // 获取工作流执行历史
+			workflows.POST("/:id/podcasts/append", workflowOperation, workflowHandler.AppendPodcasts)       // 追加指定节目成员（#418）
+			workflows.POST("/:id/trigger", backgroundOperation, workflowOperation, workflowHandler.Trigger) // 手动触发工作流
 		}
 
 		// Job 路由
-		v1.GET("/jobs/:id", workflowHandler.GetJob)                                                      // 获取任务详情
-		v1.GET("/jobs/:id/report", workflowHandler.GetJobReport)                                         // 获取任务报告
-		v1.POST("/jobs/:id/compensate-failed", workflowOperation, workflowHandler.CompensateFailedFeeds) // partial 仅重试失败 Feed
-		v1.POST("/jobs/:id/regenerate-llm", llmOperation, workflowHandler.RegenerateLLMSummary)          // 重新生成AI摘要
+		v1.GET("/jobs/:id", workflowHandler.GetJob)                                                                           // 获取任务详情
+		v1.GET("/jobs/:id/report", workflowHandler.GetJobReport)                                                              // 获取任务报告
+		v1.POST("/jobs/:id/compensate-failed", backgroundOperation, workflowOperation, workflowHandler.CompensateFailedFeeds) // partial 仅重试失败 Feed
+		v1.POST("/jobs/:id/regenerate-llm", llmOperation, workflowHandler.RegenerateLLMSummary)                               // 重新生成AI摘要
 
 		// Scheduler 路由
 		schedulerHandler := handlers.NewSchedulerHandler(globalScheduler)
 		schedulers := v1.Group("/scheduler")
 		{
-			schedulers.POST("/reload", schedulerHandler.Reload)
+			schedulers.POST("/reload", backgroundOperation, schedulerHandler.Reload)
 			schedulers.GET("/status", schedulerHandler.GetStatus)
-			schedulers.POST("/workflows/:id/pause", schedulerHandler.PauseWorkflow)
-			schedulers.POST("/workflows/:id/resume", schedulerHandler.ResumeWorkflow)
+			schedulers.POST("/workflows/:id/pause", backgroundOperation, schedulerHandler.PauseWorkflow)
+			schedulers.POST("/workflows/:id/resume", backgroundOperation, schedulerHandler.ResumeWorkflow)
 		}
 
 		// Cache 路由
@@ -490,14 +514,24 @@ func SetupRouter(options ...Option) *gin.Engine {
 					enabled, err := workflow.EnabledCoverageForPodcasts(gdb, []uint{podcastID})
 					return err == nil && enabled[podcastID]
 				})
-				syncsvc.StartHistorySyncManager(db, syncService)
-				syncService.StartFeedReviews()
 			}
-			go func() {
-				if err := globalScheduler.Start(); err != nil {
-					logger.Infof("❌ 启动调度器失败: %v", err)
+			workflowScheduler := globalScheduler
+			start := func() error {
+				if syncService != nil {
+					syncsvc.StartHistorySyncManager(db, syncService)
+					syncService.StartFeedReviews()
 				}
-			}()
+				return workflowScheduler.Start()
+			}
+			if dependencies.startBackground != nil {
+				dependencies.startBackground(start)
+			} else {
+				go func() {
+					if err := start(); err != nil {
+						logger.Infof("❌ 启动调度器失败: %v", err)
+					}
+				}()
+			}
 		}
 
 		return r

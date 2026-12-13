@@ -295,7 +295,11 @@ verify_schema_ready() {
     [ "${MAGICPODCAST_RELEASE_TEST_READY_FAIL:-false}" != true ] || return 1
     return 0
   fi
-  ready="$($CURL_BIN --fail --silent --show-error http://127.0.0.1:8080/ready 2>/dev/null)" || return 1
+  local frontend_port backend_port=8080
+  if [ -f "$RELEASE_ROOT/rolling-targets.json" ]; then
+    read -r frontend_port backend_port <<< "$("$NODE_BIN" "$SCRIPT_DIR/rolling-production.mjs" ports)"
+  fi
+  ready="$($CURL_BIN --fail --silent --show-error "http://127.0.0.1:$backend_port/ready" 2>/dev/null)" || return 1
   printf '%s\n' "$ready" | grep -Fq '"status":"ok"' || return 1
   printf '%s\n' "$ready" | grep -Fq "\"release_id\":\"$release_id\"" || return 1
   printf '%s\n' "$ready" | grep -Fq "\"frontend_build_id\":\"$frontend_build_id\"" || return 1
@@ -430,6 +434,9 @@ build_release() {
   mv "$frontend_dist" "$stage/frontend.next"
   write_manifest "$stage/manifest.env" "$release_id" "$frontend_build_id" "$backend_sha" "$commit" "$schema_version" "$asset_prefix"
   printf 'worktree_clean=%s\n' "$worktree_clean" >> "$stage/manifest.env"
+  if [ -n "${MAGICPODCAST_RELEASE_BACKEND_PORT:-}" ]; then
+    printf 'backend_port=%s\n' "$MAGICPODCAST_RELEASE_BACKEND_PORT" >> "$stage/manifest.env"
+  fi
   log INFO "build verified release=$release_id frontend_build_id=$frontend_build_id"
   printf '%s\n' "$stage"
 }
@@ -821,6 +828,10 @@ fi
 
 mkdir -p "$RELEASE_ROOT"
 if [ "$MODE" = rollback ]; then
+  if [ -f "$RELEASE_ROOT/rolling-targets.json" ]; then
+    error "当前使用双版本发布，请用 Production rollback 工作流回退"
+    exit 1
+  fi
   DIAGNOSTIC_PHASE=rollback
   rollback_command
   exit $?
@@ -845,7 +856,11 @@ if [ "$MODE" = activate ]; then
   fi
   record_timing stage_verification "$phase_started_seconds"
   phase_started_seconds=$SECONDS
-  deploy_release "$ACTIVATE_STAGE" true || exit 1
+  if [ -f "$RELEASE_ROOT/rolling-targets.json" ]; then
+    "$NODE_BIN" "$SCRIPT_DIR/rolling-production.mjs" maintenance-activate "$ACTIVATE_STAGE" || exit 1
+  else
+    deploy_release "$ACTIVATE_STAGE" true || exit 1
+  fi
   activation_release_id="$(manifest_value release_id "$ACTIVATE_STAGE/manifest.env")"
   activation_frontend_id="$(manifest_value frontend_build_id "$ACTIVATE_STAGE/manifest.env")"
   DIAGNOSTIC_PHASE=readiness
@@ -856,6 +871,17 @@ if [ "$MODE" = activate ]; then
   record_timing switch_and_health "$phase_started_seconds"
   record_timing total "$RELEASE_STARTED_SECONDS"
   exit 0
+fi
+
+if [ "$MODE" = deploy ] && [ -f "$RELEASE_ROOT/rolling-targets.json" ]; then
+  error "当前使用双版本发布，请用 Production deploy 工作流"
+  exit 1
+fi
+if [ "$MODE" = prepare ] && [ -f "$RELEASE_ROOT/rolling-targets.json" ] &&
+   [ -z "${MAGICPODCAST_RELEASE_BACKEND_PORT:-}" ]; then
+  MAGICPODCAST_RELEASE_BACKEND_PORT="$("$NODE_BIN" "$SCRIPT_DIR/rolling-production.mjs" next-backend-port)"
+  export MAGICPODCAST_RELEASE_BACKEND_PORT
+  export BACKEND_URL="http://127.0.0.1:$MAGICPODCAST_RELEASE_BACKEND_PORT"
 fi
 
 RELEASE_ID="$(date -u '+%Y%m%dT%H%M%SZ')-$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || printf 'nogit')-$$"

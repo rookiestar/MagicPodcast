@@ -11,10 +11,53 @@ import { promisify } from 'node:util';
 import { recordContinuity } from '../record-release-continuity.mjs';
 import { retainReleaseAssets } from '../retain-release-assets.mjs';
 import { releaseTargetFile, switchReleasePair } from '../switch-release-pair.mjs';
+import { processStillOwnsWork, promotePair, withCandidate } from '../rolling-production.mjs';
 
 const exec = promisify(execFile);
 const url = (port, route) => `http://127.0.0.1:${port}${route}`;
 const assetFor = release => `/__magicpodcast/releases/${release}/_next/static/page.js`;
+
+test('production promotes only after incumbent requests and workflows have drained', async () => {
+  const events = [];
+  const api = Object.fromEntries(['publish', 'verify', 'drain', 'retire', 'activate', 'rollback', 'abandon']
+    .map(name => [name, async pair => events.push(`${name} ${pair}`)]));
+  await promotePair('old', 'new', api);
+  assert.deepEqual(events, ['publish new', 'verify new', 'drain old', 'retire old', 'activate new', 'verify new', 'publish new']);
+
+  events.length = 0;
+  await assert.rejects(promotePair('old', 'new', {
+    ...api, drain: async () => { throw new Error('Stream still active'); },
+  }), /Stream still active/);
+  assert.deepEqual(events, ['publish new', 'verify new', 'rollback old', 'verify old', 'abandon new']);
+
+  events.length = 0;
+  await assert.rejects(promotePair('old', 'new', {
+    ...api, retire: async () => { throw new Error('Retirement incomplete'); },
+  }), /Retirement incomplete/);
+  assert.deepEqual(events, ['publish new', 'verify new', 'drain old']);
+});
+
+test('only a surviving incumbent can still finish its workflows', async () => {
+  const pair = { processes: { backend: { pid: 100, identity: 'old start time' } } };
+  assert.equal(await processStillOwnsWork(pair, async () => 'old start time'), true);
+  assert.equal(await processStillOwnsWork(pair, async () => null), false);
+  assert.equal(await processStillOwnsWork(pair, async () => 'reused PID'), false);
+});
+
+test('a failed first ingress setup reclaims the warmed slot without stopping published traffic', async () => {
+  const candidate = { releaseId: 'new' };
+  const cleanup = [];
+  const deps = {
+    warm: async () => {},
+    state: async () => ({ releaseId: 'old' }),
+    cleanup: async pair => cleanup.push(pair.releaseId),
+  };
+  const failedSetup = async () => { throw new Error('Ingress setup failed'); };
+  await assert.rejects(withCandidate(candidate, failedSetup, deps), /Ingress setup failed/);
+  assert.deepEqual(cleanup, ['new']);
+  await assert.rejects(withCandidate(candidate, failedSetup, { ...deps, state: async () => candidate }), /Ingress setup failed/);
+  assert.deepEqual(cleanup, ['new']);
+});
 
 async function temp(t) {
   const root = await mkdtemp(join(tmpdir(), 'release-switch-'));
@@ -85,6 +128,9 @@ async function fixturePair(t, releaseId, directory) {
   let brokenViaProxy = false;
   let openStream;
   const streamStarted = new Promise(resolve => { openStream = resolve; });
+  let finishStream;
+  const streamFinished = new Promise(resolve => { finishStream = resolve; });
+  t.after(() => finishStream());
   const handler = (req, res) => {
     if (req.url === '/ready') {
       res.statusCode = accepting && !(brokenViaProxy && req.headers.host === 'frontend') ? 200 : 503;
@@ -96,7 +142,7 @@ async function fixturePair(t, releaseId, directory) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.write('data: start\n\n');
       openStream();
-      setTimeout(() => res.end('data: finish\n\n'), 900);
+      void streamFinished.then(() => res.end('data: finish\n\n'));
       return;
     }
     res.end(JSON.stringify({ success: true, data: { counts: {} } }));
@@ -106,7 +152,7 @@ async function fixturePair(t, releaseId, directory) {
   await mkdir(join(directory, releaseId, '_next/static'), { recursive: true });
   await writeFile(join(directory, releaseId, '_next/static/page.js'), releaseId);
   return {
-    pair, streamStarted,
+    pair, streamStarted, finishStream,
     accepting: value => { accepting = value; },
     brokenViaProxy: value => { brokenViaProxy = value; },
   };
@@ -124,12 +170,12 @@ test('real nginx keeps requests, previous assets and streams available through c
   const assets = join(root, 'assets');
   const incumbent = await fixturePair(t, 'old', assets);
   const candidate = await fixturePair(t, 'new', assets);
-  const reserved = [createServer(), createServer(), createServer()];
+  const reserved = [createServer(), createServer(), createServer(), createServer()];
   for (const held of reserved) {
     held.listen(0, '127.0.0.1');
     await once(held, 'listening');
   }
-  const [ingressPort, frontendProxy, backendProxy] = reserved.map(held => held.address().port);
+  const [ingressPort, frontendProxy, backendProxy, proxyStatus] = reserved.map(held => held.address().port);
   for (const held of reserved) await new Promise(resolve => held.close(resolve));
   const targetFile = join(root, 'targets.json');
   const nginxConfig = join(root, 'nginx.conf');
@@ -137,7 +183,7 @@ test('real nginx keeps requests, previous assets and streams available through c
   const proxyBin = join(root, 'release-proxy');
   await exec('go', ['-C', 'backend', 'build', '-o', proxyBin, './cmd/release-proxy'], { timeout: 120_000 });
   const proxy = spawn(proxyBin, ['-targets', targetFile, '-frontend-port', String(frontendProxy),
-    '-backend-port', String(backendProxy)], { stdio: 'ignore' });
+    '-backend-port', String(backendProxy), '-status-port', String(proxyStatus)], { stdio: 'ignore' });
   t.after(() => proxy.kill('SIGTERM'));
   await writeFile(nginxConfig, [
     `pid ${root}/nginx.pid;`, `error_log ${root}/error.log;`, 'events { worker_connections 128; }',
@@ -185,9 +231,14 @@ test('real nginx keeps requests, previous assets and streams available through c
     }
   }));
   await switchReleasePair(config);
+  const active = await (await fetch(url(proxyStatus, '/active'))).json();
+  assert.equal(active[incumbent.pair.backendPort], 1);
   assert.equal(await (await fetch(url(ingressPort, assetFor('old')))).text(), 'old');
   assert.equal((await (await fetch(url(ingressPort, '/ready'))).json()).release_id, 'new');
+  incumbent.finishStream();
   assert.equal(await stream, 'data: start\n\ndata: finish\n\n');
+  const drained = await (await fetch(url(proxyStatus, '/active'))).json();
+  assert.equal(drained[incumbent.pair.backendPort], undefined);
   await switchReleasePair({ ...config, previous: candidate.pair, candidate: incumbent.pair });
   await traffic;
   assert.equal((await (await fetch(url(ingressPort, '/ready'))).json()).release_id, 'old');
