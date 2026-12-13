@@ -149,6 +149,7 @@ async function detach(command, args, { cwd, env = process.env, output }) {
       child.once('error', reject);
     });
     child.unref();
+    return { pid: child.pid, identity: await processIdentity(child.pid) };
   } finally {
     await log.close();
   }
@@ -207,21 +208,27 @@ async function startPair(pair, { activate = false } = {}) {
     MAGICPODCAST_BACKGROUND_LOCK: workerLock, BACKEND_URL: origin(pair.backendPort),
     MAGICPODCAST_NEXT_DIST_DIR: '.next', MAGICPODCAST_ASSET_PREFIX: `/__magicpodcast/releases/${pair.releaseId}`,
   };
-  const backend = await identify(pair.backendPort, backendDir, join(stage, 'backend.api'));
-  if (!backend) {
-    await detach(join(stage, 'backend.api'), [], { cwd: backendDir, env, output: join(stage, 'backend.log') });
-  } else if ((await json(origin(pair.backendPort) + '/health')).release_id !== pair.releaseId) {
-    throw new Error('Backend port belongs to a different release');
+  const started = [];
+  try {
+    const backend = await identify(pair.backendPort, backendDir, join(stage, 'backend.api'));
+    if (!backend) {
+      started.push(await detach(join(stage, 'backend.api'), [], { cwd: backendDir, env, output: join(stage, 'backend.log') }));
+    } else if ((await json(origin(pair.backendPort) + '/health')).release_id !== pair.releaseId) {
+      throw new Error('Backend port belongs to a different release');
+    }
+    const frontend = await identify(pair.frontendPort, web);
+    if (!frontend) {
+      started.push(await detach(process.execPath, [join(web, 'node_modules', 'next', 'dist', 'bin', 'next'), 'start', '-H', '127.0.0.1', '-p', String(pair.frontendPort)],
+        { cwd: web, env, output: join(stage, 'frontend.log') }));
+    }
+    await until(async () => {
+      await verifyRelease(pair.frontendPort, pair.backendPort, pair, 'production', productionIngress);
+      return true;
+    }, 45, `Release ${pair.releaseId} did not warm up`);
+  } catch (error) {
+    await Promise.all(started.map(stopOwned));
+    throw error;
   }
-  const frontend = await identify(pair.frontendPort, web);
-  if (!frontend) {
-    await detach(process.execPath, [join(web, 'node_modules', 'next', 'dist', 'bin', 'next'), 'start', '-H', '127.0.0.1', '-p', String(pair.frontendPort)],
-      { cwd: web, env, output: join(stage, 'frontend.log') });
-  }
-  await until(async () => {
-    await verifyRelease(pair.frontendPort, pair.backendPort, pair, 'production', productionIngress);
-    return true;
-  }, 45, `Release ${pair.releaseId} did not warm up`);
 }
 
 async function activatePair(pair) {
@@ -332,7 +339,8 @@ async function drainBootstrapWorkers() {
 }
 
 async function stopOwned(processInfo) {
-  if (!processInfo || await processIdentity(processInfo.pid) !== processInfo.identity) return;
+  if (!processInfo?.identity || !Number.isSafeInteger(processInfo.pid) || processInfo.pid < 2 ||
+      await processIdentity(processInfo.pid) !== processInfo.identity) return;
   try {
     process.kill(processInfo.pid, 'SIGTERM');
   } catch (error) {
@@ -347,7 +355,7 @@ async function waitForDrain(pair, { workflows = true } = {}) {
   await until(async () => {
     const connections = await json(origin(proxyStatus) + '/active');
     if (connections[pair.frontendPort] || connections[pair.backendPort]) return false;
-    if (!workflows) return true;
+    if (!workflows || !await processStillOwnsWork(pair)) return true;
     const { stdout } = await exec('sqlite3', ['-readonly', '-cmd', '.timeout 1000', workflowDB,
       "SELECT EXISTS(SELECT 1 FROM jobs WHERE status IN ('running','finalizing'))"],
     { timeout: 3000 });
@@ -355,12 +363,23 @@ async function waitForDrain(pair, { workflows = true } = {}) {
   }, 120, `Previous release ${pair.releaseId} still has active requests or workflows`);
 }
 
-async function retirePair(pair) {
+async function pairProcesses(pair) {
   const oldFrontend = isLegacy(pair) ? join(projectDir, 'frontend') : join(stageDir(pair), 'web');
   const frontend = await identify(pair.frontendPort, oldFrontend);
   const backend = await identify(pair.backendPort, backendDir, isLegacy(pair) ? './api' : join(stageDir(pair), 'backend.api'));
-  await stopOwned(frontend);
-  await stopOwned(backend);
+  return { frontend, backend };
+}
+
+export async function processStillOwnsWork(pair, getIdentity = processIdentity) {
+  // During graceful shutdown the listener can close before its jobs stop.
+  // Track the original process as well as the port after publishing the route.
+  const { backend } = pair.processes ?? await pairProcesses(pair);
+  return Boolean(backend && await getIdentity(backend.pid) === backend.identity);
+}
+
+async function retirePair(pair) {
+  const { frontend, backend } = pair.processes ?? await pairProcesses(pair);
+  await Promise.all([stopOwned(frontend), stopOwned(backend)]);
 }
 
 export async function promotePair(previous, candidate, {
@@ -388,9 +407,12 @@ export async function promotePair(previous, candidate, {
 
 async function switchPair(previous, candidate) {
   const saved = await readState();
-  const publish = (active, previousPair, retiring) => replaceFile(trafficFile, encodeState(active, previousPair, retiring));
+  const incumbent = { ...previous, processes: await pairProcesses(previous) };
+  const publish = (active, previousPair, retiring) => replaceFile(trafficFile, encodeState(active,
+    previousPair, retiring && incumbent));
   await promotePair(previous, candidate, {
-    publish, verify: verifyIngress, drain: waitForDrain, retire: retirePair, activate: activatePair,
+    publish, verify: verifyIngress, drain: () => waitForDrain(incumbent),
+    retire: () => retirePair(incumbent), activate: activatePair,
     rollback: (_, abandoned) => replaceFile(trafficFile, encodeState(saved, saved.previous, abandoned)),
     abandon: async abandoned => {
       await waitForDrain(abandoned, { workflows: false });
@@ -399,6 +421,24 @@ async function switchPair(previous, candidate) {
     },
   });
   console.log(`Production traffic and background tasks switched to ${candidate.releaseId}`);
+}
+
+export async function withCandidate(candidate, transition, {
+  warm = startPair, state = readState, cleanup = retirePair,
+} = {}) {
+  try {
+    await warm(candidate);
+    await transition();
+  } catch (error) {
+    const current = await state().catch(failure => {
+      if (failure.code === 'ENOENT') return null;
+      throw failure;
+    });
+    if (current?.releaseId !== candidate.releaseId && current?.retiring?.releaseId !== candidate.releaseId) {
+      await cleanup(candidate);
+    }
+    throw error;
+  }
 }
 
 async function buildCandidate(active) {
@@ -484,22 +524,18 @@ async function main() {
     };
     if (old.retiring) throw new Error('A prior transition needs to be completed before deploying');
     const candidate = await buildCandidate(old);
-    try {
-      await startPair(candidate);
-    } catch (error) {
-      await retirePair(candidate);
-      throw error;
-    }
-    const active = exists ? old : await bootstrap();
-    await ensureProxy();
-    if (isLegacy(active)) {
-      // The first reload points both upstreams back to the same incumbent.
-      // Let old nginx workers finish direct connections before any retirement.
-      await installIngress(active);
-      await drainBootstrapWorkers();
-      await exec('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/com.magicpodcast.supervisor`]);
-    }
-    await switchPair(active, candidate);
+    await withCandidate(candidate, async () => {
+      const active = exists ? old : await bootstrap();
+      await ensureProxy();
+      if (isLegacy(active)) {
+        // The first reload points both upstreams back to the same incumbent.
+        // Let old nginx workers finish direct connections before any retirement.
+        await installIngress(active);
+        await drainBootstrapWorkers();
+        await exec('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/com.magicpodcast.supervisor`]);
+      }
+      await switchPair(active, candidate);
+    });
   } else if (command === 'rollback') {
     const active = await readState();
     if (active.retiring || !active.previous || isLegacy(active.previous)) {
@@ -509,23 +545,18 @@ async function main() {
     await rm(activationFile(active.previous), { force: true });
     await rm(activationFile(active.previous) + '.owner', { force: true });
     await ensureProxy();
-    try {
-      await startPair(active.previous);
-    } catch (error) {
-      await retirePair(active.previous);
-      throw error;
-    }
-    await switchPair(active, active.previous);
+    await withCandidate(active.previous, () => switchPair(active, active.previous));
   } else if (command === 'recover') {
     const active = await readState();
     await ensureProxy();
-    if (isLegacy(active)) {
-      await verifyIngress(active);
-      return;
-    }
     if (active.retiring) {
       await waitForDrain(active.retiring, { workflows: active.previous?.releaseId === active.retiring.releaseId });
       await retirePair(active.retiring);
+    }
+    if (isLegacy(active)) {
+      await verifyIngress(active);
+      if (active.retiring) await replaceFile(trafficFile, encodeState(active, active.previous));
+      return;
     }
     await startPair(active, { activate: true });
     await activatePair(active);

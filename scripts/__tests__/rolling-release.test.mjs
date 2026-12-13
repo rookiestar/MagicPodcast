@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { recordContinuity } from '../record-release-continuity.mjs';
 import { retainReleaseAssets } from '../retain-release-assets.mjs';
 import { releaseTargetFile, switchReleasePair } from '../switch-release-pair.mjs';
-import { promotePair } from '../rolling-production.mjs';
+import { processStillOwnsWork, promotePair, withCandidate } from '../rolling-production.mjs';
 
 const exec = promisify(execFile);
 const url = (port, route) => `http://127.0.0.1:${port}${route}`;
@@ -35,6 +35,28 @@ test('production promotes only after incumbent requests and workflows have drain
     ...api, retire: async () => { throw new Error('Retirement incomplete'); },
   }), /Retirement incomplete/);
   assert.deepEqual(events, ['publish new', 'verify new', 'drain old']);
+});
+
+test('only a surviving incumbent can still finish its workflows', async () => {
+  const pair = { processes: { backend: { pid: 100, identity: 'old start time' } } };
+  assert.equal(await processStillOwnsWork(pair, async () => 'old start time'), true);
+  assert.equal(await processStillOwnsWork(pair, async () => null), false);
+  assert.equal(await processStillOwnsWork(pair, async () => 'reused PID'), false);
+});
+
+test('a failed first ingress setup reclaims the warmed slot without stopping published traffic', async () => {
+  const candidate = { releaseId: 'new' };
+  const cleanup = [];
+  const deps = {
+    warm: async () => {},
+    state: async () => ({ releaseId: 'old' }),
+    cleanup: async pair => cleanup.push(pair.releaseId),
+  };
+  const failedSetup = async () => { throw new Error('Ingress setup failed'); };
+  await assert.rejects(withCandidate(candidate, failedSetup, deps), /Ingress setup failed/);
+  assert.deepEqual(cleanup, ['new']);
+  await assert.rejects(withCandidate(candidate, failedSetup, { ...deps, state: async () => candidate }), /Ingress setup failed/);
+  assert.deepEqual(cleanup, ['new']);
 });
 
 async function temp(t) {
