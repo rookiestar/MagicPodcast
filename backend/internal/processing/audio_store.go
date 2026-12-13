@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -50,6 +51,7 @@ const (
 	AudioErrorContentTypeInvalid = "audio_content_type_invalid"
 	AudioErrorRedirectBlocked    = "audio_redirect_blocked"
 	AudioErrorHTTPStatus         = "audio_http_status"
+	AudioErrorHTTPTemporary      = "audio_http_temporary"
 	AudioErrorTooLarge           = "audio_too_large"
 	AudioErrorEmpty              = "audio_empty"
 	AudioErrorDownloadTimeout    = "audio_download_timeout"
@@ -99,6 +101,7 @@ type AudioStoreError struct {
 	Code        string
 	SafeMessage string
 	Retryable   bool
+	failedHost  string
 }
 
 func (e *AudioStoreError) Error() string {
@@ -264,6 +267,9 @@ func newDiskAudioStore(
 				)
 			}
 			if _, err := store.validateRemoteURL(request.Context(), request.URL); err != nil {
+				if failure := classifyAudioRequestError(err); failure.Code == AudioErrorSourceUnavailable {
+					return failure
+				}
 				return newAudioStoreError(
 					AudioErrorRedirectBlocked,
 					"audio source redirect was blocked",
@@ -539,7 +545,7 @@ func (s *DiskAudioStore) Prepare(
 		return ReadyAudio{}, s.failPreparation(ctx, claim, err)
 	}
 	if _, err := s.validateRemoteURL(ctx, sourceURL); err != nil {
-		return ReadyAudio{}, s.failPreparation(ctx, claim, err)
+		return ReadyAudio{}, s.failPreparation(ctx, claim, audioFailureAt(err, sourceURL))
 	}
 
 	downloadContext, cancel := context.WithTimeout(ctx, s.timeout)
@@ -561,27 +567,33 @@ func (s *DiskAudioStore) Prepare(
 
 	response, err := s.client.Do(request)
 	if err != nil {
-		return ReadyAudio{}, s.failPreparation(ctx, claim, classifyAudioRequestError(err))
+		var requestError *url.Error
+		if errors.As(err, &requestError) {
+			if failedURL, parseErr := url.Parse(requestError.URL); parseErr == nil && failedURL.Hostname() != "" {
+				sourceURL = failedURL
+			}
+		}
+		return ReadyAudio{}, s.failPreparation(ctx, claim, audioFailureAt(err, sourceURL))
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return ReadyAudio{}, s.failPreparation(
-			ctx,
-			claim,
-			newAudioStoreError(
-				AudioErrorHTTPStatus,
-				"audio source returned an unsupported response status",
-				response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests,
-			),
-		)
+		code := AudioErrorHTTPStatus
+		retryable := response.StatusCode >= 500 ||
+			response.StatusCode == http.StatusRequestTimeout ||
+			response.StatusCode == http.StatusTooManyRequests
+		if retryable {
+			code = AudioErrorHTTPTemporary
+		}
+		failure := newAudioStoreError(code, fmt.Sprintf("audio source returned HTTP %d", response.StatusCode), retryable)
+		return ReadyAudio{}, s.failPreparation(ctx, claim, audioFailureAt(failure, response.Request.URL))
 	}
 	extension, err := audioExtension(response.Request.URL)
 	if err != nil {
-		return ReadyAudio{}, s.failPreparation(ctx, claim, err)
+		return ReadyAudio{}, s.failPreparation(ctx, claim, audioFailureAt(err, response.Request.URL))
 	}
 	mediaType, err := validateAudioContentType(response.Header.Get("Content-Type"), extension)
 	if err != nil {
-		return ReadyAudio{}, s.failPreparation(ctx, claim, err)
+		return ReadyAudio{}, s.failPreparation(ctx, claim, audioFailureAt(err, response.Request.URL))
 	}
 	if response.ContentLength > s.maxBytes {
 		return ReadyAudio{}, s.failPreparation(
@@ -640,11 +652,11 @@ func (s *DiskAudioStore) Prepare(
 		io.LimitReader(response.Body, s.maxBytes+1),
 	)
 	if copyErr != nil {
-		return ReadyAudio{}, s.failPreparation(
-			ctx,
-			claim,
-			classifyAudioRequestError(copyErr),
-		)
+		var pathErr *os.PathError
+		if errors.As(copyErr, &pathErr) {
+			copyErr = newAudioStoreError(AudioErrorStorageFailed, "managed audio file could not be written", true)
+		}
+		return ReadyAudio{}, s.failPreparation(ctx, claim, audioFailureAt(copyErr, response.Request.URL))
 	}
 	if written > s.maxBytes {
 		return ReadyAudio{}, s.failPreparation(
@@ -661,22 +673,22 @@ func (s *DiskAudioStore) Prepare(
 		return ReadyAudio{}, s.failPreparation(
 			ctx,
 			claim,
-			newAudioStoreError(
+			audioFailureAt(newAudioStoreError(
 				AudioErrorEmpty,
 				"episode audio response was empty",
 				true,
-			),
+			), response.Request.URL),
 		)
 	}
 	if response.ContentLength >= 0 && written != response.ContentLength {
 		return ReadyAudio{}, s.failPreparation(
 			ctx,
 			claim,
-			newAudioStoreError(
+			audioFailureAt(newAudioStoreError(
 				AudioErrorDownloadFailed,
 				"episode audio download was incomplete",
 				true,
-			),
+			), response.Request.URL),
 		)
 	}
 	if err := temporary.Close(); err != nil {
@@ -1158,13 +1170,20 @@ func validateAudioContentType(header string, extension string) (string, error) {
 	return mediaType, nil
 }
 
-func classifyAudioRequestError(err error) error {
-	if err == nil {
-		return nil
-	}
+func audioFailureAt(err error, source *url.URL) *AudioStoreError {
+	failure := *classifyAudioRequestError(err)
+	failure.failedHost = source.Hostname()
+	return &failure
+}
+
+func classifyAudioRequestError(err error) *AudioStoreError {
 	var storeError *AudioStoreError
 	if errors.As(err, &storeError) {
 		return storeError
+	}
+	var certificateErr *tls.CertificateVerificationError
+	if errors.As(err, &certificateErr) {
+		return newAudioStoreError(AudioErrorSourceInvalid, "audio source certificate could not be verified", false)
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
 		return newAudioStoreError(
@@ -1395,15 +1414,7 @@ func (s *DiskAudioStore) failPreparation(
 	if contextError := ctx.Err(); contextError != nil {
 		return s.releasePreparationClaim(ctx, claim, contextError)
 	}
-	classified := classifyAudioRequestError(cause)
-	var storeError *AudioStoreError
-	if !errors.As(classified, &storeError) {
-		storeError = newAudioStoreError(
-			AudioErrorDownloadFailed,
-			"episode audio preparation failed",
-			true,
-		)
-	}
+	storeError := classifyAudioRequestError(cause)
 	durableContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	now := s.now().UTC()

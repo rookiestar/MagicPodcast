@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"magicpodcast/internal/models"
+
+	"gorm.io/gorm"
 )
 
 type WorkerConfig struct {
@@ -105,14 +107,7 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 				if errors.Is(err, context.Canceled) {
 					return err
 				}
-				code, message, retryable := audioPreparationFailure(err)
-				if failErr := w.service.failAudioPreparation(
-					ctx,
-					claim.EpisodeID,
-					code,
-					message,
-					retryable,
-				); failErr != nil {
+				if failErr := w.handleAudioPreparationFailure(ctx, claim, err); failErr != nil {
 					return failErr
 				}
 				continue
@@ -216,13 +211,7 @@ func (w *Worker) reconcileAudioPreparationRuns(ctx context.Context) error {
 				asset.Status == models.EpisodeAudioAssetStatusDownloading):
 			continue
 		case assetErr == nil && asset.Status == models.EpisodeAudioAssetStatusFailed:
-			if err := w.service.failAudioPreparation(
-				ctx,
-				run.EpisodeID,
-				asset.ErrorCode,
-				asset.ErrorMessage,
-				audioFailureRetryable(asset.ErrorCode),
-			); err != nil {
+			if err := w.service.reconcileFailedAudioPreparation(ctx, run, asset, ""); err != nil {
 				return err
 			}
 		default:
@@ -241,6 +230,36 @@ func (w *Worker) reconcileAudioPreparationRuns(ctx context.Context) error {
 	return nil
 }
 
+func (w *Worker) handleAudioPreparationFailure(ctx context.Context, claim AudioClaim, cause error) error {
+	run, err := w.service.findAudioPreparationRun(ctx, claim.EpisodeID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	asset, err := w.service.GetLatestEpisodeAudioAsset(ctx, claim.EpisodeID)
+	if err == nil && asset.ID != claim.AssetID {
+		return nil
+	}
+	if err == nil && asset.Status == models.EpisodeAudioAssetStatusFailed {
+		var failedHost string
+		var audioErr *AudioStoreError
+		if errors.As(cause, &audioErr) {
+			failedHost = audioErr.failedHost
+		}
+		return w.service.reconcileFailedAudioPreparation(ctx, run, asset, failedHost)
+	}
+
+	code, message, retryable := audioPreparationFailure(cause)
+	if code == AudioErrorClaimLost && err == nil && asset.Status == models.EpisodeAudioAssetStatusDownloading {
+		// A newer claim owns the download. Its outcome will advance the run.
+		return nil
+	}
+	return w.service.failRun(ctx, run.ID, code, message, retryable, w.service.now().UTC())
+}
+
 func audioPreparationFailure(err error) (string, string, bool) {
 	var audioErr *AudioStoreError
 	if errors.As(err, &audioErr) {
@@ -251,16 +270,10 @@ func audioPreparationFailure(err error) (string, string, bool) {
 
 func audioFailureRetryable(code string) bool {
 	switch code {
-	case AudioErrorClaimLost,
-		AudioErrorSourceUnavailable,
-		AudioErrorHTTPStatus,
-		AudioErrorEmpty,
-		AudioErrorDownloadTimeout,
-		AudioErrorDownloadFailed,
-		AudioErrorStorageFailed:
+	case AudioErrorClaimLost, AudioErrorStorageFailed:
 		return true
 	default:
-		return false
+		return retryableAudioDownload(code)
 	}
 }
 
