@@ -228,7 +228,7 @@ export default function NewPodcastsSection({ taskId }: NewPodcastsSectionProps) 
                 }}
                 placeholder="搜索节目名称或地址"
                 aria-label="搜索本批新增节目"
-                className="w-48 rounded-md border border-slate-300 px-2 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+                className="editorial-field-focus w-48 rounded-md border border-slate-300 px-2 py-1 text-xs dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:focus:outline-[var(--editorial-rule)]"
               />
             </div>
           </div>

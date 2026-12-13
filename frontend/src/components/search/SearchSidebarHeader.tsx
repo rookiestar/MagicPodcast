@@ -78,7 +78,7 @@ export function SearchSidebarHeader({
           if (!isComposing.current) onSubmit();
         }}
       >
-        <div className="search-query-field">
+        <div className="search-query-field editorial-search-focus">
           <IconSearch size={21} stroke={1.65} aria-hidden="true" />
           <input
             id={SEARCH_INPUT_ID}

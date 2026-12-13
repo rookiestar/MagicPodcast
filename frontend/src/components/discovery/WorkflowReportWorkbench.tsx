@@ -1132,7 +1132,7 @@ export function HistoryDrawer({
                 </p>
                 <input
                   type="search"
-                  className="workflow-report-history-filter-search"
+                  className="workflow-report-history-filter-search editorial-field-focus"
                   value={filterKeyword}
                   onChange={(event) =>
                     onFilterKeywordChange(event.target.value)

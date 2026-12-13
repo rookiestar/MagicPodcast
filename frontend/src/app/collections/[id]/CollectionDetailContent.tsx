@@ -197,7 +197,7 @@ export default function CollectionDetailContent({
           >
             重新尝试
           </button>
-          <Link href="/collections" className="editorial-quiet-action">
+          <Link href="/collections" className="editorial-quiet-action editorial-back-link">
             返回播客清单
           </Link>
         </div>
@@ -221,7 +221,7 @@ export default function CollectionDetailContent({
           >
             重新尝试
           </button>
-          <Link href="/collections" className="editorial-quiet-action">
+          <Link href="/collections" className="editorial-quiet-action editorial-back-link">
             返回播客清单
           </Link>
         </div>

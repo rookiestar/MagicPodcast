@@ -102,7 +102,7 @@ export default function ImportRetryConfirmationDialog({
               autoComplete="off"
               spellCheck={false}
               disabled={disabled}
-              className="mt-2 min-h-[44px] w-full rounded-md border border-slate-300 px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+              className="editorial-field-focus mt-2 min-h-[44px] w-full rounded-md border border-slate-300 px-3 text-sm dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:focus:outline-[var(--editorial-rule)]"
             />
           </div>
           <div className="flex justify-end gap-2">

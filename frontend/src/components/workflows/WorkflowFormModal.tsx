@@ -941,7 +941,7 @@ export default function WorkflowFormModal({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="例如: 每日科技播客抓取"
-                  className="w-full px-4 py-2 border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  className="w-full px-4 py-2 border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100"
                 />
               </div>
 
@@ -955,7 +955,7 @@ export default function WorkflowFormModal({
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="简要描述这个工作流的用途..."
                   rows={2}
-                  className="w-full px-4 py-2 border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  className="w-full px-4 py-2 border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100"
                 />
               </div>
 
@@ -1783,7 +1783,7 @@ export default function WorkflowFormModal({
                     onChange={(e) => {
                       setLlmEnabled(e.target.checked);
                     }}
-                    className="w-5 h-5 text-purple-600 border-slate-300 rounded focus:ring-purple-500 focus:ring-2"
+                    className="w-5 h-5 text-purple-600 border-slate-300 rounded"
                   />
                   <label htmlFor="llm-enable" className="flex-1 cursor-pointer">
                     <div className="font-medium text-slate-900 dark:text-slate-50">

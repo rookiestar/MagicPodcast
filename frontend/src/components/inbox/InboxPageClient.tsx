@@ -1338,10 +1338,10 @@ export default function InboxPageClient() {
         <h1 className={styles.srOnly}>Inbox</h1>
         <div className={styles.transcriptFilters}>
           <TranscriptFilter
-            selected={transcriptOnly}
-            count={transcribedCount}
+            value={transcriptOnly ? "1" : null}
+            transcribedCount={transcribedCount}
             disabled={activeDrag !== null}
-            onChange={selected => updateQuery({ transcript: selected ? "1" : null }, true)}
+            onChange={transcript => updateQuery({ transcript }, true)}
           />
         </div>
         <nav className={styles.mobileQueueNav} aria-label="行动队列切换">

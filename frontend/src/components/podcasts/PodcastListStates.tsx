@@ -15,7 +15,7 @@ export function PodcastListErrorState({
       <p className="text-red-600 mb-4">{message}</p>
       <button
         onClick={onRetry}
-        className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2"
+        className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--editorial-focus)]"
       >
         重试
       </button>
@@ -66,7 +66,7 @@ export function PodcastListEmptyFilterState({
       </p>
       <button
         onClick={onClearFilters}
-        className="mt-4 text-sm text-slate-600 hover:text-slate-900 underline underline-offset-2 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 rounded"
+        className="mt-4 text-sm text-slate-600 hover:text-slate-900 underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--editorial-focus)] rounded"
       >
         清空筛选
       </button>
@@ -94,7 +94,7 @@ export function PodcastListEmptyLibraryState() {
       <div className="flex gap-3">
         <a
           href="/import"
-          className="text-sm text-slate-600 hover:text-slate-900 underline underline-offset-2 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 rounded"
+          className="text-sm text-slate-600 hover:text-slate-900 underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--editorial-focus)] rounded"
         >
           导入订阅
         </a>
@@ -155,7 +155,7 @@ export function PodcastListPaginationErrorFooter({
       </p>
       <button
         onClick={onRetry}
-        className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2"
+        className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--editorial-focus)]"
       >
         重试
       </button>

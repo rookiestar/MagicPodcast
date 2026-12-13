@@ -148,8 +148,8 @@ export default function PodcastDetailPage() {
     >
       <main className="podcast-detail-content">
         <nav aria-label="返回播客列表" className="podcast-detail-back">
-          <Link href={backUrl} prefetch={false} className="editorial-quiet-action type-label">
-            <IconArrowLeft size={17} aria-hidden="true" />
+          <Link href={backUrl} prefetch={false} className="editorial-quiet-action editorial-back-link">
+            <IconArrowLeft size={17} stroke={1.8} aria-hidden="true" />
             返回列表
           </Link>
         </nav>

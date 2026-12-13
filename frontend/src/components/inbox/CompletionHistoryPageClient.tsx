@@ -38,6 +38,7 @@ import type {
   CompletionHistoryItem,
   CompletionHistoryStatus,
   ConsumptionQueue,
+  TranscriptFilterValue,
 } from "@/types/consumption";
 import { CONSUMPTION_QUEUES } from "@/types/consumption";
 import { formatCompletedDate, QUEUE_PRESENTATION } from "./presentation";
@@ -238,7 +239,9 @@ export default function CompletionHistoryPageClient() {
   const href = useLocationHref();
   const queryParams = new URL(href || "/", "http://navigation.local").searchParams;
   const activeQuery = (singleParam(queryParams, "q") ?? "").trim();
-  const transcriptOnly = singleParam(queryParams, "transcript") === "1";
+  const rawTranscript = singleParam(queryParams, "transcript");
+  const transcript = rawTranscript === "1" || rawTranscript === "0" ? rawTranscript : null;
+  const transcriptLabel = transcript === "0" ? "未转写" : "已转写";
   const boardParams = new URLSearchParams();
   const fromQueue = CONSUMPTION_QUEUES.find(queue => queue === singleParam(queryParams, "fromQueue"));
   if (fromQueue) boardParams.set("queue", fromQueue);
@@ -247,7 +250,11 @@ export default function CompletionHistoryPageClient() {
   const locationReady = Boolean(href);
   const [totalCount, setTotalCount] = useState<number | null>(null);
   const [matchCount, setMatchCount] = useState<number | null>(null);
-  const [transcribedMatches, setTranscribedMatches] = useState<{ query: string; count: number | null } | null>(null);
+  const [transcriptCounts, setTranscriptCounts] = useState<{
+    query: string;
+    transcribed: number | null;
+    untranscribed: number | null;
+  } | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
@@ -290,7 +297,7 @@ export default function CompletionHistoryPageClient() {
     };
   }, [focusPrompt]);
 
-  const loadFirstPage = useCallback(async (query: string, onlyTranscribed: boolean) => {
+  const loadFirstPage = useCallback(async (query: string, filter: TranscriptFilterValue) => {
     const version = ++requestVersion.current;
     const hasCurrentItems = itemsRef.current.length > 0;
     if (hasCurrentItems) {
@@ -308,13 +315,17 @@ export default function CompletionHistoryPageClient() {
     try {
       const payload = await consumptionApi.listCompletionHistory({
         query,
-        ...(onlyTranscribed && { transcriptOnly: true }),
+        ...(filter && { transcript: filter }),
       });
       if (version !== requestVersion.current) return;
       setItems(payload.items);
       setTotalCount(payload.total_count);
       setMatchCount(payload.match_count);
-      setTranscribedMatches({ query, count: payload.transcribed_count ?? null });
+      setTranscriptCounts({
+        query,
+        transcribed: payload.transcribed_count ?? null,
+        untranscribed: payload.untranscribed_count ?? null,
+      });
       setHasMore(payload.has_more);
       setNextCursor(payload.next_cursor ?? null);
 
@@ -339,11 +350,11 @@ export default function CompletionHistoryPageClient() {
     const params = new URL(href, "http://navigation.local").searchParams;
     if (
       (params.has("q") && (params.getAll("q").length !== 1 || params.get("q") !== activeQuery || !activeQuery)) ||
-      (params.has("transcript") && !transcriptOnly)
+      (params.has("transcript") && transcript === null)
     ) {
-      updateQuery({ q: activeQuery || null, transcript: transcriptOnly ? "1" : null }, true);
+      updateQuery({ q: activeQuery || null, transcript }, true);
     }
-  }, [href, activeQuery, transcriptOnly]);
+  }, [href, activeQuery, transcript]);
 
   useEffect(() => {
     if (locationReady) setDraftQuery(activeQuery);
@@ -351,10 +362,10 @@ export default function CompletionHistoryPageClient() {
 
   useEffect(() => {
     if (!locationReady) return;
-    void loadFirstPage(activeQuery, transcriptOnly);
+    void loadFirstPage(activeQuery, transcript);
     const version = requestVersion;
     return () => { version.current++; };
-  }, [activeQuery, transcriptOnly, locationReady, loadFirstPage]);
+  }, [activeQuery, transcript, locationReady, loadFirstPage]);
 
   const loadNextPage = useCallback(async () => {
     if (!hasMore || !nextCursor || isLoadingMore) return;
@@ -365,14 +376,18 @@ export default function CompletionHistoryPageClient() {
     try {
       const payload = await consumptionApi.listCompletionHistory({
         query: activeQuery,
-        ...(transcriptOnly && { transcriptOnly: true }),
+        ...(transcript && { transcript }),
         cursor: nextCursor,
       });
       if (version !== requestVersion.current) return;
       setItems((current) => appendUniqueHistoryItems(current, payload.items));
       setTotalCount(payload.total_count);
       setMatchCount(payload.match_count);
-      setTranscribedMatches({ query: activeQuery, count: payload.transcribed_count ?? null });
+      setTranscriptCounts({
+        query: activeQuery,
+        transcribed: payload.transcribed_count ?? null,
+        untranscribed: payload.untranscribed_count ?? null,
+      });
       setHasMore(payload.has_more);
       setNextCursor(payload.next_cursor ?? null);
     } catch (error) {
@@ -385,12 +400,12 @@ export default function CompletionHistoryPageClient() {
         setIsLoadingMore(false);
       }
     }
-  }, [activeQuery, hasMore, isLoadingMore, nextCursor, transcriptOnly]);
+  }, [activeQuery, hasMore, isLoadingMore, nextCursor, transcript]);
 
   const handleSearch = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const query = draftQuery.trim();
-    if (query === activeQuery) void loadFirstPage(query, transcriptOnly);
+    if (query === activeQuery) void loadFirstPage(query, transcript);
     else updateQuery({ q: query || null });
   };
 
@@ -470,8 +485,9 @@ export default function CompletionHistoryPageClient() {
     });
   }
 
-  const hasFilters = Boolean(activeQuery) || transcriptOnly;
-  const reloadHistory = () => void loadFirstPage(activeQuery, transcriptOnly);
+  const hasFilters = Boolean(activeQuery || transcript);
+  const counts = transcriptCounts?.query === activeQuery ? transcriptCounts : null;
+  const reloadHistory = () => void loadFirstPage(activeQuery, transcript);
   const showInitialLoading = isInitialLoading && items.length === 0;
   const showInitialError = Boolean(initialError) && items.length === 0;
   const showEmpty =
@@ -487,8 +503,8 @@ export default function CompletionHistoryPageClient() {
       <main className={styles.page}>
         <header>
           <nav className={styles.contextNav} aria-label="完成历史路径">
-            <Link href={boardHref} prefetch={false} className="editorial-quiet-action">
-              <IconArrowLeft size={16} stroke={1.9} aria-hidden="true" />
+            <Link href={boardHref} prefetch={false} className="editorial-quiet-action editorial-back-link">
+              <IconArrowLeft size={17} stroke={1.8} aria-hidden="true" />
               返回 Inbox
             </Link>
           </nav>
@@ -502,14 +518,15 @@ export default function CompletionHistoryPageClient() {
 
         <div className={styles.toolbar}>
           <TranscriptFilter
-            selected={transcriptOnly}
-            count={transcribedMatches?.query === activeQuery ? transcribedMatches.count : null}
-            onChange={(selected) => {
-              if (selected !== transcriptOnly) updateQuery({ transcript: selected ? "1" : null });
+            value={transcript}
+            transcribedCount={counts?.transcribed ?? null}
+            untranscribedCount={counts?.untranscribed ?? null}
+            onChange={(value) => {
+              if (value !== transcript) updateQuery({ transcript: value });
             }}
           />
           <form className={styles.searchBar} role="search" aria-label="搜索完成历史" onSubmit={handleSearch}>
-            <div className={styles.searchControl}>
+            <div className={`${styles.searchControl} editorial-search-focus`}>
               <IconSearch size={17} stroke={1.8} aria-hidden="true" />
               <input
                 ref={searchInputRef}
@@ -545,7 +562,9 @@ export default function CompletionHistoryPageClient() {
           <p className={styles.resultBar} role="status">正在更新，现有记录保持可用</p>
         ) : hasFilters && !refreshError && matchCount !== null && (
           <p className={styles.resultBar} role="status">
-            {activeQuery ? `“${activeQuery}”找到 ${matchCount} 个单集` : `${matchCount} 个已转写单集`}
+            {activeQuery
+              ? `“${activeQuery}”找到 ${matchCount} 个${transcript ? transcriptLabel : ""}单集`
+              : `${matchCount} 个${transcriptLabel}单集`}
           </p>
         )}
 
@@ -597,9 +616,11 @@ export default function CompletionHistoryPageClient() {
             <p>
               {activeQuery
                 ? "换一个单集标题或节目名称试试。"
-                : transcriptOnly
+                : transcript === "1"
                   ? "已保存逐字稿的完成记录会显示在这里。"
-                  : "在 Inbox 标记 Done 的单集会保存在这里。"}
+                  : transcript === "0"
+                    ? "未保存逐字稿的完成记录会显示在这里。"
+                    : "在 Inbox 标记 Done 的单集会保存在这里。"}
             </p>
             {hasFilters && (
               <button type="button" className="editorial-btn editorial-btn--primary" onClick={resetFilters}>
@@ -647,7 +668,7 @@ export default function CompletionHistoryPageClient() {
                         <EpisodeLink
                           episodeID={item.episode_id}
                           source="history"
-                          href={`/episodes/${item.episode_id}?from=history${transcriptOnly && item.has_transcript ? "&tab=transcript" : ""}`}
+                          href={`/episodes/${item.episode_id}?from=history${transcript === "1" && item.has_transcript ? "&tab=transcript" : ""}`}
                           aria-describedby={item.has_transcript ? transcriptStatusId : undefined}
                         >
                           {item.episode_title}

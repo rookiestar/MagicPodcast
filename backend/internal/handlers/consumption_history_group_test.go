@@ -64,6 +64,7 @@ func TestConsumptionHandler_CompletionHistoryFiltersTranscriptsBeforeGroupingAnd
 	require.False(t, all.Items[0].HasTranscript)
 	require.Equal(t, int64(4), all.MatchCount)
 	require.Equal(t, int64(2), all.TranscribedCount)
+	require.Equal(t, int64(2), all.UntranscribedCount)
 
 	const filter = "?q=%E4%B8%93%E9%A2%98&transcript=1&limit=1"
 	first := read(filter)
@@ -77,11 +78,33 @@ func TestConsumptionHandler_CompletionHistoryFiltersTranscriptsBeforeGroupingAnd
 	require.False(t, second.HasMore)
 	require.Equal(t, http.StatusBadRequest, performJSONRequest(t, router, http.MethodGet, path+filter+"&cursor="+all.NextCursor, "").Code)
 
+	const withoutTranscript = "?q=%E4%B8%93%E9%A2%98&transcript=0&limit=1"
+	untranscribed := read(withoutTranscript)
+	require.Equal(t, int64(5), untranscribed.TotalCount)
+	require.Equal(t, int64(2), untranscribed.MatchCount)
+	require.Equal(t, int64(2), untranscribed.TranscribedCount)
+	require.Equal(t, int64(2), untranscribed.UntranscribedCount)
+	require.Equal(t, []uint{newest}, completionHandlerHistoryItemIDs(untranscribed.Items))
+	require.False(t, untranscribed.Items[0].HasTranscript)
+	require.True(t, untranscribed.HasMore)
+	lastWithoutTranscript := read(withoutTranscript + "&cursor=" + untranscribed.NextCursor)
+	require.Equal(t, []uint{retired}, completionHandlerHistoryItemIDs(lastWithoutTranscript.Items))
+	require.False(t, lastWithoutTranscript.Items[0].HasTranscript)
+	require.False(t, lastWithoutTranscript.HasMore)
+	for _, otherFilter := range []string{"", "&transcript=1"} {
+		response := performJSONRequest(t, router, http.MethodGet, path+"?q=%E4%B8%93%E9%A2%98"+otherFilter+"&cursor="+untranscribed.NextCursor, "")
+		require.Equal(t, http.StatusBadRequest, response.Code)
+		require.Contains(t, response.Body.String(), "INVALID_CURSOR")
+	}
+
 	require.NoError(t, db.Model(&models.EpisodeArtifactSet{}).Where("episode_id = ?", newest).Update("is_current", false).Error)
 	record(newest, digest, true, time.Now().UTC().Add(time.Second))
 	stale := performJSONRequest(t, router, http.MethodGet, path+filter+"&cursor="+first.NextCursor, "")
 	require.Equal(t, http.StatusBadRequest, stale.Code, stale.Body.String())
 	require.Contains(t, stale.Body.String(), "INVALID_CURSOR")
+	staleWithoutTranscript := performJSONRequest(t, router, http.MethodGet, path+withoutTranscript+"&cursor="+untranscribed.NextCursor, "")
+	require.Equal(t, http.StatusBadRequest, staleWithoutTranscript.Code)
+	require.Contains(t, staleWithoutTranscript.Body.String(), "INVALID_CURSOR")
 }
 
 func TestConsumptionHandler_CompletionHistoryGroupsBeforePagingAndAfterSearch(t *testing.T) {

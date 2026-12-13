@@ -75,7 +75,7 @@ export default function PodcastNotesEditor({
             value={notes}
             onChange={(event) => onNotesChange(event.target.value)}
             disabled={controlsDisabled}
-            className="podcast-notes-textarea"
+            className="podcast-notes-textarea editorial-field-focus"
             rows={textareaRows}
             placeholder="添加备注..."
           />
