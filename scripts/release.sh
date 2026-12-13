@@ -332,6 +332,12 @@ build_release() {
   local frontend_dist="$FRONTEND_DIR/$frontend_dist_name"
   local frontend_build_id backend_sha commit schema_version worktree_clean asset_prefix
   local phase_started_seconds backend_job="" backend_ok=true frontend_ok=true
+  local frontend_command=(run build)
+  if [ -n "${MAGICPODCAST_RELEASE_BACKEND_PORT:-}" ]; then
+    # Rolling releases start from a separate application directory. The
+    # Turbopack server bundle in Next 16.3 fails to render after this move.
+    frontend_command+=(-- --webpack)
+  fi
 
   worktree_clean=false
   if git -C "$PROJECT_DIR" diff --quiet --ignore-submodules -- &&
@@ -372,7 +378,7 @@ build_release() {
     MAGICPODCAST_RELEASE_ID="$release_id" \
     MAGICPODCAST_SERVER_MODE=release \
     NEXT_PUBLIC_IMAGE_OPTIMIZER_PATH="$IMAGE_OPTIMIZER_PATH" \
-    "$NPM_BIN" run build > "$stage/frontend-build.log" 2>&1); then
+    "$NPM_BIN" "${frontend_command[@]}" > "$stage/frontend-build.log" 2>&1); then
     record_timing frontend_build "$phase_started_seconds"
   else
     frontend_ok=false
