@@ -102,6 +102,7 @@ class PassageReranker:
 
     def rank(self, request, check, preview=None):
         query = request["query"]
+        context = request.get("query_context", "")
         docs = request["passages"]
         if (
             not isinstance(query, str)
@@ -150,7 +151,8 @@ class PassageReranker:
                 and "semantic_indices" in request
             ):
                 result["refined_order"] = self.shortlist.order(
-                    query, docs, full, request["semantic_indices"] or [], check, preview
+                    query, docs, full, request["semantic_indices"] or [], check,
+                    preview, request.get("query_context", ""),
                 )
                 if self.device == "mps":
                     self.peak_driver_bytes = max(
