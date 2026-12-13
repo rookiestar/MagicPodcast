@@ -237,7 +237,9 @@ class TranscriptIndex:
 
     def retry_delay(self, attempts):
         """Controlled backoff: no busy spinning, recovery still within budget."""
-        return min(15.0, 2.0 * (1.5 ** (attempts - 1)))
+        # 2 * 1.5**5 already exceeds the cap; bounding the exponent keeps a
+        # long outage from overflowing the float and ending the worker.
+        return min(15.0, 2.0 * (1.5 ** min(max(attempts - 1, 0), 6)))
 
     def reconcile_links(self):
         # Serialize observations across rebuilding workers. Never let an older

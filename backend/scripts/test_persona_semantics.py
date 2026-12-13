@@ -149,6 +149,12 @@ class WorkerResilience(unittest.TestCase):
         state.retry_delay = lambda attempts: 0.0
         self.state = state
 
+    def test_backoff_stays_capped_through_a_long_outage(self):
+        delay = TranscriptIndex.retry_delay
+        self.assertEqual(delay(self.state, 1), 2.0)
+        self.assertEqual(delay(self.state, 7), 15.0)
+        self.assertEqual(delay(self.state, 5000), 15.0)
+
     def test_unexpected_fault_backs_off_and_retries_in_place(self):
         calls = []
 

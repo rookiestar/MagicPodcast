@@ -50,14 +50,56 @@ func foldNegationWords(text string) string {
 }
 
 // stanceAntonymSwapped reports whether the claim uses the opposite stance verb
-// of one the utterance uses.
+// of one the utterance uses with the same polarity. "反对" restated as "不支持"
+// keeps the stance; restated as "支持" it reverses it.
 func stanceAntonymSwapped(utterance, claim string) bool {
+	utteranceRunes, claimRunes := stanceRunes(utterance), stanceRunes(claim)
 	for _, pair := range stanceAntonyms {
 		for _, way := range [][2]string{{pair[0], pair[1]}, {pair[1], pair[0]}} {
-			if strings.Contains(utterance, way[0]) && !strings.Contains(utterance, way[1]) &&
-				strings.Contains(claim, way[1]) && !strings.Contains(claim, way[0]) {
+			if strings.Contains(utterance, way[1]) || strings.Contains(claim, way[0]) {
+				continue
+			}
+			said := indexRunes(utteranceRunes, stanceRunes(way[0]))
+			restated := indexRunes(claimRunes, stanceRunes(way[1]))
+			if said < 0 || restated < 0 {
+				continue
+			}
+			saidNegations, _ := scanBack(utteranceRunes, said)
+			restatedNegations, _ := scanBack(claimRunes, restated)
+			if saidNegations%2 == restatedNegations%2 {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// stanceVerbClauseAgrees reports whether some clause of the utterance states a
+// stance verb of the sentence with the same polarity and time qualifier. It
+// lets a paraphrase bind to the clause it actually restates ("以前赞成，现在
+// 不赞成了") without letting negations in unrelated clauses cancel a reversal.
+func stanceVerbClauseAgrees(utterance, sentence []rune) bool {
+	for _, verb := range stanceStanceVerbs {
+		verbRunes := stanceRunes(verb)
+		at := indexRunes(sentence, verbRunes)
+		if at < 0 {
+			continue
+		}
+		sentenceNegations, sentenceTime := scanBack(sentence, at)
+		for from := 0; from < len(utterance); {
+			next := indexRunes(utterance[from:], verbRunes)
+			if next < 0 {
+				break
+			}
+			pos := from + next
+			negations, timeMarker := scanBack(utterance, pos)
+			if stanceNegatedAfter(utterance, pos+len(verbRunes)) {
+				negations++
+			}
+			if negations%2 == sentenceNegations%2 && (timeMarker == "" || sentenceTime != "") {
+				return true
+			}
+			from = pos + 1
 		}
 	}
 	return false
@@ -496,10 +538,9 @@ func sentenceGroundedInSource(utterance, sentence string) bool {
 		}
 		at = at + 1 + next
 	}
-	// The anchor bound to one clause, but a paraphrase may carry the stance of
-	// another clause in the same utterance ("…以前赞成，现在不赞成了"). Whole
-	// utterance parity is the last deterministic signal.
-	return countNegations(string(sentenceRunes))%2 == countNegations(utterance)%2
+	// The anchor bound to one clause, but a paraphrase may restate another
+	// clause of the same utterance ("…以前赞成，现在不赞成了").
+	return stanceVerbClauseAgrees(utteranceRunes, sentenceRunes)
 }
 
 func containsString(runs []string, run string) bool {

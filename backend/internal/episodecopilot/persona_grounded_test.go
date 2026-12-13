@@ -319,3 +319,22 @@ func TestPersonaStreamKeepsFilterTailBehindHeldSentence(t *testing.T) {
 	}
 	require.Contains(t, answer.String(), "我不赞成无限制加班 [库内 S1]，详见 http")
 }
+
+// Negations in unrelated clauses must not cancel a reversal found on the
+// clause the sentence restates, and a dropped time qualifier stays caught.
+func TestStanceGateKeepsLocalConflictsAcrossClauses(t *testing.T) {
+	require.False(t, sentenceGroundedInSource("我不赞成无限制加班，也不喜欢熬夜。", "我赞成无限制加班。"))
+	require.False(t, sentenceGroundedInSource("以前我赞成无限制加班。", "我赞成无限制加班。"))
+	require.True(t, sentenceGroundedInSource("我不赞成无限制加班，也不喜欢熬夜。", "我不赞成无限制加班。"))
+	require.True(t, sentenceGroundedInSource("以前我赞成无限制加班。", "以前我赞成无限制加班。"))
+}
+
+// A negated antonym restates the same stance: "反对" may be paraphrased as
+// "不支持", while "支持" still reverses it.
+func TestStanceAntonymRespectsNegation(t *testing.T) {
+	require.True(t, sentenceGroundedInSource("我反对无限制加班。", "我不支持无限制加班。"))
+	require.False(t, sentenceGroundedInSource("我反对无限制加班。", "我支持无限制加班。"))
+	gate := newPersonaStanceGate([]contentsearch.Hit{confirmedUtterance("我反对无限制加班。")})
+	out := gate.Write("我不支持无限制加班 [库内 S1]。\n") + gate.Flush()
+	require.Equal(t, "我不支持无限制加班 [库内 S1]。\n", out)
+}

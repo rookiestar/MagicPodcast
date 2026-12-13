@@ -342,6 +342,35 @@ describe("cross-episode reading keeps the original question alive", () => {
       releaseAsk!();
     });
   });
+
+  it("closes the reading area when the cited fragment is reassigned to someone else", async () => {
+    copilotMocks.getPeople.mockResolvedValue(factsFor202());
+    render(
+      <StrictMode>
+        <EpisodeCopilotPanel item={item} />
+      </StrictMode>,
+    );
+    const onEvent = await submit("那次外访？", [otherHit]);
+    const base = { transcript_used: true, private_note_included: false };
+    await act(async () => {
+      onEvent({ ...base, type: "library_evidence", semantic_status: "ready", evidence: [otherHit] });
+    });
+    fireEvent.click(screen.getByRole("button", { name: /打开来源 .* 另一期访谈/ }));
+    await screen.findByRole("dialog");
+    // Same version and fragment, still confirmed, but now another person's.
+    const reassigned = factsFor202();
+    reassigned.attributions = reassigned.attributions.map((fact) =>
+      fact.fragment_order === 7 ? { ...fact, person_id: 42, display_name: "王五" } : fact,
+    );
+    copilotMocks.getPeople.mockResolvedValue(reassigned);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("episode-people-changed", { detail: 202 }));
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await act(async () => {
+      releaseAsk!();
+    });
+  });
 });
 
 function within_(element: HTMLElement) {

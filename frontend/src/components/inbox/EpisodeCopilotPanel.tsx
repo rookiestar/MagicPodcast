@@ -93,6 +93,9 @@ interface CrossEpisodeReading {
   episodeId: number;
   sourceVersion: string;
   fragmentOrder: number;
+  /** The cited speaker and wording; a reassigned or edited fragment closes it. */
+  personId?: number | null;
+  citedText?: string;
   title: string;
   date: string;
   personName: string;
@@ -409,7 +412,9 @@ export default function EpisodeCopilotPanel({
           !facts.attributions.some((fact) =>
             fact.fragment_order === crossReading.fragmentOrder &&
             fact.source_version === crossReading.sourceVersion &&
-            fact.status === "confirmed" && fact.user_confirmed);
+            fact.status === "confirmed" && fact.user_confirmed &&
+            (crossReading.personId === undefined || fact.person_id === crossReading.personId) &&
+            (crossReading.citedText === undefined || fact.text === crossReading.citedText));
         if (invalid) {
           crossReadingToken.current += 1;
           setCrossReading(null);
@@ -994,6 +999,7 @@ export default function EpisodeCopilotPanel({
       episodeId,
       sourceVersion: version,
       fragmentOrder: order,
+      ...(hit ? { personId: hit.person_id, citedText: hit.text } : {}),
       title: hit?.episode_title ?? source.title ?? `单集 ${episodeId}`,
       date: hit?.published_at ?? source.date ?? "",
       personName:
