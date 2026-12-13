@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "17,47 * * * *"
   workflow_dispatch:
+    inputs:
+      probe_downloads:
+        description: Measure GitHub Action downloads from the production runner
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -15,3 +20,17 @@ jobs:
     steps:
       - name: Report runner heartbeat
         run: echo "Production runner heartbeat completed."
+
+      - name: Measure GitHub Action downloads
+        if: github.event_name == 'workflow_dispatch' && inputs.probe_downloads
+        run: |
+          set -eu
+          for action in checkout upload-artifact; do
+            for attempt in 1 2; do
+              /usr/bin/curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
+                --output /dev/null \
+                --write-out "$action v7 attempt=$attempt HTTP=%{http_code} connect=%{time_connect}s first_byte=%{time_starttransfer}s total=%{time_total}s bytes=%{size_download}\n" \
+                "https://codeload.github.com/actions/$action/tar.gz/refs/tags/v7" \
+                || printf '%s v7 attempt=%s failed\n' "$action" "$attempt"
+            done
+          done

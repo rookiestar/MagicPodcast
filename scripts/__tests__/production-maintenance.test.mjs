@@ -1178,6 +1178,11 @@ test("managed production workflow keeps the shared maintenance lock through rele
   assert.match(workflow, /CI_WAIT_TIMEOUT_SECONDS: 180/);
   assert.match(workflow, /CI_POLL_INTERVAL_SECONDS: 5/);
   assert.match(workflow, /CI completed without success/);
+  assert.match(workflow, /observe:\n[\s\S]*?needs: deploy/);
+  assert.match(workflow, /needs\.deploy\.outputs\.deploy_attempt/);
+  assert.doesNotMatch(workflow, /upload-artifact@v4|gh run download/);
+  assert.match(ciWorkflow, /production-release/);
+  assert.match(ciWorkflow, /gh workflow run production-deploy\.yml.*commit_sha=\$GITHUB_SHA/);
   assert.match(ciWorkflow, /shard: \[1, 2\]/);
   assert.match(ciWorkflow, /npm run test:run -- --shard=\$\{\{ matrix\.shard \}\}\/2/);
   assert.match(ciWorkflow, /name: Frontend checks/);
@@ -1263,6 +1268,28 @@ test("build failure is diagnosed without stopping the existing release", async (
   const reports = await Promise.all((await readdir(directory)).map(async name => JSON.parse(await readFile(path.join(directory, name), 'utf8'))));
   assert.ok(reports.some(r => r.phase === 'backend_build' && r.outcome === 'failed'));
   assert.equal(JSON.stringify(reports).includes('SECRET_NOT_FOR_UPLOAD'), false);
+  assert.equal(existsSync(fixture.lockDir), false);
+});
+
+test("parallel builds overlap and a failed build leaves the running release in place", async (t) => {
+  const fixture = await createReleaseFixture(t);
+  const go = fixture.env.MAGICPODCAST_GO_BIN;
+  const npm = fixture.env.MAGICPODCAST_NPM_BIN;
+  const originalGo = await readFile(go, "utf8");
+  const originalNpm = await readFile(npm, "utf8");
+  const marker = path.join(fixture.root, "frontend-started");
+  await writeExecutable(npm, originalNpm.replace("\n", `\ntouch '${marker}'\n`));
+  await writeExecutable(go, originalGo.replace("\n", `\nfor _ in {1..50}; do [ -f '${marker}' ] && break; sleep 0.1; done\n[ -f '${marker}' ] || exit 80\n`));
+  const environment = { ...fixture.env, MAGICPODCAST_RELEASE_PARALLEL_BUILD: "true" };
+  const success = await run('/bin/bash', [releaseScript, '--prod'], { env: environment });
+  assert.equal(success.code, 0, success.stderr);
+
+  const previousCalls = await readFile(fixture.callsFile, "utf8");
+  await writeExecutable(go, '#!/bin/bash\nexit 7\n');
+  const failure = await run('/bin/bash', [releaseScript, '--prod'], { env: environment });
+  assert.notEqual(failure.code, 0);
+  assert.match(failure.stderr, /后端构建失败/);
+  assert.equal(await readFile(fixture.callsFile, "utf8"), previousCalls);
   assert.equal(existsSync(fixture.lockDir), false);
 });
 

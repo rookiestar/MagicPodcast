@@ -28,8 +28,8 @@ Actions 的临时工作目录只用于拿到工作流脚本，不能承载生产
 
 ## 已落地的仓库能力
 
-- `.github/workflows/ci.yml`：PR 和 `main` 合并后的 Go/前端检查。
-- `.github/workflows/production-deploy.yml`：默认固化触发时选中的 `main` 提交，也可填写历史 `main` 的完整 40 位 SHA；确认该 SHA 的 CI 成功后进入生产审批。
+- `.github/workflows/ci.yml`：PR 和 `main` 合并后的 Go/前端检查。带 `production-release` 标签的 PR 合并后自动送审。
+- `.github/workflows/production-deploy.yml`：默认固化触发时选中的 `main` 提交，也可填写历史 `main` 的完整 40 位 SHA。确认该 SHA 的主分支 CI 成功后进入生产审批，部署和自动观察显示在同一条记录里。
 - `.github/workflows/production-rollback.yml`：单独的人工审批回退入口。
 - `scripts/production-deploy.sh`：校验生产目录、拒绝脏工作树、持有共享维护锁、固定 SHA、强制 `production` Profile，并在失败时恢复代码目录。
 - `scripts/release.sh`：直接生产发布/回退也进入同一维护协议；发布和回退健康门禁同时要求 `build_mode=release`。
@@ -96,10 +96,10 @@ MAGICPODCAST_PRODUCTION_DIR=/Users/rookiestar/VSCode/Projects/MagicPodcast
 
 ## 日常发布
 
-1. 等待目标 SHA 的 `CI` 成功。
-2. GitHub `Actions → Production deploy → Run workflow`，选择 `main`。通常留空 `commit_sha`，工作流会固化本次触发时选中的 `main` 提交；只有发布历史版本时才填写完整 40 位 SHA。
-3. 在预检摘要核对最终 SHA 和对应 CI；审批 `production` Environment 时，生产任务名称也会显示短 SHA。
-4. Runner 自动执行：固定 SHA 校验、`release.sh --dry-run`、`restart.sh --prod` 和本机前后端健康校验。
+1. 需要独立发布的 PR 在合并前加上 `production-release` 标签。首次使用时在 GitHub 仓库创建该标签。合并到 `main` 后，两项必需检查通过即自动请求生产审批，固定到该 PR 的合并提交。通常可以把纯文档、测试或无需立即生效的脚本改动留到下一次应用发布。
+2. 已合并未送审、CI 重跑、需要一次发布多个已合并改动或发布历史版本时，用 `Actions → Production deploy → Run workflow`。选择 `main`，留空即固定到触发时的 `main` 提交，也可以填写目标的完整 40 位 SHA。通过同一审批可发布该提交包含的所有改动。
+3. 在预检摘要核对完整 SHA 和对应 CI，再批准 `production` 任务。GitHub 会依次处理已进入队列的发布及回退。
+4. Runner 自动执行固定 SHA 校验、构建、切换和首轮健康校验，之后运行独立的观察任务。部署和观察结果都在同一条发布记录里。
 5. 发布期间不要手动 `bootout` supervisor；检查 `logs/supervisor.status` 可看到 `state=maintenance` 及 owner 信息。
 6. 以 `/health` 为发布证据，必须同时看到：
 
@@ -111,17 +111,19 @@ build_mode=release
 data_profile=production
 ```
 
-成功的生产发布会自动触发 GitHub Actions 中独立的 **Production post-deploy observation**。发布任务在退出前记录后端监听进程的 PID、启动时间和版本信息，观察任务等整个发布流程完成后才开始。它每隔 3 秒检查一次，持续 60 秒，同时访问 Mac mini 上的后端就绪接口、Nginx 就绪接口、实际查询接口和 Discovery 页面。
+同一次发布里的 **Post-deploy observation** 在部署任务退出并完成 Runner 清理后才开始。部署退出前记录后端监听进程的 PID、启动时间和版本，在 Mac mini 本地按发布和尝试次数交接记录。观察重跑会读取原部署的记录，部署和观察必须由同一个 Runner 执行。诊断文件仍可从发布页面下载。
+
+观察每隔 3 秒检查后端就绪、Nginx 就绪、实际查询和 Discovery 页面。手动发布默认 60 秒。自动送审和手动选择 `short` 时，如果从生产版本到候选版本的改动全部在前端组件、样式或公开资源目录内，观察为 30 秒。混合改动、历史版本和无法确认变更范围的发布保留 60 秒。
 
 发布切换后记录观察基线时，后端就绪请求每次最多等待 5 秒，遇到超时、短暂连接错误或暂未就绪的响应时最多请求 3 次，间隔 1 秒。期间始终核对最初记录的后端进程。版本不匹配、后端进程更换或持续无法就绪都视为基线记录失败，并在发布日志注明原因。
 
-进程更换、版本与发布记录不符，或任意一次请求失败，都会让观察任务标记失败并记录发生时间。如果观察开始前两个就绪接口都已确认服务切到了更新的版本，本次观察会记录「已被后续发布取代，未完成验收」。观察结果与原发布结果分别显示。值班时等观察任务也通过，再确认本次发布完成。
+进程更换、版本与发布记录不符，或任意一次请求失败，都会让观察任务标记失败并记录发生时间。如果观察开始前两个就绪接口都已确认服务切到了更新的版本，本次观察会记录「已被后续发布取代，未完成验收」，观察任务返回失败状态，部署任务保留原结果。值班时等观察任务也通过，再确认本次发布完成。
 
 生产前端构建会将静态资源放在 `/__magicpodcast/releases/<release-id>/_next/static/` 命名空间下，并由 Nginx 对该版本化路径做长期缓存。这样即使 Turbopack 复用 chunk 文件名，浏览器和代理也不会复用旧发布的 bundle；发布验证会检查 HTML 中的静态资源引用都带有当前 release ID。Mac mini 的实际 Nginx 配置位于 `/opt/homebrew/etc/nginx/servers/magicpodcast.conf`，修改后必须先执行 `nginx -t` 再 reload。
 
 发布脚本不会执行数据库迁移，也不会把 fixture/snapshot 自动切成 production 以外的 Profile。迁移仍按 [迁移指南](migration/MIGRATION_GUIDE.md) 单独审批和执行。
 
-若目标 SHA 的 CI 仍在排队或执行，预检会在 180 秒内每 5 秒重查一次；CI 已失败时立即终止，超过时限仍未成功也不会进入生产 Runner。发布日志会输出后端构建、前端构建、产物校验、切换与健康检查的分段耗时，供后续缓存优化使用。
+若目标 SHA 的 CI 仍在排队或执行，预检会在 180 秒内每 5 秒重查一次；CI 已失败时立即终止，超过时限仍未成功也不会进入生产 Runner。发布日志会输出后端构建、前端构建、产物校验、切换与健康检查的分段耗时。手动发布可选 `parallel_build` 试跑前后端并行构建。先比较生产 Mac mini 的构建时间和在线响应，再决定是否推广到默认流程。隔离的同平台预构建需另外验证准备产物、发布版本和运行环境一致性。
 
 ## 回退
 
@@ -140,7 +142,7 @@ release.sh --rollback
 
 ## 安全边界
 
-- 只有手动 workflow 能触发生产发布；没有 PR 自动部署。
+- 首次请求审批可由人工发起，或由已合并的带标签 PR 在主分支检查通过后发起。两种方式都必须经过同一个生产审批。
 - 固定到触发时选中的 `main` SHA 或用户明确输入的历史 `main` SHA；预检后不再跟随“最新 main”漂移。
 - Environment 审批和并发锁防止未经确认的重叠发布。
 - CI、发布和回退都不写真实数据库；启动时强制 `data_profile=production`，避免误用本地 Profile。
@@ -159,6 +161,8 @@ release.sh --rollback
 Actions 的部署／回退任务先将诊断 JSON 写入生产目录的 `.magicpodcast-releases/diagnostics/actions-<run>-<attempt>`，再上传保留 7 天的远端产物；本地副本不位于 Runner 临时目录，上传失败或任务结束后仍可核查。本地证据沿用运维文件的人工保留管理，不由上传步骤删除。手动入口默认保存在 release root 的 `diagnostics` 子目录；可通过 `MAGICPODCAST_DIAGNOSTICS_DIR` 指定本次诊断目录。单次目录最多 16 份固定字段摘要，总量低于 2 MiB；每次采集的子进程总预算低于 10 秒。强制结束进程后不保证上传成功，须检查已有本地证据。普通发布回退与迁移后的恢复不同：已提交 schema 的激活失败只停服并保留恢复窗口，不启动旧 schema 的应用。
 
 ## Runner 心跳证据
+
+排查发布工具下载慢时，手动运行 `Production runner heartbeat` 并勾选 `probe_downloads`。它会从生产 Runner 直接对 GitHub 下载地址做两轮计时，在日志中列出连接、首字节和总耗时。探测只读取公开工具包，定时心跳继续只报告 Runner 是否能接单。
 
 健康工作流通过 `scripts/production-runner-health.mjs` 读取现有 Actions 只读数据。75 分钟是待核查阈值，不是离线证明：
 
