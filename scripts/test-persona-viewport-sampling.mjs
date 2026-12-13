@@ -63,6 +63,7 @@ const replica = `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
   <div role="status" style="visibility:hidden">正在搜索库内资料…</div>
   <div class="copilotConversation" style="position:relative;height:560px;overflow-y:auto;border:1px solid #ccc">
     <div class="copilotAnswer">
+      <p id="empty" style="visibility:hidden;margin:0;padding:0;font-size:0;line-height:0;height:0"> </p>
       <p id="distractor" style="visibility:hidden;margin:0;padding:4px">相关但未答题的背景文字</p>
       <p id="first" style="visibility:hidden;margin:0;padding:4px">起初可见且回答了问题的正文</p>
       <p id="covered" style="visibility:hidden;margin:0;padding:4px">被遮挡的回答正文</p>
@@ -89,7 +90,7 @@ const replica = `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 // delivers the frame that captures the occlusion being lifted while the
 // covered paragraph is still on screen.
 const stages = [
-  [80, "document.getElementById('distractor').style.visibility = 'visible'"],
+  [80, "document.getElementById('empty').style.visibility = 'visible'; document.getElementById('distractor').style.visibility = 'visible'"],
   [130, "document.querySelector('[role=status]').style.visibility = 'visible'"],
   [180, `
     const target = document.getElementById('covered');
@@ -134,6 +135,11 @@ try {
   const findFrame = (frames, needle) =>
     frames.find((f) => f.text.includes(needle));
 
+  // Empty cards never produce a paragraph record at all.
+  assert(
+    !timing.paragraphs.some((f) => f.text.includes("  ") && !f.text.trim()),
+    "an empty card produced a paragraph record",
+  );
   // Painted record: every paragraph renders, in appearance order.
   for (const needle of ["相关但未答题", "起初可见", "屏幕外", "被遮挡", "后续文字"]) {
     assert(findFrame(timing.paragraphs, needle), "painted record misses " + needle);
