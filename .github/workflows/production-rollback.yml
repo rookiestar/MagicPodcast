@@ -44,13 +44,17 @@ jobs:
             exit 1
           }
 
-      - name: Roll back paired release
+      - name: Roll back paired release and verify continuity
         env:
           MAGICPODCAST_DIAGNOSTICS_DIR: ${{ vars.MAGICPODCAST_PRODUCTION_DIR }}/.magicpodcast-releases/diagnostics/actions-${{ github.run_id }}-${{ github.run_attempt }}
           MAGICPODCAST_PRODUCTION_DIR: ${{ vars.MAGICPODCAST_PRODUCTION_DIR }}
+          MAGICPODCAST_ROLLING_RELEASE: 'true'
+          MAGICPODCAST_CUTOVER_CLIENT_ORIGIN: http://127.0.0.1:18089
         run: |
           set -euo pipefail
-          "$GITHUB_WORKSPACE/scripts/production-deploy.sh" rollback
+          node "$GITHUB_WORKSPACE/scripts/record-release-continuity.mjs" http://127.0.0.1:8088 \
+            "$MAGICPODCAST_DIAGNOSTICS_DIR/cutover.json" -- \
+            "$GITHUB_WORKSPACE/scripts/production-deploy.sh" rollback
 
       - name: Preserve release diagnostics
         id: diagnostics
