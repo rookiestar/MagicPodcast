@@ -1186,13 +1186,24 @@ func (s *Service) recordCancellationNotice(
 	return run, nil
 }
 
-func shouldRestartTranscriptionOnRetry(run models.EpisodeProcessingRun) bool {
+func shouldRestartTranscriptionOnRetry(
+	run models.EpisodeProcessingRun,
+	checkpoint models.ProcessingCheckpoint,
+) bool {
 	if !usesNativeMinutesPipeline(run.PipelineVersion) {
 		return false
 	}
 	switch run.ErrorCode {
-	case "transcript_timeline_invalid",
-		"stored_transcript_unavailable",
+	case transcriptTimelineInvalidCode:
+		if checkpoint.Adapter != feishuMinutesAdapterName ||
+			checkpoint.AdapterVersion != feishuMinutesAdapterVersion ||
+			!checkpointIsValid(checkpoint) {
+			return true
+		}
+		state, err := decodeFeishuCheckpoint(json.RawMessage(checkpoint.StateJSON))
+		return err != nil || state.Phase != feishuPhaseTranscriptStored ||
+			state.AudioDigest != run.AudioDigest
+	case "stored_transcript_unavailable",
 		"stored_summary_unavailable",
 		artifactPublicReadLimitExceededCode,
 		artifactTextInvalidCode:
@@ -1386,7 +1397,6 @@ func (s *Service) RetryProcessingRunWithResolution(
 			source.Status != models.ProcessingRunStatusCancelled {
 			return ErrRetryUnsafe
 		}
-		restartTranscription := shouldRestartTranscriptionOnRetry(source)
 		var active models.EpisodeProcessingRun
 		activeErr := tx.
 			Where("episode_id = ? AND status IN ?", source.EpisodeID, models.ProcessingRunActiveStatuses).
@@ -1420,6 +1430,7 @@ func (s *Service) RetryProcessingRunWithResolution(
 		checkpointErr := tx.
 			Where("run_id = ? AND step = ?", sourceRunID, StepTranscription).
 			First(&checkpoint).Error
+		restartTranscription := shouldRestartTranscriptionOnRetry(source, checkpoint)
 		switch {
 		case checkpointErr == nil:
 			if !restartTranscription && !checkpointIsValid(checkpoint) {

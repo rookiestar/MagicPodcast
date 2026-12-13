@@ -1141,7 +1141,7 @@ function EpisodeProcessingPanel({
       ? {
           label: minutesResyncErrorCodes.has(run?.error_code ?? "")
             ? "重新同步"
-            : "重试转写",
+            : "重试",
           run: () => retryProcessing(),
         }
       : null;
@@ -1172,7 +1172,7 @@ function EpisodeProcessingPanel({
       {!currentArtifact && cardRetryCommand && (
         <button
           type="button"
-          className="editorial-btn editorial-btn--primary"
+          className={`editorial-btn editorial-btn--primary ${styles.processingRetryAction}`}
           disabled={isMutating}
           onClick={() => void cardRetryCommand.run()}
         >
@@ -1455,8 +1455,12 @@ function EpisodeProcessingPanel({
               : detail?.action_suggestion || run?.error_message}</small>
           </span>
           {cardRetryCommand && (
-            <button type="button" className={styles.processingAction} disabled={isMutating}
-              onClick={() => void cardRetryCommand.run()}>
+            <button
+              type="button"
+              className={`${styles.processingAction} ${styles.processingRetryAction}`}
+              disabled={isMutating}
+              onClick={() => void cardRetryCommand.run()}
+            >
               <IconRefresh size={16} aria-hidden="true" />
               {isMutating ? (isMinutesResyncFailure ? "正在同步…" : "正在重试…") : cardRetryCommand.label}
             </button>

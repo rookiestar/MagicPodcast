@@ -651,7 +651,7 @@ describe("EpisodeProcessingPanel", () => {
 
     render(<EpisodeProcessingPanel item={item} />);
     expect(await screen.findByText("音频下载中断，正在重试")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "重试转写" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "取消任务" })).toBeEnabled();
 
     await openProcessingDiagnostics();
@@ -714,7 +714,7 @@ describe("EpisodeProcessingPanel", () => {
     ).toHaveAttribute("data-copilot-episode-id", "201");
 
     // The retry command sits in the run notice next to the failure reason.
-    fireEvent.click(await screen.findByRole("button", { name: "重试转写" }));
+    fireEvent.click(await screen.findByRole("button", { name: "重试" }));
     await waitFor(() => expect(apiMocks.retry).toHaveBeenCalledWith(31));
     await waitFor(() => expect(apiMocks.getRun).toHaveBeenCalledWith(32));
   });
@@ -744,7 +744,7 @@ describe("EpisodeProcessingPanel", () => {
     render(<EpisodeProcessingPanel item={{ ...item, queue_state: queue }} />);
 
     fireEvent.click(await screen.findByText("核对飞书并继续"));
-    expect(screen.queryByRole("button", { name: "重试转写" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "查找并继续" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("未找到对应音频");
     expect(apiMocks.retry).toHaveBeenNthCalledWith(1, run.id, {});
@@ -1297,7 +1297,7 @@ describe("EpisodeProcessingPanel", () => {
 
     expect(await screen.findByText("# 旧版纪要")).toBeVisible();
     expect(
-      screen.queryByRole("button", { name: "重试转写" }),
+      screen.queryByRole("button", { name: "重试" }),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "重新转写" }),
@@ -1399,7 +1399,7 @@ describe("EpisodeProcessingPanel", () => {
       screen.getByText("飞书端任务可能继续", { exact: false }),
     ).toBeVisible();
     expect(
-      screen.queryByRole("button", { name: "重试转写" }),
+      screen.queryByRole("button", { name: "重试" }),
     ).not.toBeInTheDocument();
   });
 

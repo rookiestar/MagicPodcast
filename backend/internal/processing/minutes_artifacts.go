@@ -7,12 +7,14 @@ import (
 	"strings"
 )
 
+const transcriptTimelineInvalidCode = "transcript_timeline_invalid"
+
 var transcriptSegmentHeaderPattern = regexp.MustCompile(
 	`^(.+?)\s+((?:\d{1,3}:)?[0-5]\d:[0-5]\d(?:\.\d{1,9})?)$`,
 )
 
 var feishuTranscriptMetadataPattern = regexp.MustCompile(
-	`^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\S+\|(?:\d+h\s+)?\d+min\s+\d+s$`,
+	`^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\S+\|(?:\d+h\s+(?:\d+min\s+)?|\d+min\s+)\d+s$`,
 )
 
 func normalizeMinutesSummary(raw string) (string, error) {
@@ -44,7 +46,7 @@ func normalizeTranscript(
 	segments, err := parseTranscriptSegments(text)
 	if err != nil {
 		return "", nil, NewAdapterError(
-			"transcript_timeline_invalid",
+			transcriptTimelineInvalidCode,
 			"Feishu transcript timestamps could not be parsed; inspect the Minute transcript format",
 			false,
 		)

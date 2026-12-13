@@ -1,6 +1,7 @@
 package processing
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -27,7 +28,7 @@ func TestParseTranscriptSegmentsSupportsMinutesAndHours(t *testing.T) {
 }
 
 func TestParseTranscriptSegmentsAllowsFeishuMetadataPrelude(t *testing.T) {
-	segments, err := parseTranscriptSegments(`
+	transcript := `
 2026-08-30 08:13:51 CST|36min 32s
 
 Keywords:
@@ -38,9 +39,8 @@ there's something there.
 
 Speaker 2 00:18:16.830
 中段内容
-`)
-	require.NoError(t, err)
-	require.Equal(t, []TranscriptSegment{
+`
+	want := []TranscriptSegment{
 		{
 			Order:   1,
 			Speaker: "Speaker 1",
@@ -53,13 +53,21 @@ Speaker 2 00:18:16.830
 			StartMS: 1096830,
 			Text:    "中段内容",
 		},
-	}, segments)
+	}
+	for _, duration := range []string{"36min 32s", "1h 3min 4s", "1h 7s", "1h 0s"} {
+		t.Run(duration, func(t *testing.T) {
+			segments, err := parseTranscriptSegments(strings.Replace(transcript, "36min 32s", duration, 1))
+			require.NoError(t, err)
+			require.Equal(t, want, segments)
+		})
+	}
 }
 
 func TestParseTranscriptSegmentsRejectsMissingOrRegressingTimeline(t *testing.T) {
 	for _, transcript := range []string{
 		"没有时间轴",
 		"任意前言\n\n张三 00:00\n正文",
+		"2026-08-30 08:13:51 CST|1h 7\n\n张三 00:00\n正文",
 		"张三 00:02\n后段\n\n李四 00:01\n前段",
 		"张三 00:00\n\n李四 00:01\n有内容",
 	} {

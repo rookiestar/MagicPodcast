@@ -1242,6 +1242,10 @@
   margin-inline-start: auto;
 }
 
+.processingRetryAction {
+  margin-inline-start: auto;
+}
+
 .processingToolbar[data-has-tabs="true"] {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);

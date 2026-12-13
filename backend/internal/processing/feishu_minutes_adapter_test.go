@@ -241,7 +241,7 @@ func TestFeishuMinutesAdapterWaitsForMissingAndTemporarilyEmptySummary(t *testin
 	require.Equal(t, feishuPhaseMinutesEnrichment, mustDecodeFeishuCheckpoint(t, coreReady.Checkpoint).Phase)
 }
 
-func TestFeishuMinutesAdapterRejectsTranscriptFormatDrift(t *testing.T) {
+func TestFeishuMinutesAdapterRefreshesInvalidStoredTranscriptFromSameMinute(t *testing.T) {
 	workRoot := t.TempDir()
 	digest := strings.Repeat("9", 64)
 	runner := &scriptedLarkRunner{steps: []scriptedLarkStep{{
@@ -250,6 +250,15 @@ func TestFeishuMinutesAdapterRejectsTranscriptFormatDrift(t *testing.T) {
 			require.NoError(t, os.WriteFile(
 				filepath.Join(cwd, "detail", "transcript.txt"),
 				[]byte("没有说话人与时间戳的内容"),
+				0o600,
+			))
+		},
+	}, {
+		output: []byte(`{"minutes":[{"minute_token":"obcn_drift_123","artifacts":{"summary":"完整纪要","transcript_file":"detail/transcript.txt"}}]}`),
+		beforeReturn: func(cwd string) {
+			require.NoError(t, os.WriteFile(
+				filepath.Join(cwd, "detail", "transcript.txt"),
+				[]byte("Speaker 1 00:00:01.890\n开场"),
 				0o600,
 			))
 		},
@@ -285,6 +294,17 @@ func TestFeishuMinutesAdapterRejectsTranscriptFormatDrift(t *testing.T) {
 	require.NotEmpty(t, stored.DetailRelativePath)
 	require.Len(t, *persisted, 1)
 	require.JSONEq(t, string((*persisted)[0]), string(progress.Checkpoint))
+
+	request.RunID++
+	refreshed, err := adapter.Resume(context.Background(), request, progress.Checkpoint)
+	require.NoError(t, err)
+	require.Equal(t, StepMinutesEnrichment, refreshed.CurrentStep)
+	refreshedState := mustDecodeFeishuCheckpoint(t, refreshed.Checkpoint)
+	require.Equal(t, stored.FileToken, refreshedState.FileToken)
+	require.Equal(t, stored.MinuteToken, refreshedState.MinuteToken)
+	require.NotEqual(t, stored.TranscriptRelativePath, refreshedState.TranscriptRelativePath)
+	require.Len(t, runner.calls, 2)
+	require.Equal(t, []string{"minutes", "+detail", "--minute-tokens", stored.MinuteToken}, runner.calls[1].args[:4])
 }
 
 func TestFeishuMinutesAdapterDoesNotRepeatUnknownDriveWrite(t *testing.T) {
