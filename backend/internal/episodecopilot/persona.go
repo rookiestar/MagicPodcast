@@ -183,8 +183,9 @@ var comparisonWeakMarkers = []string{"相比", "对比", "变化", "改变", "�
 var comparisonPairMarkers = []string{"两个", "两类", "两组", "两位", "两种", "哪两"}
 
 // "这一期" names the open episode only, so it cannot turn a weak cue into a
-// cross-episode comparison.
-var comparisonReferenceMarkers = []string{"以前", "当时", "那时候", "那期", "那集", "那次", "早期", "现在", "上一期", "如今"}
+// cross-episode comparison. Explicit instance references ("这两次", "另一次",
+// "另一位") name two concrete occurrences and pair with a weak cue.
+var comparisonReferenceMarkers = []string{"以前", "当时", "那时候", "那期", "那集", "那次", "早期", "现在", "上一期", "如今", "这两次", "另一次", "另一位"}
 
 var comparisonChangeWords = []string{"变化", "改变", "转变"}
 
