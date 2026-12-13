@@ -140,6 +140,7 @@ type larkErrorEnvelope struct {
 		Code    json.RawMessage `json:"code"`
 		Message string          `json:"message"`
 		Status  string          `json:"status"`
+		LogID   string          `json:"log_id"`
 	} `json:"error"`
 	Code    json.RawMessage `json:"code"`
 	Message string          `json:"message"`
@@ -160,12 +161,10 @@ func classifyLarkCommandError(err error) (error, bool) {
 	}
 
 	envelope, ok := decodeLarkErrorEnvelope(commandErr.stderr)
-	if !ok && bytes.HasPrefix(commandErr.stderr, []byte("Uploading: ")) {
-		_, output, _ := bytes.Cut(commandErr.stderr, []byte("\n"))
-		output = bytes.TrimPrefix(output, []byte("File exceeds 20MB, using multipart upload\n"))
+	if !ok {
 		// This credential failure occurs before a Drive request is sent. Other
 		// errors after upload progress still need an explicit result check.
-		progressError, decoded := decodeLarkErrorEnvelope(output)
+		progressError, decoded := decodeLarkUploadProgressError(commandErr.stderr)
 		if decoded && progressError.Error.Type == "authentication" && progressError.Error.Subtype == "token_missing" {
 			envelope, ok = progressError, true
 		}
@@ -252,6 +251,14 @@ func classifyLarkCommandError(err error) (error, bool) {
 			"Feishu CLI result is unknown",
 		), false
 	}
+}
+
+func decodeLarkUploadProgressError(stderr []byte) (larkErrorEnvelope, bool) {
+	if !bytes.HasPrefix(stderr, []byte("Uploading: ")) {
+		return larkErrorEnvelope{}, false
+	}
+	_, output, _ := bytes.Cut(stderr, []byte("\n"))
+	return decodeLarkErrorEnvelope(bytes.TrimPrefix(output, []byte("File exceeds 20MB, using multipart upload\n")))
 }
 
 func decodeLarkErrorEnvelope(content []byte) (larkErrorEnvelope, bool) {

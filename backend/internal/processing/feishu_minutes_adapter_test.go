@@ -26,6 +26,7 @@ func TestFeishuMinutesAdapterExecutesRecoverableOneWriteStages(t *testing.T) {
 	workRoot := t.TempDir()
 	runner := &scriptedLarkRunner{
 		steps: []scriptedLarkStep{
+			{output: []byte(verifiedFeishuDriveUser)},
 			{output: []byte(`{"file_token":"boxcn_file_123"}`)},
 			{output: []byte(`{"minute_url":"https://example.feishu.cn/minutes/obcn_minute_123"}`)},
 			{
@@ -57,12 +58,13 @@ func TestFeishuMinutesAdapterExecutesRecoverableOneWriteStages(t *testing.T) {
 	driveCheckpoint := mustDecodeFeishuCheckpoint(t, driveProgress.Checkpoint)
 	require.Equal(t, feishuPhaseDriveUploaded, driveCheckpoint.Phase)
 	require.Equal(t, "boxcn_file_123", driveCheckpoint.FileToken)
-	require.Len(t, runner.calls, 1)
-	require.Equal(t, audioRoot, runner.calls[0].cwd)
+	require.Len(t, runner.calls, 2)
+	require.Equal(t, []string{"auth", "status", "--json", "--verify"}, runner.calls[0].args)
+	require.Equal(t, audioRoot, runner.calls[1].cwd)
 	require.Equal(t, []string{
 		"drive", "+upload", "--file", "./episode.mp3",
 		"--as", "user", "--format", "json",
-	}, runner.calls[0].args)
+	}, runner.calls[1].args)
 
 	minutesProgress, err := adapter.Resume(
 		context.Background(),
@@ -73,11 +75,11 @@ func TestFeishuMinutesAdapterExecutesRecoverableOneWriteStages(t *testing.T) {
 	minutesCheckpoint := mustDecodeFeishuCheckpoint(t, minutesProgress.Checkpoint)
 	require.Equal(t, feishuPhaseMinutesCreated, minutesCheckpoint.Phase)
 	require.Equal(t, "obcn_minute_123", minutesCheckpoint.MinuteToken)
-	require.Len(t, runner.calls, 2)
+	require.Len(t, runner.calls, 3)
 	require.Equal(t, []string{
 		"minutes", "+upload", "--file-token", "boxcn_file_123",
 		"--as", "user", "--format", "json",
-	}, runner.calls[1].args)
+	}, runner.calls[2].args)
 
 	waiting, err := adapter.Resume(
 		context.Background(),
@@ -91,12 +93,12 @@ func TestFeishuMinutesAdapterExecutesRecoverableOneWriteStages(t *testing.T) {
 	require.Equal(t, feishuPhaseMinutesEnrichment, waitingCheckpoint.Phase)
 	require.NotEmpty(t, waitingCheckpoint.CoreReadyAt)
 	require.NotEmpty(t, waitingCheckpoint.EnrichmentDeadlineAt)
-	require.Len(t, runner.calls, 3)
+	require.Len(t, runner.calls, 4)
 	require.Equal(t, []string{
 		"minutes", "+detail", "--minute-tokens", "obcn_minute_123",
 		"--summary", "--chapter", "--keyword", "--transcript", "--overwrite",
 		"--output-dir", "./detail", "--as", "user", "--format", "json",
-	}, runner.calls[2].args)
+	}, runner.calls[3].args)
 
 	// Every external-write intent and returned identity was persisted from
 	// inside the adapter, before control returned to the engine.
@@ -126,8 +128,8 @@ func TestFeishuMinutesAdapterExecutesRecoverableOneWriteStages(t *testing.T) {
 	require.Equal(t, ExternalProgressWaiting, replayed.Status)
 	require.Equal(t, feishuPhaseMinutesEnrichment, mustDecodeFeishuCheckpoint(t, replayed.Checkpoint).Phase)
 	require.Equal(t, waitingCheckpoint.EnrichmentDeadlineAt, mustDecodeFeishuCheckpoint(t, replayed.Checkpoint).EnrichmentDeadlineAt)
-	require.Len(t, runner.calls, 4)
-	assertNoFeishuWriteCommands(t, runner.calls[2:])
+	require.Len(t, runner.calls, 5)
+	assertNoFeishuWriteCommands(t, runner.calls[3:])
 }
 
 func TestFeishuMinutesAdapterPreservesLegacyCompletionWithoutV2Artifacts(t *testing.T) {
@@ -312,7 +314,10 @@ func TestFeishuMinutesAdapterDoesNotRepeatUnknownDriveWrite(t *testing.T) {
 	require.NoError(t, os.WriteFile(audioPath, []byte("audio"), 0o600))
 	audioPath = mustCanonicalPath(t, audioPath)
 	runner := &scriptedLarkRunner{
-		steps: []scriptedLarkStep{{output: []byte(`{"unexpected":true}`)}},
+		steps: []scriptedLarkStep{
+			{output: []byte(verifiedFeishuDriveUser)},
+			{output: []byte(`{"unexpected":true}`)},
+		},
 	}
 	digest := strings.Repeat("b", 64)
 	adapter, err := newFeishuMinutesAdapterWithRunner(
@@ -339,7 +344,9 @@ func TestFeishuMinutesAdapterDoesNotRepeatUnknownDriveWrite(t *testing.T) {
 	_, err = adapter.Resume(context.Background(), request, progress.Checkpoint)
 	require.ErrorAs(t, err, &adapterErr)
 	require.Equal(t, "lark_drive_result_unknown", adapterErr.ErrorCode)
-	require.Len(t, runner.calls, 1)
+	require.Len(t, runner.calls, 2)
+	record, _ := readFeishuDriveTestFailure(t, adapter, request.RunID)
+	require.Equal(t, "missing_file_identity", record["reason"])
 }
 
 func TestFeishuMinutesCancellationDispositionIsConservativeAfterRemoteIntent(t *testing.T) {
@@ -384,7 +391,7 @@ func TestFeishuMinutesAdapterKnownAuthFailureReturnsSafeReadyCheckpoint(t *testi
 	require.NoError(t, os.WriteFile(audioPath, []byte("audio"), 0o600))
 	audioPath = mustCanonicalPath(t, audioPath)
 	runner := &scriptedLarkRunner{
-		steps: []scriptedLarkStep{{
+		steps: []scriptedLarkStep{{output: []byte(verifiedFeishuDriveUser)}, {
 			err: &larkCommandError{
 				exitCode: 3,
 				stderr: []byte(`Uploading: episode.mp3 (67.0 MB) -> Drive root folder
@@ -418,6 +425,9 @@ File exceeds 20MB, using multipart upload
 		feishuPhaseDriveReady,
 		mustDecodeFeishuCheckpoint(t, progress.Checkpoint).Phase,
 	)
+	record, _ := readFeishuDriveTestFailure(t, adapter, request.RunID)
+	require.Equal(t, "rejected", record["outcome"])
+	require.Equal(t, "lark_auth_expired", record["error_code"])
 }
 
 func TestFeishuMinutesAdapterTreatsNestedNotReadyDetailAsWaiting(t *testing.T) {

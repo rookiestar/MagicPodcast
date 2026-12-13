@@ -295,6 +295,7 @@ func (h *minutesHTTPHarness) getRun(runID uint) *httptest.ResponseRecorder {
 
 func TestMinutesHTTPChecksUncertainDriveBeforeRetryingFromDone(t *testing.T) {
 	h := newMinutesHTTPHarness(t, []scriptedMinutesStep{
+		{output: []byte(`{"identities":{"user":{"status":"ready","available":true,"verified":true,"scope":"drive:file:upload"}}}`)},
 		{err: errors.New("unknown upload result")},
 		{output: []byte(`{"ok":true,"data":{"has_more":false,"files":[{"name":"asset-1.m4a","type":"file","token":"boxcn_http_123"}]}}`)},
 		{output: []byte(`{"minute_url":"https://example.feishu.cn/minutes/obcn_http_123"}`)},
@@ -313,8 +314,37 @@ func TestMinutesHTTPChecksUncertainDriveBeforeRetryingFromDone(t *testing.T) {
 	retry := h.request(http.MethodPost, path, `{"recovery":{}}`)
 	require.Equal(t, http.StatusCreated, retry.Code, retry.Body.String())
 	h.assertNoLeak(retry.Body.String())
-	require.Len(t, h.runner.calls, 2)
-	require.Equal(t, []string{"drive", "files", "list"}, h.runner.calls[1].args[:3])
+	require.Len(t, h.runner.calls, 3)
+	require.Equal(t, []string{"drive", "files", "list"}, h.runner.calls[2].args[:3])
+	var response struct {
+		Data processing.StartResult `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(retry.Body.Bytes(), &response))
+	waiting, err := h.engine.Advance(context.Background(), response.Data.Run.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.ProcessingRunStatusWaitingExternal, waiting.Status)
+	require.Len(t, h.runner.calls, 4)
+	require.Equal(t, []string{"minutes", "+upload", "--file-token", "boxcn_http_123"}, h.runner.calls[3].args[:4])
+}
+
+func TestMinutesHTTPRetriesAfterDriveUserAuthorizationIsRestored(t *testing.T) {
+	h := newMinutesHTTPHarness(t, []scriptedMinutesStep{
+		{output: []byte(`{"identity":"bot","verified":true,"identities":{"user":{"status":"missing"}}}`)},
+		{output: []byte(`{"identities":{"user":{"status":"ready","available":true,"verified":true,"scope":"drive:file:upload"}}}`)},
+		{output: []byte(`{"file_token":"boxcn_http_123"}`)},
+	})
+	run := h.start(models.ProcessingTriggerManual)
+	failed, err := h.engine.Advance(context.Background(), run.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.ProcessingRunStatusFailed, failed.Status)
+	require.Equal(t, "lark_auth_expired", failed.ErrorCode)
+	require.Len(t, h.runner.calls, 1)
+	detail := h.getRun(run.ID)
+	require.Contains(t, detail.Body.String(), `"external_result_unresolved":false`)
+	require.Contains(t, detail.Body.String(), "重新授权后，可从失败的步骤继续转写。")
+
+	retry := h.request(http.MethodPost, fmt.Sprintf("/api/v1/processing-runs/%d/retry", run.ID), "")
+	require.Equal(t, http.StatusCreated, retry.Code, retry.Body.String())
 	var response struct {
 		Data processing.StartResult `json:"data"`
 	}
@@ -323,7 +353,8 @@ func TestMinutesHTTPChecksUncertainDriveBeforeRetryingFromDone(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, models.ProcessingRunStatusWaitingExternal, waiting.Status)
 	require.Len(t, h.runner.calls, 3)
-	require.Equal(t, []string{"minutes", "+upload", "--file-token", "boxcn_http_123"}, h.runner.calls[2].args[:4])
+	require.Equal(t, []string{"auth", "status", "--json", "--verify"}, h.runner.calls[1].args)
+	require.Equal(t, []string{"drive", "+upload"}, h.runner.calls[2].args[:2])
 }
 
 func writeHTTPTranscript(cwd string) {

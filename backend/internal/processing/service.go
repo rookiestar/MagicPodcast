@@ -711,6 +711,8 @@ func processingActionSuggestion(
 		return "请检查生产机上的 lark-cli 安装。"
 	case "lark_auth_expired":
 		return "飞书用户授权不可用。重新授权后，可从失败的步骤继续转写。"
+	case driveUploadAuthorizationUnavailable:
+		return "暂时无法验证飞书用户授权，音频尚未上传。请检查连接或飞书登录后重试。"
 	case "lark_permission_denied":
 		return "请补齐飞书云空间与妙记所需的用户权限后重试。"
 	case "lark_result_unknown", "lark_drive_result_unknown", "lark_minutes_result_unknown", "external_result_unknown":
