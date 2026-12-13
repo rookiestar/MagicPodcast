@@ -168,10 +168,52 @@ func (s *Service) searchLibrary(
 	return found, len(found.Hits) > 0 && (found.Coverage.Semantic == "ready" || found.Coverage.Semantic == "partial" || libraryCovers(query, person, found.Hits)), nil
 }
 
+// Comparison cues split into strong and weak. A strong cue states the
+// cross-episode comparison outright; a weak cue ("变化、分别、相比…") also
+// appears in ordinary single-episode questions ("他怎么看气候变化"), so it
+// only counts together with an episode or time reference. Ordinary questions
+// must not pay the comparison path's ranking and follow-up costs.
+var comparisonStrongMarkers = []string{"跨集", "不同集", "两期", "两集", "两场访谈", "两段采访", "另一期", "另一集", "上次和这次", "两处"}
+
+var comparisonWeakMarkers = []string{"相比", "对比", "变化", "改变", "前后", "分别", "两次", "早期和", "后来"}
+
+var comparisonReferenceMarkers = []string{"以前", "当时", "那时候", "那期", "那集", "那次", "早期", "现在", "上一期", "这一期", "这几期", "如今"}
+
+var comparisonChangeWords = []string{"变化", "改变", "转变"}
+
+var comparisonChangeTimeWords = []string{"后来", "前后", "以前", "早期", "当时", "那时候", "现在", "如今", "那会儿"}
+
 func comparisonQuestion(query string) bool {
-	for _, term := range []string{"跨集", "不同集", "几期", "两期", "两次", "分别", "两集", "两场访谈", "两段采访", "两处", "另一集", "另一期", "上次和这次", "相比", "对比", "变化", "改变", "前后", "早期和", "后来"} {
+	for _, term := range comparisonStrongMarkers {
 		if strings.Contains(query, term) {
 			return true
+		}
+	}
+	weak := false
+	for _, term := range comparisonWeakMarkers {
+		if strings.Contains(query, term) {
+			weak = true
+			break
+		}
+	}
+	if weak {
+		for _, term := range comparisonReferenceMarkers {
+			if strings.Contains(query, term) {
+				return true
+			}
+		}
+	}
+	// "后来有变化吗" compares across time even without an episode word, but
+	// "后来聊到的投资部分" does not: the change word must pair with an
+	// explicit time word, never with the topic ask alone.
+	for _, change := range comparisonChangeWords {
+		if !strings.Contains(query, change) {
+			continue
+		}
+		for _, timeWord := range comparisonChangeTimeWords {
+			if strings.Contains(query, timeWord) {
+				return true
+			}
 		}
 	}
 	return strings.Count(query, "那期")+strings.Count(query, "那集") >= 2
