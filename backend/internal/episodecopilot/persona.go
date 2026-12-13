@@ -178,7 +178,10 @@ var comparisonStrongMarkers = []string{"跨集", "不同集", "两期", "两集"
 
 var comparisonWeakMarkers = []string{"相比", "对比", "变化", "改变", "前后", "分别", "两次", "早期和", "后来"}
 
-var comparisonReferenceMarkers = []string{"以前", "当时", "那时候", "那期", "那集", "那次", "早期", "现在", "上一期", "这一期", "这几期", "如今"}
+// Explicit cross-instance references ("这两次", "另一次", "另一位") pair with
+// a weak cue to name two concrete occurrences; ordinary single-episode
+// questions do not count instances this way.
+var comparisonReferenceMarkers = []string{"以前", "当时", "那时候", "那期", "那集", "那次", "早期", "现在", "上一期", "这一期", "这几期", "如今", "这两次", "另一次", "另一位", "两组"}
 
 var comparisonChangeWords = []string{"变化", "改变", "转变"}
 
