@@ -2,9 +2,9 @@ package contentsearch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -15,12 +15,15 @@ import (
 )
 
 type Service struct {
-	db *gorm.DB
+	semanticSocket string
+	db             *gorm.DB
 }
 
 // WithTransaction joins index publication to the caller's fact transaction.
 // It retains the same indexing behavior and never commits the outer transaction.
-func (s *Service) WithTransaction(tx *gorm.DB) Module { return &Service{db: tx} }
+func (s *Service) WithTransaction(tx *gorm.DB) Module {
+	return &Service{db: tx, semanticSocket: s.semanticSocket}
+}
 
 // Search consumes identity facts; old index copies are not identity authority.
 // Text remains searchable when an attribution is revoked; only identity queries
@@ -64,7 +67,44 @@ func NewService(db *gorm.DB) (*Service, error) {
 	if db == nil {
 		return nil, fmt.Errorf("%w: database is required", ErrSearchFailed)
 	}
-	return &Service{db: db}, nil
+	return &Service{db: db, semanticSocket: defaultSemanticSocket()}, nil
+}
+
+// Large personal libraries exceed SQLite's bind-variable limit if one
+// placeholder is emitted per episode. json_each keeps the caller's exact scope.
+func inEpisodes(query *gorm.DB, ids []uint) *gorm.DB {
+	if len(ids) <= 800 {
+		return query.Where("episode_id IN ?", ids)
+	}
+	data, _ := json.Marshal(ids)
+	return query.Where("episode_id IN (SELECT value FROM json_each(?))", string(data))
+}
+
+func (s *Service) currentFragments(ctx context.Context) *gorm.DB {
+	return s.db.WithContext(ctx).Model(&models.ContentSearchFragment{}).
+		Where("current = ?", true).
+		Where("EXISTS (SELECT 1 FROM episodes e JOIN podcasts p ON p.id = e.podcast_id WHERE e.id = content_search_fragments.episode_id AND e.deleted_at IS NULL AND p.deleted_at IS NULL)").
+		Where("source_kind != ? OR (content_search_fragments.source_version NOT LIKE 'artifact-%' AND NOT EXISTS (SELECT 1 FROM episode_artifact_sets a WHERE a.episode_id = content_search_fragments.episode_id)) OR EXISTS (SELECT 1 FROM episode_artifact_sets a WHERE a.episode_id = content_search_fragments.episode_id AND a.is_current = 1 AND 'artifact-' || a.id = content_search_fragments.source_version)", SourceTranscript).
+		Where("source_kind != ? OR text = (SELECT show_notes FROM episodes e WHERE e.id = content_search_fragments.episode_id)", SourceShowNotes).
+		Where("source_kind != ? OR NOT EXISTS (SELECT 1 FROM speech_attributions a WHERE a.episode_id = content_search_fragments.episode_id) OR EXISTS (SELECT 1 FROM speech_attributions a WHERE a.episode_id = content_search_fragments.episode_id AND a.source_kind = content_search_fragments.source_kind AND a.source_version = content_search_fragments.source_version AND a.fragment_order = content_search_fragments.fragment_order AND a.text = content_search_fragments.text)", SourceTranscript)
+}
+
+// EvidenceCurrent rechecks the authoritative person and source facts for the
+// exact evidence shown or supplied to the model. The sidecar never grants access.
+func (s *Service) EvidenceCurrent(ctx context.Context, personID uint, hits []Hit) (bool, error) {
+	if len(hits) == 0 {
+		return true, nil
+	}
+	parts := make([]string, 0, len(hits))
+	args := make([]any, 0, 5*len(hits))
+	for _, hit := range hits {
+		parts = append(parts, "(episode_id=? AND source_kind=? AND source_version=? AND fragment_order=? AND text=?)")
+		args = append(args, hit.EpisodeID, hit.SourceKind, hit.SourceVersion, hit.FragmentOrder, hit.Text)
+	}
+	var count int64
+	err := s.currentFragments(ctx).Where("person_id=?", personID).Where(reliableAttributionSQL).
+		Where("("+strings.Join(parts, " OR ")+")", args...).Count(&count).Error
+	return count == int64(len(hits)), err
 }
 
 func (s *Service) Search(ctx context.Context, request Request) (Result, error) {
@@ -109,12 +149,7 @@ func (s *Service) Search(ctx context.Context, request Request) (Result, error) {
 		return Result{}, err
 	}
 
-	query := s.db.WithContext(ctx).Model(&models.ContentSearchFragment{}).
-		Where("current = ? AND episode_id IN ?", true, scopeIDs).
-		Where("EXISTS (SELECT 1 FROM episodes e JOIN podcasts p ON p.id = e.podcast_id WHERE e.id = content_search_fragments.episode_id AND e.deleted_at IS NULL AND p.deleted_at IS NULL)").
-		Where("source_kind != ? OR (content_search_fragments.source_version NOT LIKE 'artifact-%' AND NOT EXISTS (SELECT 1 FROM episode_artifact_sets a WHERE a.episode_id = content_search_fragments.episode_id)) OR EXISTS (SELECT 1 FROM episode_artifact_sets a WHERE a.episode_id = content_search_fragments.episode_id AND a.is_current = 1 AND 'artifact-' || a.id = content_search_fragments.source_version)", SourceTranscript).
-		Where("source_kind != ? OR text = (SELECT show_notes FROM episodes e WHERE e.id = content_search_fragments.episode_id)", SourceShowNotes).
-		Where("source_kind != ? OR NOT EXISTS (SELECT 1 FROM speech_attributions a WHERE a.episode_id = content_search_fragments.episode_id) OR EXISTS (SELECT 1 FROM speech_attributions a WHERE a.episode_id = content_search_fragments.episode_id AND a.source_kind = content_search_fragments.source_kind AND a.source_version = content_search_fragments.source_version AND a.fragment_order = content_search_fragments.fragment_order AND a.text = content_search_fragments.text)", SourceTranscript)
+	query := inEpisodes(s.currentFragments(ctx), scopeIDs)
 	if request.Filter.PersonID != nil {
 		query = query.Where("person_id = ? AND attribution_status = ?", *request.Filter.PersonID, "confirmed")
 		query = query.Where(reliableAttributionSQL)
@@ -122,51 +157,98 @@ func (s *Service) Search(ctx context.Context, request Request) (Result, error) {
 	if strings.TrimSpace(request.Filter.SourceKind) != "" {
 		query = query.Where("source_kind = ?", request.Filter.SourceKind)
 	}
-	var rows []struct {
-		models.ContentSearchFragment
-		ReliableAttribution bool
+	var rows []searchRow
+	reliability := "(" + reliableAttributionSQL + ")"
+	if request.Filter.PersonID != nil {
+		reliability = "1"
 	}
-	if err := query.Select("content_search_fragments.*, (" + reliableAttributionSQL + ") AS reliable_attribution").Find(&rows).Error; err != nil {
+	if err := query.Select("content_search_fragments.*, " + reliability + " AS reliable_attribution").Find(&rows).Error; err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrSearchFailed, err)
 	}
-
-	queryTokens := tokenize(request.Query)
-	type ranked struct {
-		row   models.ContentSearchFragment
-		score int
+	if request.CompareEpisodes && len(scopeIDs) > 1 && len(rows) > 0 {
+		episodeIDs := make([]uint, 0, len(rows))
+		for _, row := range rows {
+			episodeIDs = append(episodeIDs, row.EpisodeID)
+		}
+		var episodes []struct {
+			ID    uint
+			Title string
+		}
+		// Only recordings with an eligible passage can contribute a title.
+		subscope := s.db.WithContext(ctx).Table("episodes").Select("id AS episode_id,title,id")
+		if err := inEpisodes(s.db.WithContext(ctx).Table("(?) AS e", subscope), uniqueUint(episodeIDs)).Find(&episodes).Error; err != nil {
+			return Result{}, err
+		}
+		names := make(map[uint]string, len(episodes))
+		for _, ep := range episodes {
+			names[ep.ID] = ep.Title
+		}
+		for i := range rows {
+			rows[i].episodeTitle = names[rows[i].EpisodeID]
+		}
 	}
-	rankedHits := make([]ranked, 0, len(rows))
-	for _, candidate := range rows {
-		row := candidate.ContentSearchFragment
-		if !candidate.ReliableAttribution && row.PersonID != nil {
-			row.PersonID = nil
-			row.AttributionStatus = "pending"
+	var lexicalPreview func(candidate) error
+	if request.Preview != nil {
+		lexicalPreview = func(found candidate) error {
+			hits, err := s.loadHits(ctx, []candidate{found})
+			if err != nil {
+				return err
+			}
+			return request.Preview(hits[0], coverage)
 		}
-		score := overlapScore(queryTokens, strings.Fields(row.Tokens))
-		if score <= 0 && !strings.Contains(row.Text, strings.TrimSpace(request.Query)) {
-			continue
-		}
-		if score <= 0 {
-			score = 1
-		}
-		rankedHits = append(rankedHits, ranked{row: row, score: score})
 	}
-	sort.SliceStable(rankedHits, func(i, j int) bool {
-		if rankedHits[i].score != rankedHits[j].score {
-			return rankedHits[i].score > rankedHits[j].score
+	rankedHits, err := rankCandidates(ctx, rows, request, s.semanticSocket, &coverage, lexicalPreview)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	if request.Mode == Hybrid && coverage.rerankerReady && len(rankedHits) > 0 {
+		pool := rerankingPool(rankedHits, request.AnchorEpisodeID, request.CompareEpisodes)
+		passages, err := s.loadHits(ctx, pool)
+		if err != nil {
+			return Result{}, err
 		}
-		if !rankedHits[i].row.PublishedAt.Equal(rankedHits[j].row.PublishedAt) {
-			return rankedHits[i].row.PublishedAt.After(rankedHits[j].row.PublishedAt)
+		if request.Preview != nil {
+			if err := request.Preview(passages[0], coverage); err != nil {
+				return Result{}, err
+			}
 		}
-		if rankedHits[i].row.EpisodeID != rankedHits[j].row.EpisodeID {
-			return rankedHits[i].row.EpisodeID < rankedHits[j].row.EpisodeID
+		var preview func(int) error
+		var previewErr error
+		if request.Preview != nil {
+			preview = func(i int) error {
+				if i != 0 {
+					previewErr = request.Preview(passages[i], coverage)
+				}
+				return previewErr
+			}
 		}
-		if rankedHits[i].row.SourceKind != rankedHits[j].row.SourceKind {
-			return rankedHits[i].row.SourceKind < rankedHits[j].row.SourceKind
+		order, err := rerankPassages(ctx, s.semanticSocket, request, passages, pool, coverage.aliases, preview)
+		if previewErr != nil {
+			return Result{}, previewErr
 		}
-		return rankedHits[i].row.FragmentOrder < rankedHits[j].row.FragmentOrder
-	})
-
+		if err == nil {
+			coverage.Reranking = "ready"
+			for i, pos := range order {
+				rankedHits[i] = pool[pos]
+			}
+			// Only the selected pool participated in final passage ranking.
+			if len(pool) < len(rankedHits) {
+				coverage.Truncated = true
+			}
+			rankedHits = rankedHits[:len(pool)]
+		} else {
+			if ctx.Err() != nil {
+				return Result{}, ctx.Err()
+			}
+			coverage.Reranking = "unavailable"
+		}
+	}
+	if request.CompareEpisodes {
+		rankedHits = comparisonCandidates(rankedHits, limit, request.AnchorEpisodeID)
+	}
 	truncated := len(rankedHits) > limit
 	if truncated {
 		rankedHits = rankedHits[:limit]
@@ -175,6 +257,17 @@ func (s *Service) Search(ctx context.Context, request Request) (Result, error) {
 			coverage.Reason = CoverageTruncated
 		}
 	}
+	hits, err := s.loadHits(ctx, rankedHits)
+	if err != nil {
+		return Result{}, err
+	}
+	if len(hits) == 0 && coverage.Complete && !coverage.Truncated {
+		coverage.Reason = CoverageMiss
+	}
+	return Result{Hits: hits, Coverage: coverage}, nil
+}
+
+func (s *Service) loadHits(ctx context.Context, rankedHits []candidate) ([]Hit, error) {
 	type sourceLabel struct {
 		ID           uint
 		Title        string
@@ -188,7 +281,7 @@ func (s *Service) Search(ctx context.Context, request Request) (Result, error) {
 	if len(hitIDs) > 0 {
 		var rows []sourceLabel
 		if err := s.db.WithContext(ctx).Table("episodes").Select("episodes.id, episodes.title, podcasts.title AS podcast_title").Joins("JOIN podcasts ON podcasts.id = episodes.podcast_id").Where("episodes.id IN ?", uniqueUint(hitIDs)).Scan(&rows).Error; err != nil {
-			return Result{}, err
+			return nil, err
 		}
 		for _, row := range rows {
 			labels[row.ID] = row
@@ -212,10 +305,7 @@ func (s *Service) Search(ctx context.Context, request Request) (Result, error) {
 			PublishedAt:       item.row.PublishedAt.UTC().Format("2006-01-02"),
 		})
 	}
-	if len(hits) == 0 && coverage.Complete && !coverage.Truncated {
-		coverage.Reason = CoverageMiss
-	}
-	return Result{Hits: hits, Coverage: coverage}, nil
+	return hits, nil
 }
 
 func (s *Service) ReplaceEpisode(ctx context.Context, document EpisodeDocument) error {
@@ -384,8 +474,7 @@ func (s *Service) RemoveEpisode(ctx context.Context, episodeID uint) error {
 }
 
 func (s *Service) coverageFor(ctx context.Context, episodeIDs []uint, sourceKind string, personFiltered bool) (Coverage, error) {
-	query := s.db.WithContext(ctx).Model(&models.ContentSearchCoverage{}).
-		Where("episode_id IN ?", episodeIDs)
+	query := inEpisodes(s.db.WithContext(ctx).Model(&models.ContentSearchCoverage{}), episodeIDs)
 	sourceKinds := []string{sourceKind}
 	if strings.TrimSpace(sourceKind) == "" {
 		sourceKinds = []string{SourceTranscript, SourceShowNotes}

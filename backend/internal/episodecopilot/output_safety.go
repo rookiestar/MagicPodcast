@@ -71,19 +71,24 @@ type answerOutputFilter struct {
 	pending string
 }
 
+var personaSourceNumber = regexp.MustCompile(`\[(库内 S|E)([0-9]+)\]`)
+
 type answerCitationGate struct {
-	buffer          strings.Builder
-	bufferedRunes   int
-	tooLarge        bool
-	open            bool
-	hasEvidence     bool
-	selectedSource  SelectionSource
-	showNotesLines  int
-	transcriptLines int
-	externalSources int
-	librarySources  int
-	persona         bool
-	privateNote     bool
+	citationTail        string
+	invalidSource       bool
+	buffer              strings.Builder
+	bufferedRunes       int
+	tooLarge            bool
+	open                bool
+	hasEvidence         bool
+	selectedSource      SelectionSource
+	showNotesLines      int
+	transcriptLines     int
+	externalSources     int
+	librarySources      int
+	libraryInsufficient bool
+	persona             bool
+	privateNote         bool
 }
 
 func newAnswerCitationGate(
@@ -116,9 +121,47 @@ func newAnswerCitationGate(
 	}
 }
 
+// A source number can be split across streamed chunks, including after a
+// previously valid citation. Hold only a possible unfinished source marker.
+func (g *answerCitationGate) checkedPersonaChunk(value string) string {
+	value = g.citationTail + value
+	g.citationTail = ""
+	for _, match := range personaSourceNumber.FindAllStringSubmatch(value, -1) {
+		limit := g.librarySources
+		if match[1] == "E" {
+			limit = g.externalSources
+		}
+		index, err := strconv.Atoi(match[2])
+		if err != nil || match[2][0] == '0' || index > limit {
+			g.invalidSource = true
+			return ""
+		}
+	}
+	at := strings.LastIndexByte(value, '[')
+	if at < 0 {
+		return value
+	}
+	tail := value[at:]
+	for _, prefix := range []string{"[库内 S", "[E"} {
+		digits, starts := strings.CutPrefix(tail, prefix)
+		if strings.HasPrefix(prefix, tail) || (starts && strings.Trim(digits, "0123456789") == "") {
+			if len(digits) > 20 && starts {
+				g.invalidSource = true
+				return ""
+			}
+			g.citationTail = tail
+			return value[:at]
+		}
+	}
+	return value
+}
+
 func (g *answerCitationGate) Write(value string) string {
-	if value == "" || g.tooLarge || !g.hasEvidence {
+	if value == "" || g.tooLarge || g.invalidSource || !g.hasEvidence {
 		return ""
+	}
+	if g.persona {
+		value = g.checkedPersonaChunk(value)
 	}
 	if g.open {
 		return value
@@ -140,7 +183,7 @@ func (g *answerCitationGate) Write(value string) string {
 }
 
 func (g *answerCitationGate) Flush() (string, bool) {
-	if g.tooLarge {
+	if g.tooLarge || g.invalidSource || strings.HasPrefix(g.citationTail, "[库内 S") || strings.HasPrefix(g.citationTail, "[E") {
 		return "", false
 	}
 	if !g.hasEvidence {
@@ -150,9 +193,14 @@ func (g *answerCitationGate) Flush() (string, bool) {
 		return noEvidenceAnswerMessage, true
 	}
 	if !g.open {
+		// A genuine abstention has no source for the missing proposition.
+		// Never publish free-form uncited prose, even when it includes the marker.
+		if g.persona && g.libraryInsufficient && strings.Trim(strings.TrimSpace(g.buffer.String()), "。.!！") == personaCannotJudge {
+			return personaCannotJudge + "。", true
+		}
 		return "", false
 	}
-	return "", true
+	return g.citationTail, true
 }
 
 func (g *answerCitationGate) hasValidCitation(value string) bool {

@@ -510,8 +510,9 @@ func responseCompression() gin.HandlerFunc {
 		gzip.DefaultCompression,
 		gzip.WithExcludedPathsRegexs([]string{
 			// gzip v0.0.6 does not flush its compression buffer on HTTP Flush.
-			// Import events must reach the client before the handler finishes.
+			// Progress and verified evidence must reach the client before a long request finishes.
 			`^/api/v1/sync/import-sse$`,
+			`^/api/v1/episodes/[1-9][0-9]*/copilot/questions$`,
 			`^/api/v1/artifact-sets/[1-9][0-9]*/audio$`,
 			`^/api/v1/artifact-sets/[1-9][0-9]*/media/[^/]+$`,
 		}),

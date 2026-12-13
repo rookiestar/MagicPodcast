@@ -15,6 +15,7 @@ import type { ConsumptionItem } from "@/types/consumption";
 import type {
   EpisodeCopilotContextScope,
   EpisodeCopilotProfileID,
+  EpisodeCopilotStreamEvent,
 } from "@/types/episodeCopilot";
 
 const copilotMocks = vi.hoisted(() => ({
@@ -1014,6 +1015,95 @@ describe("EpisodeCopilotPanel", () => {
     expect(
       await screen.findByText("这期节目，想聊点什么？"),
     ).toBeInTheDocument();
+  });
+
+  it("shows up to three confirmed excerpts before the answer and retracts them when attribution changes", async () => {
+    const person = { id: 41, display_name: "陈晨", aliases: [], identity_note: "", role: "guest" as const, status: "confirmed" as const, status_reason: "" };
+    copilotMocks.getContext.mockResolvedValue({ ...scopeForEpisode(201), people: [person], index_ready: true });
+    let withdraw: (() => void) | undefined;
+    copilotMocks.ask.mockImplementation(async (_id, _request, onEvent: (e: EpisodeCopilotStreamEvent) => void) => {
+      const base = { transcript_used: true, private_note_included: false };
+      const first = {
+        episode_id: 201, episode_title: "复盘", podcast_title: "测试节目", source_version: "artifact-9", fragment_order: 3,
+        person_id: 41, start_ms: 72000, published_at: "2025-05-01", text: "每次复盘都先听原话。",
+      };
+      onEvent({ ...base, type: "library_evidence", semantic_status: "unavailable", evidence: [
+        first,
+        { ...first, fragment_order: 4, text: "其次核对当时的决定。" },
+        { ...first, fragment_order: 5, text: "最后再讨论改进办法。" },
+        { ...first, fragment_order: 6, text: "其他相关发言。" },
+      ] });
+      await new Promise<void>((resolve) => { withdraw = resolve; });
+      onEvent({ ...base, type: "error", code: "person_attribution_changed", message: "发言归属已更新，请重新提问。", retryable: true });
+    });
+    render(<EpisodeCopilotPanel item={item} />);
+    const input = await screen.findByRole("textbox", { name: "向单集助手提问" });
+    fireEvent.change(input, { target: { value: "@陈" } });
+    fireEvent.click(await screen.findByRole("option", { name: "选择陈晨" }));
+    fireEvent.change(input, { target: { value: "你怎么复盘？" } });
+    fireEvent.click(screen.getByRole("button", { name: "提问" }));
+    const quote = await screen.findByRole("button", { name: /每次复盘都先听原话/ });
+    expect(quote).toHaveAttribute("data-source-version", "artifact-9");
+    expect(quote).toHaveTextContent("01:12");
+    const next = screen.getByRole("button", { name: /其次核对当时的决定/ });
+    const last = screen.getByRole("button", { name: /最后再讨论改进办法/ });
+    expect(next).toHaveAttribute("data-persona-evidence", "2");
+    expect(last).toHaveAttribute("data-persona-evidence", "3");
+    expect(screen.queryByRole("button", { name: /其他相关发言/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/本地语义检索暂时不可用/)).toBeInTheDocument();
+    withdraw!();
+    await waitFor(() => expect(quote).not.toBeInTheDocument());
+    expect(next).not.toBeInTheDocument();
+    expect(last).not.toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /重试/ })).toBeInTheDocument();
+  });
+
+  it("shows the supported side with its own original and removes both on correction", async () => {
+    const person = { id: 41, display_name: "陈晨", aliases: [], identity_note: "", role: "guest" as const, status: "confirmed" as const, status_reason: "" };
+    copilotMocks.getContext.mockResolvedValue({ ...scopeForEpisode(201), people: [person], index_ready: true });
+    let withdraw: (() => void) | undefined;
+    copilotMocks.ask.mockImplementation(async (_id, _request, onEvent: (e: EpisodeCopilotStreamEvent) => void) => {
+      const base = { transcript_used: true, private_note_included: false };
+      onEvent({
+        ...base,
+        type: "library_evidence",
+        semantic_status: "ready",
+        finding: { text: "他会先听录音再复盘。", source: 2 },
+        evidence: [
+          {
+            episode_id: 201, episode_title: "先前的检索", podcast_title: "测试",
+            source_version: "artifact-9", fragment_order: 1, person_id: 41,
+            start_ms: 0, published_at: "2025-05-01", text: "另一条原话。",
+          },
+          {
+            episode_id: 201, episode_title: "复盘", podcast_title: "测试节目",
+            source_version: "artifact-9", fragment_order: 3, person_id: 41,
+            start_ms: 72000, published_at: "2025-05-01", text: "每次复盘都先听原话。",
+          },
+        ],
+      });
+      onEvent({ ...base, type: "answer_delta", message: "另一集里，" });
+      await new Promise<void>((resolve) => { withdraw = resolve; });
+      onEvent({ ...base, type: "error", code: "person_attribution_changed", message: "发言归属已更新，请重新提问。", retryable: true });
+    });
+    render(<EpisodeCopilotPanel item={item} />);
+    const input = await screen.findByRole("textbox", { name: "向单集助手提问" });
+    fireEvent.change(input, { target: { value: "@陈" } });
+    fireEvent.click(await screen.findByRole("option", { name: "选择陈晨" }));
+    fireEvent.change(input, { target: { value: "你怎么复盘？" } });
+    fireEvent.click(screen.getByRole("button", { name: "提问" }));
+    const quote = await screen.findByRole("button", { name: /每次复盘都先听原话/ });
+    expect(quote).toHaveAttribute("data-source-version", "artifact-9");
+    expect(quote).toHaveTextContent("01:12");
+    const claim = screen.getByText("他会先听录音再复盘。 [库内 S2]");
+    expect(claim).toBeInTheDocument();
+    expect(quote).toHaveAttribute("data-persona-evidence", "2");
+    expect(quote).toHaveAttribute("data-fragment-order", "3");
+    expect(screen.queryByRole("button", { name: /另一条原话/ })).not.toBeInTheDocument();
+    withdraw!();
+    await waitFor(() => expect(quote).not.toBeInTheDocument());
+    expect(claim).not.toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /重试/ })).toBeInTheDocument();
   });
 
   it("distinguishes namesakes by accessible identity descriptions and sends the selected ID", async () => {

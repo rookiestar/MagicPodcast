@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,6 +85,30 @@ func TestServicePersonaAskUsesLibraryFirstAndKeepsNoAtPath(t *testing.T) {
 	require.NotNil(t, search.last.Filter.PersonID)
 	require.Equal(t, uint(9), *search.last.Filter.PersonID)
 	require.Equal(t, []uint{81, 82}, search.last.Scope.EpisodeIDs, "inspect library history even when the current episode has a topic hit")
+	t.Run("answers simple questions in the coverage call", func(t *testing.T) {
+		rt := newFakeRuntime()
+		rt.coverageResult = json.RawMessage(`{"sufficient":true,"gaps":[],"paragraphs":[{"answer":"我不赞成无限制加班。","source":1,"quote":"我不赞成无限制加班"}]}`)
+		service, err := NewService(loader, rt, t.TempDir(), WithLibrary(people, search))
+		require.NoError(t, err)
+		events, err := service.Ask(context.Background(), QuestionRequest{EpisodeID: 81, Question: "他对加班怎么看？", TargetPersonID: 9})
+		require.NoError(t, err)
+		var body strings.Builder
+		complete := false
+		for ev := range events {
+			require.NotEqual(t, EventTypeError, ev.Type)
+			if ev.Type == EventTypeAnswerDelta {
+				body.WriteString(ev.Message)
+			}
+			if ev.Type == EventTypeComplete {
+				complete = true
+			}
+		}
+		require.True(t, complete)
+		require.Len(t, rt.Requests(), 1)
+		require.Contains(t, body.String(), "我不赞成无限制加班。 [库内 S1]")
+		require.Contains(t, body.String(), "## 库内来源")
+	})
+
 }
 
 func TestServicePersonaOffTopicNameHitStillSearchesWeb(t *testing.T) {
@@ -118,7 +143,7 @@ func TestServicePersonaOffTopicNameHitStillSearchesWeb(t *testing.T) {
 		},
 	}
 	runtime := newFakeRuntime(
-		fakeExecution{result: json.RawMessage(`{"resources":[],"conflicts":[],"limitations":["没有本人原文"]}`)},
+		fakeExecution{result: json.RawMessage(`{"resources":[],"conflicts":["未经核实的毛利是七成"],"limitations":["未经核实的成本是八百元"]}`)},
 		fakeExecution{deltas: []string{"无法判断赵六对量子计算商业化的看法。[库内 S1]"}},
 	)
 	service, err := NewService(loader, runtime, t.TempDir(), WithLibrary(people, search))
@@ -127,11 +152,20 @@ func TestServicePersonaOffTopicNameHitStillSearchesWeb(t *testing.T) {
 		EpisodeID: 83, Question: "赵六对量子计算的商业化怎么看？", TargetPersonID: 5,
 	})
 	require.NoError(t, err)
-	for range events {
+	var answer strings.Builder
+	for event := range events {
+		if event.Type == EventTypeAnswerDelta {
+			answer.WriteString(event.Message)
+		}
 	}
 	require.Len(t, runtime.Requests(), 2)
 	require.Equal(t, []codexruntime.ToolCapability{codexruntime.ToolWebSearch}, runtime.Requests()[0].ToolRestriction.Allowed)
 	require.NotContains(t, runtime.Requests()[0].Prompt, "私有备注不得外发")
+	for _, detail := range []string{"毛利是七成", "成本是八百元"} {
+		require.NotContains(t, runtime.Requests()[1].Prompt, detail)
+		require.NotContains(t, answer.String(), detail)
+	}
+	require.Contains(t, answer.String(), personaLibraryGap)
 }
 
 func TestServiceRejectsPendingAndForeignTargetsAndKeepsNoAtBehavior(t *testing.T) {
@@ -230,21 +264,27 @@ func TestServicePersonaGapCallsBoundedWebSearchWithoutPrivateNotes(t *testing.T)
 func uintPtr(id uint) *uint { return &id }
 
 type fakePeopleModule struct {
+	mu     sync.RWMutex
 	listed personidentity.EpisodePeople
 	ids    []uint
 }
 
+func (f *fakePeopleModule) snapshot() personidentity.EpisodePeople {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.listed
+}
 func (f *fakePeopleModule) Prepare(context.Context, personidentity.EpisodeSources) (personidentity.EpisodePeople, error) {
-	return f.listed, nil
+	return f.snapshot(), nil
 }
 func (f *fakePeopleModule) ListEpisodePeople(context.Context, uint) (personidentity.EpisodePeople, error) {
-	return f.listed, nil
+	return f.snapshot(), nil
 }
 func (f *fakePeopleModule) CorrectName(context.Context, uint, personidentity.NameCorrection) (personidentity.EpisodePeople, error) {
-	return f.listed, nil
+	return f.snapshot(), nil
 }
 func (f *fakePeopleModule) CorrectAttribution(context.Context, uint, personidentity.AttributionCorrection) (personidentity.EpisodePeople, error) {
-	return f.listed, nil
+	return f.snapshot(), nil
 }
 func (f *fakePeopleModule) ReliableSpeech(context.Context, uint, uint) ([]personidentity.AttributionFact, error) {
 	return nil, nil
@@ -252,9 +292,9 @@ func (f *fakePeopleModule) ReliableSpeech(context.Context, uint, uint) ([]person
 func (f *fakePeopleModule) CurrentFacts(context.Context, uint) ([]personidentity.AttributionFact, error) {
 	return nil, nil
 }
-func (f *fakePeopleModule) AccessibleEpisodeIDs(context.Context) ([]uint, error) {
+func (f *fakePeopleModule) AccessiblePersonEpisodes(context.Context, uint) ([]uint, error) {
 	if len(f.ids) == 0 {
-		return []uint{f.listed.EpisodeID}, nil
+		return []uint{f.snapshot().EpisodeID}, nil
 	}
 	return f.ids, nil
 }
@@ -328,6 +368,8 @@ func TestPersonaAnswerRejectsChangedFactsButNotSavedDrafts(t *testing.T) {
 			people := &fakePeopleModule{listed: personidentity.EpisodePeople{EpisodeID: 81, SourceVersion: "v1", People: []personidentity.PersonView{{ID: 9, DisplayName: "张三", Status: personidentity.StatusConfirmed, ConfirmedSpeech: 1}}}, ids: []uint{81}}
 			search := &fakeSearchModule{result: contentsearch.Result{Hits: []contentsearch.Hit{{EpisodeID: 81, SourceKind: "transcript", SourceVersion: "v1", FragmentOrder: 1, Text: "我不赞成无限制加班。", AttributionStatus: "confirmed", PersonID: uintPtr(9)}}, Coverage: contentsearch.Coverage{Complete: true, Reason: contentsearch.CoverageComplete}}}
 			runtime := &changingPeopleRuntime{Runtime: newFakeRuntime(fakeExecution{deltas: []string{"我不赞成无限制加班 [库内 S1]。"}, result: json.RawMessage(`{"text":"不赞成无限制加班"}`)}), change: func() {
+				people.mu.Lock()
+				defer people.mu.Unlock()
 				people.listed.Revision++
 				if changeFacts {
 					people.listed.People = append([]personidentity.PersonView(nil), people.listed.People...)
@@ -375,8 +417,10 @@ func TestPersonaAnswerRejectsAttributionChangedDuringLibrarySearch(t *testing.T)
 		},
 	}
 	search.onSearch = func() {
+		people.mu.Lock()
 		people.listed.People = append([]personidentity.PersonView(nil), people.listed.People...)
 		people.listed.People[0].DisplayName = "已纠正姓名"
+		people.mu.Unlock()
 	}
 	runtime := newFakeRuntime(
 		fakeExecution{result: json.RawMessage(`{"resources":[],"conflicts":[],"limitations":[]}`)},
@@ -404,4 +448,180 @@ func TestPersonaAnswerRejectsAttributionChangedDuringLibrarySearch(t *testing.T)
 	}
 	require.True(t, changed)
 	require.False(t, completed)
+}
+
+func TestSilentGenerationRetractsVisibleEvidenceOnCorrection(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pending := make(chan StreamEvent)
+	events := make(chan StreamEvent)
+	work, stopWork := context.WithCancel(ctx)
+	defer stopWork()
+	changed := make(chan struct{})
+	go guardPersonaEvidence(ctx, stopWork, pending, events)
+	pending <- StreamEvent{Type: EventTypeEvidence, verifyEvidence: func(context.Context) bool {
+		select {
+		case <-changed:
+			return false
+		default:
+			return true
+		}
+	}}
+	require.Equal(t, EventTypeEvidence, (<-events).Type)
+	close(changed)
+	select {
+	case event := <-events:
+		require.Equal(t, EventTypeError, event.Type)
+		require.Equal(t, "person_attribution_changed", event.Code)
+	case <-time.After(2 * time.Second):
+		t.Fatal("no withdrawal while model is silent")
+	}
+	<-work.Done()
+	close(pending)
+	_, ok := <-events
+	require.False(t, ok)
+}
+
+func TestPersonaAbstentionWithRelatedButInsufficientPassages(t *testing.T) {
+	for _, test := range []struct {
+		text string
+		gap  bool
+		want bool
+	}{
+		{"无法判断。", true, true},
+		{"无法判断", false, false},
+		{"无法判断。这是没有出处的个人承诺。", true, false},
+		{"没有依据但我认为这一定是真的。", true, false},
+	} {
+		gate := &answerCitationGate{persona: true, libraryInsufficient: test.gap, hasEvidence: true, librarySources: 2}
+		require.Empty(t, gate.Write(test.text))
+		verified, ok := gate.Flush()
+		require.Equal(t, test.want, ok)
+		if test.want {
+			require.Equal(t, personaCannotJudge+"。", verified)
+		} else {
+			require.Empty(t, verified)
+		}
+	}
+}
+
+func TestPersonaValidatesEveryRenderedSource(t *testing.T) {
+	for _, tc := range []struct {
+		chunks []string
+		valid  bool
+	}{
+		{[]string{"背景。[库内 S1] ", "另一句。[库", "内 S2] 和 [E", "1]"}, true},
+		{[]string{"背景。[库内 S1] 后文见 [库内 S3]"}, false},
+		{[]string{"背景。[库内 S1] ", "后文见 [", "E", "2]"}, false},
+		{[]string{"[库内 S1] 后文见 [E0]"}, false},
+		{[]string{"[库内 S1] 后文见 [E01]"}, false},
+		{[]string{"[库内 S1] 后文见 [库内 S23"}, false},
+		{[]string{"[库内 S1] [English] 也是正文。"}, true},
+	} {
+		gate := answerCitationGate{persona: true, hasEvidence: true, librarySources: 2, externalSources: 1}
+		var visible strings.Builder
+		for _, chunk := range tc.chunks {
+			visible.WriteString(gate.Write(chunk))
+		}
+		tail, ok := gate.Flush()
+		require.Equal(t, tc.valid, ok, tc.chunks)
+		if ok {
+			require.Equal(t, strings.Join(tc.chunks, ""), visible.String()+tail)
+		}
+		for _, bad := range []string{"[库内 S3]", "[E2]", "[E0]", "[E01]", "[库内 S23"} {
+			require.NotContains(t, visible.String(), bad)
+		}
+	}
+}
+
+func TestPreparedPersonaAnswerRequiresExactCurrentPersonEvidence(t *testing.T) {
+	h := contentsearch.Hit{Text: "我不赞成无限制加班。", SourceKind: "transcript", SourceVersion: "v2", PersonID: uintPtr(9), AttributionStatus: "confirmed"}
+	a := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{{Answer: "我不赞成。", Quote: "无限制加班", Source: 1}}}
+	require.NotEmpty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+	require.Empty(t, a.directAnswer(10, []contentsearch.Hit{h}))
+	h.AttributionStatus = "draft"
+	require.Empty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+	h.AttributionStatus = "confirmed"
+	a.Paragraphs[0].Quote = "其他人的话"
+	require.Empty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+	a.Paragraphs[0].Quote = "无限制加班"
+	a.Paragraphs[0].Answer = "我不赞成 [库内 S10]"
+	require.Empty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+}
+
+func TestMergeComparisonHitsProtectsOriginalsAndAlternatesAdditionalSources(t *testing.T) {
+	var initial []contentsearch.Hit
+	for i := 0; i < 10; i++ {
+		initial = append(initial, contentsearch.Hit{EpisodeID: 1, SourceVersion: "v1", FragmentOrder: i})
+	}
+	lhs := contentsearch.Hit{EpisodeID: 2, SourceVersion: "v1", FragmentOrder: 0}
+	rhs := contentsearch.Hit{EpisodeID: 3, SourceVersion: "v1", FragmentOrder: 0}
+	out := mergeComparisonHits(initial, []int{9, 9, -1, 11}, [][]contentsearch.Hit{{initial[0], lhs}, {rhs, rhs}}, 10)
+	require.Equal(t, []contentsearch.Hit{initial[8], initial[0], initial[1], initial[2], initial[3], initial[4], rhs, lhs, initial[5], initial[6]}, out)
+	require.Equal(t, initial[:3], mergeComparisonHits(initial, nil, nil, 3))
+}
+
+func TestCatalogCoverageRequiresExplicitVerdictAndTwoDifferentEpisodes(t *testing.T) {
+	hits := []contentsearch.Hit{{EpisodeID: 4}, {EpisodeID: 4}, {EpisodeID: 7}}
+	p := comparisonPlan{FullySupported: true, Missing: []contentsearch.ComparisonSide{}, Supported: []int{1, 2, 3}}
+	require.True(t, p.coversComparison(hits))
+	for _, numbers := range [][]int{nil, {1}, {1, 2}, {1, 4}, {-1, 3}} {
+		p.Supported = numbers
+		require.False(t, p.coversComparison(hits))
+	}
+	p.Supported = []int{1, 3}
+	p.FullySupported = false
+	require.False(t, p.coversComparison(hits))
+	p.FullySupported = true
+	p.Missing = nil
+	require.False(t, p.coversComparison(hits))
+	p.Missing = []contentsearch.ComparisonSide{{Episode: 7, Query: "缺失的一方"}}
+	require.False(t, p.coversComparison(hits))
+}
+
+func TestVerifiedComparisonReusesOnlyAnUnqualifiedCompleteRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		selection                 string
+		notes, complete, reassess bool
+	}{
+		{name: "plain", complete: true},
+		{name: "selection", selection: "培训", complete: true, reassess: true},
+		{name: "authorized note", notes: true, complete: true, reassess: true},
+		{name: "partial index", reassess: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			person := personidentity.PersonView{ID: 9, DisplayName: "张三", Status: "confirmed", ConfirmedSpeech: 2}
+			people := &fakePeopleModule{listed: personidentity.EpisodePeople{EpisodeID: 81, People: []personidentity.PersonView{person}}, ids: []uint{81, 82}}
+			search := &fakeSearchModule{result: contentsearch.Result{
+				Hits: []contentsearch.Hit{
+					{EpisodeID: 81, PersonID: uintPtr(9), SourceKind: "transcript", SourceVersion: "v1", Text: "先培训。", AttributionStatus: "confirmed"},
+					{EpisodeID: 82, PersonID: uintPtr(9), SourceKind: "transcript", SourceVersion: "v1", Text: "后来辅导。", AttributionStatus: "confirmed"},
+				}, Coverage: contentsearch.Coverage{Complete: tc.complete, Semantic: "ready", Comparison: "verified"},
+			}}
+			rt := newFakeRuntime(fakeExecution{deltas: []string{"先培训 [库内 S1]。后来辅导 [库内 S2]。"}})
+			s, err := NewService(&fakeContextLoader{context: EpisodeContext{EpisodeID: 81, Transcript: "先培训。", PrivateNotes: "读者想法。"}}, rt, t.TempDir(), WithLibrary(people, search))
+			require.NoError(t, err)
+			request := QuestionRequest{EpisodeID: 81, TargetPersonID: 9, Question: "两期分别怎么讲培训？", Selection: tc.selection, IncludePrivateNote: tc.notes}
+			if tc.selection != "" {
+				request.SelectionSource = SelectionSourceTranscript
+			}
+			stream, err := s.Ask(context.Background(), request)
+			require.NoError(t, err)
+			for event := range stream {
+				require.NotEqual(t, EventTypeError, event.Type, event.Message)
+			}
+			count := 0
+			for _, r := range rt.Requests() {
+				if strings.Contains(string(r.OutputSchema), `"sufficient"`) {
+					count++
+				}
+			}
+			if tc.reassess {
+				require.Equal(t, 1, count)
+			} else {
+				require.Zero(t, count)
+			}
+		})
+	}
 }

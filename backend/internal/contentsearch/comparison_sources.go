@@ -1,0 +1,107 @@
+package contentsearch
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"time"
+
+	"magicpodcast/internal/models"
+)
+
+// ComparisonCorpus contains only current utterances approved for the target
+// person in the caller's scope. Episode hints influence ordering, never access.
+type ComparisonCorpus struct {
+	documents []Hit
+	personID  uint
+}
+
+// ComparisonLocation supplies episode routing metadata without exposing quoted
+// text, adjacent speakers, or an editable list of authorized source documents.
+type ComparisonLocation struct {
+	EpisodeID                   uint
+	EpisodeTitle, SourceVersion string
+	StartMS                     int64
+}
+
+func (c ComparisonCorpus) Locations() []ComparisonLocation {
+	out := make([]ComparisonLocation, len(c.documents))
+	for i, h := range c.documents {
+		out[i] = ComparisonLocation{h.EpisodeID, h.EpisodeTitle, h.SourceVersion, h.StartMS}
+	}
+	return out
+}
+
+type ComparisonSide struct {
+	Episode uint   `json:"episode"`
+	Query   string `json:"query"`
+}
+
+func (s *Service) ComparisonCorpus(ctx context.Context, person uint, scope Scope) (ComparisonCorpus, error) {
+	if person == 0 || len(scope.EpisodeIDs) == 0 {
+		return ComparisonCorpus{}, nil
+	}
+	var rows []models.ContentSearchFragment
+	q := inEpisodes(s.currentFragments(ctx), uniqueUint(scope.EpisodeIDs)).Where("person_id=? AND source_kind=?", person, SourceTranscript).Where(reliableAttributionSQL)
+	if err := q.Find(&rows).Error; err != nil {
+		return ComparisonCorpus{}, err
+	}
+	// Match the same stable string locator used by citation export and evaluation.
+	type entry struct {
+		locator   string
+		candidate candidate
+	}
+	entries := make([]entry, 0, len(rows))
+	for _, r := range rows {
+		entries = append(entries, entry{fmt.Sprintf("%d/%s/%d", r.EpisodeID, r.SourceVersion, r.FragmentOrder), candidate{row: r}})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].locator < entries[j].locator })
+	ordered := make([]candidate, len(entries))
+	for i, v := range entries {
+		ordered[i] = v.candidate
+	}
+	hits, err := s.loadHits(ctx, ordered)
+	return ComparisonCorpus{documents: hits, personID: person}, err
+}
+
+func (s *Service) ComparisonSources(ctx context.Context, corpus ComparisonCorpus, sides []ComparisonSide) ([][]Hit, error) {
+	type passage struct {
+		Episode uint   `json:"episode"`
+		Text    string `json:"text"`
+		Title   string `json:"title"`
+	}
+	if corpus.personID == 0 || len(corpus.documents) == 0 || len(sides) == 0 || len(sides) > 2 {
+		return nil, ErrInvalidRequest
+	}
+	docs := make([]passage, len(corpus.documents))
+	for i, h := range corpus.documents {
+		docs[i] = passage{h.EpisodeID, h.Text, h.EpisodeTitle}
+	}
+	var response struct {
+		Orders [][]int `json:"orders"`
+		Error  string  `json:"error"`
+	}
+	err := localSearchRPC(ctx, s.semanticSocket, 9*time.Second, map[string]any{"op": "comparison_sources", "passages": docs, "sides": sides}, func(d *json.Decoder) error { return d.Decode(&response) })
+	if err != nil {
+		return nil, err
+	}
+	if response.Error != "" || len(response.Orders) != len(sides) {
+		return nil, ErrSearchFailed
+	}
+	result := make([][]Hit, len(sides))
+	for side, order := range response.Orders {
+		if len(order) == 0 || len(order) > 20 {
+			return nil, ErrSearchFailed
+		}
+		seen := map[int]bool{}
+		for _, n := range order {
+			if n < 0 || n >= len(docs) || seen[n] {
+				return nil, ErrSearchFailed
+			}
+			seen[n] = true
+			result[side] = append(result[side], corpus.documents[n])
+		}
+	}
+	return result, nil
+}

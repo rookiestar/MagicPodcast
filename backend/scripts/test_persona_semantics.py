@@ -1,0 +1,317 @@
+"""Opt-in lifecycle acceptance using actual local weights and isolated writable documents."""
+
+import contextlib
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import math
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from persona_comparison import comparison_sources
+from persona_reranker import comparison_facets
+from persona_semantics import Encoder, MODEL_SHA, rpc
+from persona_shortlist import ShortlistReranker
+
+SCRIPT = Path(__file__).with_name("persona_semantics.py")
+
+
+class ComparisonQueries(unittest.TestCase):
+    def test_question_about_the_meaning_does_not_replace_either_topic(self):
+        parts = comparison_facets(
+            "第一次聊如何判断需求，第二次聊决定市场的大小，这两处的具体意思分别是什么？"
+        )
+        self.assertEqual(parts, ["第一次聊如何判断需求", "第二次聊决定市场的大小"])
+
+
+class ComparisonSources(unittest.TestCase):
+    def setUp(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("local vector runtime requires numpy")
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.execute("CREATE TABLE embeddings (generation TEXT, hash TEXT, vectors BLOB)")
+        vector = np.zeros(512, dtype="<f4")
+        vector[0] = 1
+        self.docs = [
+            {"episode": 1 if n < 20 else 2, "title": "节目", "text": f"已授权的发言 {n}"}
+            for n in range(25)
+        ]
+        self.db.executemany(
+            "INSERT INTO embeddings VALUES (?, ?, ?)",
+            [("v1", hashlib.sha256(d["text"].encode()).hexdigest(), vector.tobytes())
+             for d in self.docs],
+        )
+        def original_order(query, passages, order, extra, connected):
+            return order
+        self.ranker = Mock()
+        self.ranker.score_candidates.side_effect = original_order
+        self.index = SimpleNamespace(
+            path=":memory:", generation="v1",
+            encoder=SimpleNamespace(np=np, query=Mock(return_value=[vector])),
+            reranker=SimpleNamespace(shortlist=self.ranker, lock=threading.Lock()),
+        )
+
+    def search(self, *episodes, connected=lambda: True):
+        request = {"passages": self.docs,
+                   "sides": [{"episode": ep, "query": "需求"} for ep in episodes]}
+        return comparison_sources(
+            self.index, lambda path: contextlib.nullcontext(self.db), request, connected
+        )["orders"]
+
+    def test_hints_prioritize_each_side_without_changing_scope_or_budget(self):
+        first, second = self.search(2, 1)
+        self.assertEqual(first[:5], list(range(20, 25)))
+        self.assertEqual(second[:14], list(range(14)))
+        for side in (first, second):
+            self.assertEqual(len(set(side)), 20)
+            self.assertTrue(set(side) <= set(range(25)))
+        self.assertEqual(self.search(999)[0], list(range(20)))
+
+    def test_incomplete_generation_and_cancelled_request_never_use_the_ranker(self):
+        with self.assertRaises(InterruptedError):
+            self.search(1, connected=lambda: False)
+        self.db.execute("UPDATE embeddings SET generation='old'")
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.search(2)
+        self.ranker.score_candidates.assert_not_called()
+
+    def test_failed_ranking_releases_the_shared_model(self):
+        self.ranker.score_candidates.side_effect = RuntimeError("unavailable")
+        with self.assertRaisesRegex(RuntimeError, "unavailable"):
+            self.search(1)
+        self.assertFalse(self.index.reranker.lock.locked())
+
+
+class ShortlistRequests(unittest.TestCase):
+    def test_disconnected_request_stops_before_model_execution(self):
+        ranker = object.__new__(ShortlistReranker)
+        ranker.tokenizer = Mock(return_value={"input_ids": [[1], [2]]})
+        ranker.prefix, ranker.suffix = [], []
+        ranker.torch = Mock()
+        ranker.torch.inference_mode = contextlib.nullcontext
+        with self.assertRaises(InterruptedError):
+            ranker.order("问题", ["一", "二"], [1, 0], [0, 1], lambda: False)
+        ranker.tokenizer.pad.assert_not_called()
+
+    def test_semantic_positions_must_belong_to_the_original_authorized_pool(self):
+        ranker = object.__new__(ShortlistReranker)
+        for invalid in ([2], [-1], [True], 3):
+            with self.assertRaises(ValueError):
+                ranker.order("问题", ["一", "二"], [0, 1], invalid, lambda: True)
+
+
+@unittest.skipUnless(
+    os.environ.get("PERSONA_EMBEDDING_MODEL"), "requires the pinned local BGE model"
+)
+class LocalIndexLifecycle(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="mp-vec-", dir="/tmp")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.db = self.root / "corpus.sqlite"
+        self.index = self.root / "index.sqlite"
+        self.live = self.root / "current.sock"
+        self.processes = []
+        self.addCleanup(self.stop_workers)
+        with sqlite3.connect(self.db) as db:
+            db.executescript("""
+            CREATE TABLE episodes(id INTEGER PRIMARY KEY,podcast_id INTEGER,deleted_at TEXT);
+            CREATE TABLE podcasts(id INTEGER PRIMARY KEY,deleted_at TEXT);
+            CREATE TABLE episode_artifact_sets(id INTEGER PRIMARY KEY,episode_id INTEGER,is_current INTEGER);
+            CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY,episode_id INTEGER,current INTEGER,source_kind TEXT,source_version TEXT,fragment_order INTEGER,text TEXT);
+            INSERT INTO podcasts VALUES (1,NULL);
+            INSERT INTO episodes VALUES (1,1,NULL);
+            INSERT INTO episode_artifact_sets VALUES (1,1,1);
+            """)
+
+    def stop_workers(self):
+        for process in self.processes:
+            if process.poll() is None:
+                process.terminate()
+        for process in self.processes:
+            if process.poll() is None:
+                process.wait(timeout=20)
+
+    def write(self, sql, args=()):
+        with sqlite3.connect(self.db) as conn:
+            conn.execute(sql, args)
+
+    def publish(self, n, text, version="artifact-1"):
+        self.write(
+            "INSERT OR REPLACE INTO content_search_fragments VALUES (?,1,1,'transcript',?,?,?)",
+            (n, version, n, text),
+        )
+
+    def start(self, socket, window):
+        p = subprocess.Popen(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "serve",
+                "--model",
+                os.environ["PERSONA_EMBEDDING_MODEL"],
+                "--index",
+                str(self.index),
+                "--source",
+                str(self.db),
+                "--socket",
+                str(socket),
+                "--window",
+                str(window),
+            ]
+        )
+        self.processes.append(p)
+        self.wait(
+            lambda: (
+                p.poll() is None
+                and socket.exists()
+                and rpc(socket, {"op": "status"}).get("generation")
+            )
+        )
+        return p
+
+    def wait(self, predicate, timeout=40):
+        start = time.monotonic()
+        while time.monotonic() - start < timeout:
+            try:
+                if predicate():
+                    return (time.monotonic() - start) * 1000
+            except (ConnectionRefusedError, FileNotFoundError):
+                pass
+            time.sleep(0.1)
+        self.fail("condition was not reached within deadline")
+
+    def activate(self, socket):
+        return subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "activate",
+                "--socket",
+                str(socket),
+                "--live-socket",
+                str(self.live),
+            ],
+            capture_output=True,
+            check=False,
+        )
+
+    def rank(self, socket, text, query="讲的是哪段原文？"):
+        key = hashlib.sha256(text.encode()).hexdigest()
+        return rpc(socket, {"op": "rank", "query": query, "keys": [key]})["scores"].get(
+            key
+        )
+
+    def test_foreground_and_backfill_can_share_the_encoder(self):
+        encoder = Encoder(Path(os.environ["PERSONA_EMBEDDING_MODEL"]), MODEL_SHA, 480, 48)
+        source = "嘉宾说需要分析真实访谈里的发言，才能找到掌握的证据。" * 170
+        start = threading.Barrier(3)
+
+        def search(reader):
+            start.wait(timeout=10)
+            return [
+                encoder.query(f"如何查找访谈原话？第 {reader} 位读者，第 {i} 次查询", True).shape
+                for i in range(12)
+            ]
+
+        def backfill():
+            start.wait(timeout=10)
+            return [len(encoder.encode([source] * 8)) for _ in range(3)]
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            first = pool.submit(search, 1)
+            second = pool.submit(search, 2)
+            writer = pool.submit(backfill)
+            self.assertTrue(all(shape[1] == 512 for shape in first.result()))
+            self.assertTrue(all(shape[1] == 512 for shape in second.result()))
+            self.assertEqual(writer.result(), [8, 8, 8])
+
+    def test_updates_replay_generations_and_recovery(self):
+        first = self.root / "a.sock"
+        second = self.root / "b.sock"
+        long_text = (
+            "主持人与嘉宾在谈旅行中的雨季。" * 100
+        ) + "最后一句讲的是山间回声。"
+        self.publish(1, long_text)
+        p = self.start(first, 480)
+        self.wait(lambda: self.rank(first, long_text) is not None)
+        self.assertEqual(self.activate(first).returncode, 0)
+        self.assertIsNotNone(self.rank(self.live, long_text))
+        rpc(first, {"op": "pause"})
+        self.publish(2, "暂停时新增的段落")
+        time.sleep(5.5)
+        self.assertIsNone(self.rank(self.live, "暂停时新增的段落"))
+        self.assertNotEqual(self.activate(first).returncode, 0)
+        rpc(first, {"op": "resume"})
+        self.wait(lambda: self.rank(first, "暂停时新增的段落") is not None)
+        # Repeated publication and abrupt exit cannot duplicate an embedding or lose progress.
+        self.publish(1, long_text)
+        p.send_signal(signal.SIGKILL)
+        p.wait(timeout=5)
+        self.publish(3, "中断期间已发布的发言")
+        self.start(first, 480)
+        self.wait(lambda: self.rank(self.live, "中断期间已发布的发言") is not None)
+        with sqlite3.connect(self.index) as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM embeddings").fetchone()[0], 3
+            )
+            blob = db.execute(
+                "SELECT vectors FROM embeddings WHERE hash=?",
+                (hashlib.sha256(long_text.encode()).hexdigest(),),
+            ).fetchone()[0]
+            self.assertGreater(len(blob), 512 * 4)
+        delays = []
+        for i in range(20):
+            text = f"第{i}次更新后的逐字稿。每次都要在前台看得见。"
+            self.publish(10 + i, text)
+            delays.append(
+                self.wait(lambda text=text: self.rank(self.live, text) is not None, 65)
+            )
+        p95 = sorted(delays)[math.ceil(len(delays) * 0.95) - 1]
+        self.assertLessEqual(p95, 60000)
+        self.start(second, 384)
+        self.wait(lambda: rpc(second, {"op": "status"})["ready"] == 23)
+        ga = rpc(first, {"op": "status"})["generation"]
+        gb = rpc(second, {"op": "status"})["generation"]
+        self.assertNotEqual(ga, gb)
+        for target, generation in ((second, gb), (first, ga)):
+            self.assertEqual(self.activate(target).returncode, 0)
+            self.assertEqual(rpc(self.live, {"op": "status"})["generation"], generation)
+            self.assertIsNotNone(self.rank(self.live, long_text))
+        self.write("UPDATE episode_artifact_sets SET is_current=0")
+        self.assertEqual(rpc(self.live, {"op": "status"})["eligible"], 0)
+        self.write("INSERT INTO episode_artifact_sets VALUES (2,1,1)")
+        self.publish(51, "改版后的独立原文", "artifact-2")
+        self.wait(lambda: self.rank(self.live, "改版后的独立原文") is not None)
+        self.write("UPDATE episodes SET deleted_at='deleted'")
+        self.assertEqual(rpc(self.live, {"op": "status"})["eligible"], 0)
+        print(
+            json.dumps(
+                {
+                    "update_ms": delays,
+                    "update_p95_ms": p95,
+                    "distinct_updates": len(delays),
+                    "long_fragment_windows": len(blob) // (512 * 4),
+                    "reconciled": 23,
+                    "tested_generations": 2,
+                }
+            ),
+            flush=True,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

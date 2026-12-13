@@ -4258,3 +4258,41 @@
 .detailCollectionSource a:hover {
   text-decoration: underline;
 }
+
+.copilotEvidenceLinks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.copilotEvidenceContent {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.copilotEvidenceMeta {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.copilotEvidenceTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.copilotEvidenceLinks .copilotSourceLink:nth-child(n + 2) .copilotEvidenceText {
+  -webkit-line-clamp: 2;
+}
+
+.copilotEvidenceText {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  margin-top: .25rem;
+  font-weight: 400;
+  line-height: 1.55;
+  text-align: start;
+}
