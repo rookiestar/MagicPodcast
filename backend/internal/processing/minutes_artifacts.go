@@ -12,7 +12,7 @@ var transcriptSegmentHeaderPattern = regexp.MustCompile(
 )
 
 var feishuTranscriptMetadataPattern = regexp.MustCompile(
-	`^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\S+\|(?:\d+h\s+)?\d+min\s+\d+s$`,
+	`^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\S+\|(?:\d+h\s+(?:\d+min\s+)?|\d+min\s+)\d+s$`,
 )
 
 func normalizeMinutesSummary(raw string) (string, error) {

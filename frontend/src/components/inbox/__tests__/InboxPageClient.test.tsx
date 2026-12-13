@@ -3046,7 +3046,7 @@ describe("InboxPageClient", () => {
     });
     expect(actions).toHaveLength(1);
     expect(
-      within(dialog).queryByRole("button", { name: "重试转写" }),
+      within(dialog).queryByRole("button", { name: "重试" }),
     ).not.toBeInTheDocument();
     fireEvent.click(actions[0]);
 
@@ -3146,7 +3146,7 @@ describe("InboxPageClient", () => {
       within(dialog).queryByRole("button", { name: "重新转写" }),
     ).not.toBeInTheDocument();
     expect(
-      within(dialog).queryByRole("button", { name: "重试转写" }),
+      within(dialog).queryByRole("button", { name: "重试" }),
     ).not.toBeInTheDocument();
     expect(apiMocks.startProcessing).not.toHaveBeenCalled();
     expect(apiMocks.retryProcessing).not.toHaveBeenCalled();
