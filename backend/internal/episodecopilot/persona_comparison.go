@@ -14,8 +14,19 @@ import (
 	"magicpodcast/internal/codexruntime"
 	"magicpodcast/internal/contentsearch"
 	"magicpodcast/internal/models"
-	"magicpodcast/internal/personidentity"
 )
+
+// comparisonEpisodes lists the episodes whose target-person appearance this
+// answer depends on: the asked episode plus every episode holding evidence.
+func comparisonEpisodes(current uint, hits []contentsearch.Hit) []uint {
+	ids := []uint{current}
+	for _, hit := range hits {
+		if hit.EpisodeID != 0 && hit.EpisodeID != current {
+			ids = append(ids, hit.EpisodeID)
+		}
+	}
+	return ids
+}
 
 type comparisonSearch interface {
 	ComparisonCorpus(context.Context, uint, contentsearch.Scope) (contentsearch.ComparisonCorpus, error)
@@ -200,7 +211,7 @@ func (p pairedProof) checkedPlan(hits []contentsearch.Hit) (comparisonPlan, stri
 	return plan, strings.TrimSpace(p.Answer), true
 }
 
-func (s *Service) refineComparison(ctx context.Context, req QuestionRequest, scope contentsearch.Scope, initial []contentsearch.Hit, snapshots map[uint]personidentity.EpisodePeople, show func(*LibraryFinding) error) (refined comparisonRefinement, retErr error) {
+func (s *Service) refineComparison(ctx context.Context, req QuestionRequest, scope contentsearch.Scope, initial []contentsearch.Hit, show func(*LibraryFinding) error) (refined comparisonRefinement, retErr error) {
 	search, ok := s.search.(comparisonSearch)
 	loader, canLoad := s.loader.(comparisonCatalog)
 	if !ok || !canLoad || s.runtime == nil || len(scope.EpisodeIDs) < 2 || len(initial) == 0 {
@@ -217,11 +228,7 @@ func (s *Service) refineComparison(ctx context.Context, req QuestionRequest, sco
 	if err != nil {
 		return comparisonRefinement{hits: initial, status: "unavailable"}, ctx.Err()
 	}
-	valid, err := search.EvidenceCurrent(ctx, req.TargetPersonID, initial)
-	if err != nil {
-		return comparisonRefinement{hits: initial, status: "unavailable"}, ctx.Err()
-	}
-	if !valid || !s.personaEvidenceCurrent(ctx, snapshots) {
+	if !s.personaEvidenceCurrent(ctx, req.TargetPersonID, comparisonEpisodes(req.EpisodeID, initial), initial) {
 		return comparisonRefinement{hits: nil, status: "stale"}, contentsearch.ErrStaleDocument
 	}
 	dir, err := os.MkdirTemp(s.workRoot, "episode-comparison-")
@@ -304,11 +311,7 @@ func (s *Service) refineComparison(ctx context.Context, req QuestionRequest, sco
 		return comparisonRefinement{hits: initial, status: "unavailable"}, ctx.Err()
 	}
 	out := mergeComparisonHits(initial, plan.Supported, rankings, 10)
-	valid, err = search.EvidenceCurrent(ctx, req.TargetPersonID, out)
-	if err != nil {
-		return comparisonRefinement{hits: initial, status: "unavailable"}, ctx.Err()
-	}
-	if !valid {
+	if !s.personaEvidenceCurrent(ctx, req.TargetPersonID, comparisonEpisodes(req.EpisodeID, out), out) {
 		return comparisonRefinement{hits: nil, status: "stale"}, contentsearch.ErrStaleDocument
 	}
 	return comparisonRefinement{hits: out, status: "refined"}, nil

@@ -1389,3 +1389,48 @@ func (s *Service) PrepareCurrent(ctx context.Context, episodeID uint) (EpisodePe
 	}
 	return s.Prepare(ctx, sources)
 }
+
+// PersonAppearanceCurrent verifies, for every involved episode, that the
+// target person's appearance still exists under the episode's current
+// attribution version, is confirmed, and has not been excluded. Unrelated
+// people, names and passages on those episodes are deliberately out of
+// scope: they cannot invalidate this person's evidence.
+func (s *Service) PersonAppearanceCurrent(ctx context.Context, personID uint, episodeIDs []uint) (bool, error) {
+	unique := make([]uint, 0, len(episodeIDs))
+	seen := map[uint]bool{}
+	for _, id := range episodeIDs {
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return true, nil
+	}
+	parts := make([]string, 0, len(unique))
+	args := make([]any, 0, 3*len(unique))
+	for _, id := range unique {
+		version := currentAttributionVersion(s.db.WithContext(ctx), id, SourceTranscript)
+		if version == "" {
+			// Without a current attribution version the episode exposes no
+			// transcript evidence at all; nothing of this person can be shown.
+			return false, nil
+		}
+		parts = append(parts, `(ap.episode_id = ? AND ap.source_version = ?)`)
+		args = append(args, id, version)
+	}
+	var count int64
+	err := s.db.WithContext(ctx).Raw(`SELECT count(*) FROM episode_appearances ap
+		JOIN episodes e ON e.id = ap.episode_id AND e.deleted_at IS NULL
+		JOIN podcasts p ON p.id = e.podcast_id AND p.deleted_at IS NULL
+		WHERE ap.person_id = ? AND (`+strings.Join(parts, " OR ")+`)
+		AND ap.status = ?
+		AND NOT EXISTS (SELECT 1 FROM person_appearance_overrides o
+			WHERE o.episode_id = ap.episode_id AND o.person_id = ap.person_id AND o.excluded = 1)`,
+		append([]any{personID}, append(args, StatusConfirmed)...)...).Scan(&count).Error
+	if err != nil {
+		return false, err
+	}
+	return count == int64(len(unique)), nil
+}

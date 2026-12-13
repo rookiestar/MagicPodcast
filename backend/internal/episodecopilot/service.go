@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -219,12 +220,12 @@ func (s *Service) run(
 	}
 	activities := &questionActivities{}
 	var (
-		personaSnapshots   = map[uint]personidentity.EpisodePeople{}
 		personaPerson      personidentity.PersonView
 		library            contentsearch.Result
 		comparisonAnswer   string
 		librarySufficient  bool
 		librarySearchError error
+		participating      []contentsearch.Hit
 	)
 	if request.TargetPersonID != 0 {
 		resolved, targetErr := s.resolveTargetPerson(ctx, request, episodeContext)
@@ -233,12 +234,6 @@ func (s *Service) run(
 			return
 		}
 		personaPerson = resolved
-		current, snapshotErr := s.people.ListEpisodePeople(ctx, request.EpisodeID)
-		if snapshotErr != nil {
-			emitFailure(ctx, events, baseEvent, "person_attribution_changed", "人物发言暂时无法核对，请重试。", true)
-			return
-		}
-		personaSnapshots[request.EpisodeID] = current
 		if !activities.announce(
 			ctx,
 			events,
@@ -250,13 +245,23 @@ func (s *Service) run(
 		) {
 			return
 		}
+		recordParticipating := func(hits []contentsearch.Hit) {
+			for _, hit := range hits {
+				known := false
+				for _, kept := range participating {
+					if kept.EpisodeID == hit.EpisodeID && kept.SourceVersion == hit.SourceVersion && kept.FragmentOrder == hit.FragmentOrder {
+						known = true
+						break
+					}
+				}
+				if !known {
+					participating = append(participating, hit)
+				}
+			}
+		}
 		publishEvidence := func(hits []contentsearch.Hit, coverage contentsearch.Coverage, finding *LibraryFinding) error {
 			// Each preview carries its own immutable view: the next search phase
 			// may select different episodes while this evidence is on screen.
-			prior := map[uint]personidentity.EpisodePeople{request.EpisodeID: personaSnapshots[request.EpisodeID]}
-			for _, hit := range hits {
-				prior[hit.EpisodeID] = personaSnapshots[hit.EpisodeID]
-			}
 			event := withEvent(baseEvent, EventTypeEvidence, StageLibrarySearch, "")
 			event.SemanticStatus = coverage.Semantic
 			event.SemanticFailure = coverage.SemanticFailure
@@ -264,26 +269,19 @@ func (s *Service) run(
 			event.Evidence = hits
 			event.Finding = finding
 			event.verifyEvidence = func(checkCtx context.Context) bool {
-				if validator, ok := s.search.(interface {
-					EvidenceCurrent(context.Context, uint, []contentsearch.Hit) (bool, error)
-				}); ok {
-					current, err := validator.EvidenceCurrent(checkCtx, personaPerson.ID, hits)
-					if err != nil || !current {
-						return false
-					}
-				}
-				return s.personaEvidenceCurrent(checkCtx, prior)
+				return s.personaEvidenceCurrent(checkCtx, personaPerson.ID, comparisonEpisodes(request.EpisodeID, hits), hits)
 			}
 			if !event.verifyEvidence(ctx) {
 				return contentsearch.ErrStaleDocument
 			}
+			recordParticipating(hits)
 			if !emit(ctx, events, event) {
 				return ctx.Err()
 			}
 			return nil
 		}
 		var retrieved personaLibrary
-		retrieved, librarySufficient, librarySearchError = s.searchLibrary(ctx, request, personaPerson, personaSnapshots, publishEvidence)
+		retrieved, librarySufficient, librarySearchError = s.searchLibrary(ctx, request, personaPerson, publishEvidence)
 		library, comparisonAnswer = retrieved.Result, retrieved.preparedAnswer
 		if errors.Is(librarySearchError, contentsearch.ErrStaleDocument) {
 			emitFailure(ctx, events, baseEvent, "person_attribution_changed", "发言归属或来源已更新，请重新提问。", true)
@@ -608,10 +606,14 @@ func (s *Service) run(
 		citationGate.privateNote = false
 		citationGate.hasEvidence = len(library.Hits) > 0 || len(research.Resources) > 0
 	}
+	streamedAnswer := strings.Builder{}
 	writeModelDelta := func(delta string) bool {
 		streamed := citationGate.Write(outputFilter.Write(delta))
 		if stanceGate != nil {
 			streamed = stanceGate.Write(streamed)
+		}
+		if request.TargetPersonID != 0 {
+			streamedAnswer.WriteString(streamed)
 		}
 		return emitAnswerDelta(streamed)
 	}
@@ -731,10 +733,22 @@ func (s *Service) run(
 	}
 
 	// Draft revisions are bookkeeping, not changes to the evidence used by an answer.
-	// Compare effective views for every episode actually cited by the library search.
-	if !s.personaEvidenceCurrent(ctx, personaSnapshots) {
-		emitFailure(ctx, events, baseEvent, "person_attribution_changed", "发言归属已更新，请重新提问。", true)
-		return
+	// Verify exactly what this answer depends on: the streamed citations plus
+	// the evidence that was previewed or supplied to the model.
+	if request.TargetPersonID != 0 {
+		gateHits := append([]contentsearch.Hit(nil), participating...)
+		for _, match := range libraryCitationPattern.FindAllStringSubmatch(streamedAnswer.String(), -1) {
+			if n, err := strconv.Atoi(match[1]); err == nil && n >= 1 && n <= len(library.Hits) {
+				gateHits = append(gateHits, library.Hits[n-1])
+			}
+		}
+		if !s.personaEvidenceCurrent(ctx, personaPerson.ID, comparisonEpisodes(request.EpisodeID, gateHits), gateHits) {
+			emitFailure(ctx, events, baseEvent, "person_attribution_changed", "发言归属已更新，请重新提问。", true)
+			return
+		}
+	} else if len(participating) > 0 {
+		// Non-persona answers carry no library citations; nothing extra to verify.
+		_ = participating
 	}
 	if !emitAnswerDelta(gatedTail) {
 		return
