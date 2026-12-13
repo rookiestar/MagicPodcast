@@ -357,6 +357,12 @@ func TestComparisonQuestionStrongAndWeakCues(t *testing.T) {
 		{"negatives: compare two options", "他觉得 A 和 B 相比哪个好？", false},
 		{"negatives: change of mind in one episode", "节目后半段他的语气有什么变化？", false},
 		{"negatives: later part only", "后来他聊到的投资部分讲了什么？", false},
+		{"negatives: this episode only", "这一期他分别讲了哪几点？", false},
+		{"strong several episodes", "他在其他几期里也聊过这个吗？", true},
+		{"strong these episodes", "这几期的观点分别是什么？", true},
+		{"strong two occasions", "你两次谈到工具，侧重有什么不同？", true},
+		{"paired respectively", "做模型和做交易的人，你分别怎么问这两类问题？", true},
+		{"negatives: listing three items", "那三家公司分别叫什么？", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, comparisonQuestion(tc.query), tc.query)

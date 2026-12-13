@@ -185,13 +185,15 @@ class WorkerResilience(unittest.TestCase):
             CREATE TABLE episodes(id INTEGER PRIMARY KEY,podcast_id INTEGER,deleted_at TEXT);
             CREATE TABLE podcasts(id INTEGER PRIMARY KEY,deleted_at TEXT);
             CREATE TABLE episode_artifact_sets(id INTEGER PRIMARY KEY,episode_id INTEGER,is_current INTEGER);
-            CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY,episode_id INTEGER,current INTEGER,source_kind TEXT,source_version TEXT,fragment_order INTEGER,text TEXT);
+            CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY,episode_id INTEGER,current INTEGER,source_kind TEXT,source_version TEXT,fragment_order INTEGER,text TEXT,updated_at TEXT);
             INSERT INTO podcasts VALUES (1,NULL);
             INSERT INTO episodes VALUES (1,1,NULL);
-            INSERT INTO content_search_fragments VALUES (1,1,1,'transcript','v1',1,'尚未编码的原话。');
+            INSERT INTO content_search_fragments VALUES (1,1,1,'transcript','v1',1,'尚未编码的原话。','2026-12-13 10:00:00.000000+00:00');
             """)
         with contextlib.closing(sqlite3.connect(state.path)) as db, db:
             db.executescript("""
+            CREATE TABLE reconcile_state(id INTEGER PRIMARY KEY CHECK(id=1), text_watermark TEXT NOT NULL DEFAULT '', row_watermark INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO reconcile_state(id) VALUES (1);
             CREATE TABLE source_fragments(episode_id INTEGER,kind TEXT,version TEXT,fragment_order INTEGER,hash TEXT NOT NULL,PRIMARY KEY(episode_id,kind,version,fragment_order)) WITHOUT ROWID;
             CREATE TABLE embeddings(generation TEXT, hash TEXT, vectors BLOB NOT NULL, PRIMARY KEY(generation,hash)) WITHOUT ROWID;
             CREATE TABLE generations(id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0, last_complete REAL, error TEXT);
@@ -205,7 +207,87 @@ class WorkerResilience(unittest.TestCase):
         # Waits return at once so retries run without real delays.
         state.wakeup = SimpleNamespace(clear=lambda: None, set=lambda: None, wait=lambda *_: False)
         state.retry_delay = lambda attempts: 0.0
+        state.reconcile_stats = {"full_scans": 0, "incremental_scans": 0, "incremental_rows": 0}
+        state.force_full = False
+        state.stage = "starting"
         self.state = state
+
+    def write_source(self, sql, params=(), many=False):
+        with contextlib.closing(sqlite3.connect(self.state.source)) as db, db:
+            db.executemany(sql, params) if many else db.execute(sql, params)
+
+    @staticmethod
+    def stamp(seconds_ago):
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            return db.execute(
+                "SELECT strftime('%Y-%m-%d %H:%M:%f+00:00', 'now', ?)", (f"-{seconds_ago} seconds",)
+            ).fetchone()[0]
+
+    def run_passes(self, writes_at=None, loops=12):
+        """Drive follow_source with a fake encoder and data_version ticks."""
+        writes_at = writes_at or {}
+        self.state.encoder = SimpleNamespace(encode=lambda texts: [b"v" for _ in texts])
+        self.state.stopping = threading.Event()
+        versions, calls = [1], {"n": 0}
+
+        def wait(*_):
+            calls["n"] += 1
+            if calls["n"] in writes_at:
+                writes_at[calls["n"]]()
+                versions.append(versions[-1] + 1)
+            if calls["n"] > loops:
+                self.state.stopping.set()
+            return False
+
+        self.state.wakeup = SimpleNamespace(clear=lambda: None, set=lambda: None, wait=wait)
+        monitor = SimpleNamespace(execute=lambda sql: SimpleNamespace(fetchone=lambda: (versions[-1],)))
+        self.state.follow_source(monitor)
+        with contextlib.closing(sqlite3.connect(self.state.path)) as db:
+            return db.execute("SELECT count(*) FROM embeddings").fetchone()[0]
+
+    def test_a_write_larger_than_one_batch_is_indexed_without_another_write(self):
+        # One episode commits more fragments than an incremental batch holds.
+        rows = [(i, 1, 1, "transcript", "v1", i, f"第{i}段原话。", "2026-12-13 11:00:00.000000+00:00") for i in range(2, 661)]
+        embedded = self.run_passes({2: lambda: self.write_source("INSERT INTO content_search_fragments VALUES (?,?,?,?,?,?,?,?)", rows, many=True)})
+        self.assertEqual(embedded, 660)
+        self.assertEqual(self.state.reconcile_stats["full_scans"], 1)
+
+    def test_late_commits_and_same_second_updates_are_not_skipped(self):
+        self.state.store_watermark(self.state.source_watermark())
+        # A later-numbered row commits first and the pass moves past it.
+        self.write_source("INSERT INTO content_search_fragments VALUES (100,1,1,'transcript','v1',2,'先提交的新片段。',?)", (self.stamp(2),))
+        _, watermark, _ = self.state.incremental_reconcile()
+        self.state.store_watermark(watermark)
+        # Then an earlier-numbered row is updated in the same second, and a
+        # slow transaction commits a row stamped before the one already read.
+        self.write_source("UPDATE content_search_fragments SET text='同一秒内改过的原话。', updated_at=? WHERE id=1", (self.stamp(2),))
+        self.write_source("INSERT INTO content_search_fragments VALUES (101,1,1,'transcript','v1',3,'迟提交的片段。',?)", (self.stamp(4),))
+        texts, _, _ = self.state.incremental_reconcile()
+        seen = {text for _, text in texts.values()}
+        self.assertIn("同一秒内改过的原话。", seen)
+        self.assertIn("迟提交的片段。", seen)
+
+    def test_unrelated_writes_do_not_reread_settled_rows(self):
+        # One episode of rows settled long ago, then an unrelated write wakes
+        # the worker: no fragment text may be read again.
+        rows = [(i, 1, 1, "transcript", "v1", i, f"第{i}段原话。", "2026-12-13 11:00:00.000000+00:00") for i in range(2, 661)]
+        self.write_source("INSERT INTO content_search_fragments VALUES (?,?,?,?,?,?,?,?)", rows, many=True)
+        cursor = None
+        while True:
+            _, watermark, more = self.state.incremental_reconcile(cursor)
+            self.state.store_watermark(watermark)
+            if not more:
+                break
+            cursor = watermark
+        texts, watermark, _ = self.state.incremental_reconcile()
+        self.assertEqual(texts, {})
+        self.assertIsNone(watermark)
+
+    def test_empty_library_reconciles_without_failing(self):
+        self.write_source("DELETE FROM content_search_fragments")
+        self.state.store_watermark(self.state.source_watermark())
+        self.assertEqual(self.run_passes(), 0)
+        self.assertIsNone(self.state.failure)
 
     def test_backoff_stays_capped_through_a_long_outage(self):
         delay = TranscriptIndex.retry_delay

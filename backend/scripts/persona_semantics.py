@@ -32,6 +32,12 @@ CLASSIFY_LIMIT = 10 << 20
 # deletions, soft deletes and artifact-set switches.
 FULL_RECONCILE_INTERVAL = 600.0
 INCREMENTAL_BATCH = 400
+# The stored watermark never moves closer than this to the current time.
+# Writers stamp updated_at before their transaction commits (the backend's
+# SQLite busy timeout is 5 s), and many rows share one stamp; rows that are
+# this recent may still be committing, so they are re-read until they are
+# certainly visible. Older rows are never re-read by unrelated writes.
+WATERMARK_LOOKBACK_SECONDS = 10.0
 PREFIX = "为这个句子生成表示以用于检索相关文章："
 CURRENT_FROM = """
 FROM content_search_fragments f
@@ -222,6 +228,7 @@ class TranscriptIndex:
             "incremental_rows": 0,
         }
         self.force_full = False
+        self.stage = "starting"
         with index(self.path) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute(
@@ -318,7 +325,7 @@ class TranscriptIndex:
                 )
             }
 
-    def incremental_reconcile(self):
+    def incremental_reconcile(self, cursor=None):
         """Reconcile only fragments changed since the watermark.
 
         Reads locators of changed rows first (no utterance text), then fetches
@@ -338,19 +345,28 @@ class TranscriptIndex:
             # An empty watermark (fresh state, or a failed full-pass refresh)
             # must reconcile everything: NULL cannot be compared, so the
             # filter is dropped rather than silently matching no rows.
-            changed_filter = "" if watermark[0] == "" else (
-                "WHERE (datetime(f.updated_at), f.id) > (datetime(?), ?) "
-            )
-            parameters = [] if watermark[0] == "" else [watermark[0], watermark[1]]
+            # Compare at full precision (datetime() truncates to the second).
+            # The first batch starts after the stored watermark, which is held
+            # behind recent commits (store_watermark); follow-up batches of the
+            # same pass continue strictly after the previous batch, so a pass
+            # always moves forward and ends.
+            if cursor is not None:
+                changed_filter = "WHERE (julianday(f.updated_at), f.id) > (julianday(?), ?) "
+                parameters = [cursor[0], cursor[1]]
+            elif watermark[0] == "":
+                changed_filter, parameters = "", []
+            else:
+                changed_filter = "WHERE julianday(f.updated_at) > julianday(?) "
+                parameters = [watermark[0]]
             parameters.append(INCREMENTAL_BATCH)
             with contextlib.closing(
                 sqlite3.connect(self.source.as_uri() + "?mode=ro", uri=True, timeout=3)
             ) as source:
                 for row_id, episode, kind, version, order, ts in source.execute(
-                    "SELECT f.id, f.episode_id, f.source_kind, f.source_version, f.fragment_order, datetime(f.updated_at) "
+                    "SELECT f.id, f.episode_id, f.source_kind, f.source_version, f.fragment_order, f.updated_at "
                     "FROM content_search_fragments f "
                     + changed_filter
-                    + "ORDER BY datetime(f.updated_at), f.id LIMIT ?",
+                    + "ORDER BY julianday(f.updated_at), f.id LIMIT ?",
                     parameters,
                 ):
                     changed.append((row_id, episode, kind, version, order, ts))
@@ -385,19 +401,49 @@ class TranscriptIndex:
             # paused or interrupted batch is re-read instead of being lost.
             self.reconcile_stats["incremental_rows"] += len(links)
             pending = (changed[-1][5], changed[-1][0]) if changed else None
-            return texts, pending
+            # A full batch means more changed rows may follow: the caller reads
+            # the next batch at once instead of waiting for another write.
+            return texts, pending, len(changed) >= INCREMENTAL_BATCH
 
-    def advance_full_watermark(self):
+    def source_watermark(self):
+        """The newest fragment stamp, read before a full pass starts.
+
+        Taking it first means rows written during the pass stay ahead of the
+        watermark and are read by the next incremental pass. An empty library
+        yields an empty watermark, which simply keeps reconciling everything.
+        """
         with contextlib.closing(
             sqlite3.connect(self.source.as_uri() + "?mode=ro", uri=True, timeout=3)
         ) as source:
             row = source.execute(
-                "SELECT datetime(max(updated_at)), max(id) FROM content_search_fragments"
+                "SELECT max(updated_at), max(id) FROM content_search_fragments"
             ).fetchone()
+        return (row[0] or "", row[1] or 0) if row else ("", 0)
+
+    def store_watermark(self, watermark):
+        """Persist the watermark, held at least the look-back window behind now.
+
+        Rows stamped within the window may still be committing, so the next
+        pass re-reads them; once they are older, the watermark moves past them
+        and unrelated writes never read their text again. An unparseable stamp
+        resets to an empty watermark, which reconciles everything.
+        """
+        stamp, row = watermark
+        window = WATERMARK_LOOKBACK_SECONDS / 86400.0
         with index(self.path) as db:
+            if stamp:
+                invalid, recent, cap = db.execute(
+                    "SELECT julianday(?) IS NULL, julianday(?) > julianday('now') - ?, "
+                    "strftime('%Y-%m-%d %H:%M:%f+00:00', julianday('now') - ?)",
+                    (stamp, stamp, window, window),
+                ).fetchone()
+                if invalid:
+                    stamp, row = "", 0
+                elif recent:
+                    stamp, row = cap, 0
             db.execute(
                 "UPDATE reconcile_state SET text_watermark=?,row_watermark=? WHERE id=1",
-                (row[0] if row else "", row[1] if row else 0),
+                (stamp, row),
             )
 
     def trigger_full_reconcile(self):
@@ -436,6 +482,11 @@ class TranscriptIndex:
         completed_version = None
         retry_at = 0.0
         last_full = 0.0
+        # Incremental passes cannot see deletes or artifact switches. Once any
+        # change has gone through them, a full pass is owed within the
+        # interval, even if the library falls idle right after.
+        changed_since_full = False
+        cursor = None
         while not self.stopping.is_set():
             self.wakeup.clear()
             try:
@@ -448,25 +499,26 @@ class TranscriptIndex:
                         continue
                 version = monitor.execute("PRAGMA data_version").fetchone()[0]
                 force = self.force_full
-                if not force and version == completed_version:
+                full_due = time.monotonic() - last_full >= FULL_RECONCILE_INTERVAL
+                if not force and version == completed_version and not (
+                    changed_since_full and full_due
+                ):
                     self.wakeup.wait(2)
                     continue
                 pending_watermark = None
-                if force or last_full == 0 or time.monotonic() - last_full >= FULL_RECONCILE_INTERVAL:
+                if force or last_full == 0 or full_due:
                     # Startup and the periodic backstop: full reconciliation
                     # catches deletions, soft deletes, artifact switches and
                     # any other event the watermark cannot see.
+                    self.stage = "full"
+                    more, cursor = False, None
+                    pending_watermark = self.source_watermark()
                     rows = self.reconcile_links()
                     self.force_full = False
-                    pending_watermark = "full"
-                    # Advance the watermark after the pass; a failed refresh
-                    # leaves the watermark behind, and an incremental pass
-                    # over an empty watermark re-reads everything anyway.
-                    self.advance_full_watermark()
                     self.reconcile_stats["full_scans"] += 1
                 else:
                     self.stage = "incremental"
-                    rows, pending_watermark = self.incremental_reconcile()
+                    rows, pending_watermark, more = self.incremental_reconcile(cursor)
                     self.reconcile_stats["incremental_scans"] += 1
                 missing = sorted(rows.keys() - self.materialized())
                 for start in range(0, len(missing), 8):
@@ -512,22 +564,26 @@ class TranscriptIndex:
                         )
                     self.stopping.wait(0.015)
                 else:
-                    completed_version = version
-                    last_full = time.monotonic()
+                    if self.stage == "full":
+                        last_full = time.monotonic()
+                        changed_since_full = False
+                    else:
+                        changed_since_full = True
                     # The watermark advances only now: everything this pass
                     # saw has been embedded, so nothing is ever skipped.
-                    if pending_watermark == "full":
-                        self.advance_full_watermark()
-                    elif pending_watermark:
-                        with index(self.path) as db:
-                            db.execute(
-                                "UPDATE reconcile_state SET text_watermark=?,row_watermark=? WHERE id=1",
-                                pending_watermark,
-                            )
+                    if pending_watermark:
+                        self.store_watermark(pending_watermark)
+                    if more:
+                        # A capped batch: read the rest now, not on the next write.
+                        cursor = pending_watermark
+                        continue
+                    cursor = None
+                    completed_version = version
                     self.clear_failure()
             except Exception as exc:
                 # Any fault, not only storage errors, backs off and retries in
                 # place; an escaped exception would end the worker silently.
+                cursor = None
                 traceback.print_exc(file=sys.stderr)
                 sys.stderr.flush()
                 self.record_failure(exc)

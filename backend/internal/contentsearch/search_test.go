@@ -322,15 +322,18 @@ func hitKeys(hits []Hit) []string {
 }
 
 func TestComparisonSourcesMapsDistinctWorkerErrors(t *testing.T) {
-	dir := t.TempDir()
-	socket := filepath.Join(dir, "rank.sock")
+	// macOS limits Unix socket paths to 104 bytes; t.TempDir() exceeds it.
+	dir, err := os.MkdirTemp("/tmp", "mp-cmp-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "s")
 	replies := map[string]string{
 		"request_too_large":           ErrComparisonOversized.Error(),
 		"invalid_request":             ErrComparisonInvalid.Error(),
 		"ranker_busy":                 ErrRankerBusy.Error(),
 		"comparison_index_incomplete": ErrComparisonIncomplete.Error(),
 	}
-	for code, _ := range replies {
+	for code := range replies {
 		server, err := net.Listen("unix", socket)
 		require.NoError(t, err)
 		go func(code string) {
