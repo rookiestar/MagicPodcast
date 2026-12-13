@@ -176,7 +176,7 @@ export default function AppendToWorkflowDialog({
                 return (
                   <label
                     key={workflow.id}
-                    className={`flex cursor-pointer items-center justify-between rounded-md border px-3 py-2 text-sm transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-blue-500 ${
+                    className={`flex cursor-pointer items-center justify-between rounded-md border px-3 py-2 text-sm transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[var(--editorial-focus)] ${
                       workflow.id === targetId
                         ? "border-blue-400 bg-blue-50 dark:border-blue-600 dark:bg-blue-900/20"
                         : "border-slate-200 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800/60"

@@ -191,7 +191,7 @@ export function PodcastTagPicker({
               ref={searchRef}
               type="search"
               role="combobox"
-              className="podcast-tag-panel-search"
+              className="podcast-tag-panel-search editorial-field-focus"
               value={query}
               disabled={isUpdatingTags}
               placeholder="搜索标签"

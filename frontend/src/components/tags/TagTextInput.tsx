@@ -46,7 +46,7 @@ function TagTextInput({
         bg-white dark:bg-slate-800
         text-sm text-slate-900 dark:text-slate-100
         placeholder:text-slate-400 dark:placeholder:text-slate-500
-        focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent
+        editorial-field-focus dark:focus:outline-[var(--editorial-rule)]
         disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400
         dark:disabled:bg-slate-900 dark:disabled:text-slate-500
         transition-colors

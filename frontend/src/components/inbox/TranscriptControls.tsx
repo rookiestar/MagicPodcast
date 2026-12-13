@@ -1,38 +1,43 @@
 import { IconFileCheck } from "@tabler/icons-react";
+import type { TranscriptFilterValue } from "@/types/consumption";
 import styles from "./TranscriptControls.module.css";
 
 export function TranscriptFilter({
-  selected,
-  count,
+  value,
+  transcribedCount,
+  untranscribedCount,
   onChange,
   disabled,
 }: {
-  selected: boolean;
-  count: number | null;
-  onChange: (selected: boolean) => void;
+  value: TranscriptFilterValue;
+  transcribedCount: number | null;
+  untranscribedCount?: number | null;
+  onChange: (value: TranscriptFilterValue) => void;
   disabled?: boolean;
 }) {
+  const filters: { value: TranscriptFilterValue; label: string; count: number | null }[] = [
+    { value: null, label: "全部", count: null },
+    { value: "1", label: "已转写", count: transcribedCount },
+  ];
+  if (untranscribedCount !== undefined) {
+    filters.push({ value: "0", label: "未转写", count: untranscribedCount });
+  }
+
   return (
     <div className={`editorial-tabs ${styles.filters}`} role="group" aria-label="转写状态筛选">
-      <button
-        type="button"
-        className="editorial-tab"
-        aria-pressed={!selected}
-        disabled={disabled}
-        onClick={() => onChange(false)}
-      >
-        全部
-      </button>
-      <button
-        type="button"
-        className="editorial-tab"
-        aria-pressed={selected}
-        disabled={disabled}
-        onClick={() => onChange(true)}
-      >
-        已转写
-        {count !== null && <span className={styles.filterCount}>{count}</span>}
-      </button>
+      {filters.map((filter) => (
+        <button
+          key={filter.label}
+          type="button"
+          className="editorial-tab"
+          aria-pressed={value === filter.value}
+          disabled={disabled}
+          onClick={() => onChange(filter.value)}
+        >
+          {filter.label}
+          {filter.count !== null && <span className={styles.filterCount}>{filter.count}</span>}
+        </button>
+      ))}
     </div>
   );
 }

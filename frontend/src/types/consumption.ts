@@ -94,11 +94,14 @@ export interface CompletionHistoryItem {
   has_transcript?: boolean;
 }
 
+export type TranscriptFilterValue = "1" | "0" | null;
+
 export interface CompletionHistoryPayload {
   items: CompletionHistoryItem[];
   total_count: number;
   match_count: number;
   transcribed_count?: number;
+  untranscribed_count?: number;
   has_more: boolean;
   next_cursor?: string;
   search_query: string;

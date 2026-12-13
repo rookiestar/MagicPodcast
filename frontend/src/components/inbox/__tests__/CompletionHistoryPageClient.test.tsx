@@ -178,22 +178,52 @@ describe("CompletionHistoryPageClient", () => {
     expect(new URLSearchParams(window.location.search).get("q")).toBe("专题");
     expect(new URLSearchParams(window.location.search).get("transcript")).toBe("1");
     expect(filter).toHaveAttribute("aria-pressed", "true");
-    expect(apiMocks.listCompletionHistory).toHaveBeenLastCalledWith({ query: "专题", transcriptOnly: true });
+    expect(apiMocks.listCompletionHistory).toHaveBeenLastCalledWith({ query: "专题", transcript: "1" });
 
     fireEvent.click(screen.getByRole("button", { name: "继续加载" }));
     expect(await screen.findByRole("link", { name: second.episode_title })).toBeInTheDocument();
     expect(apiMocks.listCompletionHistory).toHaveBeenLastCalledWith({
-      query: "专题", transcriptOnly: true, cursor: "transcribed-page-2",
+      query: "专题", transcript: "1", cursor: "transcribed-page-2",
     });
 
     fireEvent.click(screen.getByRole("button", { name: "清除完成历史搜索" }));
     await waitFor(() => expect(apiMocks.listCompletionHistory).toHaveBeenLastCalledWith({
-      query: "", transcriptOnly: true,
+      query: "", transcript: "1",
     }));
     expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({
       fromQueue: "done", fromTranscript: "1", transcript: "1",
     });
     expect(screen.getByRole("searchbox")).toHaveFocus();
+  });
+
+  it("keeps the untranscribed filter active while searching and can reset an empty result", async () => {
+    const summaryOnly = historyItem(1, "done", "只有纪要");
+    const transcribed = { ...historyItem(2, "done", "已有逐字稿"), has_transcript: true };
+    const counts = { untranscribed_count: 1, transcribed_count: 1, total_count: 2 };
+    apiMocks.listCompletionHistory
+      .mockResolvedValueOnce(payload([summaryOnly, transcribed], counts))
+      .mockResolvedValueOnce(payload([summaryOnly], counts))
+      .mockResolvedValueOnce(payload([], { ...counts, untranscribed_count: 0, transcribed_count: 0 }))
+      .mockResolvedValueOnce(payload([summaryOnly, transcribed], counts));
+
+    render(<CompletionHistoryPageClient />);
+    await screen.findByRole("link", { name: transcribed.episode_title });
+    const filters = within(screen.getByRole("group", { name: "转写状态筛选" })).getAllByRole("button");
+    expect(filters.map((button) => button.textContent)).toEqual(["全部", "已转写1", "未转写1"]);
+    fireEvent.click(filters[2]);
+    await waitFor(() => expect(screen.queryByRole("link", { name: transcribed.episode_title })).toBeNull());
+    expect(filters[2]).toHaveAttribute("aria-pressed", "true");
+    expect(window.location.search).toBe("?transcript=0");
+    expect(apiMocks.listCompletionHistory).toHaveBeenLastCalledWith({ query: "", transcript: "0" });
+
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "其他专题" } });
+    fireEvent.click(screen.getByRole("button", { name: "搜索" }));
+    await screen.findByRole("heading", { name: "没有匹配的完成记录" });
+    expect(apiMocks.listCompletionHistory).toHaveBeenLastCalledWith({ query: "其他专题", transcript: "0" });
+    fireEvent.click(screen.getByRole("button", { name: "查看全部历史" }));
+    await screen.findByRole("link", { name: transcribed.episode_title });
+    expect(window.location.search).toBe("");
+    expect(filters[0]).toHaveAttribute("aria-pressed", "true");
   });
 
   it("does not expose a false empty state before the first request completes", async () => {

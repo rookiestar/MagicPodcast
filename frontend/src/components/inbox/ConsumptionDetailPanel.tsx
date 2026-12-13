@@ -1110,7 +1110,7 @@ export default function ConsumptionDetailPanel({
         <button
           ref={closeButtonRef}
           type="button"
-          className={styles.detailBack}
+          className={`editorial-quiet-action editorial-back-link ${styles.detailBack}`}
           onClick={onClose}
           aria-label="返回列表"
           title="返回列表"

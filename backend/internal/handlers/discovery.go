@@ -315,12 +315,14 @@ func (h *DiscoveryHandler) ListCompletionHistory(c *gin.Context) {
 		}
 		limit = parsedLimit
 	}
+	transcript := c.Query("transcript")
 	snapshot, err := h.consumptionService.ListCompletionHistory(
 		services.CompletionHistoryOptions{
-			Query:          c.Query("q"),
-			Cursor:         c.Query("cursor"),
-			Limit:          limit,
-			TranscriptOnly: c.Query("transcript") == "1",
+			Query:             c.Query("q"),
+			Cursor:            c.Query("cursor"),
+			Limit:             limit,
+			TranscriptOnly:    transcript == "1",
+			UntranscribedOnly: transcript == "0",
 		},
 	)
 	if errors.Is(err, services.ErrInvalidCompletionHistoryCursor) {

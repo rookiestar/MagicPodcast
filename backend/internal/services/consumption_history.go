@@ -30,10 +30,11 @@ const completionHasTranscriptSQL = `EXISTS (
 )`
 
 type CompletionHistoryOptions struct {
-	Query          string
-	Cursor         string
-	Limit          int
-	TranscriptOnly bool
+	Query             string
+	Cursor            string
+	Limit             int
+	TranscriptOnly    bool
+	UntranscribedOnly bool
 }
 
 type CompletionHistoryItem struct {
@@ -50,24 +51,26 @@ type CompletionHistoryItem struct {
 }
 
 type CompletionHistorySnapshot struct {
-	Items            []CompletionHistoryItem `json:"items"`
-	TotalCount       int64                   `json:"total_count"`
-	MatchCount       int64                   `json:"match_count"`
-	TranscribedCount int64                   `json:"transcribed_count"`
-	HasMore          bool                    `json:"has_more"`
-	NextCursor       string                  `json:"next_cursor,omitempty"`
-	SearchQuery      string                  `json:"search_query"`
+	Items              []CompletionHistoryItem `json:"items"`
+	TotalCount         int64                   `json:"total_count"`
+	MatchCount         int64                   `json:"match_count"`
+	TranscribedCount   int64                   `json:"transcribed_count"`
+	UntranscribedCount int64                   `json:"untranscribed_count"`
+	HasMore            bool                    `json:"has_more"`
+	NextCursor         string                  `json:"next_cursor,omitempty"`
+	SearchQuery        string                  `json:"search_query"`
 }
 
 type completionHistoryCursor struct {
 	// Preserve SQLite MAX text exactly for the cursor comparison.
-	GroupCompletedAt string    `json:"group_completed_at"`
-	PodcastID        uint      `json:"podcast_id"`
-	CompletedAt      time.Time `json:"completed_at"`
-	EpisodeID        uint      `json:"episode_id"`
-	SnapshotAt       time.Time `json:"snapshot_at"`
-	Query            string    `json:"query"`
-	TranscriptOnly   bool      `json:"transcript_only,omitempty"`
+	GroupCompletedAt  string    `json:"group_completed_at"`
+	PodcastID         uint      `json:"podcast_id"`
+	CompletedAt       time.Time `json:"completed_at"`
+	EpisodeID         uint      `json:"episode_id"`
+	SnapshotAt        time.Time `json:"snapshot_at"`
+	Query             string    `json:"query"`
+	TranscriptOnly    bool      `json:"transcript_only,omitempty"`
+	UntranscribedOnly bool      `json:"untranscribed_only,omitempty"`
 }
 
 type completionHistoryRow struct {
@@ -101,7 +104,9 @@ func (s *ConsumptionService) ListCompletionHistory(
 	var cursor *completionHistoryCursor
 	if options.Cursor != "" {
 		decoded, err := decodeCompletionHistoryCursor(options.Cursor)
-		if err != nil || decoded.Query != query || decoded.TranscriptOnly != options.TranscriptOnly {
+		if err != nil || decoded.Query != query ||
+			decoded.TranscriptOnly != options.TranscriptOnly ||
+			decoded.UntranscribedOnly != options.UntranscribedOnly {
 			return CompletionHistorySnapshot{}, ErrInvalidCompletionHistoryCursor
 		}
 		cursor = &decoded
@@ -119,7 +124,7 @@ func (s *ConsumptionService) ListCompletionHistory(
 			if changedCompletions > 0 {
 				return ErrInvalidCompletionHistoryCursor
 			}
-			if options.TranscriptOnly {
+			if options.TranscriptOnly || options.UntranscribedOnly {
 				var changedArtifacts int64
 				if err := completionHistoryBaseQuery(tx, query).
 					Where(`EXISTS (
@@ -146,6 +151,7 @@ func (s *ConsumptionService) ListCompletionHistory(
 		}
 		snapshot.MatchCount = counts.SearchCount
 		snapshot.TranscribedCount = counts.TranscribedCount
+		snapshot.UntranscribedCount = counts.SearchCount - counts.TranscribedCount
 		if query == "" {
 			snapshot.TotalCount = counts.SearchCount
 		} else if err := completionHistoryBaseQuery(tx, "").Count(&snapshot.TotalCount).Error; err != nil {
@@ -156,10 +162,15 @@ func (s *ConsumptionService) ListCompletionHistory(
 			if options.TranscriptOnly {
 				return base.Where(completionHasTranscriptSQL)
 			}
+			if options.UntranscribedOnly {
+				return base.Where("NOT " + completionHasTranscriptSQL)
+			}
 			return base
 		}
 		if options.TranscriptOnly {
 			snapshot.MatchCount = snapshot.TranscribedCount
+		} else if options.UntranscribedOnly {
+			snapshot.MatchCount = snapshot.UntranscribedCount
 		}
 
 		// Rank matching facts before applying the page boundary.
@@ -226,13 +237,14 @@ func (s *ConsumptionService) ListCompletionHistory(
 		if snapshot.HasMore && len(rows) > 0 {
 			last := rows[len(rows)-1]
 			encoded, err := encodeCompletionHistoryCursor(completionHistoryCursor{
-				GroupCompletedAt: last.GroupCompletedAt,
-				PodcastID:        last.PodcastID,
-				CompletedAt:      last.CompletedAt,
-				EpisodeID:        last.EpisodeID,
-				SnapshotAt:       snapshotAt,
-				Query:            query,
-				TranscriptOnly:   options.TranscriptOnly,
+				GroupCompletedAt:  last.GroupCompletedAt,
+				PodcastID:         last.PodcastID,
+				CompletedAt:       last.CompletedAt,
+				EpisodeID:         last.EpisodeID,
+				SnapshotAt:        snapshotAt,
+				Query:             query,
+				TranscriptOnly:    options.TranscriptOnly,
+				UntranscribedOnly: options.UntranscribedOnly,
 			})
 			if err != nil {
 				return err

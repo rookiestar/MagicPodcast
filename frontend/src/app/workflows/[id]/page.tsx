@@ -329,7 +329,7 @@ function WorkflowDetailContent() {
         <div className="editorial-state is-error">
           <h3>加载失败</h3>
           <p>{workflowError ? "加载失败" : "工作流不存在"}</p>
-          <Link href={backLink} className="editorial-btn editorial-btn--ghost">
+          <Link href={backLink} className="editorial-btn editorial-btn--ghost editorial-back-link">
             ← 返回列表
           </Link>
         </div>
