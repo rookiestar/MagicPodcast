@@ -627,6 +627,41 @@ describe("EpisodeProcessingPanel", () => {
     ).toBeVisible();
   });
 
+  it("keeps a single audio download retry in progress and shows its attempts in the run log", async () => {
+    const retryingRun: ProcessingRun = {
+      ...failedRun,
+      pipeline_version: "focus-processing-v2",
+      status: "queued",
+      current_step: "audio_prepare",
+      attempt_count: 0,
+      next_attempt_at: "2026-08-24T08:00:11Z",
+      error_code: "audio_download_failed",
+      error_message: "episode audio download failed",
+    };
+    apiMocks.listEpisodeRuns.mockResolvedValue([retryingRun]);
+    apiMocks.getRun.mockResolvedValue({
+      run: retryingRun,
+      deliveries: [],
+      events: [
+        { id: 3, step: "audio_prepare", kind: "retry_scheduled", occurred_at: "2026-08-24T08:00:03Z" },
+        { id: 2, step: "audio_prepare", kind: "retry_scheduled", occurred_at: "2026-08-24T08:00:01Z" },
+        { id: 1, step: "audio_prepare", kind: "created", occurred_at: "2026-08-24T08:00:00Z" },
+      ],
+    } satisfies ProcessingRunDetail);
+
+    render(<EpisodeProcessingPanel item={item} />);
+    expect(await screen.findByText("音频下载中断，正在重试")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "重试转写" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "取消任务" })).toBeEnabled();
+
+    await openProcessingDiagnostics();
+    const [secondAttempt, firstAttempt] = screen.getAllByText(/音频下载 · 第 . 次失败/);
+    expect(secondAttempt).toHaveTextContent("第 2 次失败");
+    expect(firstAttempt).toHaveTextContent("第 1 次失败");
+    expect(screen.queryByText(/已尝试 0\/3 次/)).not.toBeInTheDocument();
+    expect(screen.queryByText("episode audio download failed")).not.toBeInTheDocument();
+  });
+
   it("shows a pending automatic retry without hiding the active run", async () => {
     const retryingRun: ProcessingRun = {
       ...failedRun,
