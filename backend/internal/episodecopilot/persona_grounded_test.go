@@ -338,3 +338,28 @@ func TestStanceAntonymRespectsNegation(t *testing.T) {
 	out := gate.Write("我不支持无限制加班 [库内 S1]。\n") + gate.Flush()
 	require.Equal(t, "我不支持无限制加班 [库内 S1]。\n", out)
 }
+
+func TestComparisonQuestionStrongAndWeakCues(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  bool
+	}{
+		{"strong explicit", "把你在两期里对这个话题的说法对比一下", true},
+		{"strong different episodes", "不同集里你的观点有冲突吗？", true},
+		{"strong another episode", "你在另一期是怎么说的？", true},
+		{"strong last and this", "上次和这次的说法有什么不同？", true},
+		{"weak with time reference", "你对远程办公的看法后来有变化吗？", true},
+		{"weak with episode reference", "这几期的观点分别是什么？那时候你还在职。", true},
+		{"double episode mention", "那期的说法和后来那集的说法一致吗？", true},
+		{"negatives: climate change", "他怎么看气候变化？", false},
+		{"negatives: separately list", "他把这几个观点分别展开讲了吗？", false},
+		{"negatives: compare two options", "他觉得 A 和 B 相比哪个好？", false},
+		{"negatives: change of mind in one episode", "节目后半段他的语气有什么变化？", false},
+		{"negatives: later part only", "后来他聊到的投资部分讲了什么？", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, comparisonQuestion(tc.query), tc.query)
+		})
+	}
+}
