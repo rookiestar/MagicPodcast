@@ -162,4 +162,4 @@ jobs:
             echo "This commit was not selected for production release."
             exit 0
           fi
-          gh workflow run production-deploy.yml --repo "$GITHUB_REPOSITORY" --ref main -f "commit_sha=$GITHUB_SHA" -f observation=short
+          gh workflow run production-deploy.yml --repo "$GITHUB_REPOSITORY" --ref main -f "commit_sha=$GITHUB_SHA"
