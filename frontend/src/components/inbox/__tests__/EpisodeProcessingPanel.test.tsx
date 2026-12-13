@@ -220,7 +220,7 @@ describe("EpisodeProcessingPanel", () => {
     expect(screen.queryByRole("tab", { name: "纪要" })).not.toBeInTheDocument();
     expect(screen.queryByText("运行日志")).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "开始转写" }),
+      screen.queryByRole("button", { name: "转写" }),
     ).not.toBeInTheDocument();
 
     await act(async () => {
@@ -231,7 +231,7 @@ describe("EpisodeProcessingPanel", () => {
         screen.getByText("尚未转写"),
       ).toBeVisible(),
     );
-    expect(screen.getByRole("button", { name: "开始转写" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "转写" })).toBeEnabled();
     expect(onHeaderStateChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ kind: "idle", label: "未转写" }),
     );
@@ -305,7 +305,7 @@ describe("EpisodeProcessingPanel", () => {
     ).toBeVisible();
     expect(screen.getByText("转写信息暂时不可用")).toBeVisible();
     expect(
-      screen.queryByRole("button", { name: "开始转写" }),
+      screen.queryByRole("button", { name: "转写" }),
     ).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "重试读取加工状态" }),
@@ -590,7 +590,7 @@ describe("EpisodeProcessingPanel", () => {
         expect.objectContaining({ kind: "idle", label: "未转写" }),
       ),
     );
-    expect(screen.getByRole("button", { name: "开始转写" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "转写" })).toBeEnabled();
     expect(screen.queryByText("运行日志")).not.toBeInTheDocument();
 
     rejectSchedule(new Error("定时网络超时"));
@@ -1478,7 +1478,7 @@ describe("EpisodeProcessingPanel", () => {
     render(<EpisodeProcessingPanel item={{ ...item, queue_state: queue }} />);
     expect(await screen.findByText("尚未转写")).toBeVisible();
 
-    fireEvent.click(await screen.findByRole("button", { name: "开始转写" }));
+    fireEvent.click(await screen.findByRole("button", { name: "转写" }));
     await openProcessingDiagnostics();
 
     expect(screen.getAllByText("等待准备音频").length).toBeGreaterThan(0);
@@ -1508,7 +1508,7 @@ describe("EpisodeProcessingPanel", () => {
     renderWithPrimaryAction();
 
     expect(await screen.findByText("尚未转写")).toBeVisible();
-    fireEvent.click(await screen.findByRole("button", { name: "开始转写" }));
+    fireEvent.click(await screen.findByRole("button", { name: "转写" }));
 
     expect(await screen.findByRole("tab", { name: "总结" })).toBeVisible();
     expect(screen.getByRole("tab", { name: "纪要" })).toBeVisible();

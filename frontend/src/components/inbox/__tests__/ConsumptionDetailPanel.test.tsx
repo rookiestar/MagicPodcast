@@ -319,7 +319,7 @@ describe("ConsumptionDetailPanel", () => {
     expect(
       screen.getByText("尚未转写"),
     ).toBeVisible();
-    expect(screen.getByRole("button", { name: "开始转写" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "转写" })).toBeVisible();
 
     fireEvent.keyDown(tabs[1], { key: "ArrowRight" });
     await waitFor(() => expect(tabs[2]).toHaveFocus());
@@ -348,7 +348,7 @@ describe("ConsumptionDetailPanel", () => {
     renderDetail();
 
     fireEvent.click(await screen.findByRole("tab", { name: "转写" }));
-    fireEvent.click(await screen.findByRole("button", { name: "开始转写" }));
+    fireEvent.click(await screen.findByRole("button", { name: "转写" }));
 
     await waitFor(() =>
       expect(apiMocks.startProcessing).toHaveBeenCalledWith(item.episode_id),
@@ -368,8 +368,8 @@ describe("ConsumptionDetailPanel", () => {
     expect(
       await screen.findByText("尚未转写"),
     ).toBeVisible();
-    expect(screen.getByText("转写完成后可查看纪要和逐字稿。")).toBeVisible();
-    expect(screen.getByRole("button", { name: "开始转写" })).toBeEnabled();
+    expect(screen.queryByText("转写完成后可查看纪要和逐字稿。")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "转写" })).toBeEnabled();
     expect(screen.queryByText("可开始飞书妙记转写")).not.toBeInTheDocument();
   });
 
@@ -381,7 +381,7 @@ describe("ConsumptionDetailPanel", () => {
       await screen.findByText("Focus 和 Done 中的单集可以手动转写。"),
     ).toBeVisible();
     expect(
-      screen.queryByRole("button", { name: "开始转写" }),
+      screen.queryByRole("button", { name: "转写" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "原节目网页" })).toBeVisible();
   });
@@ -1359,7 +1359,7 @@ describe("ConsumptionDetailPanel", () => {
         await within(dialog).findByText("尚未转写"),
       ).toBeVisible();
       fireEvent.click(
-        within(dialog).getByRole("button", { name: "开始转写" }),
+        within(dialog).getByRole("button", { name: "转写" }),
       );
       await waitFor(() =>
         expect(apiMocks.startProcessing).toHaveBeenCalledWith(item.episode_id),

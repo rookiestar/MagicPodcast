@@ -1128,7 +1128,7 @@ function EpisodeProcessingPanel({
             : audioAsset?.status === "ready"
               ? "正在等待创建转写任务。"
               : canStart
-                ? "转写完成后可查看纪要和逐字稿。"
+                ? null
                 : "Focus 和 Done 中的单集可以手动转写。";
 
   // The start command lives in the body (#314) and stays quiet while the
@@ -1157,22 +1157,24 @@ function EpisodeProcessingPanel({
           {processingStateKind === "active" && <IconClock size={16} aria-hidden="true" />}
           {processingStateTitle}
         </strong>
-        {processingStateKind !== "active" && <p>{processingStateDescription}</p>}
+        {processingStateKind !== "active" && processingStateDescription && (
+          <p>{processingStateDescription}</p>
+        )}
       </div>
       {!currentArtifact && canStartFromCard && (
         <button
           type="button"
-          className="editorial-btn editorial-btn--primary"
+          className={`editorial-btn editorial-btn--primary ${styles.processingStateAction}`}
           disabled={isMutating}
           onClick={() => void startProcessing()}
         >
-          开始转写
+          转写
         </button>
       )}
       {!currentArtifact && cardRetryCommand && (
         <button
           type="button"
-          className={`editorial-btn editorial-btn--primary ${styles.processingRetryAction}`}
+          className={`editorial-btn editorial-btn--primary ${styles.processingStateAction}`}
           disabled={isMutating}
           onClick={() => void cardRetryCommand.run()}
         >
@@ -1457,7 +1459,7 @@ function EpisodeProcessingPanel({
           {cardRetryCommand && (
             <button
               type="button"
-              className={`${styles.processingAction} ${styles.processingRetryAction}`}
+              className={`${styles.processingAction} ${styles.processingStateAction}`}
               disabled={isMutating}
               onClick={() => void cardRetryCommand.run()}
             >
