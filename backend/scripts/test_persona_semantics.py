@@ -239,6 +239,58 @@ class LocalIndexLifecycle(unittest.TestCase):
             self.assertTrue(all(shape[1] == 512 for shape in second.result()))
             self.assertEqual(writer.result(), [8, 8, 8])
 
+    def test_write_blocking_reports_stall_and_catches_up_without_restart(self):
+        """A held write lock must be visible, retried, and recovered in place."""
+        first = self.root / "a.sock"
+        texts = {
+            1: "占用前已就绪的原话，讲的是山间回声。",
+            2: "占用期间新增的原话，讲的是渡口重建。",
+            3: "解锁之后新增的原话，讲的是冬天修路。",
+        }
+        # Only fragment 1 exists before the hold; 2 and 3 arrive around it.
+        self.publish(1, texts[1])
+        p = self.start(first, 480)
+        self.wait(lambda: self.rank(first, texts[1]) is not None)
+        self.assertEqual(self.activate(first).returncode, 0)
+
+        # Hold the index database's write lock from a separate connection.
+        holder = sqlite3.connect(self.index, timeout=1)
+        holder.execute("BEGIN EXCLUSIVE")
+        self.publish(2, texts[2])
+        time.sleep(9.5)
+
+        # The service still answers old questions and reports the stall.
+        status = rpc(first, {"op": "status"})
+        self.assertEqual(status["ready"], 1, status)
+        self.assertTrue(status.get("stalled"), status)
+        self.assertEqual(status.get("state"), "failed", status)
+        self.assertTrue(status.get("failure", {}).get("attempts", 0) >= 1, status)
+        self.assertIsNotNone(status.get("last_complete"))
+        self.assertGreaterEqual(status.get("backlog", 0), 1, status)
+
+        holder.rollback()
+        holder.close()
+        self.publish(3, texts[3])
+
+        # No manual restart or manual trigger: the same worker catches up.
+        self.wait(
+            lambda: (
+                self.rank(first, texts[2]) is not None
+                and self.rank(first, texts[3]) is not None
+            ),
+            65,
+        )
+        status = rpc(first, {"op": "status"})
+        self.assertEqual(status["ready"], 3, status)
+        self.assertIsNone(p.poll())
+        self.assertFalse(status.get("stalled"), status)
+        self.assertEqual(status.get("state"), "ready", status)
+        self.assertEqual(status.get("backlog"), 0, status)
+        with sqlite3.connect(self.index) as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM embeddings").fetchone()[0], 3
+            )
+
     def test_updates_replay_generations_and_recovery(self):
         first = self.root / "a.sock"
         second = self.root / "b.sock"
