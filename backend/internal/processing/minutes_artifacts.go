@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+const transcriptTimelineInvalidCode = "transcript_timeline_invalid"
+
 var transcriptSegmentHeaderPattern = regexp.MustCompile(
 	`^(.+?)\s+((?:\d{1,3}:)?[0-5]\d:[0-5]\d(?:\.\d{1,9})?)$`,
 )
@@ -44,7 +46,7 @@ func normalizeTranscript(
 	segments, err := parseTranscriptSegments(text)
 	if err != nil {
 		return "", nil, NewAdapterError(
-			"transcript_timeline_invalid",
+			transcriptTimelineInvalidCode,
 			"Feishu transcript timestamps could not be parsed; inspect the Minute transcript format",
 			false,
 		)

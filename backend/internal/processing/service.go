@@ -1194,7 +1194,7 @@ func shouldRestartTranscriptionOnRetry(
 		return false
 	}
 	switch run.ErrorCode {
-	case "transcript_timeline_invalid":
+	case transcriptTimelineInvalidCode:
 		if checkpoint.Adapter != feishuMinutesAdapterName ||
 			checkpoint.AdapterVersion != feishuMinutesAdapterVersion ||
 			!checkpointIsValid(checkpoint) {
