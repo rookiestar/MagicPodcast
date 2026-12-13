@@ -271,6 +271,9 @@ func (a *FeishuMinutesAdapter) uploadDriveFile(
 	if err := persistFeishuCheckpoint(ctx, request, checkpoint); err != nil {
 		return TranscriptionProgress{}, err
 	}
+	if err := a.verifyDriveUploadAuthorization(ctx, request, audioDirectory); err != nil {
+		return progressWithCheckpoint(checkpoint), err
+	}
 	checkpoint.Phase = feishuPhaseDriveIntent
 	if err := persistFeishuCheckpoint(ctx, request, checkpoint); err != nil {
 		return TranscriptionProgress{}, err
@@ -293,6 +296,9 @@ func (a *FeishuMinutesAdapter) uploadDriveFile(
 	}
 	fileToken, err := parseDriveFileToken(output)
 	if err != nil {
+		a.recordDriveUploadFailure(request, feishuDriveFailure{
+			Stage: "upload", Outcome: "unknown", ErrorCode: "lark_drive_result_unknown", Reason: "missing_file_identity",
+		}, nil)
 		return progressWithCheckpoint(checkpoint), NewUnknownExternalResultError(
 			"lark_drive_result_unknown",
 			"Feishu Drive upload succeeded without a recoverable file identity",
@@ -301,6 +307,9 @@ func (a *FeishuMinutesAdapter) uploadDriveFile(
 	checkpoint.Phase = feishuPhaseDriveUploaded
 	checkpoint.FileToken = fileToken
 	if err := persistFeishuCheckpoint(ctx, request, checkpoint); err != nil {
+		a.recordDriveUploadFailure(request, feishuDriveFailure{
+			Stage: "upload", Outcome: "unknown", ErrorCode: "lark_drive_result_unknown", Reason: "checkpoint_write_failed",
+		}, nil)
 		return progressWithCheckpoint(checkpoint), NewUnknownExternalResultError(
 			"lark_drive_result_unknown",
 			"Feishu Drive upload identity could not be recorded",
@@ -638,6 +647,9 @@ func (a *FeishuMinutesAdapter) handleWriteFailure(
 		if checkpoint.Phase == feishuPhaseDriveIntent {
 			code = "lark_drive_result_unknown"
 			message = "Feishu Drive upload result is unknown and will not be repeated automatically"
+			a.recordDriveUploadFailure(request, feishuDriveFailure{
+				Stage: "upload", Outcome: "unknown", ErrorCode: code,
+			}, commandErr)
 		} else if checkpoint.Phase == feishuPhaseMinutesIntent {
 			code = "lark_minutes_result_unknown"
 			message = "Feishu Minutes creation result is unknown and will not be repeated automatically"
@@ -650,6 +662,11 @@ func (a *FeishuMinutesAdapter) handleWriteFailure(
 			"Feishu write request was rejected",
 			false,
 		)
+	}
+	if checkpoint.Phase == feishuPhaseDriveIntent {
+		a.recordDriveUploadFailure(request, feishuDriveFailure{
+			Stage: "upload", Outcome: "rejected", ErrorCode: classifyAdapterError(mapped).code,
+		}, commandErr)
 	}
 	checkpoint.Phase = readyPhase
 	if err := persistFeishuCheckpoint(ctx, request, checkpoint); err != nil {
