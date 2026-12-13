@@ -446,7 +446,8 @@ type libraryAssessment struct {
 }
 
 // Prepared answers are limited to direct assertions. The server creates every
-// source marker from an exact quotation in a current, confirmed utterance.
+// source marker from an exact quotation in a current, confirmed utterance,
+// and only when the utterance itself supports the conclusion's stance.
 func (a libraryAssessment) directAnswer(personID uint, hits []contentsearch.Hit) string {
 	if !a.Sufficient || len(a.Gaps) != 0 || len(a.Paragraphs) == 0 || len(a.Paragraphs) > 3 {
 		return ""
@@ -460,6 +461,12 @@ func (a libraryAssessment) directAnswer(personID uint, hits []contentsearch.Hit)
 		answer, quote := strings.TrimSpace(p.Answer), strings.TrimSpace(p.Quote)
 		if h.PersonID == nil || *h.PersonID != personID || h.AttributionStatus != "confirmed" || h.SourceKind != contentsearch.SourceTranscript || h.SourceVersion == "" ||
 			answer == "" || len([]rune(answer)) > 240 || len([]rune(quote)) < 4 || len([]rune(quote)) > 180 || !strings.Contains(h.Text, quote) || strings.ContainsAny(answer, "[]<>#\r\n") {
+			return ""
+		}
+		if !quoteStanceSupported(h.Text, quote, answer) {
+			// The conclusion is not grounded in this utterance (truncated
+			// negation, condition, question, reported speech…). Fall back to
+			// the regular answer flow instead of publishing and retracting.
 			return ""
 		}
 		lines = append(lines, fmt.Sprintf("%s [库内 S%d]", answer, p.Source))

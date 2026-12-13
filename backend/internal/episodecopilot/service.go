@@ -594,6 +594,10 @@ func (s *Service) run(
 		episodeContext,
 		research,
 	)
+	var stanceGate *personaStanceGate
+	if request.TargetPersonID != 0 && len(library.Hits) > 0 {
+		stanceGate = newPersonaStanceGate(library.Hits)
+	}
 	if request.TargetPersonID != 0 {
 		citationGate.persona = true
 		citationGate.libraryInsufficient = librarySearchError == nil && !librarySufficient
@@ -605,9 +609,11 @@ func (s *Service) run(
 		citationGate.hasEvidence = len(library.Hits) > 0 || len(research.Resources) > 0
 	}
 	writeModelDelta := func(delta string) bool {
-		return emitAnswerDelta(
-			citationGate.Write(outputFilter.Write(delta)),
-		)
+		streamed := citationGate.Write(outputFilter.Write(delta))
+		if stanceGate != nil {
+			streamed = stanceGate.Write(streamed)
+		}
+		return emitAnswerDelta(streamed)
 	}
 	answerReadyAt := time.Time{}
 	answerStart := s.now().UTC()
@@ -703,6 +709,9 @@ func (s *Service) run(
 		return
 	}
 	gatedTail, sourcesValid := citationGate.Flush()
+	if stanceGate != nil {
+		gatedTail = stanceGate.Write(gatedTail) + stanceGate.Flush()
+	}
 	if !sourcesValid {
 		emitFailure(
 			ctx,
