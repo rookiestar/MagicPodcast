@@ -5,6 +5,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { recordContinuity } from './record-release-continuity.mjs';
 import { retainReleaseAssets } from './retain-release-assets.mjs';
 import { verifyRelease, verifyPublished, replaceFile } from './switch-release-pair.mjs';
 
@@ -430,6 +431,20 @@ async function switchPair(previous, candidate) {
   console.log(`Production traffic and background tasks switched to ${candidate.releaseId}`);
 }
 
+async function observeCutover(transition) {
+  const reportPath = process.env.MAGICPODCAST_CUTOVER_REPORT;
+  if (!reportPath) return transition();
+  const report = await recordContinuity(origin(productionIngress), reportPath, async () => {
+    await transition();
+    return 0;
+  }, {
+    extraOrigins: [origin(clientIngress)],
+    followupMs: 3000,
+    requireHealthyStart: true,
+  });
+  if (report.deploymentExit) throw new Error('Production cutover did not pass its initial health checks');
+}
+
 export async function withCandidate(candidate, transition, {
   warm = startPair, state = readState, cleanup = retirePair,
 } = {}) {
@@ -534,14 +549,16 @@ async function main() {
     await withCandidate(candidate, async () => {
       const active = exists ? old : await bootstrap();
       await ensureProxy();
-      if (isLegacy(active)) {
-        // The first reload points both upstreams back to the same incumbent.
-        // Let old nginx workers finish direct connections before any retirement.
-        await installIngress(active);
-        await drainBootstrapWorkers();
-        await exec('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/com.magicpodcast.supervisor`]);
-      }
-      await switchPair(active, candidate);
+      await observeCutover(async () => {
+        if (isLegacy(active)) {
+          // The first reload points both upstreams back to the same incumbent.
+          // Let old nginx workers finish direct connections before any retirement.
+          await installIngress(active);
+          await drainBootstrapWorkers();
+          await exec('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/com.magicpodcast.supervisor`]);
+        }
+        await switchPair(active, candidate);
+      });
     });
   } else if (command === 'rollback') {
     const active = await readState();

@@ -179,6 +179,10 @@ jobs:
             exit 1
           }
           previous_sha="$(git -C "$PRODUCTION_DIR" rev-parse HEAD)"
+          # Historical release controllers without this hook still use the outer recorder.
+          if grep -Fq MAGICPODCAST_CUTOVER_REPORT "$GITHUB_WORKSPACE/scripts/rolling-production.mjs"; then
+            export MAGICPODCAST_CUTOVER_REPORT="$MAGICPODCAST_DIAGNOSTICS_DIR/cutover.json"
+          fi
           node "$WORKFLOW_TOOLS/scripts/record-release-continuity.mjs" http://127.0.0.1:8088 \
             "$MAGICPODCAST_DIAGNOSTICS_DIR/cutover.json" -- \
             "$GITHUB_WORKSPACE/scripts/production-deploy.sh" deploy "$DEPLOY_SHA"
