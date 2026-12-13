@@ -20,15 +20,16 @@ type ComparisonCorpus struct {
 // ComparisonLocation supplies episode routing metadata without exposing quoted
 // text, adjacent speakers, or an editable list of authorized source documents.
 type ComparisonLocation struct {
-	EpisodeID                   uint
+	EpisodeID                          uint
 	EpisodeTitle, SourceVersion string
-	StartMS                     int64
+	StartMS                            int64
+	FragmentOrder                      int
 }
 
 func (c ComparisonCorpus) Locations() []ComparisonLocation {
 	out := make([]ComparisonLocation, len(c.documents))
 	for i, h := range c.documents {
-		out[i] = ComparisonLocation{h.EpisodeID, h.EpisodeTitle, h.SourceVersion, h.StartMS}
+		out[i] = ComparisonLocation{h.EpisodeID, h.EpisodeTitle, h.SourceVersion, h.StartMS, h.FragmentOrder}
 	}
 	return out
 }
@@ -74,9 +75,19 @@ func (s *Service) ComparisonSources(ctx context.Context, corpus ComparisonCorpus
 	if corpus.personID == 0 || len(corpus.documents) == 0 || len(sides) == 0 || len(sides) > 2 {
 		return nil, ErrInvalidRequest
 	}
-	docs := make([]passage, len(corpus.documents))
+	// The request carries locators only (episode, version, order, title):
+	// the authorized set is decided here, and the local worker reads the
+	// matching utterances from the read-only library itself. Utterance text
+	// never scales the request payload past the local size limit.
+	type locator struct {
+		Episode       uint   `json:"episode"`
+		SourceVersion string `json:"source_version"`
+		FragmentOrder int    `json:"fragment_order"`
+		Title         string `json:"title"`
+	}
+	docs := make([]locator, len(corpus.documents))
 	for i, h := range corpus.documents {
-		docs[i] = passage{h.EpisodeID, h.Text, h.EpisodeTitle}
+		docs[i] = locator{h.EpisodeID, h.SourceVersion, h.FragmentOrder, h.EpisodeTitle}
 	}
 	var response struct {
 		Orders [][]int `json:"orders"`
@@ -86,7 +97,20 @@ func (s *Service) ComparisonSources(ctx context.Context, corpus ComparisonCorpus
 	if err != nil {
 		return nil, err
 	}
-	if response.Error != "" || len(response.Orders) != len(sides) {
+	switch response.Error {
+	case "":
+	case "request_too_large":
+		return nil, ErrComparisonOversized
+	case "invalid_request":
+		return nil, ErrComparisonInvalid
+	case "comparison_index_incomplete":
+		return nil, ErrComparisonIncomplete
+	case "ranker_busy":
+		return nil, ErrRankerBusy
+	default:
+		return nil, ErrSearchFailed
+	}
+	if len(response.Orders) != len(sides) {
 		return nil, ErrSearchFailed
 	}
 	result := make([][]Hit, len(sides))

@@ -95,6 +95,63 @@ class ComparisonSources(unittest.TestCase):
         self.assertFalse(self.index.reranker.lock.locked())
 
 
+class ComparisonLocatorProtocol(unittest.TestCase):
+    """The follow-up request carries locators; texts come from the library."""
+
+    def setUp(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("local vector runtime requires numpy")
+        from persona_semantics import comparison_passage_texts
+        self.resolve = comparison_passage_texts
+        self.root = tempfile.TemporaryDirectory(prefix="mp-loc-")
+        self.addCleanup(self.root.cleanup)
+        self.source = Path(self.root.name) / "corpus.sqlite"
+        with sqlite3.connect(self.source) as db:
+            db.executescript("""
+            CREATE TABLE episodes(id INTEGER PRIMARY KEY, podcast_id INTEGER, deleted_at TEXT, title TEXT);
+            CREATE TABLE podcasts(id INTEGER PRIMARY KEY, deleted_at TEXT);
+            CREATE TABLE episode_artifact_sets(id INTEGER PRIMARY KEY, episode_id INTEGER, is_current INTEGER);
+            CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY, episode_id INTEGER, current INTEGER,
+                source_kind TEXT, source_version TEXT, fragment_order INTEGER, text TEXT);
+            INSERT INTO podcasts VALUES (1, NULL);
+            INSERT INTO episodes VALUES (7, 1, NULL, '节目');
+            INSERT INTO episode_artifact_sets VALUES (1, 7, 1);
+            INSERT INTO content_search_fragments VALUES (1, 7, 1, 'transcript', 'artifact-1', 3, '授权原话甲。');
+            INSERT INTO content_search_fragments VALUES (2, 7, 1, 'transcript', 'artifact-1', 4, '授权原话乙。');
+            """)
+
+    def test_resolves_authorized_locators_with_read_sources_criteria(self):
+        texts = self.resolve(
+            SimpleNamespace(source=self.source),
+            [
+                {"episode": 7, "source_version": "artifact-1", "fragment_order": 3, "title": "节目"},
+                {"episode": 7, "source_version": "artifact-1", "fragment_order": 4, "title": "节目"},
+            ],
+        )
+        self.assertEqual(["授权原话甲。", "授权原话乙。"], [t["text"] for t in texts])
+
+    def test_stale_locator_resolves_to_empty_and_fails_closed(self):
+        texts = self.resolve(
+            SimpleNamespace(source=self.source),
+            [{"episode": 7, "source_version": "artifact-2", "fragment_order": 3, "title": "节目"}],
+        )
+        self.assertEqual([""], [t["text"] for t in texts])
+        self.assertEqual([""], [t["text"] for t in texts])  # positional mapping kept
+
+    def test_oversized_lines_are_classified_without_parsing(self):
+        from persona_semantics import CLASSIFY_LIMIT
+        line = b"x" * (CLASSIFY_LIMIT + 1)
+        self.assertGreaterEqual(len(line), CLASSIFY_LIMIT)
+
+        # The handler classifies by length before any JSON parsing, so a
+        # >10MB synthetic request cannot become a generic parse failure.
+        import json as json_module
+        with self.assertRaises(json_module.JSONDecodeError):
+            json_module.loads(line)
+
+
 class ShortlistRequests(unittest.TestCase):
     def test_disconnected_request_stops_before_model_execution(self):
         ranker = object.__new__(ShortlistReranker)

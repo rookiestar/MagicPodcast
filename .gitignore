@@ -159,3 +159,6 @@ backend/api_server.pid
 
 # PID files
 *.pid
+
+__pycache__/
+*.pyc

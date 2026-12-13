@@ -3,6 +3,7 @@ package episodecopilot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -105,28 +106,42 @@ func (p comparisonPlan) coversComparison(hits []contentsearch.Hit) bool {
 		return false
 	}
 	episodes := map[uint]bool{}
+	texts := map[string]bool{}
 	for _, n := range p.Supported {
 		if n < 1 || n > len(hits) || hits[n-1].EpisodeID == 0 {
 			return false
+		}
+		text := strings.TrimSpace(hits[n-1].Text)
+		if text != "" {
+			// The same utterance republished elsewhere is not a second episode.
+			if texts[text] {
+				return false
+			}
+			texts[text] = true
 		}
 		episodes[hits[n-1].EpisodeID] = true
 	}
 	return len(episodes) >= 2
 }
 
+// mergeComparisonHits folds the supplementary rankings into the first round.
+// Independent-source identity is the utterance text itself: the same
+// recording republished under another episode id, version or fragment
+// number is one source and can never stand in for a second episode, while
+// genuinely different passages (even with a shared opening line) all stay.
+// The first retained hit keeps a current, citable location.
 func mergeComparisonHits(original []contentsearch.Hit, supported []int, sides [][]contentsearch.Hit, limit int) []contentsearch.Hit {
-	type key struct {
-		episode uint
-		version string
-		order   int
-	}
 	out := make([]contentsearch.Hit, 0, limit)
-	seen := map[key]bool{}
+	seen := map[string]bool{}
 	add := func(h contentsearch.Hit, cap int) {
-		k := key{h.EpisodeID, h.SourceVersion, h.FragmentOrder}
-		if len(out) < cap && !seen[k] {
+		identity := h.Text
+		if strings.TrimSpace(identity) == "" {
+			// Location fallback for fixtures and empty rows.
+			identity = fmt.Sprintf("%d/%s/%d/%d", h.EpisodeID, h.SourceVersion, h.FragmentOrder, h.StartMS)
+		}
+		if len(out) < cap && !seen[identity] {
 			out = append(out, h)
-			seen[k] = true
+			seen[identity] = true
 		}
 	}
 	for _, n := range supported {
@@ -308,7 +323,18 @@ func (s *Service) refineComparison(ctx context.Context, req QuestionRequest, sco
 	}
 	rankings, err := search.ComparisonSources(ctx, corpus, plan.Missing)
 	if err != nil {
-		return comparisonRefinement{hits: initial, status: "unavailable"}, ctx.Err()
+		// The reader must be able to tell an oversized or malformed request
+		// from a busy or timed-out local ranker (#549 decision 7).
+		status := "unavailable"
+		switch {
+		case errors.Is(err, contentsearch.ErrComparisonOversized):
+			status = "oversized"
+		case errors.Is(err, contentsearch.ErrRankerBusy):
+			status = "busy"
+		case errors.Is(err, contentsearch.ErrComparisonInvalid), errors.Is(err, contentsearch.ErrComparisonIncomplete):
+			status = "unavailable"
+		}
+		return comparisonRefinement{hits: initial, status: status}, nil
 	}
 	out := mergeComparisonHits(initial, plan.Supported, rankings, 10)
 	if !s.personaEvidenceCurrent(ctx, req.TargetPersonID, comparisonEpisodes(req.EpisodeID, out), out) {
