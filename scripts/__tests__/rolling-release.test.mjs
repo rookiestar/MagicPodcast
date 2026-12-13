@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { recordContinuity } from '../record-release-continuity.mjs';
 import { retainReleaseAssets } from '../retain-release-assets.mjs';
 import { releaseTargetFile, switchReleasePair } from '../switch-release-pair.mjs';
-import { processStillOwnsWork, promotePair, withCandidate } from '../rolling-production.mjs';
+import { prepareFrontend, processStillOwnsWork, promotePair, withCandidate } from '../rolling-production.mjs';
 
 const exec = promisify(execFile);
 const url = (port, route) => `http://127.0.0.1:${port}${route}`;
@@ -64,6 +64,24 @@ async function temp(t) {
   t.after(() => rm(root, { force: true, recursive: true }));
   return root;
 }
+
+test('an external module can be loaded from the relocated server bundle', async t => {
+  const root = await temp(t);
+  const frontend = join(root, 'frontend');
+  const stage = join(root, 'release');
+  const bundle = join(stage, 'frontend.next/server/entry.cjs');
+  await mkdir(join(frontend, 'public'), { recursive: true });
+  await mkdir(join(frontend, 'node_modules/fixture-dependency'), { recursive: true });
+  await mkdir(join(stage, 'frontend.next/server'), { recursive: true });
+  await writeFile(join(frontend, 'next.config.js'), 'module.exports = {};');
+  await writeFile(join(frontend, 'package.json'), '{}');
+  await writeFile(join(frontend, 'node_modules/fixture-dependency/index.js'), 'module.exports = "from-runtime";');
+  await writeFile(bundle, 'console.log(require("fixture-dependency"));');
+
+  const web = await prepareFrontend({}, { stage, frontend });
+  const result = await exec(process.execPath, [join(web, '.next/server/entry.cjs')]);
+  assert.equal(result.stdout.trim(), 'from-runtime');
+});
 
 async function listen(t, handler) {
   const server = createServer(handler);

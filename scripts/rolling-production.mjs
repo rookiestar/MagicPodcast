@@ -113,8 +113,9 @@ async function makeCandidate(dir, slot) {
   return pair;
 }
 
-async function prepareFrontend(pair) {
-  const stage = stageDir(pair);
+export async function prepareFrontend(pair, {
+  stage = stageDir(pair), frontend = join(projectDir, 'frontend'),
+} = {}) {
   const web = join(stage, 'web');
   try {
     await access(join(web, '.ready'));
@@ -124,10 +125,16 @@ async function prepareFrontend(pair) {
   }
   await mkdir(web, { recursive: true, mode: 0o700 });
   for (const file of ['next.config.js', 'package.json', 'public']) {
-    await cp(join(projectDir, 'frontend', file), join(web, file), { recursive: true });
+    await cp(join(frontend, file), join(web, file), { recursive: true });
   }
-  for (const [target, name] of [[join(stage, 'frontend.next'), '.next'], [join(projectDir, 'frontend', 'node_modules'), 'node_modules']]) {
-    const dest = join(web, name);
+  const dependencies = join(frontend, 'node_modules');
+  // Node resolves externals from the real location of a server bundle, not
+  // from the symlink that Next uses as its build directory.
+  for (const [target, dest] of [
+    [join(stage, 'frontend.next'), join(web, '.next')],
+    [dependencies, join(web, 'node_modules')],
+    [dependencies, join(stage, 'node_modules')],
+  ]) {
     try {
       await symlink(target, dest, 'dir');
     } catch (error) {
