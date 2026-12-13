@@ -10,7 +10,12 @@ const CHANGE = "magicpodcast-navigation";
 const BEFORE = "magicpodcast-before-navigation";
 const STATE = "magicpodcastNavigation";
 
-type Entry = { index: number; href: string; previous?: string };
+type Entry = {
+  index: number;
+  href: string;
+  previous?: string;
+  searchReturn?: { key: string; origin?: EpisodeOrigin };
+};
 const locationHref = () =>
   window.location.pathname + window.location.search + window.location.hash;
 const serverHref = () => "";
@@ -72,6 +77,8 @@ function guardPopState(event: PopStateEvent) {
     return;
   }
   current = next;
+  const searchOrigin = next?.searchReturn?.origin;
+  if (searchOrigin?.href === locationHref()) queueEpisodeReturn(searchOrigin);
 }
 if (typeof window !== "undefined")
   window.addEventListener("popstate", guardPopState, true);
@@ -144,6 +151,17 @@ export function closeTo(href: string) {
     return true;
   }
   return navigate(href, { replace: true });
+}
+
+export function readSearchReturnKey(href: string) {
+  const entry: Entry | undefined = window.history.state?.[STATE];
+  return entry?.href === href ? entry.searchReturn?.key : undefined;
+}
+
+export function rememberSearchReturnKey(key: string) {
+  const href = locationHref();
+  const entry: Entry = window.history.state?.[STATE] ?? { index: 0, href };
+  window.history.replaceState(historyData({ ...entry, href, searchReturn: { key } }), "");
 }
 
 /** Guard only navigation that would discard this editor; queries can preserve it. */
@@ -271,13 +289,17 @@ export function rememberEpisodeOrigin(episodeID: number, triggerID: string) {
   const href = locationHref();
   if (!isListOrigin(href)) return;
   const entry: Entry = window.history.state?.[STATE] ?? { index: 0, href };
-  window.history.replaceState(historyData(entry), "");
   const containers: NonNullable<EpisodeOrigin["containers"]> = [];
   let parent = document.getElementById(triggerID)?.parentElement;
   for (let levels = 1; parent && parent !== document.body; levels++, parent = parent.parentElement) {
     if (parent.scrollTop || parent.scrollLeft) containers.push({ levels, top: parent.scrollTop, left: parent.scrollLeft });
   }
-  pendingEpisodeOrigin = { episodeID, href, scrollY: window.scrollY, triggerID, index: entry.index, containers };
+  const origin: EpisodeOrigin = { episodeID, href, scrollY: window.scrollY, triggerID, index: entry.index, containers };
+  pendingEpisodeOrigin = origin;
+  const sourceEntry = entry.searchReturn
+    ? { ...entry, searchReturn: { ...entry.searchReturn, origin } }
+    : entry;
+  window.history.replaceState(historyData(sourceEntry), "");
 }
 
 export function attachEpisodeOrigin(episodeID: number | null) {

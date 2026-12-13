@@ -25,6 +25,7 @@ interface UseSearchSidebarOptions {
   minQueryLength?: number;
   pageSize?: number;
   type?: SearchType;
+  initialReturn?: { query: string; results: SearchResultsData };
 }
 
 export function useSearchSidebar({
@@ -33,31 +34,34 @@ export function useSearchSidebar({
   debounceMs = DEFAULT_DEBOUNCE_MS,
   minQueryLength = DEFAULT_MIN_QUERY_LENGTH,
   pageSize = DEFAULT_SEARCH_PAGE_SIZE,
+  initialReturn,
 }: UseSearchSidebarOptions) {
-  const [query, setQueryState] = useState("");
+  const [query, setQueryState] = useState(initialReturn?.query ?? "");
   const [localType, setSearchType] = useState<SearchType>("all");
   const searchType = type ?? localType;
   const [allResults, setAllResults] = useState<SearchResultsData>(
-    createEmptySearchData,
+    () => initialReturn?.results ?? createEmptySearchData(),
   );
   const [loading, setLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [retryAttempt, setRetryAttempt] = useState(0);
   const activeRequestIdRef = useRef(0);
   const activeAbortControllerRef = useRef<AbortController | null>(null);
+  const restoredResultsRef = useRef(initialReturn?.results);
   const queryRef = useRef(query);
   queryRef.current = query;
-  const setQuery = useCallback((value: string) => {
-    if (queryRef.current === value) return;
+  const setQuery = useCallback((value: string, restoredResults?: SearchResultsData) => {
+    if (queryRef.current === value && (!restoredResults || restoredResultsRef.current === restoredResults)) return;
     // Invalidate before React commits the new input. An old promise can settle
     // before the effect that starts the next debounced request.
     activeRequestIdRef.current += 1;
     activeAbortControllerRef.current?.abort();
     activeAbortControllerRef.current = null;
     queryRef.current = value;
+    restoredResultsRef.current = restoredResults;
     setQueryState(value);
-    setLoading(value.trim().length >= minQueryLength);
-    setAllResults(createEmptySearchData());
+    setLoading(!restoredResults && value.trim().length >= minQueryLength);
+    setAllResults(restoredResults ?? createEmptySearchData());
     setSearchError(null);
   }, [minQueryLength]);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
@@ -137,7 +141,7 @@ export function useSearchSidebar({
   );
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || restoredResultsRef.current) return;
 
     const requestId = activeRequestIdRef.current + 1;
     activeRequestIdRef.current = requestId;
@@ -145,6 +149,7 @@ export function useSearchSidebar({
     activeAbortControllerRef.current = null;
 
     const timer = setTimeout(() => {
+      if (requestId !== activeRequestIdRef.current) return;
       const searchQuery = query.trim();
 
       if (searchQuery.length >= minQueryLength) {

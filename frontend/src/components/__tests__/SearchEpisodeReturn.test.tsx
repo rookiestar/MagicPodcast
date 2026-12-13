@@ -1,0 +1,128 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { forwardRef, type AnchorHTMLAttributes } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import SearchSidebar from "@/components/SearchSidebar";
+import EpisodeDetailPage from "@/components/inbox/EpisodeDetailPage";
+import { CompletionUndoProvider } from "@/components/inbox/CompletionUndoProvider";
+import { useEpisodeReturnRestoration, useLocationHref } from "@/lib/navigation";
+import type { SearchData } from "@/types";
+
+const api = vi.hoisted(() => ({ search: vi.fn(), getItem: vi.fn() }));
+vi.mock("@/lib/api", () => ({ searchApi: { search: api.search } }));
+vi.mock("@/lib/api/consumption", () => ({ consumptionApi: { getItem: api.getItem } }));
+vi.mock("@/components/layout/PageLayout", () => ({
+  default: ({ children }: { children: React.ReactNode }) => children,
+}));
+vi.mock("@/components/inbox/ConsumptionDetailPanel", () => ({
+  default: ({ onClose }: { onClose: () => void }) => <button onClick={onClose}>返回列表</button>,
+}));
+vi.mock("next/link", () => ({
+  default: forwardRef<HTMLAnchorElement, AnchorHTMLAttributes<HTMLAnchorElement>>(
+    function Link({ onClick, ...props }, ref) {
+      return <a {...props} ref={ref} onClick={(event) => {
+        onClick?.(event);
+        if (event.defaultPrevented || event.metaKey || event.ctrlKey) return;
+        event.preventDefault();
+        window.history.pushState({}, "", props.href);
+        window.dispatchEvent(new Event("magicpodcast-navigation"));
+      }} />;
+    },
+  ),
+}));
+
+function makeResults(label: string): Partial<SearchData> {
+  return {
+    podcasts: [],
+    episodes: Array.from({ length: 12 }, (_, index) => ({
+      id: index + 1,
+      podcast_id: 1,
+      podcast_title: "测试节目",
+      podcast_cover_url: "",
+      title: `${label}单集 ${index + 1}`,
+      show_notes: "",
+      published_date: null,
+      duration: 0,
+      relevance_score: 20 - index,
+    })),
+  };
+}
+
+function SearchAndDetail() {
+  const href = useLocationHref();
+  useEpisodeReturnRestoration();
+  return href.startsWith("/episodes/")
+    ? <CompletionUndoProvider><EpisodeDetailPage /></CompletionUndoProvider>
+    : <SearchSidebar isOpen standalone />;
+}
+
+describe("return to standalone search results", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+    window.history.replaceState({}, "", "/search?type=episodes");
+    api.getItem.mockImplementation(async (id) => ({ episode_id: id }));
+    api.search.mockReset().mockResolvedValueOnce({ data: makeResults("旧") });
+    // A repeat request cannot supply results while we check restoration.
+    api.search.mockImplementation(() => new Promise(() => {}));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  async function openEpisodeFromSearch() {
+    const view = render(<SearchAndDetail />);
+    const field = screen.getByRole("textbox", { name: "搜索节目和单集" });
+    fireEvent.change(field, { target: { value: "测试关键词" } });
+    fireEvent.submit(field.closest("form")!);
+    fireEvent.click(await screen.findByRole("button", { name: "展开全部 12 个单集" }));
+    const link = screen.getByRole("link", { name: /旧单集 12/ });
+    link.closest<HTMLElement>(".search-workbench-content")!.scrollTop = 240;
+    fireEvent.click(link);
+    await screen.findByRole("button", { name: "返回列表" });
+    return view;
+  }
+
+  it.each(["详情返回列表", "浏览器后退"])("%s还原展开结果、位置和焦点，不再搜索", async (method) => {
+    await openEpisodeFromSearch();
+    if (method === "详情返回列表") {
+      fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
+    } else {
+      act(() => window.history.back());
+    }
+
+    const originalLink = await screen.findByRole("link", { name: /旧单集 12/ });
+    await waitFor(() => expect(originalLink).toHaveFocus());
+    expect(originalLink.closest(".search-workbench-content")?.scrollTop).toBe(240);
+    expect(screen.getByRole("textbox", { name: "搜索节目和单集" })).toHaveValue("测试关键词");
+    expect(screen.getByRole("button", { name: "单集 (12)" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByRole("link", { name: /旧单集/ }).map((link) => link.getAttribute("href"))).toEqual(
+      Array.from({ length: 12 }, (_, index) => `/episodes/${index + 1}?from=search`),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 250)));
+    expect(api.search).toHaveBeenCalledTimes(1);
+
+    const field = screen.getByRole("textbox", { name: "搜索节目和单集" });
+    fireEvent.change(field, { target: { value: "另一条关键词" } });
+    expect(screen.queryByRole("link", { name: /旧单集 12/ })).not.toBeInTheDocument();
+    await waitFor(() => expect(api.search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: "另一条关键词" }), expect.anything(),
+    ));
+  });
+
+  it("离开超过 30 分钟时重新搜索", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    await openEpisodeFromSearch();
+    clock.mockReturnValue(now + 30 * 60 * 1000 + 1);
+    api.search.mockResolvedValueOnce({ data: makeResults("新") });
+    fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
+    await screen.findByRole("link", { name: /新单集 12/ });
+    expect(api.search).toHaveBeenCalledTimes(2);
+  });
+});
