@@ -132,11 +132,15 @@ data_profile=production
 发现发布异常时，先停止重复发布，进入 `Actions → Production rollback`，审批后由 Runner 执行：
 
 ```text
+检查两个生产入口
 release.sh --dry-run
-release.sh --rollback
-/health 配对校验
+切回上一组前后端版本
+确认回退版本已就绪
 恢复生产目录到上一发布 SHA
+继续探测 60 秒并保存结果
 ```
+
+回退和发布共用切换探针。探针对两个生产入口取样，覆盖回退前、切换期间和回退成功后 60 秒，并检查切换前页面引用的资源。任一次探测请求失败都会让回退工作流失败。探测结果保存在发布诊断附件的 `cutover.json`。
 
 `source-state.env` 从第一次受控发布开始记录代码 SHA。此前已有的生产版本没有这份代码状态，首次接入前如需回退，仍使用 Mac mini 上既有的 `./scripts/release.sh --rollback`，并按 [发布清单](RELEASE_CHECKLIST.md) 人工核对代码和 schema。
 

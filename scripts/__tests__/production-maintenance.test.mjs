@@ -1186,7 +1186,17 @@ test("managed production workflow keeps the shared maintenance lock through rele
   assert.match(ciWorkflow, /shard: \[1, 2\]/);
   assert.match(ciWorkflow, /npm run test:run -- --shard=\$\{\{ matrix\.shard \}\}\/2/);
   assert.match(ciWorkflow, /name: Frontend checks/);
-  assert.match(rollbackWorkflow, /production-deploy\.sh" rollback/);
+  const rollbackStep = rollbackWorkflow
+    .split(/\n      - name: /)
+    .find((step) => step.includes('production-deploy.sh" rollback'));
+  assert.ok(rollbackStep, "missing production rollback step");
+  assert.match(rollbackStep, /MAGICPODCAST_ROLLING_RELEASE: 'true'/);
+  assert.match(rollbackStep, /MAGICPODCAST_CUTOVER_CLIENT_ORIGIN: http:\/\/127\.0\.0\.1:18089/);
+  assert.match(
+    rollbackStep,
+    /node "\$GITHUB_WORKSPACE\/scripts\/record-release-continuity\.mjs" http:\/\/127\.0\.0\.1:8088 \\\n\s+"\$MAGICPODCAST_DIAGNOSTICS_DIR\/cutover\.json" -- \\\n\s+"\$GITHUB_WORKSPACE\/scripts\/production-deploy\.sh" rollback/,
+  );
+  assert.doesNotMatch(rollbackStep, /continue-on-error:/);
   assert.doesNotMatch(workflow, /migrate-db|--apply/);
   assert.doesNotMatch(rollbackWorkflow, /migrate-db|--apply/);
 
