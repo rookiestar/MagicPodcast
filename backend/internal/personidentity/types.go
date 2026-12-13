@@ -135,7 +135,7 @@ type Module interface {
 	CorrectAttribution(context.Context, uint, AttributionCorrection) (EpisodePeople, error)
 	ReliableSpeech(context.Context, uint, uint) ([]AttributionFact, error)
 	CurrentFacts(context.Context, uint) ([]AttributionFact, error)
-	AccessibleEpisodeIDs(context.Context) ([]uint, error)
+	AccessiblePersonEpisodes(context.Context, uint) ([]uint, error)
 }
 
 type CandidateSuggester interface {

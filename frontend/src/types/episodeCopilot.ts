@@ -54,6 +54,7 @@ export interface EpisodeCopilotQuestion {
 export type EpisodeCopilotEventType =
   | "context"
   | "status"
+  | "library_evidence"
   | "answer_delta"
   | "error"
   | "complete";
@@ -142,7 +143,24 @@ export interface EpisodePeoplePayload {
   attributions: EpisodeAttributionView[];
 }
 
+export interface EpisodeLibraryEvidence {
+  episode_id: number;
+  episode_title: string;
+  podcast_title: string;
+  source_version: string;
+  fragment_order: number;
+  person_id: number;
+  start_ms: number;
+  text: string;
+  published_at: string;
+}
+
 export interface EpisodeCopilotStreamEvent {
+  finding?: { source: number; text: string };
+  evidence?: EpisodeLibraryEvidence[];
+  reranking_status?: "ready" | "unavailable";
+  semantic_failure?: "timeout" | "unavailable";
+  semantic_status?: "ready" | "partial" | "not_ready" | "unavailable";
   type: EpisodeCopilotEventType;
   stage?: string;
   message?: string;

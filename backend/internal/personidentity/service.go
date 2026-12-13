@@ -673,17 +673,29 @@ func (s *Service) CurrentFacts(ctx context.Context, episodeID uint) ([]Attributi
 	return facts, nil
 }
 
-func (s *Service) AccessibleEpisodeIDs(ctx context.Context) ([]uint, error) {
+// AccessiblePersonEpisodes bounds persona work by the person's appearances.
+// Keep incomplete preparations in scope so missing coverage remains observable.
+// The search then checks each fragment against the current applied confirmations.
+func (s *Service) AccessiblePersonEpisodes(ctx context.Context, personID uint) ([]uint, error) {
 	var ids []uint
-	if err := s.db.WithContext(ctx).Model(&models.Episode{}).Pluck("id", &ids).Error; err != nil {
-		return nil, fmt.Errorf("list accessible episodes: %w", err)
+	err := s.db.WithContext(ctx).Table("episode_appearances ap").
+		Distinct("ap.episode_id").
+		Where("ap.person_id = ?", personID).
+		// Check visibility for the person's appearances. Starting from all
+		// visible episodes makes a small person's library scan the entire inbox.
+		Where(`EXISTS (SELECT 1 FROM episodes e JOIN podcasts p ON p.id = e.podcast_id
+			WHERE e.id = ap.episode_id AND e.deleted_at IS NULL AND p.deleted_at IS NULL)`).
+		Where("NOT EXISTS (SELECT 1 FROM person_appearance_overrides o WHERE o.episode_id = ap.episode_id AND o.person_id = ap.person_id AND o.excluded = 1)").
+		Order("ap.episode_id").Pluck("ap.episode_id", &ids).Error
+	if err != nil {
+		return nil, fmt.Errorf("list accessible person episodes: %w", err)
 	}
 	return ids, nil
 }
 
 func (s *Service) requireEpisode(ctx context.Context, episodeID uint) error {
 	var count int64
-	if err := s.db.WithContext(ctx).Model(&models.Episode{}).Where("id = ?", episodeID).Count(&count).Error; err != nil {
+	if err := s.db.WithContext(ctx).Model(&models.Episode{}).Where("id = ? AND EXISTS (SELECT 1 FROM podcasts p WHERE p.id = episodes.podcast_id AND p.deleted_at IS NULL)", episodeID).Count(&count).Error; err != nil {
 		return fmt.Errorf("lookup episode: %w", err)
 	}
 	if count == 0 {

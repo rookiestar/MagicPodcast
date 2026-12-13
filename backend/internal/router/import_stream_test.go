@@ -57,3 +57,40 @@ func TestImportProgressArrivesBeforeWorkCompletes(t *testing.T) {
 		t.Fatalf("unexpected event: %q", line)
 	}
 }
+
+func TestPersonaEvidenceArrivesBeforeAnswerWithBrowserCompression(t *testing.T) {
+	engine := gin.New()
+	engine.Use(responseCompression())
+	release := make(chan struct{})
+	engine.POST("/api/v1/episodes/:id/copilot/questions", func(c *gin.Context) {
+		c.Header("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(c.Writer, "data: {\"type\":\"library_evidence\"}\n\n")
+		c.Writer.Flush()
+		select {
+		case <-release:
+		case <-c.Request.Context().Done():
+		}
+	})
+	server := httptest.NewServer(engine)
+	defer server.Close()
+	defer close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", server.URL+"/api/v1/episodes/9/copilot/questions", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept-Encoding", "gzip, deflate, br")
+	res, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.Header.Get("Content-Encoding") == "gzip" {
+		t.Fatal("copilot stream was buffered by gzip")
+	}
+	line, err := bufio.NewReader(res.Body).ReadString('\n')
+	if err != nil || line != "data: {\"type\":\"library_evidence\"}\n" {
+		t.Fatalf("early evidence=%q err=%v", line, err)
+	}
+}

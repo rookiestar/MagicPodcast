@@ -1,8 +1,10 @@
 "use client";
 
+import { formatPlaybackTime } from "@/lib/episodeDisplay";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -30,6 +32,7 @@ import { getErrorMessage } from "@/lib/errorMessage";
 import type { ConsumptionItem } from "@/types/consumption";
 import type {
   EpisodeCopilotContextScope,
+  EpisodeLibraryEvidence,
   EpisodeCopilotProfileID,
   EpisodeCopilotQuestion,
   EpisodeCopilotSelectionSource,
@@ -93,6 +96,7 @@ type RequestPhase =
 
 const slowResponseThresholdMS = 2500;
 const maxSelectionCharacters = 12_000;
+const maxEvidencePreviews = 3;
 // Fixed local product copy; never a per-episode model call.
 const quickQuestions = [
   { question: "用三句话总结这期节目", Icon: IconListDetails },
@@ -101,6 +105,7 @@ const quickQuestions = [
 ] as const;
 
 interface ChatTurn {
+  evidence: EpisodeLibraryEvidence[];
   question: string;
   answer: string;
   completed: boolean;
@@ -149,6 +154,9 @@ export default function EpisodeCopilotPanel({
   const [phase, setPhase] = useState<RequestPhase>("idle");
   const [statusMessage, setStatusMessage] = useState("");
   const [answer, setAnswer] = useState("");
+  const [evidence, setEvidence] = useState<EpisodeLibraryEvidence[]>([]);
+  const [finding, setFinding] = useState<EpisodeCopilotStreamEvent["finding"]>();
+  const [semanticStatus, setSemanticStatus] = useState<EpisodeCopilotStreamEvent["semantic_status"] | "reranking_unavailable">();
   const [requestError, setRequestError] = useState<string | null>(null);
   const [requestCanRetry, setRequestCanRetry] = useState(false);
   const [localRejectedProfileIDs, setLocalRejectedProfileIDs] = useState<
@@ -179,6 +187,8 @@ export default function EpisodeCopilotPanel({
   const terminalStreamErrorHandled = useRef(false);
   const copyTimer = useRef<number | null>(null);
   const conversationRef = useRef<HTMLDivElement | null>(null);
+  const currentAnswerRef = useRef<HTMLDivElement | null>(null);
+  const answerScrollPosition = useRef<number | "reader" | null>(null);
   const stickToBottom = useRef(true);
   const requestedProfile = routeState?.profile;
   const routeProfile = requestedProfile === "quick" || requestedProfile === "balanced" || requestedProfile === "deep" ? requestedProfile : null;
@@ -257,6 +267,9 @@ export default function EpisodeCopilotPanel({
     setPhase("idle");
     setStatusMessage("");
     setAnswer("");
+    setEvidence([]);
+    setFinding(undefined);
+    setSemanticStatus(undefined);
     setRequestError(null);
     setRequestCanRetry(false);
     setIsSlow(false);
@@ -338,16 +351,30 @@ export default function EpisodeCopilotPanel({
   const handleConversationScroll = () => {
     const element = conversationRef.current;
     if (!element) return;
+    if (typeof answerScrollPosition.current === "number" &&
+        Math.abs(element.scrollTop - answerScrollPosition.current) > 2) {
+      answerScrollPosition.current = "reader";
+    }
     stickToBottom.current =
       element.scrollHeight - element.scrollTop - element.clientHeight < 80;
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = conversationRef.current;
-    if (element && stickToBottom.current) {
+    if (!element) return;
+    const answerBlock = currentAnswerRef.current;
+    if (answerBlock && retryRequest.current?.target_person_id) {
+      // Keep the response readable when its citation list arrives in one frame.
+      // Once the reader scrolls, let them choose their place for the rest of this turn.
+      if (answerScrollPosition.current === "reader" ||
+          (answerScrollPosition.current === null && !stickToBottom.current)) return;
+      const top = answerBlock.getBoundingClientRect().top - element.getBoundingClientRect().top;
+      element.scrollTop += top - 12;
+      answerScrollPosition.current = element.scrollTop;
+    } else if (stickToBottom.current) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [answer, askedQuestion, run, statusMessage, phase]);
+  }, [answer, askedQuestion, run, statusMessage, phase, evidence]);
 
   const handleEvent = (
     event: EpisodeCopilotStreamEvent,
@@ -360,6 +387,12 @@ export default function EpisodeCopilotPanel({
       setRun((current) =>
         current ? applyStreamEvent(current, event, Date.now()) : current,
       );
+      return;
+    }
+    if (event.type === "library_evidence") {
+      setEvidence(event.evidence ?? []);
+      setFinding(event.finding);
+      setSemanticStatus(event.reranking_status === "unavailable" ? "reranking_unavailable" : event.semantic_status);
       return;
     }
     if (event.type === "answer_delta") {
@@ -378,6 +411,12 @@ export default function EpisodeCopilotPanel({
       return;
     }
     if (event.type === "error") {
+      if (event.code === "person_attribution_changed") {
+        setEvidence([]);
+        setFinding(undefined);
+        setAnswer("");
+        setSemanticStatus(undefined);
+      }
       terminalStreamErrorHandled.current = true;
       setPhase("failed");
       setIsSlow(false);
@@ -452,7 +491,7 @@ export default function EpisodeCopilotPanel({
       if (askedQuestion) {
         setEarlierTurns((turns) => [
           ...turns,
-          { question: askedQuestion, answer, completed: phase === "completed" },
+          { question: askedQuestion, answer, completed: phase === "completed", evidence },
         ]);
       }
       setQuestion((draft) => draft.trim() === normalizedQuestion ? "" : draft);
@@ -464,7 +503,10 @@ export default function EpisodeCopilotPanel({
       setCopyState("idle");
     }
     const replaceAnswer = { current: preserveAnswer };
-    if (!preserveAnswer) setAnswer("");
+    setEvidence([]);
+    setFinding(undefined);
+    setSemanticStatus(undefined);
+    if (!preserveAnswer || request.target_person_id) setAnswer("");
     setPhase("waiting");
     setStatusMessage(
       targetPerson
@@ -480,6 +522,7 @@ export default function EpisodeCopilotPanel({
     setRun(createRunState(Date.now(), Boolean(request.target_person_id)));
     setNowTick(Date.now());
     stickToBottom.current = true;
+    answerScrollPosition.current = null;
     try {
       await episodeCopilotApi.ask(
         item.episode_id,
@@ -495,6 +538,8 @@ export default function EpisodeCopilotPanel({
       if (activeRequest.current !== controller) return;
       if (!requestToRetry) setQuestion((draft) => draft || normalizedQuestion);
       if (isEpisodeCopilotCancellation(error)) {
+        setEvidence([]);
+        setFinding(undefined);
         setPhase("cancelled");
         setStatusMessage("已取消；问题、选区和已有答案已保留。");
         setRun((current) =>
@@ -639,6 +684,11 @@ export default function EpisodeCopilotPanel({
   const showRetry =
     (phase === "failed" && requestCanRetry) || phase === "cancelled";
   const answerComplete = phase === "completed";
+  const findingHit = (phase === "waiting" || phase === "streaming") && finding && Number.isInteger(finding.source)
+    ? evidence[finding.source - 1] : undefined;
+  const previewEvidence = findingHit && finding
+    ? [{ hit: findingHit, index: finding.source }]
+    : evidence.slice(0, maxEvidencePreviews).map((hit, index) => ({ hit, index: index + 1 }));
 
   const activityCard = run && (
     <EpisodeCopilotActivityCard
@@ -649,7 +699,75 @@ export default function EpisodeCopilotPanel({
     />
   );
 
-  const renderAnswer = (text: string, completed: boolean) => {
+  type LibrarySource = ReturnType<typeof parseLibrarySources>[number];
+  const openSource = async (source: LibrarySource, hit?: EpisodeLibraryEvidence) => {
+    if (hit) {
+      const facts = await episodeCopilotApi.getPeople(source.episodeId);
+      if (facts.source_version !== hit.source_version || !facts.people.some((person) => person.id === hit.person_id && person.status === "confirmed") || !facts.attributions.some((fact) =>
+        fact.fragment_order === hit.fragment_order && fact.person_id === hit.person_id &&
+        fact.source_version === hit.source_version && fact.status === "confirmed" &&
+        fact.user_confirmed && fact.text === hit.text)) {
+        const containsHit = (sources: EpisodeLibraryEvidence[]) => sources.some((entry) =>
+          entry.episode_id === hit.episode_id && entry.source_version === hit.source_version &&
+          entry.fragment_order === hit.fragment_order && entry.person_id === hit.person_id);
+        if (containsHit(evidence)) {
+          setEvidence([]);
+          setFinding(undefined);
+          setAnswer("");
+        }
+        setEarlierTurns((turns) => turns.map((turn) => containsHit(turn.evidence)
+          ? { ...turn, answer: "", evidence: [], completed: false } : turn));
+        throw new Error("source changed");
+      }
+    }
+
+    if (routeState) {
+      if (!source.sourceVersion) throw new Error("source version missing");
+      if (source.episodeId === item.episode_id && onOpenEpisodeMaterial) {
+        onOpenEpisodeMaterial("transcript", {
+          sourceVersion: source.sourceVersion,
+          fragmentOrder: source.fragmentOrder,
+        });
+        return;
+      }
+      navigate(episodeHref(source.episodeId, {
+        tab: "transcript", artifact: "transcript",
+        source: source.sourceVersion, fragment: String(source.fragmentOrder),
+      }));
+      return;
+    }
+    if (source.sourceVersion) {
+      const current = await episodeCopilotApi.getPeople(source.episodeId);
+      if (current.source_version !== source.sourceVersion) throw new Error("source changed");
+    }
+    await jumpToLibrarySource(source, { openEpisode: onOpenSourceEpisode });
+  };
+  const renderLibrarySource = (source: LibrarySource, hit?: EpisodeLibraryEvidence) => {
+    const title = source.title || `单集 ${source.episodeId}`;
+    const location = `${source.date} · 片段 ${source.fragmentOrder}`;
+    return (
+      <button key={hit ? `${source.episodeId}/${source.sourceVersion}/${source.fragmentOrder}` : source.index}
+        type="button" className={styles.copilotSourceLink}
+        data-persona-evidence={hit ? source.index : undefined}
+        data-source-version={source.sourceVersion}
+        data-episode-id={source.episodeId}
+        data-fragment-order={source.fragmentOrder}
+        data-person-id={hit?.person_id}
+        onClick={() => void openSource(source, hit).catch(() => setScopeError("来源已更新或暂时无法定位，请重新提问核对。"))}>
+        <IconFileText size={14} stroke={1.7} aria-hidden="true" />
+        {hit ? (
+          <span className={styles.copilotEvidenceContent}>
+            <span className={styles.copilotEvidenceMeta}>
+              <span className={styles.copilotEvidenceTitle} title={title}>打开来源 · {title}</span>
+              <span>{location} · {formatPlaybackTime(hit.start_ms / 1000)}</span>
+            </span>
+            <span className={styles.copilotEvidenceText}>{scope?.people?.find((person) => person.id === hit.person_id)?.display_name}　{hit.text}</span>
+          </span>
+        ) : <span>打开来源 · {title} · {location}</span>}
+      </button>
+    );
+  };
+  const renderAnswer = (text: string, completed: boolean, sources: EpisodeLibraryEvidence[]) => {
     const timestamps = [...new Set(text.match(/\b(?:\d{1,2}:)?\d{1,2}:[0-5]\d\b/gu))].slice(0, 4);
     return (
       <>
@@ -680,38 +798,11 @@ export default function EpisodeCopilotPanel({
                 逐字稿
               </button>
             )}
-            {parseLibrarySources(text).map((source) => (
-              <button
-                key={source.index}
-                type="button"
-                className={styles.copilotSourceLink}
-                onClick={() => void (async () => {
-                  if (routeState) {
-                    if (!source.sourceVersion) throw new Error("source version missing");
-                    if (source.episodeId === item.episode_id && onOpenEpisodeMaterial) {
-                      onOpenEpisodeMaterial("transcript", {
-                        sourceVersion: source.sourceVersion,
-                        fragmentOrder: source.fragmentOrder,
-                      });
-                      return;
-                    }
-                    navigate(episodeHref(source.episodeId, {
-                      tab: "transcript", artifact: "transcript",
-                      source: source.sourceVersion, fragment: String(source.fragmentOrder),
-                    }));
-                    return;
-                  }
-                  if (source.sourceVersion) {
-                    const current = await episodeCopilotApi.getPeople(source.episodeId);
-                    if (current.source_version !== source.sourceVersion) throw new Error("source changed");
-                  }
-                  await jumpToLibrarySource(source, { openEpisode: onOpenSourceEpisode });
-                })().catch(() => setScopeError("来源已更新或暂时无法定位，请重新提问核对。"))}
-              >
-                <IconFileText size={14} stroke={1.7} aria-hidden="true" />
-                打开来源 · {source.title || `单集 ${source.episodeId}`} · {source.date} · 片段 {source.fragmentOrder}
-              </button>
-            ))}
+            {parseLibrarySources(text).map((source) => {
+              const hit = sources.find((entry) => entry.episode_id === source.episodeId &&
+                entry.source_version === source.sourceVersion && entry.fragment_order === source.fragmentOrder);
+              return renderLibrarySource(source, hit);
+            })}
           </div>
         )}
       </>
@@ -779,7 +870,7 @@ export default function EpisodeCopilotPanel({
               <div className={styles.copilotPastTurn} key={index}>
                 <div className={styles.copilotUserMessage}><p>{turn.question}</p></div>
                 {turn.answer && (
-                  <div className={styles.copilotAnswer}>{renderAnswer(turn.answer, turn.completed)}</div>
+                  <div className={styles.copilotAnswer}>{renderAnswer(turn.answer, turn.completed, turn.evidence)}</div>
                 )}
               </div>
             ))}
@@ -796,6 +887,27 @@ export default function EpisodeCopilotPanel({
               <span className={styles.copilotStatus} role="status">
                 {statusMessage || "响应较慢；单集仍可阅读，可随时取消。"}
               </span>
+            )}
+
+            {semanticStatus === "unavailable" && <p className={styles.copilotNotice}>本地语义检索暂时不可用，本次使用关键词检索。</p>}
+            {semanticStatus === "reranking_unavailable" && <p className={styles.copilotNotice}>本次按关键词和语义匹配度展示出处，精排暂时不可用。</p>}
+            {semanticStatus === "not_ready" && <p className={styles.copilotNotice}>本次检索范围的语义索引尚未就绪，已使用关键词检索。</p>}
+            {semanticStatus === "partial" && <p className={styles.copilotNotice}>部分逐字稿仍在建立语义索引，已同时检索关键词。</p>}
+            {!answerComplete && evidence.length > 0 && (
+              <div ref={findingHit ? currentAnswerRef : undefined}>
+                {findingHit && finding && (
+                  <div className={styles.copilotAnswer} aria-label="已核实的部分回答">
+                    <div className={styles.copilotAnswerByline}><EpisodeCopilotMark size={21} />单集助手 · 已核对其中一方</div>
+                    <p>{finding.text} [库内 S{finding.source}]</p>
+                  </div>
+                )}
+                <div className={`${styles.copilotSourceLinks} ${styles.copilotEvidenceLinks}`} aria-label="已确认的库内原话">
+                  {previewEvidence.map(({ hit, index }) => renderLibrarySource({
+                    index, episodeId: hit.episode_id, sourceVersion: hit.source_version,
+                    fragmentOrder: hit.fragment_order, date: hit.published_at, title: hit.episode_title,
+                  }, hit))}
+                </div>
+              </div>
             )}
 
             {requestError && (
@@ -821,8 +933,8 @@ export default function EpisodeCopilotPanel({
             )}
 
             {answer && (
-              <div className={styles.copilotAnswer}>
-                {renderAnswer(answer, answerComplete)}
+              <div ref={findingHit ? undefined : currentAnswerRef} className={styles.copilotAnswer}>
+                {renderAnswer(answer, answerComplete, evidence)}
                 {answerComplete && (
                   <div className={styles.copilotAnswerActions}>
                     <button

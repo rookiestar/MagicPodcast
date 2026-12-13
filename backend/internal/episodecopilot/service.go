@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"time"
 	"unicode"
@@ -63,12 +62,14 @@ func WithClock(now func() time.Time) ServiceOption {
 }
 
 type Service struct {
-	loader   ContextLoader
-	runtime  codexruntime.Runtime
-	workRoot string
-	now      func() time.Time
-	people   personidentity.Module
-	search   contentsearch.Module
+	comparisonDraft chan struct{}
+	retrievalMode   contentsearch.RetrievalMode
+	loader          ContextLoader
+	runtime         codexruntime.Runtime
+	workRoot        string
+	now             func() time.Time
+	people          personidentity.Module
+	search          contentsearch.Module
 }
 
 func NewService(
@@ -92,10 +93,11 @@ func NewService(
 		return nil, fmt.Errorf("%w: runtime work root is unavailable", ErrContextUnavailable)
 	}
 	service := &Service{
-		loader:   loader,
-		runtime:  runtime,
-		workRoot: canonical,
-		now:      time.Now,
+		comparisonDraft: make(chan struct{}, 1),
+		loader:          loader,
+		runtime:         runtime,
+		workRoot:        canonical,
+		now:             time.Now,
 	}
 	for _, option := range options {
 		if option != nil {
@@ -173,7 +175,14 @@ func (s *Service) Ask(
 	}
 
 	events := make(chan StreamEvent, 16)
-	go s.run(ctx, normalized, episodeContext, events)
+	if normalized.TargetPersonID != 0 {
+		workCtx, cancel := context.WithCancel(ctx)
+		pending := make(chan StreamEvent, 32)
+		go s.run(workCtx, normalized, episodeContext, pending)
+		go guardPersonaEvidence(ctx, cancel, pending, events)
+	} else {
+		go s.run(ctx, normalized, episodeContext, events)
+	}
 	return events, nil
 }
 
@@ -213,6 +222,7 @@ func (s *Service) run(
 		personaSnapshots   = map[uint]personidentity.EpisodePeople{}
 		personaPerson      personidentity.PersonView
 		library            contentsearch.Result
+		comparisonAnswer   string
 		librarySufficient  bool
 		librarySearchError error
 	)
@@ -240,18 +250,71 @@ func (s *Service) run(
 		) {
 			return
 		}
-		library, librarySufficient, librarySearchError = s.searchLibrary(ctx, request, personaPerson, personaSnapshots)
+		publishEvidence := func(hits []contentsearch.Hit, coverage contentsearch.Coverage, finding *LibraryFinding) error {
+			// Each preview carries its own immutable view: the next search phase
+			// may select different episodes while this evidence is on screen.
+			prior := map[uint]personidentity.EpisodePeople{request.EpisodeID: personaSnapshots[request.EpisodeID]}
+			for _, hit := range hits {
+				prior[hit.EpisodeID] = personaSnapshots[hit.EpisodeID]
+			}
+			event := withEvent(baseEvent, EventTypeEvidence, StageLibrarySearch, "")
+			event.SemanticStatus = coverage.Semantic
+			event.SemanticFailure = coverage.SemanticFailure
+			event.RerankingStatus = coverage.Reranking
+			event.Evidence = hits
+			event.Finding = finding
+			event.verifyEvidence = func(checkCtx context.Context) bool {
+				if validator, ok := s.search.(interface {
+					EvidenceCurrent(context.Context, uint, []contentsearch.Hit) (bool, error)
+				}); ok {
+					current, err := validator.EvidenceCurrent(checkCtx, personaPerson.ID, hits)
+					if err != nil || !current {
+						return false
+					}
+				}
+				return s.personaEvidenceCurrent(checkCtx, prior)
+			}
+			if !event.verifyEvidence(ctx) {
+				return contentsearch.ErrStaleDocument
+			}
+			if !emit(ctx, events, event) {
+				return ctx.Err()
+			}
+			return nil
+		}
+		var retrieved personaLibrary
+		retrieved, librarySufficient, librarySearchError = s.searchLibrary(ctx, request, personaPerson, personaSnapshots, publishEvidence)
+		library, comparisonAnswer = retrieved.Result, retrieved.preparedAnswer
+		if errors.Is(librarySearchError, contentsearch.ErrStaleDocument) {
+			emitFailure(ctx, events, baseEvent, "person_attribution_changed", "发言归属或来源已更新，请重新提问。", true)
+			return
+		}
 		if librarySearchError != nil {
 			library.Coverage.Complete = false
-			library.Coverage.Reason = contentsearch.CoverageIndexNotReady
+			library.Coverage.Reason = contentsearch.CoverageExecutionError
+		}
+		if len(library.Hits) > 0 || library.Coverage.Semantic != "" {
+			if err := publishEvidence(library.Hits, library.Coverage, retrieved.finding); err != nil {
+				emitFailure(ctx, events, baseEvent, "person_attribution_changed", "发言归属或来源已更新，请重新提问。", true)
+				return
+			}
 		}
 		libraryMessage := "未命中已确认发言。"
 		libraryState := "completed"
-		if !library.Coverage.Complete {
+		if librarySearchError != nil {
+			libraryState = "failed"
+			libraryMessage = "库内检索执行失败，不能据此判断有无本人发言。"
+		} else if !library.Coverage.Complete {
 			libraryState = "updated"
 			libraryMessage = "人物发言索引尚未准备完成，不会把它显示为无资料。"
+			if len(library.Hits) > 0 {
+				libraryMessage = fmt.Sprintf("已找到 %d 条已确认发言，部分资料尚未完成索引。", len(library.Hits))
+			}
 		} else if len(library.Hits) > 0 {
 			libraryMessage = fmt.Sprintf("已检索到 %d 条已确认发言。", len(library.Hits))
+		}
+		if library.Coverage.Comparison == "unavailable" && librarySearchError == nil {
+			libraryMessage += " 跨集补查暂不可用，已保留首轮检索结果。"
 		}
 		if !activities.announce(
 			ctx,
@@ -277,23 +340,62 @@ func (s *Service) run(
 		return
 	}
 
-	if request.TargetPersonID != 0 && librarySufficient {
-		sufficient, err := s.assessLibrary(ctx, request, personaPerson, library, workDir)
+	const libraryOnlyLimitation = "库内证据已覆盖问题，未额外搜索网页。"
+	plainComparison := request.TargetPersonID != 0 && request.ProfileID == "balanced" && library.Coverage.Complete && request.Selection == "" && !request.IncludePrivateNote &&
+		(library.Coverage.Comparison == "refined" || library.Coverage.Comparison == "verified")
+	eligibleDraft := plainComparison && librarySufficient && librarySearchError == nil && library.Coverage.Comparison == "refined"
+	answerRequest := func(evidence researchResult, sufficient bool) codexruntime.ExecutionRequest {
+		prompt := buildQuestionAnswerPrompt(request, episodeContext, personaPerson, library, evidence, sufficient)
+		if plainComparison && sufficient {
+			prompt += "\n" + comparisonAnswerOpening
+		}
+		return codexruntime.ExecutionRequest{Kind: codexruntime.ExecutionKindAssistant, WorkingDirectory: workDir, Prompt: prompt,
+			ModelProfile: codexruntime.ModelProfileID(request.ProfileID), ToolRestriction: &codexruntime.ToolRestriction{Allowed: []codexruntime.ToolCapability{}}}
+	}
+	var pending codexruntime.ExecutionID
+	if eligibleDraft {
+		select {
+		case s.comparisonDraft <- struct{}{}:
+			defer func() { <-s.comparisonDraft }()
+			// The normal private answer can begin while the independent coverage
+			// check runs. Its output stays inside the runtime until coverage passes.
+			first, err := s.runtime.CreateExecution(ctx, answerRequest(researchResult{Limitations: []string{libraryOnlyLimitation}}, true))
+			if err == nil {
+				pending = first.ID
+			}
+		default: // Another reader already has an overlapping answer.
+		}
+	}
+	discardDraft := func() {
+		if pending != "" {
+			s.cancelExecution(pending)
+			pending = ""
+		}
+	}
+	defer discardDraft()
+	var preparedAnswer string
+	comparisonVerified := library.Coverage.Comparison == "verified" && library.Coverage.Complete && request.Selection == "" && !request.IncludePrivateNote
+	if comparisonVerified && librarySufficient && librarySearchError == nil {
+		preparedAnswer = comparisonAnswer
+	}
+	if request.TargetPersonID != 0 && librarySufficient && !comparisonVerified {
+		sufficient, answer, err := s.assessLibrary(ctx, request, personaPerson, library, workDir)
 		if err != nil {
 			code, message, retryable := classifyRuntimeError(err)
 			emitFailure(ctx, events, baseEvent, code, message, retryable)
 			return
 		}
 		librarySufficient = sufficient
+		preparedAnswer = answer
 	}
 	skipResearch := request.TargetPersonID != 0 && librarySufficient && librarySearchError == nil
 	research := researchResult{}
 	researchReadyAt := time.Time{}
+	if !skipResearch || preparedAnswer != "" {
+		discardDraft()
+	}
 	if skipResearch {
-		research.Limitations = append(
-			research.Limitations,
-			"库内证据已覆盖问题，未额外搜索网页。",
-		)
+		research.Limitations = append(research.Limitations, libraryOnlyLimitation)
 	} else if request.TargetPersonID != 0 && librarySearchError != nil {
 		research.Limitations = append(
 			research.Limitations,
@@ -445,7 +547,7 @@ func (s *Service) run(
 	}
 	sourceValidationDoneAt := s.now().UTC()
 
-	if !activities.announce(
+	if preparedAnswer == "" && !activities.announce(
 		ctx,
 		events,
 		baseEvent,
@@ -468,6 +570,9 @@ func (s *Service) run(
 			prefix := "## 回答\n\n"
 			if request.TargetPersonID != 0 {
 				prefix += personaDisclaimer + "\n\n"
+				if !librarySufficient && librarySearchError == nil {
+					prefix += personaLibraryGap + "\n\n"
+				}
 			}
 			if !emit(
 				ctx,
@@ -491,6 +596,7 @@ func (s *Service) run(
 	)
 	if request.TargetPersonID != 0 {
 		citationGate.persona = true
+		citationGate.libraryInsufficient = librarySearchError == nil && !librarySufficient
 		citationGate.librarySources = len(library.Hits)
 		citationGate.showNotesLines = 0
 		citationGate.transcriptLines = 0
@@ -505,79 +611,83 @@ func (s *Service) run(
 	}
 	answerReadyAt := time.Time{}
 	answerStart := s.now().UTC()
-	final, deltas, err := s.execute(
-		ctx,
-		codexruntime.ExecutionRequest{
-			Kind:             codexruntime.ExecutionKindAssistant,
-			WorkingDirectory: workDir,
-			Prompt: buildQuestionAnswerPrompt(
-				request,
-				episodeContext,
-				personaPerson,
-				library,
-				research,
-				librarySufficient,
-			),
-			ModelProfile: codexruntime.ModelProfileID(request.ProfileID),
-			ToolRestriction: &codexruntime.ToolRestriction{
-				Allowed: []codexruntime.ToolCapability{},
-			},
-		},
-		writeModelDelta,
-		func(event codexruntime.Event) bool {
-			switch event.Type {
-			case codexruntime.EventStarted:
-				if answerReadyAt.IsZero() {
-					answerReadyAt = s.now().UTC()
-					return activities.announce(
+	if preparedAnswer != "" {
+		if !writeModelDelta(preparedAnswer) {
+			return
+		}
+	} else {
+		execution := pending
+		var err error
+		if execution == "" {
+			var started codexruntime.ExecutionSnapshot
+			started, err = s.runtime.CreateExecution(ctx, answerRequest(research, librarySufficient))
+			execution = started.ID
+		}
+		if err != nil {
+			code, message, retryable := classifyRuntimeError(err)
+			emitFailure(ctx, events, baseEvent, code, message, retryable)
+			return
+		}
+		pending = "" // consumeExecution now owns cancellation and cleanup.
+		final, deltas, err := s.consumeExecution(
+			ctx, execution,
+			writeModelDelta,
+			func(event codexruntime.Event) bool {
+				switch event.Type {
+				case codexruntime.EventStarted:
+					if answerReadyAt.IsZero() {
+						answerReadyAt = s.now().UTC()
+						return activities.announce(
+							ctx,
+							events,
+							baseEvent,
+							answerReadyAt,
+							StageAnswerRuntime,
+							"completed",
+							"回答 Runtime 已就绪",
+						)
+					}
+					return true
+				case codexruntime.EventProgress:
+					return activities.forward(
 						ctx,
 						events,
 						baseEvent,
-						answerReadyAt,
-						StageAnswerRuntime,
-						"completed",
-						"回答 Runtime 已就绪",
+						StageComposeAnswer,
+						activityIDPrefixAnswer,
+						event,
 					)
+				default:
+					return true
 				}
-				return true
-			case codexruntime.EventProgress:
-				return activities.forward(
-					ctx,
-					events,
-					baseEvent,
-					StageComposeAnswer,
-					activityIDPrefixAnswer,
-					event,
-				)
-			default:
-				return true
-			}
-		},
-	)
-	answerDoneAt := s.now().UTC()
-	if err != nil {
-		if ctx.Err() == nil {
-			code, message, retryable := classifyRuntimeError(err)
-			emitFailure(ctx, events, baseEvent, code, message, retryable)
-		}
-		return
-	}
-	if deltas == 0 {
-		text, parseErr := assistantText(final.Result)
-		if parseErr != nil || !writeModelDelta(text) {
-			if parseErr != nil {
-				emitFailure(
-					ctx,
-					events,
-					baseEvent,
-					"runtime_protocol_error",
-					"助手没有返回可读答案",
-					true,
-				)
+			},
+		)
+
+		if err != nil {
+			if ctx.Err() == nil {
+				code, message, retryable := classifyRuntimeError(err)
+				emitFailure(ctx, events, baseEvent, code, message, retryable)
 			}
 			return
 		}
+		if deltas == 0 {
+			text, parseErr := assistantText(final.Result)
+			if parseErr != nil || !writeModelDelta(text) {
+				if parseErr != nil {
+					emitFailure(
+						ctx,
+						events,
+						baseEvent,
+						"runtime_protocol_error",
+						"助手没有返回可读答案",
+						true,
+					)
+				}
+				return
+			}
+		}
 	}
+	answerDoneAt := s.now().UTC()
 	if !emitAnswerDelta(citationGate.Write(outputFilter.Flush())) {
 		return
 	}
@@ -607,12 +717,9 @@ func (s *Service) run(
 
 	// Draft revisions are bookkeeping, not changes to the evidence used by an answer.
 	// Compare effective views for every episode actually cited by the library search.
-	for episodeID, prior := range personaSnapshots {
-		current, err := s.people.ListEpisodePeople(ctx, episodeID)
-		if err != nil || current.SourceVersion != prior.SourceVersion || !reflect.DeepEqual(current.People, prior.People) || !reflect.DeepEqual(current.Attributions, prior.Attributions) {
-			emitFailure(ctx, events, baseEvent, "person_attribution_changed", "发言归属已更新，请重新提问。", true)
-			return
-		}
+	if !s.personaEvidenceCurrent(ctx, personaSnapshots) {
+		emitFailure(ctx, events, baseEvent, "person_attribution_changed", "发言归属已更新，请重新提问。", true)
+		return
 	}
 	if !emitAnswerDelta(gatedTail) {
 		return
@@ -756,8 +863,14 @@ func (s *Service) research(
 			}
 			qualified = append(qualified, r)
 		}
-		if len(qualified) < len(result.Resources) {
-			result.Limitations = append(result.Limitations, "部分网页未取得可核对原文或人物身份依据，未计入该人物观点。")
+		// The researcher may put unpublished claims in free-text notes even
+		// when it returns no verifiable source. Only qualified resources may
+		// carry external facts into the persona prompt or its source appendix.
+		if len(qualified) < len(result.Resources) || len(result.Limitations) > 0 {
+			result.Limitations = []string{"部分公开资料缺少可核对的原文或身份依据。"}
+		}
+		if len(result.Conflicts) > 0 {
+			result.Conflicts = []string{"公开资料可能存在分歧，请根据已核对的原文逐项比对。"}
 		}
 		result.Resources = qualified
 	}
@@ -776,38 +889,40 @@ func (s *Service) execute(
 	if err != nil {
 		return codexruntime.ExecutionSnapshot{}, 0, err
 	}
-	cancel := func() {
-		cancelCtx, cancelContext := context.WithTimeout(
-			context.Background(),
-			10*time.Second,
-		)
-		_, _ = s.runtime.CancelExecution(cancelCtx, snapshot.ID)
-		cancelContext()
-	}
-	stream, err := s.runtime.SubscribeExecution(ctx, snapshot.ID)
+	return s.consumeExecution(ctx, snapshot.ID, onDelta, onEvent)
+}
+
+func (s *Service) cancelExecution(id codexruntime.ExecutionID) {
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, _ = s.runtime.CancelExecution(cancelCtx, id)
+}
+
+func (s *Service) consumeExecution(ctx context.Context, id codexruntime.ExecutionID, onDelta func(string) bool, onEvent func(codexruntime.Event) bool) (codexruntime.ExecutionSnapshot, int, error) {
+	stream, err := s.runtime.SubscribeExecution(ctx, id)
 	if err != nil {
-		cancel()
+		s.cancelExecution(id)
 		return codexruntime.ExecutionSnapshot{}, 0, err
 	}
 	deltas := 0
 	for event := range stream {
 		if onEvent != nil && !onEvent(event) {
-			cancel()
+			s.cancelExecution(id)
 			return codexruntime.ExecutionSnapshot{}, deltas, ctx.Err()
 		}
 		if event.Type == codexruntime.EventOutputDelta && event.Text != "" {
 			deltas++
 			if onDelta != nil && !onDelta(event.Text) {
-				cancel()
+				s.cancelExecution(id)
 				return codexruntime.ExecutionSnapshot{}, deltas, ctx.Err()
 			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		cancel()
+		s.cancelExecution(id)
 		return codexruntime.ExecutionSnapshot{}, deltas, err
 	}
-	final, err := s.runtime.GetExecution(ctx, snapshot.ID)
+	final, err := s.runtime.GetExecution(ctx, id)
 	if err != nil {
 		return codexruntime.ExecutionSnapshot{}, deltas, err
 	}
@@ -1351,3 +1466,5 @@ func truncateRunes(value string, limit int) string {
 	}
 	return string(runes[:limit])
 }
+
+const comparisonAnswerOpening = "比较能由两期原话回答时，开头直接写清读者所问的两方要点，每一方紧接各自的出处。之后只补充理解这些判断所需的限定或理由。保留发言者是在提问、陈述还是推测，以及有关数额、时间和适用条件；不重复收尾。"

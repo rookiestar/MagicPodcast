@@ -16,10 +16,11 @@ const (
 	SourceTranscript = "transcript"
 	SourceShowNotes  = "show_notes"
 
-	CoverageIndexNotReady = "index_not_ready"
-	CoverageTruncated     = "truncated"
-	CoverageComplete      = "complete"
-	CoverageMiss          = "miss"
+	CoverageIndexNotReady  = "index_not_ready"
+	CoverageTruncated      = "truncated"
+	CoverageComplete       = "complete"
+	CoverageMiss           = "miss"
+	CoverageExecutionError = "execution_error"
 
 	maxLimit     = 50
 	defaultLimit = 8
@@ -36,10 +37,14 @@ type Filter struct {
 }
 
 type Request struct {
-	Query  string
-	Scope  Scope
-	Filter Filter
-	Limit  int
+	Preview         func(Hit, Coverage) error
+	Mode            RetrievalMode
+	CompareEpisodes bool
+	AnchorEpisodeID uint
+	Query           string
+	Scope           Scope
+	Filter          Filter
+	Limit           int
 }
 
 type Hit struct {
@@ -59,10 +64,17 @@ type Hit struct {
 }
 
 type Coverage struct {
-	Complete        bool   `json:"complete"`
-	Truncated       bool   `json:"truncated"`
-	Reason          string `json:"reason"`
-	MissingEpisodes []uint `json:"missing_episodes,omitempty"`
+	CanRefineComparison bool   `json:"-"`
+	Comparison          string `json:"comparison,omitempty"`
+	aliases             map[string][]string
+	rerankerReady       bool
+	SemanticFailure     string `json:"semantic_failure,omitempty"`
+	Reranking           string `json:"reranking,omitempty"`
+	Semantic            string `json:"semantic,omitempty"`
+	Complete            bool   `json:"complete"`
+	Truncated           bool   `json:"truncated"`
+	Reason              string `json:"reason"`
+	MissingEpisodes     []uint `json:"missing_episodes,omitempty"`
 }
 
 type Result struct {

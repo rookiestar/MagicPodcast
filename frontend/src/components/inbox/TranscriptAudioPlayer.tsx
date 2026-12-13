@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPlaybackTime } from "@/lib/episodeDisplay";
 import {
   useCallback,
   useEffect,
@@ -89,23 +90,6 @@ function applyPlaybackRate(
 ) {
   audio.defaultPlaybackRate = rate;
   audio.playbackRate = rate;
-}
-
-function formatPlaybackTime(seconds: number, unknown = false) {
-  if (!Number.isFinite(seconds) || seconds < 0 || unknown) return "--:--";
-  const wholeSeconds = Math.floor(seconds);
-  const hours = Math.floor(wholeSeconds / 3600);
-  const minutes = Math.floor((wholeSeconds % 3600) / 60);
-  const remainder = wholeSeconds % 60;
-  if (hours > 0) {
-    return `${hours}:${String(minutes).padStart(2, "0")}:${String(
-      remainder,
-    ).padStart(2, "0")}`;
-  }
-  return `${String(minutes).padStart(2, "0")}:${String(remainder).padStart(
-    2,
-    "0",
-  )}`;
 }
 
 function formatChapterTime(startMs: number) {

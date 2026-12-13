@@ -3,6 +3,8 @@ package episodecopilot
 import (
 	"context"
 	"errors"
+
+	"magicpodcast/internal/contentsearch"
 )
 
 var (
@@ -106,13 +108,26 @@ type EventType string
 
 const (
 	EventTypeContext     EventType = "context"
+	EventTypeEvidence    EventType = "library_evidence"
 	EventTypeStatus      EventType = "status"
 	EventTypeAnswerDelta EventType = "answer_delta"
 	EventTypeError       EventType = "error"
 	EventTypeComplete    EventType = "complete"
 )
 
+// LibraryFinding is scoped to the evidence list in the same event.
+type LibraryFinding struct {
+	Text   string `json:"text"`
+	Source int    `json:"source"`
+}
+
 type StreamEvent struct {
+	Finding             *LibraryFinding     `json:"finding,omitempty"`
+	RerankingStatus     string              `json:"reranking_status,omitempty"`
+	Evidence            []contentsearch.Hit `json:"evidence,omitempty"`
+	SemanticFailure     string              `json:"semantic_failure,omitempty"`
+	SemanticStatus      string              `json:"semantic_status,omitempty"`
+	verifyEvidence      func(context.Context) bool
 	Type                EventType     `json:"type"`
 	Stage               string        `json:"stage,omitempty"`
 	Message             string        `json:"message,omitempty"`

@@ -572,6 +572,7 @@ type fakeExecution struct {
 }
 
 type fakeRuntime struct {
+	coverageResult json.RawMessage
 	coverageAnswer *bool
 	mu             sync.Mutex
 	queue          []fakeExecution
@@ -608,6 +609,9 @@ func (f *fakeRuntime) CreateExecution(
 			answer = *f.coverageAnswer
 		}
 		raw, _ := json.Marshal(map[string]any{"sufficient": answer, "gaps": []string{}})
+		if f.coverageResult != nil {
+			raw = f.coverageResult
+		}
 		f.queue = append([]fakeExecution{{result: raw}}, f.queue...)
 	}
 	if len(f.queue) == 0 {
@@ -737,6 +741,9 @@ func (f *fakeRuntime) CancelExecution(
 	defer f.mu.Unlock()
 	f.cancelled = append(f.cancelled, id)
 	snapshot := f.snapshots[id]
+	if snapshot.CompletedAt != nil || snapshot.Status == codexruntime.StatusCancelled {
+		return codexruntime.CancellationResult{ExecutionID: id, Status: snapshot.Status}, nil
+	}
 	snapshot.Status = codexruntime.StatusCancelled
 	f.snapshots[id] = snapshot
 	if events := f.events[id]; events != nil {
