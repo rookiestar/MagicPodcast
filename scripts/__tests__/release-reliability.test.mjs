@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { capture, observationDuration, observe } from '../observe-production-release.mjs';
+import { capture, observe } from '../observe-production-release.mjs';
 const exec = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const scripts = path.join(root, 'scripts');
@@ -91,7 +91,7 @@ test('baseline capture stops on a wrong version or a replaced backend', async ()
   assert.equal(requests, 1);
 });
 
-test('post-deploy observation checks the original process and four requests over a full minute', async () => {
+test('post-deploy observation checks the original process and four requests every three seconds for 30 seconds', async () => {
   const run = observationRun;
   const sha = observationSha;
   const ready = observationReady;
@@ -105,9 +105,18 @@ test('post-deploy observation checks the original process and four requests over
   };
   const baseline = await capture(run, sha, { readProcess, get });
   const clock = { now: () => elapsed, delay: async ms => { elapsed += ms; }, log: () => {} };
-  assert.deepEqual(await observe(baseline, run, { ...clock, readProcess, get }), {
-    passed: 84, total: 84, elapsed: 60, failures: [],
+  const rounds = [];
+  assert.deepEqual(await observe(baseline, run, {
+    ...clock,
+    readProcess: async () => {
+      rounds.push(elapsed);
+      return processIdentity;
+    },
+    get,
+  }), {
+    passed: 44, total: 44, elapsed: 30, failures: [],
   });
+  assert.deepEqual(rounds, Array.from({ length: 11 }, (_, index) => index * 3000));
   await assert.rejects(observe(baseline, { ...run, runAttempt: '1' }), /different workflow run/);
 
   elapsed = 0;
@@ -130,59 +139,13 @@ test('post-deploy observation checks the original process and four requests over
       return get(url);
     },
   });
-  assert.equal(result.passed, 83);
-  assert.equal(result.elapsed, 60);
-  assert.match(result.failures[0], /\+12s.*HTTP 502/);
-  assert.match(result.failures[1], /\+30s backend process: Backend process changed/);
-  assert.match(result.failures.at(-1), /\+60s backend process/);
-});
-
-test('the short observation checks its final round and preserves the same request coverage', async () => {
-  let elapsed = 0;
-  const get = async url => {
-    if (url.endsWith('/ready')) return observationReady;
-    if (url.endsWith('/summary')) return { success: true, data: { counts: {} } };
-    return `/__magicpodcast/releases/${observationReady.release_id}/_next/static/page.js`;
-  };
-  const baseline = await capture(observationRun, observationSha, { readProcess: async () => processIdentity, get });
-  const result = await observe(baseline, observationRun, {
-    observationSeconds: 30,
-    readProcess: async () => elapsed < 30_000 ? processIdentity : { ...processIdentity, startedAt: 'restarted' },
-    get,
-    now: () => elapsed,
-    delay: async ms => { elapsed += ms; },
-    log: () => {},
-  });
   assert.deepEqual(result, {
-    passed: 44, total: 44, elapsed: 30,
-    failures: ['+30s backend process: Backend process changed (expected PID 11923, observed 11923)'],
+    passed: 43, total: 44, elapsed: 30,
+    failures: [
+      '+12s /api/v1/consumption/summary: HTTP 502',
+      '+30s backend process: Backend process changed (expected PID 11923, observed 11923)',
+    ],
   });
-  await assert.rejects(observe(baseline, observationRun, { observationSeconds: 15 }), /30 or 60/);
-});
-
-test('only a forward release consisting of eligible UI files can shorten observation', async t => {
-  const directory = await temp(t);
-  const git = async (...args) => (await exec('git', args, { cwd: directory })).stdout.trim();
-  await git('init', '-q');
-  const commit = async () => {
-    await git('add', '-A');
-    await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false',
-      'commit', '-qm', 'fixture change');
-    return git('rev-parse', 'HEAD');
-  };
-  await mkdir(path.join(directory, 'backend'));
-  await mkdir(path.join(directory, 'frontend/src/components'), { recursive: true });
-  await writeFile(path.join(directory, 'backend/api.go'), 'initial');
-  const original = await commit();
-  await writeFile(path.join(directory, 'frontend/src/components/Example.tsx'), 'UI change');
-  const uiOnly = await commit();
-  await writeFile(path.join(directory, 'backend/api.go'), 'backend change');
-  const backendChange = await commit();
-  assert.equal(await observationDuration(directory, original, uiOnly), 30);
-  assert.equal(await observationDuration(directory, original, backendChange), 60);
-  assert.equal(await observationDuration(directory, uiOnly, original), 60);
-  assert.equal(await observationDuration(directory, uiOnly, uiOnly), 60);
-  assert.equal(await observationDuration(directory, 'a'.repeat(40), uiOnly), 60);
 });
 
 test('CI sends only the selected merged commit for approval, once per CI run', async t => {
@@ -217,7 +180,7 @@ test('CI sends only the selected merged commit for approval, once per CI run', a
     assert.equal(result.code, 0, result.stderr);
     const dispatched = await readFile(calls, 'utf8');
     assert.equal(dispatched, shouldDispatch
-      ? `workflow run production-deploy.yml --repo test/repo --ref main -f commit_sha=${observationSha} -f observation=short\n`
+      ? `workflow run production-deploy.yml --repo test/repo --ref main -f commit_sha=${observationSha}\n`
       : '');
   }
 });
@@ -234,7 +197,7 @@ test('the observation job reads from the original deploy attempt on the same run
   ].join('\n'));
   const environment = {
     ...process.env, OBSERVATION_DIR: directory, DEPLOY_RUN_ID: '42', DEPLOY_RUN_ATTEMPT: '1',
-    GITHUB_RUN_ATTEMPT: '2', OBSERVATION_SECONDS: '30', DEPLOY_RUNNER: 'producer',
+    GITHUB_RUN_ATTEMPT: '2', DEPLOY_RUNNER: 'producer',
     FIXTURE_ARGS: argsFile,
   };
   const mismatch = await run('bash', ['-c', command], { env: { ...environment, RUNNER_NAME: 'different' } });
@@ -242,7 +205,7 @@ test('the observation job reads from the original deploy attempt on the same run
   assert.equal(existsSync(argsFile), false);
   const same = await run('bash', ['-c', command], { env: { ...environment, RUNNER_NAME: 'producer' } });
   assert.equal(same.code, 0, same.stderr);
-  assert.deepEqual(JSON.parse(await readFile(argsFile, 'utf8')), ['1', 'observe', path.join(directory, 'backend.json'), '30']);
+  assert.deepEqual(JSON.parse(await readFile(argsFile, 'utf8')), ['1', 'observe', path.join(directory, 'backend.json')]);
 });
 
 test('service launchers remove only the runner process marker', async t => {
