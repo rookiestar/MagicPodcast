@@ -114,12 +114,13 @@ class ComparisonLocatorProtocol(unittest.TestCase):
             CREATE TABLE podcasts(id INTEGER PRIMARY KEY, deleted_at TEXT);
             CREATE TABLE episode_artifact_sets(id INTEGER PRIMARY KEY, episode_id INTEGER, is_current INTEGER);
             CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY, episode_id INTEGER, current INTEGER,
-                source_kind TEXT, source_version TEXT, fragment_order INTEGER, text TEXT);
+                source_kind TEXT, source_version TEXT, fragment_order INTEGER, text TEXT,
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
             INSERT INTO podcasts VALUES (1, NULL);
             INSERT INTO episodes VALUES (7, 1, NULL, '节目');
             INSERT INTO episode_artifact_sets VALUES (1, 7, 1);
-            INSERT INTO content_search_fragments VALUES (1, 7, 1, 'transcript', 'artifact-1', 3, '授权原话甲。');
-            INSERT INTO content_search_fragments VALUES (2, 7, 1, 'transcript', 'artifact-1', 4, '授权原话乙。');
+            INSERT INTO content_search_fragments VALUES (1, 7, 1, 'transcript', 'artifact-1', 3, '授权原话甲。', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+            INSERT INTO content_search_fragments VALUES (2, 7, 1, 'transcript', 'artifact-1', 4, '授权原话乙。', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
             """)
 
     def test_resolves_authorized_locators_with_read_sources_criteria(self):
@@ -265,7 +266,8 @@ class LocalIndexLifecycle(unittest.TestCase):
             CREATE TABLE episodes(id INTEGER PRIMARY KEY,podcast_id INTEGER,deleted_at TEXT);
             CREATE TABLE podcasts(id INTEGER PRIMARY KEY,deleted_at TEXT);
             CREATE TABLE episode_artifact_sets(id INTEGER PRIMARY KEY,episode_id INTEGER,is_current INTEGER);
-            CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY,episode_id INTEGER,current INTEGER,source_kind TEXT,source_version TEXT,fragment_order INTEGER,text TEXT);
+            CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY,episode_id INTEGER,current INTEGER,source_kind TEXT,source_version TEXT,fragment_order INTEGER,text TEXT,
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
             INSERT INTO podcasts VALUES (1,NULL);
             INSERT INTO episodes VALUES (1,1,NULL);
             INSERT INTO episode_artifact_sets VALUES (1,1,1);
@@ -285,7 +287,9 @@ class LocalIndexLifecycle(unittest.TestCase):
 
     def publish(self, n, text, version="artifact-1"):
         self.write(
-            "INSERT OR REPLACE INTO content_search_fragments VALUES (?,1,1,'transcript',?,?,?)",
+            "INSERT OR REPLACE INTO content_search_fragments"
+            " (id, episode_id, current, source_kind, source_version, fragment_order, text)"
+            " VALUES (?,1,1,'transcript',?,?,?)",
             (n, version, n, text),
         )
 
@@ -325,8 +329,30 @@ class LocalIndexLifecycle(unittest.TestCase):
                     return (time.monotonic() - start) * 1000
             except (ConnectionRefusedError, FileNotFoundError):
                 pass
+            except sqlite3.OperationalError:
+                # A starting worker may still be recovering the index after an
+                # abrupt exit; transient lock messages retry within the window.
+                pass
             time.sleep(0.1)
-        self.fail("condition was not reached within deadline")
+        import traceback
+        frames = traceback.extract_stack()
+        caller = frames[-3] if len(frames) >= 3 else frames[-1]
+        try:
+            from persona_semantics import rpc as debug_rpc, read_sources
+            live = self.root / "a.sock"
+            debug = debug_rpc(live, {"op": "status"})
+            state = {k: debug[k] for k in ("ready", "eligible", "links_reconciled", "state", "stalled", "backlog") if k in debug}
+            texts, links = read_sources(Path(self.root) / "corpus.sqlite")
+            state["source_rows"] = sorted(links.keys())
+            with sqlite3.connect(Path(self.root) / "corpus.sqlite") as v:
+                state["fragments"] = v.execute(
+                    "SELECT id, source_version, fragment_order, substr(text,1,12) FROM content_search_fragments ORDER BY id").fetchall()
+                state["artifact_sets"] = v.execute(
+                    "SELECT * FROM episode_artifact_sets").fetchall()
+            mapped = debug_rpc(live, {"op": "status"})
+        except Exception as debug_error:
+            state = repr(debug_error)
+        self.fail(f"condition not reached (called from {caller.filename.split('/')[-1]}:{caller.lineno}); server: {state}")
 
     def activate(self, socket):
         return subprocess.run(
@@ -372,6 +398,88 @@ class LocalIndexLifecycle(unittest.TestCase):
             self.assertTrue(all(shape[1] == 512 for shape in first.result()))
             self.assertTrue(all(shape[1] == 512 for shape in second.result()))
             self.assertEqual(writer.result(), [8, 8, 8])
+
+    def test_incremental_reconciliation_drill(self):
+        """Incremental passes match a full reconcile and skip unrelated writes."""
+        first = self.root / "a.sock"
+        texts = {
+            1: "演练第一段的授权原话。",
+            2: "演练第二段的授权原话。",
+            3: "演练第三段的授权原话。",
+        }
+        self.publish(1, texts[1])
+        self.start(first, 480)
+        self.wait(lambda: self.rank(first, texts[1]) is not None)
+
+        baseline_stats = rpc(first, {"op": "status"})["reconcile"]
+        full_scans_before = baseline_stats["full_scans"]
+
+        # Unrelated writes (a scheduler-style table outside the fragments)
+        # must not trigger a full read.
+        self.write("CREATE TABLE IF NOT EXISTS queue_demo(id INTEGER PRIMARY KEY, state TEXT)")
+        for n in range(3):
+            self.write("INSERT INTO queue_demo VALUES (?, 'running')", (n,))
+            time.sleep(1.1)  # let two data_version changes tick through
+        stats = rpc(first, {"op": "status"})["reconcile"]
+        self.assertEqual(full_scans_before, stats["full_scans"])
+        self.assertGreater(stats["incremental_scans"], baseline_stats["incremental_scans"])
+
+        # Publish, replace, switch artifact version, and correct — the
+        # incremental pass must track each one.
+        self.publish(2, texts[2])
+        self.wait(lambda: self.rank(first, texts[2]) is not None, 65)
+        self.publish(2, "演练第二段替换后的原话。", version="artifact-1")
+        self.wait(lambda: self.rank(first, "演练第二段替换后的原话。") is not None, 65)
+        self.write(
+            "INSERT INTO episode_artifact_sets VALUES (2, 1, 0)"
+        )
+        self.write("UPDATE episode_artifact_sets SET is_current=0 WHERE id=1")
+        self.write("UPDATE episode_artifact_sets SET is_current=1 WHERE id=2")
+        self.publish(2, "演练第二段切换产物版本后的原话。", version="artifact-2")
+        # After the switch only the current artifact version is eligible: the
+        # old fragment leaves the mapping and the new one enters it.
+        self.wait(
+            lambda: self.rank(first, "演练第二段切换产物版本后的原话。") is not None,
+            65,
+        )
+        # The artifact switch is invisible to the watermark by design; the
+        # full backstop (here forced) prunes the stale link.
+        rpc(first, {"op": "reconcile_now"})
+        self.wait(
+            lambda: (
+                rpc(first, {"op": "status"})["links_reconciled"]
+                and rpc(first, {"op": "status"})["ready"] == 1
+            ),
+            65,
+        )
+
+        # Publish a fourth fragment, then delete its row outright: the delete
+        # is invisible to the watermark, so the full backstop prunes it.
+        self.publish(4, "演练第四段稍后删除。", version="artifact-2")
+        self.wait(lambda: self.rank(first, "演练第四段稍后删除。") is not None, 65)
+        self.write("DELETE FROM content_search_fragments WHERE id=4")
+        rpc(first, {"op": "reconcile_now"})
+        # The row delete is invisible to the watermark: the forced full pass
+        # prunes the link. (The text vector itself is kept by design —
+        # unchanged text may reuse it.) The link, not the vector, is what
+        # makes a passage visible to readers.
+        self.wait(
+            lambda: (
+                rpc(first, {"op": "status"})["links_reconciled"]
+                and rpc(first, {"op": "status"})["ready"] == 1
+                and rpc(first, {"op": "status"})["backlog"] == 0
+            ),
+            65,
+        )
+        status = rpc(first, {"op": "status"})
+        self.assertEqual(1, status["ready"], status)
+        self.assertEqual(0, status["backlog"], status)
+        self.assertFalse(status["stalled"], status)
+        # Unrelated writes never triggered a full scan: exactly two full
+        # passes ran, both forced by the drill's reconcile_now calls.
+        self.assertEqual(
+            full_scans_before + 2, status["reconcile"]["full_scans"], status
+        )
 
     def test_write_blocking_reports_stall_and_catches_up_without_restart(self):
         """A held write lock must be visible, retried, and recovered in place."""
@@ -448,6 +556,10 @@ class LocalIndexLifecycle(unittest.TestCase):
         p.send_signal(signal.SIGKILL)
         p.wait(timeout=5)
         self.publish(3, "中断期间已发布的发言")
+        with sqlite3.connect(self.db) as verify:
+            print("DEBUG source after publish(3):", verify.execute(
+                "SELECT id FROM content_search_fragments ORDER BY id").fetchall(),
+                file=sys.stderr, flush=True)
         self.start(first, 480)
         self.wait(lambda: self.rank(self.live, "中断期间已发布的发言") is not None)
         with sqlite3.connect(self.index) as db:
