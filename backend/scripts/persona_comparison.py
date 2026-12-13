@@ -9,6 +9,14 @@ import re
 WORDS = re.compile(r"[a-z0-9]+|(?=([\u3400-\u9fff]{2}))")
 
 
+class RPCCodedError(RuntimeError):
+    """Carries a stable error code through the RPC error field."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
 def words(text):
     return collections.Counter(m[1] or m[0] for m in WORDS.finditer(text.lower()))
 
@@ -19,6 +27,8 @@ def comparison_sources(index, database, request, connected):
     if not 1 <= len(sides) <= 2 or not docs or not index.reranker or not index.reranker.shortlist:
         raise ValueError("comparison search unavailable")
     # Input order is the stable source locator order supplied by the caller.
+    if any(not d.get("text") for d in docs):
+        raise RPCCodedError("comparison_index_incomplete")
     keys = [hashlib.sha256(d["text"].encode()).hexdigest() for d in docs]
     with database(index.path) as db:
         blobs = dict(db.execute(
@@ -61,7 +71,7 @@ def comparison_sources(index, database, request, connected):
         chosen = list(dict.fromkeys(local + order))[:20]
         passages = [docs[i]["text"] + " 《" + docs[i]["title"] + "》" for i in chosen]
         if not index.reranker.lock.acquire(timeout=.15):
-            raise RuntimeError("local ranker busy")
+            raise RPCCodedError("ranker_busy")
         try:
             ranked = index.reranker.shortlist.score_candidates(
                 query, passages, list(range(len(chosen))), [], connected

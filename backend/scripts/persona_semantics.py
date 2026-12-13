@@ -20,9 +20,12 @@ import time
 from pathlib import Path
 
 from persona_reranker import comparison_facets
-from persona_comparison import comparison_sources
+from persona_comparison import RPCCodedError, comparison_sources
 
 MODEL_SHA = "354763b9b1357bc9c44f62c6be2276321081ed2567773608c0d0785b61d5a026"
+# Local RPC request cap; an over-limit line is classified by size before any
+# JSON parsing so oversized requests get their own error code.
+CLASSIFY_LIMIT = 10 << 20
 PREFIX = "为这个句子生成表示以用于检索相关文章："
 CURRENT_FROM = """
 FROM content_search_fragments f
@@ -156,6 +159,29 @@ class Encoder:
             return self.encode(views, query=True)
         finally:
             self.waiting.clear()
+
+
+def comparison_passage_texts(index, locators):
+    """Resolve authorized locators against the read-only library.
+
+    Criteria match read_sources exactly (current fragments of visible
+    episodes under the current artifact set). A locator that no longer
+    resolves stays in place with empty text and fails the comparison closed
+    instead of silently ranking a different passage.
+    """
+    texts = []
+    with contextlib.closing(
+        sqlite3.connect(index.source.as_uri() + "?mode=ro", uri=True, timeout=3)
+    ) as db:
+        for entry in locators:
+            row = db.execute(
+                "SELECT f.text "
+                + CURRENT_FROM
+                + " AND f.episode_id=? AND f.source_version=? AND f.fragment_order=?",
+                (entry["episode"], entry["source_version"], entry["fragment_order"]),
+            ).fetchone()
+            texts.append({"episode": entry["episode"], "title": entry.get("title", ""), "text": row[0] if row else ""})
+    return texts
 
 
 class TranscriptIndex:
@@ -370,6 +396,9 @@ class TranscriptIndex:
                 "reranker": self.reranker is not None,
             }
         if op == "comparison_sources":
+            if not isinstance(request.get("passages"), list) or not isinstance(request.get("sides"), list):
+                raise RPCCodedError("invalid_request")
+            request["passages"] = comparison_passage_texts(self, request["passages"])
             return comparison_sources(self, index, request, connected)
         if op == "rerank":
             if not self.reranker:
@@ -562,7 +591,10 @@ def main():
         def handle(self):
             try:
                 self.connection.settimeout(10)
-                request = json.loads(self.rfile.readline(10 << 20))
+                line = self.rfile.readline(CLASSIFY_LIMIT)
+                if len(line) >= CLASSIFY_LIMIT and not line.endswith(b"\n"):
+                    raise RPCCodedError("request_too_large")
+                request = json.loads(line)
 
                 def connected():
                     readable, _, _ = select.select([self.connection], [], [], 0)
@@ -581,7 +613,7 @@ def main():
                 )
                 reply = state.handle(request, connected, preview)
             except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error) as exc:
-                reply = {"error": type(exc).__name__}
+                reply = {"error": getattr(exc, "code", None) or type(exc).__name__}
             try:
                 self.wfile.write((json.dumps(reply, allow_nan=False) + "\n").encode())
             except (BrokenPipeError, ConnectionResetError):

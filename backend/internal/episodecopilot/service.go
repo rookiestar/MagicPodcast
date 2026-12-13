@@ -311,8 +311,15 @@ func (s *Service) run(
 		} else if len(library.Hits) > 0 {
 			libraryMessage = fmt.Sprintf("已检索到 %d 条已确认发言。", len(library.Hits))
 		}
-		if library.Coverage.Comparison == "unavailable" && librarySearchError == nil {
-			libraryMessage += " 跨集补查暂不可用，已保留首轮检索结果。"
+		switch library.Coverage.Comparison {
+		case "oversized":
+			libraryMessage += " 跨集补查请求超出本机处理上限，已保留首轮检索结果。"
+		case "busy":
+			libraryMessage += " 跨集补查排序忙或超时，已保留首轮检索结果。"
+		case "unavailable":
+			if librarySearchError == nil {
+				libraryMessage += " 跨集补查暂不可用，已保留首轮检索结果。"
+			}
 		}
 		if !activities.announce(
 			ctx,

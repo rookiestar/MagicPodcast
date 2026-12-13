@@ -10,6 +10,14 @@ var (
 	ErrInvalidRequest = errors.New("invalid content search request")
 	ErrStaleDocument  = errors.New("content search document is superseded")
 	ErrSearchFailed   = errors.New("content search failed")
+
+	// Comparison follow-up failures carry distinct causes: the reader must be
+	// able to tell an oversized or malformed request from a busy or timed-out
+	// local ranker instead of one generic "unavailable".
+	ErrComparisonOversized   = errors.New("comparison request exceeds the local size limit")
+	ErrComparisonInvalid     = errors.New("comparison request was malformed")
+	ErrComparisonIncomplete  = errors.New("comparison passages are no longer current")
+	ErrRankerBusy            = errors.New("local ranker busy or timed out")
 )
 
 const (

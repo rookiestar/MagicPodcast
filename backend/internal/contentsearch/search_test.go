@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -318,4 +319,45 @@ func hitKeys(hits []Hit) []string {
 		out = append(out, fmt.Sprintf("%d:%s:%d", hit.EpisodeID, hit.SourceVersion, hit.FragmentOrder))
 	}
 	return out
+}
+
+func TestComparisonSourcesMapsDistinctWorkerErrors(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "rank.sock")
+	replies := map[string]string{
+		"request_too_large":           ErrComparisonOversized.Error(),
+		"invalid_request":             ErrComparisonInvalid.Error(),
+		"ranker_busy":                 ErrRankerBusy.Error(),
+		"comparison_index_incomplete": ErrComparisonIncomplete.Error(),
+	}
+	for code, _ := range replies {
+		server, err := net.Listen("unix", socket)
+		require.NoError(t, err)
+		go func(code string) {
+			conn, err := server.Accept()
+			if err != nil {
+				return
+			}
+			buffer := make([]byte, 1<<20)
+			n, _ := conn.Read(buffer)
+			_ = n
+			conn.Write([]byte(`{"error":"` + code + `"}` + "\n"))
+			conn.Close()
+		}(code)
+		service := &Service{semanticSocket: socket}
+		_, err = service.ComparisonSources(context.Background(),
+			ComparisonCorpus{personID: 1, documents: []Hit{{EpisodeID: 1, SourceVersion: "v1", FragmentOrder: 1}}},
+			[]ComparisonSide{{Episode: 1, Query: "需求"}})
+		server.Close()
+		switch code {
+		case "request_too_large":
+			require.ErrorIs(t, err, ErrComparisonOversized, code)
+		case "invalid_request":
+			require.ErrorIs(t, err, ErrComparisonInvalid, code)
+		case "ranker_busy":
+			require.ErrorIs(t, err, ErrRankerBusy, code)
+		case "comparison_index_incomplete":
+			require.ErrorIs(t, err, ErrComparisonIncomplete, code)
+		}
+	}
 }
