@@ -20,10 +20,10 @@ type ComparisonCorpus struct {
 // ComparisonLocation supplies episode routing metadata without exposing quoted
 // text, adjacent speakers, or an editable list of authorized source documents.
 type ComparisonLocation struct {
-	EpisodeID                          uint
+	EpisodeID                   uint
 	EpisodeTitle, SourceVersion string
-	StartMS                            int64
-	FragmentOrder                      int
+	StartMS                     int64
+	FragmentOrder               int
 }
 
 func (c ComparisonCorpus) Locations() []ComparisonLocation {
