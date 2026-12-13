@@ -219,10 +219,8 @@ export default function EpisodeCopilotPanel({
   const pendingWithdrawal = useRef(false);
   const answerRef = useRef("");
   const evidenceRef = useRef<EpisodeLibraryEvidence[]>([]);
-  const phaseRef = useRef(phase);
   answerRef.current = answer;
   evidenceRef.current = evidence;
-  phaseRef.current = phase;
   const copyTimer = useRef<number | null>(null);
   const conversationRef = useRef<HTMLDivElement | null>(null);
   const currentAnswerRef = useRef<HTMLDivElement | null>(null);
