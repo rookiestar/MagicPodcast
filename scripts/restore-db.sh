@@ -77,12 +77,16 @@ if [ -z "$LSOF_BIN" ] || ! command -v "$LSOF_BIN" >/dev/null 2>&1; then
   echo "Refusing to restore without lsof port verification." >&2
   exit 1
 fi
-if "$LSOF_BIN" -i :8080 -P -n 2>/dev/null | grep -q "LISTEN" ||
-  "$LSOF_BIN" -i :3000 -P -n 2>/dev/null | grep -q "LISTEN"; then
-  echo "Refusing to restore while MagicPodcast ports are in use."
-  echo "Stop services first with: $PROJECT_DIR/scripts/stop.sh"
-  exit 1
+ports=(8080 3000)
+if [ -f "${MAGICPODCAST_RELEASE_ROOT:-$PROJECT_DIR/.magicpodcast-releases}/rolling-targets.json" ]; then
+  ports+=(13001 18081 13002 18082)
 fi
+for port in "${ports[@]}"; do
+  if "$LSOF_BIN" -i :"$port" -P -n 2>/dev/null | grep -q "LISTEN"; then
+    echo "Refusing to restore while MagicPodcast port $port is in use."
+    exit 1
+  fi
+done
 
 mkdir -p "$(dirname "$DB_PATH")"
 

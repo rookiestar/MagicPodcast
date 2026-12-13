@@ -216,6 +216,12 @@ if [ "$FRONTEND_MODE" != "production" ] && [ "$FRONTEND_MODE" != "development" ]
     exit 1
 fi
 
+if [ "$FRONTEND_MODE" = production ] &&
+   [ -f "${MAGICPODCAST_RELEASE_ROOT:-$PROJECT_DIR/.magicpodcast-releases}/rolling-targets.json" ]; then
+    print_error "生产由双版本发布流程及 supervisor 管理，旧启动命令不能用于当前服务。" >&2
+    exit 1
+fi
+
 # Compatibility guard for a supervisor process that was already running when
 # this script was updated. A publisher with the matching owner context may
 # start the pair; any other start attempt must not resurrect the old release

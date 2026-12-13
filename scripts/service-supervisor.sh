@@ -23,6 +23,7 @@ SUPERVISE_TUNNEL="${MAGICPODCAST_SUPERVISE_TUNNEL:-false}"
 BACKEND_DIR="$PROJECT_DIR/backend"
 FRONTEND_DIR="$PROJECT_DIR/frontend"
 CURRENT_RELEASE_FILE="$PROJECT_DIR/.magicpodcast-releases/current.env"
+ROLLING_TARGETS="${MAGICPODCAST_RELEASE_ROOT:-$PROJECT_DIR/.magicpodcast-releases}/rolling-targets.json"
 
 fail() {
   echo "supervisor failed: $1" >&2
@@ -166,6 +167,28 @@ check_once() {
   local failure_count="$1"
   local backend="down"
   local frontend="down"
+
+  if [ -f "$ROLLING_TARGETS" ]; then
+    if node "$SCRIPT_DIR/rolling-production.mjs" verify >> "$LOG_FILE" 2>&1; then
+      write_status healthy "$failure_count" ready ready "$(tunnel_state)"
+      return 0
+    fi
+    # Use the same lock as publish/rollback, and never adopt a held migration
+    # window from a supervisor cycle.
+    if ! production_maintenance_inspect >/dev/null 2>&1 && production_maintenance_begin deploy; then
+      local recovered=false
+      if node "$SCRIPT_DIR/rolling-production.mjs" recover >> "$LOG_FILE" 2>&1; then
+        recovered=true
+      fi
+      production_maintenance_finish || return 1
+      if [ "$recovered" = true ]; then
+        write_status recovered 0 ready ready "$(tunnel_state)"
+        return 0
+      fi
+    fi
+    write_status degraded "$((failure_count + 1))" "$backend" "$frontend" "$(tunnel_state)"
+    return 1
+  fi
 
   if probe_backend; then backend="ready"; fi
   if probe_frontend; then frontend="ready"; fi

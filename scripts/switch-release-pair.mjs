@@ -31,7 +31,7 @@ async function get(port, route) {
   return result;
 }
 
-async function verify(portFront, portBack, pair, profile) {
+export async function verifyRelease(portFront, portBack, pair, profile, assetPort = portFront) {
   const [frontendReady, backendReady, discovery] = await Promise.all([
     get(portFront, '/ready').then(result => result.json()),
     get(portBack, '/ready').then(result => result.json()),
@@ -49,15 +49,15 @@ async function verify(portFront, portBack, pair, profile) {
   const assetPath = discovery.match(/\/__magicpodcast\/releases\/[A-Za-z0-9_-]+\/_next\/static\/[^\s"<>]+\.js/g)
     ?.find(path => path.startsWith(prefix));
   if (!assetPath) throw new Error('Discovery does not serve the release assets');
-  const asset = await get(portFront, assetPath);
+  const asset = await get(assetPort, assetPath);
   await asset.body?.cancel();
 }
 
-async function verifyPublished(port, pair, profile) {
+export async function verifyPublished(port, pair, profile) {
   let error;
   for (let attempt = 0; attempt < 8; attempt++) {
     try {
-      await verify(port, port, pair, profile);
+      await verifyRelease(port, port, pair, profile);
       return;
     } catch (failure) {
       error = failure;
@@ -67,10 +67,10 @@ async function verifyPublished(port, pair, profile) {
   throw error;
 }
 
-async function replaceFile(file, value) {
+export async function replaceFile(file, value) {
   const staging = `${file}.${process.pid}.pending`;
   try {
-    await writeFile(staging, value, { flag: 'wx', mode: 0o644 });
+    await writeFile(staging, value, { flag: 'wx', mode: 0o600 });
     await rename(staging, file);
   } finally {
     await unlink(staging).catch(error => { if (error.code !== 'ENOENT') throw error; });
@@ -99,7 +99,7 @@ export async function switchReleasePair(config) {
     const before = await readFile(targetFile, 'utf8');
     if (before !== releaseTargetFile(previous)) throw new Error('The routing file does not match the expected incumbent');
     await verifyPublished(ingressPort, previous, profile);
-    await verify(candidate.frontendPort, candidate.backendPort, candidate, profile);
+    await verifyRelease(candidate.frontendPort, candidate.backendPort, candidate, profile);
     try {
       await replaceFile(targetFile, releaseTargetFile(candidate));
       await verifyPublished(ingressPort, candidate, profile);

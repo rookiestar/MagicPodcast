@@ -33,6 +33,12 @@ cd "$PROJECT_DIR"
 
 sleep "$STARTUP_DELAY"
 
+if [ -f "${MAGICPODCAST_RELEASE_ROOT:-$PROJECT_DIR/.magicpodcast-releases}/rolling-targets.json" ]; then
+  # The supervisor does verified rolling recovery under the release lock.
+  log "Rolling release state exists; startup is owned by the supervisor."
+  exit 0
+fi
+
 if is_backend_healthy && is_frontend_healthy; then
   log "Services already healthy; startup skipped."
   log "=== MagicPodcast launchd startup complete ==="

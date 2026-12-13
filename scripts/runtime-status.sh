@@ -23,7 +23,12 @@ print_job com.magicpodcast.supervisor
 print_job com.magicpodcast.backup
 print_job com.cloudflare.cloudflared
 
-for port in 3000 8080 8088; do
+frontend_port=3000
+backend_port=8080
+if [ -f "${MAGICPODCAST_RELEASE_ROOT:-$PROJECT_DIR/.magicpodcast-releases}/rolling-targets.json" ]; then
+  read -r frontend_port backend_port <<< "$(node "$PROJECT_DIR/scripts/rolling-production.mjs" ports)"
+fi
+for port in "$frontend_port" "$backend_port" 8088; do
   listener="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)"
   if [ -n "$listener" ]; then
     echo "port_$port=listening"
@@ -33,8 +38,8 @@ for port in 3000 8080 8088; do
   fi
 done
 
-live="$(curl --silent --show-error --max-time 5 http://127.0.0.1:8080/live 2>/dev/null || true)"
-ready="$(curl --silent --show-error --max-time 5 http://127.0.0.1:8080/ready 2>/dev/null || true)"
+live="$(curl --silent --show-error --max-time 5 "http://127.0.0.1:$backend_port/live" 2>/dev/null || true)"
+ready="$(curl --silent --show-error --max-time 5 "http://127.0.0.1:$backend_port/ready" 2>/dev/null || true)"
 echo "live=${live:-unavailable}"
 echo "ready=${ready:-unavailable}"
 

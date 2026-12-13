@@ -8,13 +8,18 @@ const routes = ['/ready', '/discovery', '/api/v1/consumption/summary'];
 const maxExamples = 24;
 const asset = /\/__magicpodcast\/releases\/[A-Za-z0-9_-]+\/_next\/static\/[^\s"<>]+\.js/;
 
-export async function recordContinuity(origin, file, command, { interval = 1000, timeout = 2000 } = {}) {
-  const base = new URL(origin);
-  if (!['https:', 'http:'].includes(base.protocol) || base.username || base.password) throw new Error('Invalid probe origin');
+export async function recordContinuity(origin, file, command, {
+  interval = 1000, timeout = 2000, extraOrigins = [], followupMs = 0, requireHealthyStart = false,
+} = {}) {
+  const origins = [origin, ...extraOrigins].map(value => {
+    const base = new URL(value);
+    if (!['https:', 'http:'].includes(base.protocol) || base.username || base.password) throw new Error('Invalid probe origin');
+    return base;
+  });
   const report = { startedAt: new Date().toISOString(), finishedAt: null, rounds: 0, requests: 0,
     failedRequests: 0, failures: [], previousAssetChecked: false, deploymentExit: null };
-  let previousAsset;
-  async function probe(route, type, rememberAsset = false) {
+  const previousAssets = new Map();
+  async function probe(base, route, type, rememberAsset = false) {
     try {
       const response = await fetch(new URL(route, base), {
         redirect: 'error', signal: AbortSignal.timeout(timeout),
@@ -29,7 +34,7 @@ export async function recordContinuity(origin, file, command, { interval = 1000,
         const html = await response.text();
         const match = html.match(asset);
         if (!match) return { route, error: 'versioned_asset_missing' };
-        if (rememberAsset) previousAsset = match[0];
+        if (rememberAsset) previousAssets.set(base, match[0]);
       } else {
         const data = await response.json();
         if (route === '/ready' ? data.status !== 'ok' : data.success !== true || !data.data?.counts) {
@@ -51,32 +56,50 @@ export async function recordContinuity(origin, file, command, { interval = 1000,
   }
 
   async function round(rememberAsset = false) {
-    addFailures(await Promise.all(routes.map(route => probe(route, undefined, rememberAsset))));
+    addFailures(await Promise.all(origins.flatMap(base => routes.map(async route => {
+      const failure = await probe(base, route, undefined, rememberAsset);
+      return failure && { ...failure, origin: base.origin };
+    }))));
     report.rounds++;
   }
 
   await round(true);
-  let done = false;
-  const child = spawn(command[0], command.slice(1), { stdio: 'inherit' });
-  const deployment = new Promise(resolve => {
-    child.once('error', () => resolve(127));
-    child.once('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
-  }).then(code => { done = true; return code; });
-  while (!done) {
-    await Promise.race([sleep(interval, undefined, { ref: false }), deployment]);
-    if (!done) await round();
+  if (requireHealthyStart && report.failedRequests > 0) {
+    report.deploymentExit = 1;
+  } else {
+    let done = false;
+    const child = spawn(command[0], command.slice(1), { stdio: 'inherit' });
+    const deployment = new Promise(resolve => {
+      child.once('error', () => resolve(127));
+      child.once('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
+    }).then(code => { done = true; return code; });
+    while (!done) {
+      await Promise.race([sleep(interval, undefined, { ref: false }), deployment]);
+      if (!done) await round();
+    }
+    report.deploymentExit = await deployment;
+    await round();
+    if (report.deploymentExit === 0 && followupMs > 0) {
+      const deadline = Date.now() + followupMs;
+      do {
+        await sleep(Math.max(0, Math.min(interval, deadline - Date.now())));
+        await round();
+      } while (Date.now() < deadline);
+    }
   }
-  report.deploymentExit = await deployment;
-  await round();
-  if (previousAsset) {
+  if (previousAssets.size > 0) {
     report.previousAssetChecked = true;
-    addFailures([await probe(previousAsset, 'asset')]);
+    addFailures(await Promise.all([...previousAssets].map(async ([base, path]) => {
+      const failure = await probe(base, path, 'asset');
+      return failure && { ...failure, origin: base.origin };
+    })));
   }
   report.finishedAt = new Date().toISOString();
   try {
     await mkdir(dirname(file), { recursive: true });
     await writeFile(file, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
   } catch (error) {
+    if (requireHealthyStart) throw error;
     console.error(`Could not persist cutover evidence: ${error.message}`);
   }
   return report;
@@ -89,7 +112,13 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     process.exitCode = 2;
   } else {
     try {
-      const report = await recordContinuity(origin, file, command);
+      const requireContinuity = process.env.MAGICPODCAST_ROLLING_RELEASE === 'true';
+      const clientOrigin = process.env.MAGICPODCAST_CUTOVER_CLIENT_ORIGIN;
+      const report = await recordContinuity(origin, file, command, {
+        extraOrigins: clientOrigin ? [clientOrigin] : [],
+        followupMs: requireContinuity ? 60000 : 0,
+        requireHealthyStart: requireContinuity,
+      });
       const summary = `Cutover probes: ${report.requests} requests, ${report.failedRequests} failures, ${report.rounds} rounds.`;
       console.log(summary);
       if (report.failedRequests && process.env.GITHUB_ACTIONS) console.log(`::warning::${summary}`);
@@ -98,7 +127,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
           console.error(`Could not write cutover summary: ${error.message}`);
         });
       }
-      process.exitCode = report.deploymentExit;
+      process.exitCode = report.deploymentExit || (requireContinuity && report.failedRequests ? 1 : 0);
     } catch (error) {
       console.error(error.message);
       process.exitCode = 1;
