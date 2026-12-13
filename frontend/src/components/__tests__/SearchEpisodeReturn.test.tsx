@@ -5,6 +5,7 @@ import SearchSidebar from "@/components/SearchSidebar";
 import EpisodeDetailPage from "@/components/inbox/EpisodeDetailPage";
 import { CompletionUndoProvider } from "@/components/inbox/CompletionUndoProvider";
 import { useEpisodeReturnRestoration, useLocationHref } from "@/lib/navigation";
+import { getSearchHistory } from "@/lib/searchHistoryState";
 import type { SearchData } from "@/types";
 
 const api = vi.hoisted(() => ({ search: vi.fn(), getItem: vi.fn() }));
@@ -29,6 +30,14 @@ vi.mock("next/link", () => ({
     },
   ),
 }));
+
+function installSearchHistoryStorage() {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+}
 
 function makeResults(label: string): Partial<SearchData> {
   return {
@@ -58,11 +67,7 @@ function SearchAndDetail() {
 describe("return to standalone search results", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    const storage = new Map<string, string>();
-    vi.stubGlobal("localStorage", {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => storage.set(key, value),
-    });
+    installSearchHistoryStorage();
     window.history.replaceState({}, "", "/search?type=episodes");
     api.getItem.mockImplementation(async (id) => ({ episode_id: id }));
     api.search.mockReset().mockResolvedValueOnce({ data: makeResults("旧") });
@@ -124,5 +129,38 @@ describe("return to standalone search results", () => {
     fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
     await screen.findByRole("link", { name: /新单集 12/ });
     expect(api.search).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("SearchSidebar input method composition", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    installSearchHistoryStorage();
+    window.history.replaceState({}, "", "/search");
+    api.search.mockReset().mockResolvedValue({ data: { podcasts: [], episodes: [] } });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([true, false])("only records confirmed text (standalone=%s)", async (standalone) => {
+    render(<SearchSidebar isOpen standalone={standalone} onClose={vi.fn()} />);
+    const input = screen.getByRole("textbox", { name: "搜索节目和单集" });
+
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: "ai'sen'zhe" } });
+    await act(async () => vi.runOnlyPendingTimersAsync());
+
+    fireEvent.compositionEnd(input, { data: "埃森哲", target: { value: "埃森哲" } });
+    fireEvent.change(input, { target: { value: "埃森哲" } });
+    await act(async () => vi.runOnlyPendingTimersAsync());
+
+    fireEvent.change(input, { target: { value: "" } });
+
+    expect(getSearchHistory()).toEqual(["埃森哲"]);
+    expect(screen.getByRole("button", { name: "埃森哲" })).toBeInTheDocument();
+    expect(api.search.mock.calls.map(([params]) => params.q)).toEqual(["埃森哲"]);
   });
 });
