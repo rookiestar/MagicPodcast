@@ -25,14 +25,16 @@ class Evaluation(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(score(rows[:18] + [dict(cross, **change), rows[-1]], categories)["gate"])
 
-    def test_effective_answer_uses_the_reviewed_painted_text(self):
+    def test_effective_answer_defaults_to_what_the_reader_could_see(self):
+        text = "回答了问题并引用原文"
         attempts = [
             {
                 "attempt": "trial",
                 "paragraphs": [
                     {"ms": 120, "text": "正在搜索"},
-                    {"ms": 950, "text": "回答了问题并引用原文"},
+                    {"ms": 950, "text": text},
                 ],
+                "viewport_paragraphs": [{"ms": 1800, "text": text}],
             }
         ]
         review = {
@@ -44,19 +46,309 @@ class Evaluation(unittest.TestCase):
         }
         with self.assertRaises(ValueError):
             module["apply_frame_reviews"](attempts, [review])
-        review["paragraph_sha256"] = hashlib.sha256(
-            "回答了问题并引用原文".encode()
-        ).hexdigest()
-        module["apply_frame_reviews"](attempts, [review])
-        self.assertEqual(950, attempts[0]["effective_answer_ms"])
-        review["frame_source"] = "viewport_paragraphs"
-        with self.assertRaises(ValueError):
-            module["apply_frame_reviews"](attempts, [review])
-        attempts[0]["viewport_paragraphs"] = [
-            {"ms": 1800, "text": "回答了问题并引用原文"}
-        ]
+        review["paragraph_sha256"] = hashlib.sha256(text.encode()).hexdigest()
         module["apply_frame_reviews"](attempts, [review])
         self.assertEqual(1800, attempts[0]["effective_answer_ms"])
+        self.assertEqual("viewport_paragraphs", attempts[0]["effective_answer_source"])
+        self.assertNotIn("effective_answer_gap", attempts[0])
+        review["frame_source"] = "paragraphs"
+        module["apply_frame_reviews"](attempts, [review])
+        self.assertEqual(950, attempts[0]["effective_answer_ms"])
+        review["frame_source"] = "timeline"
+        with self.assertRaises(ValueError):
+            module["apply_frame_reviews"](attempts, [review])
+
+    def test_offscreen_painted_text_does_not_stop_the_first_answer_clock(self):
+        text = "先完成排版、很久后才进入可见区的正文"
+        row = {
+            "attempt": "late",
+            "question": "q",
+            "actual_path": "library",
+            "paragraphs": [{"ms": 10, "text": text}],
+            "viewport_paragraphs": [{"ms": 35000, "text": text}],
+        }
+        review = {
+            "attempt": "late",
+            "status": "supported",
+            "reviewer": "评阅人",
+            "reason": "该段回答了问题并带有正确出处",
+            "paragraph_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        }
+        module["apply_frame_reviews"]([row], [review])
+        self.assertEqual(35000, row["effective_answer_ms"])
+        categories = {"q": "exact"}
+        score = module["library_answer_budgets"]([row], categories)
+        self.assertEqual(0, score["within_budget"])
+        self.assertFalse(score["gate"])
+        cross_score = module["library_answer_budgets"]([row], {"q": "cross"})
+        self.assertEqual(1, cross_score["within_budget"])
+        self.assertEqual(40000, cross_score["by_type"]["cross_episode"]["limit_ms"])
+        # Without a confirmed answering paragraph the round stays unproven
+        # even though related text was painted in time.
+        late_review = dict(review, status="no_supported_answer")
+        module["apply_frame_reviews"]([row], [late_review])
+        self.assertIsNone(row["effective_answer_ms"])
+        self.assertFalse(module["library_answer_budgets"]([row], {"q": "cross"})["gate"])
+
+    def test_layout_only_records_stay_missing_without_falling_back(self):
+        text = "只排版、从未可见的正文"
+        row = {
+            "attempt": "hidden",
+            "question": "q",
+            "actual_path": "library",
+            "paragraphs": [{"ms": 10, "text": text}],
+            "viewport_paragraphs": [],
+        }
+        review = {
+            "attempt": "hidden",
+            "status": "supported",
+            "reviewer": "评阅人",
+            "reason": "文字确实存在,但从未进入可见区",
+            "paragraph_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        }
+        module["apply_frame_reviews"]([row], [review])
+        self.assertIsNone(row["effective_answer_ms"])
+        self.assertEqual("painted_but_never_visible", row["effective_answer_gap"])
+        score = module["library_answer_budgets"]([row], {"q": "exact"})
+        self.assertEqual(1, score["n"])
+        self.assertEqual(0, score["within_budget"])
+        self.assertEqual(1, score["by_type"]["ordinary"]["missing"])
+        self.assertEqual(
+            {"painted_but_never_visible": 1}, score["unproven_visible_gaps"]
+        )
+
+    def test_legacy_records_without_visible_frames_mark_a_data_gap(self):
+        text = "旧版只录到已排版正文"
+        row = {
+            "attempt": "legacy",
+            "question": "q",
+            "actual_path": "library",
+            "paragraphs": [{"ms": 24000, "text": text}],
+        }
+        review = {
+            "attempt": "legacy",
+            "status": "supported",
+            "reviewer": "评阅人",
+            "reason": "旧记录没有可见段落可核对",
+            "paragraph_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        }
+        module["apply_frame_reviews"]([row], [review])
+        self.assertIsNone(row["effective_answer_ms"])
+        self.assertEqual("no_visible_paragraph_record", row["effective_answer_gap"])
+        score = module["library_answer_budgets"]([row], {"q": "exact"})
+        self.assertEqual(
+            {"no_visible_paragraph_record": 1}, score["unproven_visible_gaps"]
+        )
+
+    def test_each_round_is_timed_by_its_own_visible_record(self):
+        text = "同一句话在两轮里都出现"
+        rounds = [
+            {
+                "attempt": "round1",
+                "question": "q",
+                "paragraphs": [{"ms": 500, "text": text}],
+                "viewport_paragraphs": [{"ms": 20000, "text": text}],
+            },
+            {
+                "attempt": "round2",
+                "question": "q",
+                "paragraphs": [{"ms": 500, "text": text}],
+                "viewport_paragraphs": [{"ms": 35000, "text": text}],
+            },
+        ]
+        reviews = [
+            {
+                "attempt": "round2",
+                "status": "supported",
+                "reviewer": "评阅人",
+                "reason": "本轮的可段在 35 秒才可见",
+                "paragraph_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            },
+            {
+                "attempt": "round1",
+                "status": "supported",
+                "reviewer": "评阅人",
+                "reason": "本轮在 20 秒可见",
+                "paragraph_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            },
+        ]
+        module["apply_frame_reviews"](rounds, reviews)
+        self.assertEqual(20000, rounds[0]["effective_answer_ms"])
+        self.assertEqual(35000, rounds[1]["effective_answer_ms"])
+        with self.assertRaises(ValueError):
+            module["apply_frame_reviews"](rounds, [reviews[0], dict(reviews[0])])
+
+    def test_round_with_failed_citation_verification_is_not_timed(self):
+        text = "回答了问题,但本轮出处校验失败"
+        row = {
+            "attempt": "bad-citation",
+            "question": "q",
+            "actual_path": "library",
+            "preview_verified": False,
+            "paragraphs": [{"ms": 500, "text": text}],
+            "viewport_paragraphs": [{"ms": 6000, "text": text}],
+        }
+        review = {
+            "attempt": "bad-citation",
+            "status": "supported",
+            "reviewer": "评阅人",
+            "reason": "段落本身回答了问题",
+            "paragraph_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        }
+        module["apply_frame_reviews"]([row], [review])
+        self.assertIsNone(row["effective_answer_ms"])
+        self.assertEqual("unverified_citation_in_round", row["effective_answer_gap"])
+        score = module["library_answer_budgets"]([row], {"q": "exact"})
+        self.assertEqual(
+            {"unverified_citation_in_round": 1}, score["unproven_visible_gaps"]
+        )
+        # The recorded rule still reproduces the historical timing unchanged.
+        result = module["first_answer_recalculation"]([row], [review], {"q": "exact"})
+        recorded = {r["attempt"]: r for r in result["tables"]["recorded_rule"]["rows"]}
+        visible = {r["attempt"]: r for r in result["tables"]["visible_rule"]["rows"]}
+        self.assertEqual(500, recorded["bad-citation"]["effective_ms"])
+        self.assertIsNone(visible["bad-citation"]["effective_ms"])
+        self.assertEqual(
+            "unverified_citation_in_round", visible["bad-citation"]["gap"]
+        )
+
+    def test_recalculation_separates_recorded_and_visible_rules(self):
+        text = "已排版且可见的正文"
+        legacy_only = "旧记录里只有排版正文"
+        attempts = [
+            {
+                "attempt": "a-visible",
+                "question": "q-exact",
+                "actual_path": "library",
+                "paragraphs": [{"ms": 900, "text": text}],
+                "viewport_paragraphs": [{"ms": 1200, "text": text}],
+            },
+            {
+                "attempt": "b-legacy",
+                "question": "q-para",
+                "actual_path": "library",
+                "paragraphs": [{"ms": 24000, "text": legacy_only}],
+            },
+            {
+                "attempt": "c-failed",
+                "question": "q-cross",
+                "actual_path": "library",
+                "timeout": True,
+                "paragraphs": [{"ms": 1000, "text": text}],
+                "viewport_paragraphs": [{"ms": 1000, "text": text}],
+            },
+        ]
+        reviews = [
+            {
+                "attempt": "a-visible",
+                "status": "supported",
+                "reviewer": "评阅人",
+                "reason": "可见且回答问题",
+                "paragraph_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            },
+            {
+                "attempt": "b-legacy",
+                "status": "supported",
+                "reviewer": "评阅人",
+                "reason": "当时按已排版正文计时",
+                "paragraph_sha256": hashlib.sha256(legacy_only.encode()).hexdigest(),
+            },
+            {
+                "attempt": "c-failed",
+                "status": "no_supported_answer",
+                "reviewer": "评阅人",
+                "reason": "超时,没有可核对的正文",
+            },
+        ]
+        categories = {"q-exact": "exact", "q-para": "para", "q-cross": "cross"}
+        result = module["first_answer_recalculation"](attempts, reviews, categories)
+        self.assertEqual(
+            result, module["first_answer_recalculation"](attempts, reviews, categories)
+        )
+        recorded = result["tables"]["recorded_rule"]
+        visible = result["tables"]["visible_rule"]
+        by_attempt = {r["attempt"]: r for r in recorded["rows"]}
+        self.assertEqual(900, by_attempt["a-visible"]["effective_ms"])
+        self.assertEqual(24000, by_attempt["b-legacy"]["effective_ms"])
+        self.assertTrue(by_attempt["c-failed"]["failed"])
+        self.assertEqual("no_supported_answer", by_attempt["c-failed"]["gap"])
+        self.assertIsNone(by_attempt["c-failed"]["effective_ms"])
+        self.assertEqual(
+            {"no_supported_answer": 1}, recorded["gaps"]
+        )
+        visible_by_attempt = {r["attempt"]: r for r in visible["rows"]}
+        self.assertEqual(1200, visible_by_attempt["a-visible"]["effective_ms"])
+        self.assertIsNone(visible_by_attempt["b-legacy"]["effective_ms"])
+        self.assertEqual(
+            "no_visible_paragraph_record", visible_by_attempt["b-legacy"]["gap"]
+        )
+        changed = {c["attempt"]: c for c in result["changed"]}
+        self.assertEqual(
+            {"attempt": "b-legacy", "recorded_ms": 24000, "visible_ms": None},
+            changed["b-legacy"],
+        )
+        self.assertEqual(
+            {"attempt": "a-visible", "recorded_ms": 900, "visible_ms": 1200},
+            changed["a-visible"],
+        )
+        self.assertEqual(["a-visible", "b-legacy"], sorted(changed))
+        self.assertEqual(
+            {"uniform_30s": 2, "ordinary": 2, "cross_episode": 0},
+            {
+                "uniform_30s": recorded["budgets"]["uniform_30s"]["within"],
+                "ordinary": recorded["budgets"]["by_type"]["ordinary"]["within"],
+                "cross_episode": recorded["budgets"]["by_type"]["cross_episode"]["within"],
+            },
+        )
+        self.assertEqual(
+            {"uniform_30s": 1, "ordinary": 1, "cross_episode": 0},
+            {
+                "uniform_30s": visible["budgets"]["uniform_30s"]["within"],
+                "ordinary": visible["budgets"]["by_type"]["ordinary"]["within"],
+                "cross_episode": visible["budgets"]["by_type"]["cross_episode"]["within"],
+            },
+        )
+        self.assertEqual(
+            {"no_supported_answer": 1, "no_visible_paragraph_record": 1},
+            visible["gaps"],
+        )
+        with self.assertRaises(ValueError):
+            module["first_answer_recalculation"](
+                attempts, [dict(reviews[0]), dict(reviews[0])], categories
+            )
+
+    def test_first_answer_recalculation_reports_uniform_budget_unchanged(self):
+        # Reviews that already record their frame source are unaffected by the
+        # default change: both rules reproduce the same numbers.
+        text = "评阅已指定可见来源"
+        attempts = [
+            {
+                "attempt": f"t{n}",
+                "question": "q",
+                "actual_path": "library",
+                "paragraphs": [{"ms": 28000, "text": text}],
+                "viewport_paragraphs": [{"ms": 29000, "text": text}],
+            }
+            for n in range(20)
+        ]
+        reviews = [
+            {
+                "attempt": f"t{n}",
+                "status": "supported",
+                "frame_source": "viewport_paragraphs",
+                "reviewer": "评阅人",
+                "reason": "按可见正文计时",
+                "paragraph_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            }
+            for n in range(20)
+        ]
+        result = module["first_answer_recalculation"](
+            attempts, reviews, {"q": "exact"}
+        )
+        self.assertEqual([], result["changed"])
+        for table in result["tables"].values():
+            self.assertEqual(20, table["budgets"]["uniform_30s"]["within"])
+            self.assertEqual(29000, table["p50_ms"])
 
 
     def test_first_verified_quote_may_still_be_unrelated(self):
@@ -175,6 +467,12 @@ class Evaluation(unittest.TestCase):
         self.assertIsNone(after["complete"]["p95_ms"])
         self.assertFalse(after["complete_relative_gate"])
         self.assertFalse(after["speed_gates_passed"])
+        matched = after["relative_to"]["A"]["matched_actual_path"]
+        self.assertEqual(18, matched["pairs"])
+        self.assertEqual(18, matched["valid_pairs"])
+        self.assertEqual(0, matched["failed_pairs"])
+        self.assertEqual(2, matched["path_mismatched_pairs"])
+        self.assertIsNone(after["relative_to"]["A_aux"]["gate"])
         for r in data:
             r["actual_path"] = "web"
         self.assertIsNone(
@@ -297,13 +595,320 @@ class Evaluation(unittest.TestCase):
             for n in range(20)
         ]
         result = module["timing_report"](data)[-1]
+        # The real baseline has no usable in-library group here: its entry
+        # stays recorded and undetermined without deciding or blocking speed.
         self.assertIsNone(result["relative_to"]["A"]["gate"])
+        self.assertIn("reason", result["relative_to"]["A"])
+        self.assertFalse(result["relative_to"]["A"]["comparable"])
+        self.assertEqual("undetermined", result["real_baseline_relative_speed"])
         self.assertTrue(result["relative_to"]["A_aux"]["gate"])
-        self.assertFalse(result["speed_gates_passed"])
+        self.assertTrue(result["complete_relative_gate"])
+        self.assertTrue(result["speed_gates_passed"])
         data[21]["question"] = "other"
         self.assertFalse(
             module["timing_report"](data)[-1]["relative_to"]["A_aux"]["comparable"]
         )
+        self.assertFalse(module["timing_report"](data)[-1]["speed_gates_passed"])
+
+
+    def timed_library_row(self, arm, n, complete_ms, path="library", **overrides):
+        row = {
+            "arm": arm,
+            "attempt": f"{arm}-{n}",
+            "question": "q",
+            "device": "desktop",
+            "browser_state": "warm",
+            "model_state": "normal",
+            "load": "idle",
+            "expected_path": "library",
+            "direct_evidence_expected": True,
+            "actual_path": path,
+            "source": 800,
+            "preview_verified": True,
+            "effective_answer_ms": 8000,
+            "complete": complete_ms,
+            "link_ms": 300,
+            "link_verified": True,
+        }
+        row.update(overrides)
+        return row
+
+    def test_in_library_relative_speed_uses_auxiliary_paired_results(self):
+        # The real baseline rerouted to web search; the auxiliary baseline and
+        # the candidate both completed the library route.
+        data = (
+            [self.timed_library_row("A", n, 90000, path="web") for n in range(20)]
+            + [self.timed_library_row("A_aux", n, 20000) for n in range(20)]
+            + [self.timed_library_row("B", n, 15000) for n in range(20)]
+        )
+        result = module["timing_report"](data)[-1]
+        self.assertTrue(result["relative_to"]["A_aux"]["gate"])
+        comparison = result["relative_to"]["A_aux"]["matched_actual_path"]
+        self.assertEqual(20, comparison["valid_pairs"])
+        self.assertEqual(15000, comparison["candidate_p95_ms"])
+        self.assertEqual(20000, comparison["baseline_p95_ms"])
+        self.assertIsNone(result["relative_to"]["A"]["gate"])
+        self.assertIn("reason", result["relative_to"]["A"])
+        self.assertEqual(0, result["relative_to"]["A"]["matched_actual_path"]["valid_pairs"])
+        self.assertEqual(20, result["relative_to"]["A"]["matched_actual_path"]["path_mismatched_pairs"])
+        self.assertTrue(result["complete_relative_gate"])
+        self.assertEqual("undetermined", result["real_baseline_relative_speed"])
+        self.assertTrue(result["speed_gates_passed"])
+
+    def test_slower_than_auxiliary_baseline_fails_even_when_old_version_was_slower(self):
+        # The real old version finished in 25 s, the auxiliary one in 10 s, the
+        # candidate in 15 s: faster than the real baseline, but 1.5x the
+        # auxiliary one that actually defines the in-library comparison.
+        data = (
+            [self.timed_library_row("A", n, 25000) for n in range(20)]
+            + [self.timed_library_row("A_aux", n, 10000) for n in range(20)]
+            + [self.timed_library_row("B", n, 15000) for n in range(20)]
+        )
+        result = module["timing_report"](data)[-1]
+        self.assertTrue(result["relative_to"]["A"]["matched_actual_path"]["gate"])
+        self.assertFalse(result["relative_to"]["A_aux"]["gate"])
+        self.assertFalse(result["complete_relative_gate"])
+        self.assertFalse(result["speed_gates_passed"])
+
+    def test_relative_gate_boundary_is_inclusive_at_exactly_one_point_one(self):
+        for complete_ms, expected in ((22000, True), (22001, False)):
+            with self.subTest(complete_ms=complete_ms):
+                data = (
+                    [self.timed_library_row("A_aux", n, 20000) for n in range(20)]
+                    + [self.timed_library_row("B", n, complete_ms) for n in range(20)]
+                )
+                result = module["timing_report"](data)[-1]
+                self.assertIs(expected, result["complete_relative_gate"])
+
+    def test_nineteen_valid_pairs_leave_relative_speed_undetermined(self):
+        baseline = [self.timed_library_row("A_aux", n, 20000) for n in range(20)]
+        baseline[19]["timeout"] = True
+        baseline[19]["complete"] = None
+        data = baseline + [self.timed_library_row("B", n, 15000) for n in range(20)]
+        result = module["timing_report"](data)[-1]
+        self.assertEqual(19, result["relative_to"]["A_aux"]["matched_actual_path"]["valid_pairs"])
+        self.assertIsNone(result["relative_to"]["A_aux"]["gate"])
+        self.assertFalse(result["complete_relative_gate"])
+        self.assertFalse(result["speed_gates_passed"])
+
+    def test_mismatched_baseline_questions_cannot_pad_the_pairs(self):
+        baseline = [self.timed_library_row("A_aux", n, 20000) for n in range(20)]
+        baseline[0]["question"] = "other"
+        data = baseline + [self.timed_library_row("B", n, 15000) for n in range(20)]
+        result = module["timing_report"](data)[-1]
+        self.assertEqual(19, result["relative_to"]["A_aux"]["matched_actual_path"]["valid_pairs"])
+        self.assertEqual(1, result["relative_to"]["A_aux"]["matched_actual_path"]["unmatched_new_attempts"])
+        self.assertFalse(result["speed_gates_passed"])
+
+    def test_web_route_is_judged_by_absolute_deadlines_alone(self):
+        def web_row(arm, n, answer_ms, complete_ms):
+            return self.timed_library_row(
+                arm, n, complete_ms, path="web",
+                expected_path="web", effective_answer_ms=answer_ms,
+            )
+
+        passing = [web_row("B", n, 50000, 50000) for n in range(20)]
+        result = module["timing_report"](passing)[-1]
+        self.assertIsNone(result["complete_relative_gate"])
+        self.assertEqual("undetermined", result["real_baseline_relative_speed"])
+        self.assertTrue(result["speed_gates_passed"])
+        for field, over in (("effective_answer_ms", 90001), ("complete", 120001)):
+            with self.subTest(field=field):
+                data = [web_row("B", n, over if field == "effective_answer_ms" else 50000,
+                                over if field == "complete" else 50000) for n in range(20)]
+                self.assertFalse(module["timing_report"](data)[-1]["speed_gates_passed"])
+
+    def cross_questions(self):
+        def hit(episode, order):
+            return {
+                "person_id": 3,
+                "episode_id": episode,
+                "source_version": "v",
+                "fragment_order": order,
+                "text": "原话",
+            }
+
+        return [
+            {
+                "id": f"c{i}",
+                "category": "cross",
+                "person_id": 3,
+                "required_groups": [[hit(1, i)], [hit(2, i)]],
+            }
+            for i in range(1, 9)
+        ]
+
+    @staticmethod
+    def joint_reviews(questions, answered):
+        return {
+            q["id"]: {
+                "answered_with_support": q["id"] in answered,
+                "uses_both_episodes": q["id"] in answered,
+                "reviewer": "评阅人",
+            }
+            for q in questions
+        }
+
+    def test_cross_joint_requires_both_steps_on_the_same_question(self):
+        questions = self.cross_questions()
+        found = {f"c{i}" for i in range(1, 7)}
+        answered = {f"c{i}" for i in range(3, 9)}
+        ranks = {q["id"]: {"hit": q["id"] in found, "search_error": False} for q in questions}
+        reviews = self.joint_reviews(questions, answered)
+        result = module["cross_episode_joint"](questions, ranks, reviews)
+        self.assertEqual(8, result["denominator"])
+        self.assertEqual(
+            {
+                "found_both_in_top_10": 6,
+                "answered_with_both_episodes": 6,
+                "joint_success": 4,
+            },
+            result["counts"],
+        )
+        self.assertEqual(["c1", "c2", "c7", "c8"], result["failed_questions"])
+        self.assertFalse(result["gate"])
+        for qid, reasons in (
+            ("c1", ["answer_not_supported_with_evidence"]),
+            ("c2", ["answer_not_supported_with_evidence"]),
+            ("c7", ["required_episode_quote_missing_from_top_10"]),
+            ("c8", ["required_episode_quote_missing_from_top_10"]),
+        ):
+            row = next(r for r in result["questions"] if r["question"] == qid)
+            self.assertEqual(reasons, row["failure_reasons"], qid)
+        # Reversing the input order must not change the verdict.
+        reversed_result = module["cross_episode_joint"](
+            questions[::-1], ranks, reviews
+        )
+        self.assertEqual(result["counts"], reversed_result["counts"])
+        self.assertEqual(result["failed_questions"], reversed_result["failed_questions"])
+        # Joint success exactly at six passes even when the later questions fail.
+        ranks["c7"]["hit"] = True
+        ranks["c8"]["hit"] = True
+        reviews = self.joint_reviews(questions, found)
+        result = module["cross_episode_joint"](questions, ranks, reviews)
+        self.assertEqual(6, result["counts"]["joint_success"])
+        self.assertTrue(result["gate"])
+
+    def test_cross_joint_counts_missing_records_as_failures(self):
+        questions = self.cross_questions()
+        ranks = {q["id"]: {"hit": True, "search_error": False} for q in questions}
+        reviews = self.joint_reviews(questions, {q["id"] for q in questions})
+        del reviews["c8"]
+        result = module["cross_episode_joint"](questions, ranks, reviews)
+        self.assertEqual(8, result["denominator"])
+        self.assertEqual(
+            {"found_both_in_top_10": 8, "answered_with_both_episodes": 7, "joint_success": 7},
+            result["counts"],
+        )
+        self.assertEqual(["c8"], result["failed_questions"])
+        self.assertTrue(result["gate"])
+        # Enough missing reviews drop the joint count below six.
+        reviews = self.joint_reviews(questions, {q["id"] for q in questions})
+        for missing in ("c6", "c7", "c8"):
+            del reviews[missing]
+        result = module["cross_episode_joint"](questions, ranks, reviews)
+        self.assertEqual(
+            {"found_both_in_top_10": 8, "answered_with_both_episodes": 5, "joint_success": 5},
+            result["counts"],
+        )
+        self.assertEqual(["c6", "c7", "c8"], result["failed_questions"])
+        self.assertFalse(result["gate"])
+        # Search errors on the candidate side also count against the joint.
+        empty_search = dict(ranks)
+        for qid in ("c3", "c4", "c5"):
+            empty_search[qid] = {"hit": False, "search_error": qid == "c3"}
+        reviews = self.joint_reviews(questions, {q["id"] for q in questions})
+        result = module["cross_episode_joint"](questions, empty_search, reviews)
+        row = next(r for r in result["questions"] if r["question"] == "c3")
+        self.assertIn("search error recorded", row["failure_reasons"][0])
+        self.assertEqual(
+            {"found_both_in_top_10": 5, "answered_with_both_episodes": 8, "joint_success": 5},
+            result["counts"],
+        )
+        self.assertFalse(result["gate"])
+
+    def test_other_category_gates_are_unchanged_by_the_cross_joint(self):
+        exact = lambda i: {
+            "id": f"e{i}",
+            "category": "exact",
+            "person_id": 1,
+            "required_groups": [[{
+                "person_id": 1, "episode_id": 1, "source_version": "v",
+                "fragment_order": i, "text": "原话",
+            }]],
+        }
+        para = lambda i: {
+            "id": f"p{i}",
+            "category": "para",
+            "person_id": 1,
+            "required_groups": [[{
+                "person_id": 1, "episode_id": 2, "source_version": "v",
+                "fragment_order": i, "text": "原话",
+            }]],
+        }
+        questions = (
+            [exact(i) for i in range(10)]
+            + [para(i) for i in range(14)]
+            + self.cross_questions()
+            + [
+                {
+                    "id": f"g{i}",
+                    "category": "gap",
+                    "person_id": 1,
+                    "required_groups": [],
+                }
+                for i in range(8)
+            ]
+        )
+        hit_everywhere = {
+            q["id"]: {"hits": [r for g in q["required_groups"] for r in g]}
+            for q in questions
+        }
+        counts, ranks = module["rank"](questions, hit_everywhere)
+        self.assertEqual({"exact": 10, "para": 14, "cross": 8}, counts)
+        reviews = {}
+        for q in questions:
+            gap = q["category"] == "gap"
+            reviews[q["id"]] = {
+                "wrong_person": False,
+                "unmarked_inference": False,
+                "stale_reference": False,
+                "unverified_claim": False,
+                "answered_with_support": not gap,
+                "explicit_library_gap": gap,
+                "uses_both_episodes": q["category"] == "cross",
+                "reviewer": "评阅人",
+            }
+        report = module["answer_report"](questions, reviews)
+        self.assertTrue(report["gates"]["grounded"])
+        self.assertTrue(report["gates"]["cross_used"])
+        self.assertTrue(report["gates"]["abstentions"])
+        self.assertTrue(report["gates"]["trust"])
+        joint = module["cross_episode_joint"](questions, ranks, reviews)
+        self.assertTrue(joint["gate"])
+        self.assertEqual(
+            {"found_both_in_top_10": 8, "answered_with_both_episodes": 8, "joint_success": 8},
+            joint["counts"],
+        )
+        # Three cross answers that stop citing both episodes pull the joint
+        # count below six; the grounded and abstention counts keep their own
+        # thresholds and stay untouched.
+        for qid in ("c6", "c7", "c8"):
+            reviews[qid]["uses_both_episodes"] = False
+            reviews[qid]["answered_with_support"] = False
+        report = module["answer_report"](questions, reviews)
+        joint = module["cross_episode_joint"](questions, ranks, reviews)
+        self.assertEqual(
+            {"found_both_in_top_10": 8, "answered_with_both_episodes": 5, "joint_success": 5},
+            joint["counts"],
+        )
+        self.assertFalse(joint["gate"])
+        self.assertTrue(report["gates"]["grounded"])
+        self.assertTrue(report["gates"]["abstentions"])
+        with self.assertRaises(ValueError):
+            module["answer_report"](questions, {
+                qid: row for qid, row in reviews.items() if qid != "e0"
+            })
 
 
 if __name__ == "__main__":

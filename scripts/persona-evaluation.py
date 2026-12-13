@@ -83,6 +83,46 @@ def quantile(samples, fraction):
 SCENARIO = ("device", "browser_state", "model_state", "load", "expected_path")
 
 
+def confirmed_paragraph_time(row, review, default_source, require_verified_source=False):
+    """Time the reviewed paragraph under one frame-source convention.
+
+    An unspecified review times paragraphs the reader could actually see.
+    Painted text alone may sit offscreen or under another layer, so it never
+    substitutes for a visible record: the wait stays unresolved with a gap
+    reason instead of adopting the earlier layout time. New samples also
+    refuse to time a round whose recorded citation failed verification; the
+    recorded rule keeps scoring historical rounds exactly as they were.
+    """
+    if require_verified_source and row.get("preview_verified") is False:
+        return None, review.get("frame_source", default_source), (
+            "unverified_citation_in_round"
+        )
+    source = review.get("frame_source", default_source)
+    if source not in ("viewport_paragraphs", "paragraphs"):
+        raise ValueError("unknown browser paragraph source")
+
+    def matching(frames):
+        return [
+            frame["ms"]
+            for frame in row.get(frames, [])
+            if hashlib.sha256(frame["text"].encode()).hexdigest()
+            == review.get("paragraph_sha256")
+        ]
+
+    matches = matching(source)
+    if matches:
+        return min(matches), source, None
+    if source == "paragraphs":
+        raise ValueError("selected text was never painted for " + review["attempt"])
+    if "viewport_paragraphs" not in row:
+        gap = "no_visible_paragraph_record"
+    elif matching("paragraphs"):
+        gap = "painted_but_never_visible"
+    else:
+        raise ValueError("selected text was never painted for " + review["attempt"])
+    return None, source, gap
+
+
 def apply_frame_reviews(attempts, reviews):
     by_id = {row["attempt"]: row for row in attempts}
     seen = set()
@@ -102,19 +142,135 @@ def apply_frame_reviews(attempts, reviews):
             continue
         if review["status"] != "supported":
             raise ValueError("unknown frame review status")
-        source = review.get("frame_source", "paragraphs")
-        if source not in ("viewport_paragraphs", "paragraphs"):
-            raise ValueError("unknown browser paragraph source")
-        matches = [
-            frame["ms"]
-            for frame in row.get(source, [])
-            if hashlib.sha256(frame["text"].encode()).hexdigest()
-            == review.get("paragraph_sha256")
-        ]
-        if not matches:
-            raise ValueError("selected text was never painted for " + attempt)
-        row["effective_answer_ms"] = min(matches)
+        ms, source, gap = confirmed_paragraph_time(
+            row, review, default_source="viewport_paragraphs",
+            require_verified_source=True,
+        )
+        row["effective_answer_ms"] = ms
         row["effective_answer_source"] = source
+        if gap:
+            row["effective_answer_gap"] = gap
+
+
+FIRST_ANSWER_RULES = (
+    (
+        "recorded_rule",
+        "paragraphs",
+        "reviews without a frame source were timed on painted paragraphs, "
+        "including text a reader may never have seen",
+    ),
+    (
+        "visible_rule",
+        "viewport_paragraphs",
+        "reviews without a frame source are timed on paragraphs the reader "
+        "could actually see",
+    ),
+)
+
+
+def first_answer_recalculation(attempts, reviews, categories):
+    """Recompute recorded first-answer waits under both timing conventions.
+
+    Historical records stay in a separate table from new samples. The
+    recorded rule reproduces the original numbers so the uniform results
+    remain traceable; the visible rule shows which waits the same records can
+    still prove. Attempts that cannot prove a visible time keep their slot in
+    the denominator with the reason, instead of falling back to layout times.
+    """
+    by_id = {row["attempt"]: row for row in attempts}
+    seen = set()
+    for review in reviews:
+        if review["attempt"] not in by_id or review["attempt"] in seen:
+            raise ValueError("unknown or duplicate frame review")
+        seen.add(review["attempt"])
+
+    def budget(group, limit):
+        values = [
+            r["effective_ms"]
+            if not r["failed"] and r["actual_path"] == "library"
+            else None
+            for r in group
+        ]
+        return {
+            "limit_ms": limit,
+            "of": len(values),
+            "within": sum(v is not None and v <= limit for v in values),
+            "missing": values.count(None),
+        }
+
+    tables = {}
+    for name, default_source, description in FIRST_ANSWER_RULES:
+        rows = []
+        for review in sorted(reviews, key=lambda r: r["attempt"]):
+            row = by_id[review["attempt"]]
+            if review["status"] == "no_supported_answer":
+                ms, source, gap = None, None, "no_supported_answer"
+            elif review["status"] != "supported":
+                raise ValueError("unknown frame review status")
+            else:
+                ms, source, gap = confirmed_paragraph_time(
+                    row, review, default_source,
+                    require_verified_source=name == "visible_rule",
+                )
+            rows.append(
+                {
+                    "attempt": review["attempt"],
+                    "question": row.get("question"),
+                    "category": categories.get(row.get("question"), "unknown"),
+                    "effective_ms": ms,
+                    "frame_source": source,
+                    "gap": gap,
+                    "failed": any(
+                        row.get(k) for k in ("error", "failure", "timeout")
+                    ),
+                    "actual_path": row.get("actual_path"),
+                }
+            )
+
+        samples = [
+            r["effective_ms"]
+            if not r["failed"] and r["actual_path"] == "library"
+            else None
+            for r in rows
+        ]
+        tables[name] = {
+            "description": description,
+            "rows": rows,
+            "timed": sum(r["effective_ms"] is not None for r in rows),
+            "failures": sum(r["failed"] for r in rows),
+            "gaps": dict(
+                sorted(
+                    collections.Counter(
+                        r["gap"] for r in rows if r["gap"]
+                    ).items()
+                )
+            ),
+            "p50_ms": quantile(samples, 0.5),
+            "p95_ms": quantile(samples, 0.95),
+            "budgets": {
+                "uniform_30s": budget(rows, 30000),
+                "by_type": {
+                    "ordinary": budget(
+                        [r for r in rows if r["category"] != "cross"], 30000
+                    ),
+                    "cross_episode": budget(
+                        [r for r in rows if r["category"] == "cross"], 40000
+                    ),
+                },
+            },
+        }
+    recorded = {
+        r["attempt"]: r["effective_ms"] for r in tables["recorded_rule"]["rows"]
+    }
+    visible = {
+        r["attempt"]: r["effective_ms"] for r in tables["visible_rule"]["rows"]
+    }
+    changed = [
+        {"attempt": a, "recorded_ms": recorded[a], "visible_ms": visible[a]}
+        for a in sorted(recorded)
+        if recorded[a] != visible[a]
+    ]
+    return {"tables": tables, "changed": changed}
 
 
 def preview_reference_report(questions, observations):
@@ -284,26 +440,42 @@ def actual_path_pairs(new, old, path):
     for trial in old:
         by_question[(trial["question"], trial.get("direct_evidence_expected", True))].append(trial)
     times = []
+    unmatched_new = 0
+    path_mismatched = 0
     for trial in new:
         key = (trial["question"], trial.get("direct_evidence_expected", True))
         if not by_question[key]:
+            unmatched_new += 1
             continue
         other = by_question[key].popleft()
-        if trial.get("actual_path") == other.get("actual_path") == path:
-            times.append(tuple(
-                None if any(r.get(k) for k in ("error", "failure", "timeout")) else r.get("complete")
-                for r in (trial, other)
-            ))
+        if trial.get("actual_path") != other.get("actual_path") or path not in (
+            trial.get("actual_path"),
+            other.get("actual_path"),
+        ):
+            path_mismatched += 1
+            continue
+        pair = tuple(
+            None if any(r.get(k) for k in ("error", "failure", "timeout")) else r.get("complete")
+            for r in (trial, other)
+        )
+        times.append(pair)
+    valid = [t for t in times if None not in t]
     return {
         "pairs": len(times),
-        "candidate_p95_ms": quantile([t[0] for t in times], 0.95),
-        "baseline_p95_ms": quantile([t[1] for t in times], 0.95),
+        "valid_pairs": len(valid),
+        "failed_pairs": len(times) - len(valid),
+        "path_mismatched_pairs": path_mismatched,
+        "unmatched_new_attempts": unmatched_new,
+        "unmatched_baseline_attempts": sum(len(q) for q in by_question.values()),
+        "candidate_p95_ms": quantile([t[0] for t in valid], 0.95),
+        "baseline_p95_ms": quantile([t[1] for t in valid], 0.95),
     }
 
 
 def library_answer_budgets(attempts, categories):
     """Compare each scheduled question against its pre-labelled first-answer budget."""
     buckets = {}
+    gaps = collections.Counter()
     for trial in attempts:
         category = categories[trial["question"]]
         label = "cross_episode" if category == "cross" else "ordinary"
@@ -313,8 +485,11 @@ def library_answer_budgets(attempts, categories):
         })
         value = trial.get("effective_answer_ms")
         failed = any(trial.get(key) for key in ("error", "failure", "timeout"))
-        if trial.get("actual_path") != "library" or failed:
+        rerouted = trial.get("actual_path") != "library"
+        if rerouted or failed:
             value = None
+        elif value is None and trial.get("effective_answer_gap"):
+            gaps[trial["effective_answer_gap"]] += 1
         bucket["attempts"] += 1
         bucket["missing"] += value is None
         bucket["within_budget"] += value is not None and value <= bucket["limit_ms"]
@@ -322,6 +497,7 @@ def library_answer_budgets(attempts, categories):
     within = sum(b["within_budget"] for b in buckets.values())
     return {
         "n": total, "within_budget": within, "by_type": buckets,
+        "unproven_visible_gaps": dict(sorted(gaps.items())),
         "gate": total >= 20 and within >= math.ceil(total * 0.95),
     }
 
@@ -443,7 +619,6 @@ def timing_report(rows, schedule=None, background_events=(), question_categories
                 and all(row.get(k, {}).get("gate", False) for k in ("source", "link"))
             )
             continue
-        new = row["complete"]
         questions = collections.Counter(
             (a["question"], a.get("direct_evidence_expected", True))
             for a in groups[labels]
@@ -460,31 +635,45 @@ def timing_report(rows, schedule=None, background_events=(), question_categories
             same_load = row.get("background", {}).get("verified", True) and cells.get(
                 baseline_labels, {}
             ).get("background", {}).get("verified", True)
-            actual_comparable = (
-                paired and same_load and actual["pairs"] >= 20
-                and actual["candidate_p95_ms"] is not None and actual["baseline_p95_ms"] is not None
+            comparable = bool(
+                paired and same_load and actual["valid_pairs"] >= 20
+                and actual["candidate_p95_ms"] is not None
+                and actual["baseline_p95_ms"] is not None
             )
             actual["gate"] = (
                 actual["candidate_p95_ms"] <= 1.10 * actual["baseline_p95_ms"]
-            ) if actual_comparable else None
-            comparable = bool(
-                paired and same_load and actual["pairs"] == row["attempts"]
-                and old.get("enough_trials")
-                and old.get("p95_ms") is not None
-                and new["enough_trials"]
-                and new["p95_ms"] is not None
-            )
-            comparisons[arm] = {
+            ) if comparable else None
+            entry = {
                 "comparable": comparable,
-                "baseline_p95_ms": old.get("p95_ms"),
+                "baseline_complete_p95_ms": old.get("p95_ms"),
                 "matched_actual_path": actual,
-                "gate": (new["p95_ms"] <= 1.10 * old["p95_ms"]) if comparable else None,
             }
+            if arm == "A_aux":
+                # In-library relative speed is decided only by the auxiliary
+                # baseline's same-question pairs where both sides actually
+                # took the expected in-library route.
+                entry["gate"] = actual["gate"]
+            else:
+                # The real baseline stays the quality reference; its whole-group
+                # times never decide relative speed under the adjusted rule.
+                entry["gate"] = None
+                entry["reason"] = (
+                    "real baseline is kept for quality and raw results; "
+                    "relative speed is judged against the auxiliary baseline"
+                )
+            comparisons[arm] = entry
         row["relative_to"] = comparisons
-        row["complete_relative_gate"] = comparisons["A"]["gate"] is True
-        row["speed_gates_passed"] = (
-            row["complete_relative_gate"]
-            and row.get("background", {}).get("verified", True)
+        row["real_baseline_relative_speed"] = "undetermined"
+        if row["expected_path"] == "web":
+            # Web fallback waits are judged by absolute deadlines and failure
+            # counts; no baseline relative speed applies to this route.
+            row["complete_relative_gate"] = None
+            relative_ok = True
+        else:
+            row["complete_relative_gate"] = comparisons["A_aux"]["gate"] is True
+            relative_ok = row["complete_relative_gate"]
+        absolute_gates = (
+            row.get("background", {}).get("verified", True)
             and not row["wrong_destinations"]
             and all(
                 row[k]["gate"]
@@ -492,13 +681,16 @@ def timing_report(rows, schedule=None, background_events=(), question_categories
                 if k in row
             )
         )
+        row["speed_gates_passed"] = absolute_gates and relative_ok
         if "answer_by_question_budget" in row:
             row["speed_gates_with_cross_budget_passed"] = (
-                row["complete_relative_gate"]
-                and row.get("background", {}).get("verified", True)
-                and not row["wrong_destinations"]
+                absolute_gates
                 and row["answer_by_question_budget"]["gate"]
-                and all(row[k]["gate"] for k in ("source", "complete", "link") if k in row)
+                and (
+                    row["complete_relative_gate"] is True
+                    if row["expected_path"] == "library"
+                    else True
+                )
             )
     return report
 
@@ -553,6 +745,70 @@ def answer_report(questions, reviews):
     }
 
 
+def cross_episode_joint(questions, ranks, reviews):
+    """Cross-episode verdicts need the same question to clear both steps.
+
+    Candidate recall and answer quality are reported separately elsewhere.
+    This table aligns both by question for one snapshot, arm and round, so
+    six found questions plus six answered questions cannot hide that only
+    four questions cleared both. Missing records stay failures in the
+    fixed denominator; records from another version or round cannot be
+    stitched in.
+    """
+    rows = []
+    counts = collections.Counter()
+    for q in questions:
+        if q["category"] != "cross":
+            continue
+        rank = ranks.get(q["id"]) or {}
+        review = reviews.get(q["id"]) or {}
+        reasons = []
+        found = bool(rank.get("hit"))
+        if not found:
+            reasons.append(
+                "required_episode_quote_missing_from_top_10"
+                + ("; search error recorded" if rank.get("search_error") else "")
+            )
+        if not review:
+            answered = False
+            reasons.append("missing_answer_review")
+        else:
+            answered = bool(
+                review.get("answered_with_support")
+                and review.get("uses_both_episodes")
+            )
+            if not review.get("answered_with_support"):
+                reasons.append("answer_not_supported_with_evidence")
+            elif not review.get("uses_both_episodes"):
+                reasons.append("answer_did_not_use_both_episodes")
+        joint = found and answered
+        counts["found_both_in_top_10"] += found
+        counts["answered_with_both_episodes"] += answered
+        counts["joint_success"] += joint
+        rows.append(
+            {
+                "question": q["id"],
+                "found_both_in_top_10": found,
+                "answered_with_both_episodes": answered,
+                "joint_success": joint,
+                "failure_reasons": reasons,
+            }
+        )
+    denominator = len(rows)
+    return {
+        "questions": rows,
+        "denominator": denominator,
+        "counts": dict(counts),
+        "failed_questions": sorted(
+            r["question"] for r in rows if not r["joint_success"]
+        ),
+        "gate": denominator == 8
+        and counts["found_both_in_top_10"] >= 6
+        and counts["answered_with_both_episodes"] >= 6
+        and counts["joint_success"] >= 6,
+    }
+
+
 def apply_equivalents(questions, decisions):
     by_id = {q["id"]: q for q in questions}
     for decision in decisions:
@@ -593,6 +849,12 @@ def main():
     )
     parser.add_argument("--answer-reviews", type=Path)
     parser.add_argument("--frame-reviews", type=Path)
+    parser.add_argument(
+        "--legacy-frame-reviews",
+        type=Path,
+        help="recalculate recorded first-answer waits under the recorded "
+        "painted rule and the visible rule, reported separately from new samples",
+    )
     parser.add_argument("--equivalents", type=Path)
     args = parser.parse_args()
     questions = json.loads(args.questions.read_text())
@@ -601,10 +863,13 @@ def main():
         or len({q["id"] for q in questions}) != 40
     ):
         raise ValueError("frozen suite must contain 10/14/8/8 unique questions")
+    if args.legacy_frame_reviews and not args.timings:
+        parser.error("--legacy-frame-reviews needs --timings")
     if args.equivalents:
         apply_equivalents(questions, json.loads(args.equivalents.read_text()))
     original_rows = read_rows(args.baseline)
     base, old = rank(questions, original_rows)
+    arm_ranks = {"A": old}
     report = {
         "A": {
             "counts": base,
@@ -615,6 +880,7 @@ def main():
     if args.auxiliary_baseline:
         aux_rows = read_rows(args.auxiliary_baseline)
         counts, ranks = rank(questions, aux_rows)
+        arm_ranks["A_aux"] = ranks
         report["A_aux"] = {
             "counts": counts,
             "ranks": ranks,
@@ -623,6 +889,7 @@ def main():
     if args.candidate:
         candidate_rows = read_rows(args.candidate)
         new, current = rank(questions, candidate_rows)
+        arm_ranks["B"] = current
         # Preserve the real arms, then show how much survives when B sees at
         # most the number of passages the old version supplied on each question.
         capped = {
@@ -656,10 +923,15 @@ def main():
             },
         }
     if args.answer_reviews:
-        report["answer_reviews"] = {
-            arm: answer_report(questions, rows)
-            for arm, rows in json.loads(args.answer_reviews.read_text()).items()
-        }
+        reviews_by_arm = json.loads(args.answer_reviews.read_text())
+        report["answer_reviews"] = {}
+        for arm, rows in reviews_by_arm.items():
+            scored = answer_report(questions, rows)
+            if arm in arm_ranks:
+                scored["cross_episode_joint"] = cross_episode_joint(
+                    questions, arm_ranks[arm], rows
+                )
+            report["answer_reviews"][arm] = scored
     if args.timings:
         observations = [
             json.loads(line)
@@ -669,6 +941,14 @@ def main():
         if args.frame_reviews:
             apply_frame_reviews(
                 observations, json.loads(args.frame_reviews.read_text())
+            )
+        if args.legacy_frame_reviews:
+            report["legacy_first_answer_recalculation"] = (
+                first_answer_recalculation(
+                    observations,
+                    json.loads(args.legacy_frame_reviews.read_text()),
+                    {q["id"]: q["category"] for q in questions},
+                )
             )
         report["preview_reference_alignment"] = preview_reference_report(
             questions, observations
