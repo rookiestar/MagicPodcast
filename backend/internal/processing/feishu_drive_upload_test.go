@@ -15,6 +15,15 @@ import (
 
 const verifiedFeishuDriveUser = `{"identities":{"user":{"status":"ready","available":true,"verified":true,"scope":"drive:file:upload"}}}`
 
+func TestDriveAuthorizationAcceptsAllDriveUploadScopes(t *testing.T) {
+	for _, scope := range []string{"drive:file:upload", "drive:file", "drive:drive", ""} {
+		t.Run(scope, func(t *testing.T) {
+			output := []byte(strings.Replace(verifiedFeishuDriveUser, "drive:file:upload", scope, 1))
+			require.NoError(t, driveUploadAuthorizationError(output, nil))
+		})
+	}
+}
+
 func TestFeishuDriveUploadStopsBeforeWriteWhenUserAuthorizationCannotBeVerified(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

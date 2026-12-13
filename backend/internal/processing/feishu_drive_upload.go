@@ -67,9 +67,12 @@ func driveUploadAuthorizationError(output []byte, commandErr error) error {
 			case "ready", "needs_refresh":
 				if user.Available && user.Verified {
 					// Some credential providers do not report scopes. For a
-					// reported scope list, check the actual upload scope.
+					// reported scope list, accept the file upload scope or
+					// either broader scope accepted by the Drive API.
 					if scopes := strings.Fields(user.Scope); len(scopes) > 0 &&
-						!slices.Contains(scopes, "drive:file:upload") {
+						!slices.Contains(scopes, "drive:file:upload") &&
+						!slices.Contains(scopes, "drive:file") &&
+						!slices.Contains(scopes, "drive:drive") {
 						return NewAdapterError("lark_permission_denied", "Feishu user lacks the Drive upload scope", false)
 					}
 					return nil
