@@ -153,26 +153,30 @@ jobs:
             exit 1
           }
 
-      - name: Deploy fixed SHA
-        id: release
-        env:
-          MAGICPODCAST_DIAGNOSTICS_DIR: ${{ vars.MAGICPODCAST_PRODUCTION_DIR }}/.magicpodcast-releases/diagnostics/actions-${{ github.run_id }}-${{ github.run_attempt }}
-          DEPLOY_SHA: ${{ needs.preflight.outputs.deploy_sha }}
-          MAGICPODCAST_RELEASE_PARALLEL_BUILD: ${{ inputs.parallel_build }}
-          MAGICPODCAST_PRODUCTION_DIR: ${{ vars.MAGICPODCAST_PRODUCTION_DIR }}
-        run: |
-          set -euo pipefail
-          previous_sha="$(git -C "$PRODUCTION_DIR" rev-parse HEAD)"
-          "$GITHUB_WORKSPACE/scripts/production-deploy.sh" deploy "$DEPLOY_SHA"
-          echo "previous_sha=$previous_sha" >> "$GITHUB_OUTPUT"
-
-      - name: Check out observation tools for a historical release
+      - name: Check out release tools for a historical release
         if: needs.preflight.outputs.deploy_sha != github.sha
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: release-workflow
           persist-credentials: false
+
+      - name: Deploy fixed SHA
+        id: release
+        env:
+          MAGICPODCAST_DIAGNOSTICS_DIR: ${{ vars.MAGICPODCAST_PRODUCTION_DIR }}/.magicpodcast-releases/diagnostics/actions-${{ github.run_id }}-${{ github.run_attempt }}
+          DEPLOY_SHA: ${{ needs.preflight.outputs.deploy_sha }}
+          MAGICPODCAST_RELEASE_PARALLEL_BUILD: ${{ inputs.parallel_build }}
+          MAGICPODCAST_RELEASE_ASSETS_DIR: ${{ vars.MAGICPODCAST_RELEASE_ASSETS_DIR }}
+          WORKFLOW_TOOLS: ${{ needs.preflight.outputs.deploy_sha == github.sha && '.' || 'release-workflow' }}
+          MAGICPODCAST_PRODUCTION_DIR: ${{ vars.MAGICPODCAST_PRODUCTION_DIR }}
+        run: |
+          set -euo pipefail
+          previous_sha="$(git -C "$PRODUCTION_DIR" rev-parse HEAD)"
+          node "$WORKFLOW_TOOLS/scripts/record-release-continuity.mjs" http://127.0.0.1:8088 \
+            "$MAGICPODCAST_DIAGNOSTICS_DIR/cutover.json" -- \
+            "$GITHUB_WORKSPACE/scripts/production-deploy.sh" deploy "$DEPLOY_SHA"
+          echo "previous_sha=$previous_sha" >> "$GITHUB_OUTPUT"
 
       - name: Record backend before runner cleanup
         id: baseline

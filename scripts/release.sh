@@ -612,6 +612,19 @@ deploy_release() {
     current_schema_version="$(database_schema_version || printf 'unknown')"
   fi
 
+  # Preserve both asset sets before moving either release or stopping listeners.
+  local public_assets="${MAGICPODCAST_RELEASE_ASSETS_DIR:-}"
+  if [ -n "$public_assets" ]; then
+    if [[ "$public_assets" != /* ]] || [ "$public_assets" = / ]; then
+      error "静态资源存档需要独立的绝对目录"
+      return 1
+    fi
+    if [ -n "$(manifest_value asset_prefix "$CURRENT_FILE")" ]; then
+      "$NODE_BIN" "$SCRIPT_DIR/retain-release-assets.mjs" "$public_assets" "$current_id" "$FRONTEND_DIR/.next" || return 1
+    fi
+    "$NODE_BIN" "$SCRIPT_DIR/retain-release-assets.mjs" "$public_assets" "$release_id" "$stage/frontend.next" || return 1
+  fi
+
   if [ "$services_already_stopped" != true ] && ! stop_services; then
     log WARN "stop incomplete; attempting to keep previous release available"
     capture_diagnostic switch failed
