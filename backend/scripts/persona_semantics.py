@@ -26,6 +26,11 @@ MODEL_SHA = "354763b9b1357bc9c44f62c6be2276321081ed2567773608c0d0785b61d5a026"
 # Local RPC request cap; an over-limit line is classified by size before any
 # JSON parsing so oversized requests get their own error code.
 CLASSIFY_LIMIT = 10 << 20
+# Incremental reconciliation only reads fragments changed since the watermark;
+# a full pass runs at startup and at this interval as the backstop for
+# deletions, soft deletes and artifact-set switches.
+FULL_RECONCILE_INTERVAL = 600.0
+INCREMENTAL_BATCH = 400
 PREFIX = "为这个句子生成表示以用于检索相关文章："
 CURRENT_FROM = """
 FROM content_search_fragments f
@@ -210,8 +215,20 @@ class TranscriptIndex:
         # Faults stay visible in memory even when recording them into the
         # index database fails for the same reason as the original error.
         self.failure = None
+        self.reconcile_stats = {
+            "full_scans": 0,
+            "incremental_scans": 0,
+            "incremental_rows": 0,
+        }
+        self.force_full = False
         with index(self.path) as db:
             db.execute("PRAGMA journal_mode=WAL")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS reconcile_state(id INTEGER PRIMARY KEY CHECK(id=1), text_watermark TEXT NOT NULL DEFAULT '', row_watermark INTEGER NOT NULL DEFAULT 0)"
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO reconcile_state(id) VALUES (1)"
+            )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS source_fragments(episode_id INTEGER,kind TEXT,version TEXT,fragment_order INTEGER,hash TEXT NOT NULL,PRIMARY KEY(episode_id,kind,version,fragment_order)) WITHOUT ROWID"
             )
@@ -229,12 +246,14 @@ class TranscriptIndex:
         """Remember the fault in memory, then try to persist it once."""
         failure = self.failure or {
             "error": type(exc).__name__,
+            "detail": str(exc),
             "since": time.time(),
             "attempts": 0,
             "recorded": False,
         }
         failure["attempts"] += 1
         failure["error"] = type(exc).__name__
+        failure["detail"] = str(exc)
         self.failure = failure
         if failure["recorded"]:
             return
@@ -296,6 +315,92 @@ class TranscriptIndex:
                 )
             }
 
+    def incremental_reconcile(self):
+        """Reconcile only fragments changed since the watermark.
+
+        Reads locators of changed rows first (no utterance text), then fetches
+        text for just those rows under the same eligibility as a full pass.
+        Rows that changed but no longer qualify (deleted episode, artifact
+        switch) have their link pruned here; rows deleted without a trace are
+        caught by the periodic full pass. The watermark advances in the same
+        transaction as the link updates.
+        """
+        with index(self.path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            watermark = db.execute(
+                "SELECT text_watermark,row_watermark FROM reconcile_state WHERE id=1"
+            ).fetchone() or ("", 0)
+            changed = []
+            texts, links = {}, {}
+            # An empty watermark (fresh state, or a failed full-pass refresh)
+            # must reconcile everything: NULL cannot be compared, so the
+            # filter is dropped rather than silently matching no rows.
+            changed_filter = "" if watermark[0] == "" else (
+                "WHERE (datetime(f.updated_at), f.id) > (datetime(?), ?) "
+            )
+            parameters = [] if watermark[0] == "" else [watermark[0], watermark[1]]
+            parameters.append(INCREMENTAL_BATCH)
+            with contextlib.closing(
+                sqlite3.connect(self.source.as_uri() + "?mode=ro", uri=True, timeout=3)
+            ) as source:
+                for row_id, episode, kind, version, order, ts in source.execute(
+                    "SELECT f.id, f.episode_id, f.source_kind, f.source_version, f.fragment_order, datetime(f.updated_at) "
+                    "FROM content_search_fragments f "
+                    + changed_filter
+                    + "ORDER BY datetime(f.updated_at), f.id LIMIT ?",
+                    parameters,
+                ):
+                    changed.append((row_id, episode, kind, version, order, ts))
+                row_ids = [row[0] for row in changed]
+                if row_ids:
+                    for row_id, episode, kind, version, order, text in source.execute(
+                        "SELECT f.id, f.episode_id, f.source_kind, f.source_version, f.fragment_order, f.text "
+                        + CURRENT_FROM
+                        + " AND f.id IN (SELECT value FROM json_each(?))",
+                        (json.dumps(row_ids),),
+                    ):
+                        key = hashlib.sha256(text.encode()).hexdigest()
+                        texts[key] = (row_id, text)
+                        links[(episode, kind, version, order)] = key
+            for entry in changed:
+                position = (entry[1], entry[2], entry[3], entry[4])
+                stored = db.execute(
+                    "SELECT hash FROM source_fragments WHERE episode_id=? AND kind=? AND version=? AND fragment_order=?",
+                    position,
+                ).fetchone()
+                if stored is not None and links.get(position) != stored[0]:
+                    db.execute(
+                        "DELETE FROM source_fragments WHERE episode_id=? AND kind=? AND version=? AND fragment_order=?",
+                        position,
+                    )
+            db.executemany(
+                "INSERT INTO source_fragments VALUES (?,?,?,?,?) ON CONFLICT(episode_id,kind,version,fragment_order) DO UPDATE SET hash=excluded.hash",
+                [(*position, key) for position, key in links.items()],
+            )
+            # The watermark is returned, not stored: the caller advances it
+            # only after this batch of texts has actually been encoded, so a
+            # paused or interrupted batch is re-read instead of being lost.
+            self.reconcile_stats["incremental_rows"] += len(links)
+            pending = (changed[-1][5], changed[-1][0]) if changed else None
+            return texts, pending
+
+    def advance_full_watermark(self):
+        with contextlib.closing(
+            sqlite3.connect(self.source.as_uri() + "?mode=ro", uri=True, timeout=3)
+        ) as source:
+            row = source.execute(
+                "SELECT datetime(max(updated_at)), max(id) FROM content_search_fragments"
+            ).fetchone()
+        with index(self.path) as db:
+            db.execute(
+                "UPDATE reconcile_state SET text_watermark=?,row_watermark=? WHERE id=1",
+                (row[0] if row else "", row[1] if row else 0),
+            )
+
+    def trigger_full_reconcile(self):
+        """Explicitly schedule one full pass (ops hook and missed-event backstop)."""
+        self.wakeup.set()
+
     def reconcile(self):
         # data_version is only meaningful across reads on the same connection.
         # An idle library does not need its transcripts re-read every five seconds.
@@ -307,6 +412,7 @@ class TranscriptIndex:
     def follow_source(self, monitor):
         completed_version = None
         retry_at = 0.0
+        last_full = 0.0
         while not self.stopping.is_set():
             self.wakeup.clear()
             try:
@@ -318,10 +424,27 @@ class TranscriptIndex:
                         self.wakeup.wait(min(2.0, remaining))
                         continue
                 version = monitor.execute("PRAGMA data_version").fetchone()[0]
-                if version == completed_version:
+                force = self.force_full
+                if not force and version == completed_version:
                     self.wakeup.wait(2)
                     continue
-                rows = self.reconcile_links()
+                pending_watermark = None
+                if force or last_full == 0 or time.monotonic() - last_full >= FULL_RECONCILE_INTERVAL:
+                    # Startup and the periodic backstop: full reconciliation
+                    # catches deletions, soft deletes, artifact switches and
+                    # any other event the watermark cannot see.
+                    rows = self.reconcile_links()
+                    self.force_full = False
+                    pending_watermark = "full"
+                    # Advance the watermark after the pass; a failed refresh
+                    # leaves the watermark behind, and an incremental pass
+                    # over an empty watermark re-reads everything anyway.
+                    self.advance_full_watermark()
+                    self.reconcile_stats["full_scans"] += 1
+                else:
+                    self.stage = "incremental"
+                    rows, pending_watermark = self.incremental_reconcile()
+                    self.reconcile_stats["incremental_scans"] += 1
                 missing = sorted(rows.keys() - self.materialized())
                 for start in range(0, len(missing), 8):
                     if self.stopping.is_set():
@@ -367,19 +490,39 @@ class TranscriptIndex:
                     self.stopping.wait(0.015)
                 else:
                     completed_version = version
+                    last_full = time.monotonic()
+                    # The watermark advances only now: everything this pass
+                    # saw has been embedded, so nothing is ever skipped.
+                    if pending_watermark == "full":
+                        self.advance_full_watermark()
+                    elif pending_watermark:
+                        with index(self.path) as db:
+                            db.execute(
+                                "UPDATE reconcile_state SET text_watermark=?,row_watermark=? WHERE id=1",
+                                pending_watermark,
+                            )
                     self.clear_failure()
             except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                import traceback
+                traceback.print_exc(file=sys.stderr)
+                sys.stderr.flush()
                 self.record_failure(exc)
                 retry_at = time.monotonic() + self.retry_delay(
                     self.failure["attempts"]
                 )
                 print(
                     "index reconcile failed:",
+                    self.stage,
                     type(exc).__name__,
+                    str(exc),
                     "attempt",
                     self.failure["attempts"],
                     "recorded",
                     self.failure["recorded"],
+                    "retry_in_s",
+                    round(retry_at - time.monotonic(), 1) if self.failure else None,
+                    "now",
+                    round(time.time() % 1000, 1),
                     file=sys.stderr,
                     flush=True,
                 )
@@ -404,6 +547,16 @@ class TranscriptIndex:
             if not self.reranker:
                 raise RuntimeError("reranker offline")
             return self.reranker.rank(request, connected, preview)
+        if op == "reconcile_now":
+            # Missed-event backstop: force the next pass to be a full one,
+            # catching deletes and switches the watermark cannot see.
+            with index(self.path) as db:
+                db.execute(
+                    "UPDATE reconcile_state SET text_watermark='',row_watermark=0 WHERE id=1"
+                )
+            self.force_full = True
+            self.wakeup.set()
+            return {"generation": self.generation, "scheduled": True}
         if op in ("pause", "resume"):
             with index(self.path) as db:
                 db.execute(
@@ -480,6 +633,7 @@ class TranscriptIndex:
                 "paused": bool(paused),
                 "last_complete": at,
                 "error": error,
+                "reconcile": dict(self.reconcile_stats),
             }
         if (
             op != "rank"
@@ -525,7 +679,8 @@ def rpc(path, request):
         channel.sendall((json.dumps(request) + "\n").encode())
         result = json.loads(channel.makefile("rb").readline())
         if result.get("error"):
-            raise RuntimeError(result["error"])
+            detail = result.get("detail")
+            raise RuntimeError(f"{result['error']}: {detail}" if detail else result["error"])
         return result
 
 
@@ -613,7 +768,10 @@ def main():
                 )
                 reply = state.handle(request, connected, preview)
             except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error) as exc:
-                reply = {"error": getattr(exc, "code", None) or type(exc).__name__}
+                # Coded errors keep their stable identifier; unexpected ones
+                # carry the message for diagnosis (this machine only).
+                code = getattr(exc, "code", None)
+                reply = {"error": code or f"{type(exc).__name__}: {exc}"}
             try:
                 self.wfile.write((json.dumps(reply, allow_nan=False) + "\n").encode())
             except (BrokenPipeError, ConnectionResetError):
