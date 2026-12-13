@@ -111,7 +111,6 @@ func (s *Service) searchLibrary(
 	ctx context.Context,
 	request QuestionRequest,
 	person personidentity.PersonView,
-	snapshots map[uint]personidentity.EpisodePeople,
 	publish func([]contentsearch.Hit, contentsearch.Coverage, *LibraryFinding) error,
 ) (personaLibrary, bool, error) {
 	if s.search == nil {
@@ -126,20 +125,14 @@ func (s *Service) searchLibrary(
 	if err != nil {
 		return personaLibrary{}, false, err
 	}
-	// Capture effective attribution views before either search query. Search
-	// results must be compared with the facts that were current when they were
-	// read, otherwise a correction between search and snapshotting can make a
-	// stale hit look valid.
-	for _, episodeID := range ids {
-		if _, exists := snapshots[episodeID]; exists {
-			continue
-		}
-		current, err := s.people.ListEpisodePeople(ctx, episodeID)
-		if err != nil {
-			return personaLibrary{}, false, err
-		}
-		snapshots[episodeID] = current
-	}
+	// No per-episode snapshot is taken before the search (it used to load
+	// every episode this person appears in, ~260 queries each). Retrieval
+	// itself only returns current, reliably attributed fragments, and every
+	// preview, finding and answer stream verifies the participating hits and
+	// the target person's appearance against the authoritative store before
+	// and while anything reaches the reader. A correction that lands between
+	// retrieval and publication therefore still interrupts; corrections of
+	// unrelated people or passages cannot stall the answer.
 	mode := s.retrievalMode
 	if mode == "" {
 		mode = contentsearch.Hybrid
@@ -166,20 +159,11 @@ func (s *Service) searchLibrary(
 		if publish != nil && result.Coverage.Complete {
 			show = func(f *LibraryFinding) error { return publish(result.Hits, result.Coverage, f) }
 		}
-		refined, err := s.refineComparison(ctx, request, base.Scope, result.Hits, snapshots, show)
+		refined, err := s.refineComparison(ctx, request, base.Scope, result.Hits, show)
 		if err != nil {
 			return found, false, err
 		}
 		found.Hits, found.Coverage.Comparison, found.preparedAnswer, found.finding = refined.hits, refined.status, refined.answer, refined.finding
-	}
-	relevant := map[uint]struct{}{request.EpisodeID: {}}
-	for _, hit := range found.Hits {
-		relevant[hit.EpisodeID] = struct{}{}
-	}
-	for episodeID := range snapshots {
-		if _, ok := relevant[episodeID]; !ok {
-			delete(snapshots, episodeID)
-		}
 	}
 	return found, len(found.Hits) > 0 && (found.Coverage.Semantic == "ready" || found.Coverage.Semantic == "partial" || libraryCovers(query, person, found.Hits)), nil
 }

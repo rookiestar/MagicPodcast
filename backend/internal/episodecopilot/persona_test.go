@@ -267,6 +267,9 @@ type fakePeopleModule struct {
 	mu     sync.RWMutex
 	listed personidentity.EpisodePeople
 	ids    []uint
+	// appearanceBroken simulates revocation, exclusion or access narrowing of
+	// the target person's own appearance while the answer is in flight.
+	appearanceBroken bool
 }
 
 func (f *fakePeopleModule) snapshot() personidentity.EpisodePeople {
@@ -299,11 +302,21 @@ func (f *fakePeopleModule) AccessiblePersonEpisodes(context.Context, uint) ([]ui
 	return f.ids, nil
 }
 
+func (f *fakePeopleModule) PersonAppearanceCurrent(context.Context, uint, []uint) (bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return !f.appearanceBroken, nil
+}
+
 type fakeSearchModule struct {
 	result   contentsearch.Result
 	err      error
 	last     contentsearch.Request
 	onSearch func()
+	mu       sync.Mutex
+	// fragmentBroken flips when a test injects a real attribution change
+	// (text moved, version replaced); drafts and renames leave it unset.
+	fragmentBroken bool
 }
 
 func (f *fakeSearchModule) Search(_ context.Context, request contentsearch.Request) (contentsearch.Result, error) {
@@ -318,6 +331,15 @@ func (f *fakeSearchModule) Search(_ context.Context, request contentsearch.Reque
 	}
 	return f.result, nil
 }
+
+// EvidenceCurrent mirrors the authoritative-store check: the delivered
+// snapshot is the record of record unless a test marks a real change.
+func (f *fakeSearchModule) EvidenceCurrent(_ context.Context, _ uint, hits []contentsearch.Hit) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.fragmentBroken, nil
+}
+
 func (f *fakeSearchModule) ReplaceEpisode(context.Context, contentsearch.EpisodeDocument) error {
 	return nil
 }
@@ -369,11 +391,14 @@ func TestPersonaAnswerRejectsChangedFactsButNotSavedDrafts(t *testing.T) {
 			search := &fakeSearchModule{result: contentsearch.Result{Hits: []contentsearch.Hit{{EpisodeID: 81, SourceKind: "transcript", SourceVersion: "v1", FragmentOrder: 1, Text: "我不赞成无限制加班。", AttributionStatus: "confirmed", PersonID: uintPtr(9)}}, Coverage: contentsearch.Coverage{Complete: true, Reason: contentsearch.CoverageComplete}}}
 			runtime := &changingPeopleRuntime{Runtime: newFakeRuntime(fakeExecution{deltas: []string{"我不赞成无限制加班 [库内 S1]。"}, result: json.RawMessage(`{"text":"不赞成无限制加班"}`)}), change: func() {
 				people.mu.Lock()
-				defer people.mu.Unlock()
 				people.listed.Revision++
+				people.mu.Unlock()
 				if changeFacts {
-					people.listed.People = append([]personidentity.PersonView(nil), people.listed.People...)
-					people.listed.People[0].DisplayName = "已纠正姓名"
+					// An applied correction changes the authoritative fragment
+					// view; the evidence the answer still cites is no longer there.
+					search.mu.Lock()
+					search.fragmentBroken = true
+					search.mu.Unlock()
 				}
 			}}
 			service, err := NewService(&fakeContextLoader{context: EpisodeContext{EpisodeID: 81, Transcript: "我不赞成无限制加班。"}}, runtime, t.TempDir(), WithLibrary(people, search))
@@ -396,7 +421,7 @@ func TestPersonaAnswerRejectsChangedFactsButNotSavedDrafts(t *testing.T) {
 	}
 }
 
-func TestPersonaAnswerRejectsAttributionChangedDuringLibrarySearch(t *testing.T) {
+func TestPersonaAnswerSurvivesTargetRenameDuringLibrarySearch(t *testing.T) {
 	people := &fakePeopleModule{
 		listed: personidentity.EpisodePeople{
 			EpisodeID:     81,
@@ -435,6 +460,119 @@ func TestPersonaAnswerRejectsAttributionChangedDuringLibrarySearch(t *testing.T)
 	require.NoError(t, err)
 	stream, err := service.Ask(context.Background(), QuestionRequest{EpisodeID: 81, TargetPersonID: 9, Question: "加班怎么看？"})
 	require.NoError(t, err)
+	changed := false
+	completed := false
+	for event := range stream {
+		if event.Type == EventTypeError {
+			changed = true
+		}
+		if event.Type == EventTypeComplete {
+			completed = true
+		}
+	}
+	// A display-name correction does not change who said what: the answer is
+	// unaffected and completes normally.
+	require.False(t, changed)
+	require.True(t, completed)
+}
+
+func TestPersonaAnswerInterruptsWhenSpeechMovesAwayDuringSearch(t *testing.T) {
+	people := &fakePeopleModule{
+		listed: personidentity.EpisodePeople{
+			EpisodeID:     81,
+			SourceVersion: "v1",
+			People: []personidentity.PersonView{{
+				ID: 9, DisplayName: "张三", Status: personidentity.StatusConfirmed, ConfirmedSpeech: 1,
+			}},
+		},
+		ids: []uint{81},
+	}
+	hit := contentsearch.Hit{
+		EpisodeID: 81, SourceKind: contentsearch.SourceTranscript, SourceVersion: "v1", FragmentOrder: 1,
+		Text: "一条未覆盖问题的旧发言", AttributionStatus: personidentity.StatusConfirmed, PersonID: uintPtr(9),
+	}
+	search := &fakeSearchModule{
+		result: contentsearch.Result{
+			Hits:     []contentsearch.Hit{hit},
+			Coverage: contentsearch.Coverage{Complete: true, Reason: contentsearch.CoverageComplete},
+		},
+	}
+	// The attribution itself moves to someone else while the search runs.
+	search.onSearch = func() {
+		search.mu.Lock()
+		search.fragmentBroken = true
+		search.mu.Unlock()
+	}
+	runtime := newFakeRuntime(
+		fakeExecution{result: json.RawMessage(`{"resources":[],"conflicts":[],"limitations":[]}`)},
+		fakeExecution{deltas: []string{"回答 [库内 S1]"}, result: json.RawMessage(`{"text":"回答"}`)},
+	)
+	service, err := NewService(
+		&fakeContextLoader{context: EpisodeContext{EpisodeID: 81, Transcript: "一条发言。"}},
+		runtime,
+		t.TempDir(),
+		WithLibrary(people, search),
+	)
+	require.NoError(t, err)
+	stream, err := service.Ask(context.Background(), QuestionRequest{EpisodeID: 81, TargetPersonID: 9, Question: "加班怎么看？"})
+	require.NoError(t, err)
+	changed := false
+	completed := false
+	for event := range stream {
+		if event.Type == EventTypeError {
+			require.Equal(t, "person_attribution_changed", event.Code)
+			changed = true
+		}
+		if event.Type == EventTypeComplete {
+			completed = true
+		}
+	}
+	require.True(t, changed)
+	require.False(t, completed)
+}
+
+func TestPersonaAnswerInterruptsWhenTargetAppearanceRevoked(t *testing.T) {
+	people := &fakePeopleModule{
+		listed: personidentity.EpisodePeople{
+			EpisodeID:     81,
+			SourceVersion: "v1",
+			People: []personidentity.PersonView{{
+				ID: 9, DisplayName: "张三", Status: personidentity.StatusConfirmed, ConfirmedSpeech: 1,
+			}},
+		},
+		ids: []uint{81},
+	}
+	search := &fakeSearchModule{
+		result: contentsearch.Result{
+			Hits: []contentsearch.Hit{{
+				EpisodeID: 81, SourceKind: contentsearch.SourceTranscript, SourceVersion: "v1", FragmentOrder: 1,
+				Text: "一条未覆盖问题的旧发言", AttributionStatus: personidentity.StatusConfirmed, PersonID: uintPtr(9),
+			}},
+			Coverage: contentsearch.Coverage{Complete: true, Reason: contentsearch.CoverageComplete},
+		},
+	}
+	runtime := newFakeRuntime(
+		fakeExecution{result: json.RawMessage(`{"resources":[],"conflicts":[],"limitations":[]}`)},
+		// The answer execution stays blocked so the silent-period ticker is
+		// what must catch the revocation.
+		fakeExecution{block: true},
+	)
+	service, err := NewService(
+		&fakeContextLoader{context: EpisodeContext{EpisodeID: 81, Transcript: "一条发言。"}},
+		runtime,
+		t.TempDir(),
+		WithLibrary(people, search),
+	)
+	require.NoError(t, err)
+	stream, err := service.Ask(context.Background(), QuestionRequest{EpisodeID: 81, TargetPersonID: 9, Question: "加班怎么看？"})
+	require.NoError(t, err)
+	// Revoke the target person's own appearance once the answer starts.
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		people.mu.Lock()
+		people.appearanceBroken = true
+		people.mu.Unlock()
+	}()
 	changed := false
 	completed := false
 	for event := range stream {

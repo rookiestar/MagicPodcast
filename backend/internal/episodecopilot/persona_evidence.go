@@ -2,17 +2,32 @@ package episodecopilot
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"time"
 
-	"magicpodcast/internal/personidentity"
+	"magicpodcast/internal/contentsearch"
 )
 
-func (s *Service) personaEvidenceCurrent(ctx context.Context, snapshots map[uint]personidentity.EpisodePeople) bool {
-	for episodeID, prior := range snapshots {
-		current, err := s.people.ListEpisodePeople(ctx, episodeID)
-		if err != nil || current.SourceVersion != prior.SourceVersion || !reflect.DeepEqual(current.People, prior.People) || !reflect.DeepEqual(current.Attributions, prior.Attributions) {
+// personaEvidenceCurrent verifies only what this answer depends on: every
+// participating fragment is still current with reliable attribution to the
+// target person, and the person's own appearance on the involved episodes
+// has not been revoked, excluded or moved to another version. Corrections of
+// unrelated people or passages on the same episode deliberately stay out of
+// scope, so they cannot interrupt an unaffected answer.
+func (s *Service) personaEvidenceCurrent(ctx context.Context, person uint, episodeIDs []uint, hits []contentsearch.Hit) bool {
+	if checker, ok := s.search.(interface {
+		EvidenceCurrent(context.Context, uint, []contentsearch.Hit) (bool, error)
+	}); ok {
+		current, err := checker.EvidenceCurrent(ctx, person, hits)
+		if err != nil || !current {
+			return false
+		}
+	}
+	if checker, ok := s.people.(interface {
+		PersonAppearanceCurrent(context.Context, uint, []uint) (bool, error)
+	}); ok {
+		current, err := checker.PersonAppearanceCurrent(ctx, person, episodeIDs)
+		if err != nil || !current {
 			return false
 		}
 	}
