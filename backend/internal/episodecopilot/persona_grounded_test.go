@@ -146,3 +146,67 @@ func TestPersonaStanceGateWithholdsReversedCitedSentences(t *testing.T) {
 	out := inference.Write("照此推演他可能赞成加班【推演】。\n")
 	require.Equal(t, "照此推演他可能赞成加班【推演】。\n", out)
 }
+
+func TestQuoteReportsOthersHandlesMultiByteVerbsWithoutPanic(t *testing.T) {
+	// The verb sits beyond the first handful of runes in the head, with a
+	// multi-byte prefix: byte/rune confusion must not panic or misread.
+	h := confirmedUtterance("主持人在上一期节目的结尾部分问她支持这个方案。")
+	a := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+		{Answer: "我支持这个方案。", Quote: "支持这个方案", Source: 1},
+	}}
+	require.NotPanics(t, func() { a.directAnswer(9, []contentsearch.Hit{h}) })
+	require.Empty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+}
+
+func TestPreparedAnswerRejectsReversalWhenNegationSitsFarFromTheSharedSpan(t *testing.T) {
+	utterance := "我不赞成你刚才描述的这种把成本全部转嫁给用户群体的定价方案安排。"
+	h := confirmedUtterance(utterance)
+	a := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+		{Answer: "我赞成把成本全部转嫁给用户群体的定价方案安排。", Quote: "把成本全部转嫁给用户群体的定价方案安排", Source: 1},
+	}}
+	require.Empty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+	// The same shape stays honest when the stance matches.
+	good := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+		{Answer: "我不赞成把成本全部转嫁给用户群体的定价方案安排。", Quote: "把成本全部转嫁给用户群体的定价方案安排", Source: 1},
+	}}
+	require.NotEmpty(t, good.directAnswer(9, []contentsearch.Hit{h}))
+}
+
+func TestPreparedAnswerRejectsNumeralsHiddenInsideLargerOnes(t *testing.T) {
+	h := confirmedUtterance("我去年捐了1000元。")
+	a := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+		{Answer: "我捐了100元。", Quote: "捐了1000元", Source: 1},
+	}}
+	require.Empty(t, a.directAnswer(9, []contentsearch.Hit{h}))
+	honest := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{
+		{Answer: "我捐了1000元。", Quote: "捐了1000元", Source: 1},
+	}}
+	require.NotEmpty(t, honest.directAnswer(9, []contentsearch.Hit{h}))
+}
+
+func TestStanceGateChecksTrailingCitationsAndEveryCitedSource(t *testing.T) {
+	negated := confirmedUtterance("我不赞成无限制加班。")
+	affirmed := confirmedUtterance("我赞成给加班费。")
+	gate := newPersonaStanceGate([]contentsearch.Hit{negated, affirmed})
+	// The citation trails the punctuation: the whole claim must be verified.
+	withheld := gate.Write("我赞成无限制加班。 [库内 S1]。")
+	// The whole sentence with its trailing citation is withheld; only the
+	// leftover bare delimiter sentence remains.
+	require.Equal(t, "。", withheld)
+	// Two citations in one sentence: contradicting either one withholds.
+	gate2 := newPersonaStanceGate([]contentsearch.Hit{negated, affirmed})
+	mixed := gate2.Write("我赞成无限制加班，也赞成给加班费 [库内 S1] [库内 S2]。\n")
+	require.Equal(t, "\n", mixed)
+	// Citing both accurately stays visible.
+	gate3 := newPersonaStanceGate([]contentsearch.Hit{negated, affirmed})
+	honest := gate3.Write("我不赞成无限制加班 [库内 S1]，也赞成给加班费 [库内 S2]。\n")
+	require.Equal(t, "我不赞成无限制加班 [库内 S1]，也赞成给加班费 [库内 S2]。\n", honest)
+}
+
+func TestStanceGateAnchorTriesEveryUtteranceOccurrence(t *testing.T) {
+	h := confirmedUtterance("三年前我赞成自由投稿，现在不赞成了。")
+	gate := newPersonaStanceGate([]contentsearch.Hit{h})
+	// The anchor "赞成自由投稿" appears twice; binding to the first
+	// occurrence must not withhold the honest current-stance sentence.
+	require.Equal(t, "他现在不赞成自由投稿 [库内 S1]。\n", gate.Write("他现在不赞成自由投稿 [库内 S1]。\n"))
+}

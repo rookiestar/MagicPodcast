@@ -55,19 +55,25 @@ func stanceRunes(text string) []rune {
 }
 
 // longestSharedSpan returns the longest common run that can carry a stance.
+// longestSharedSpan returns the longest common run that can carry a stance.
+// The run stops at clause punctuation instead of spanning it, so an anchor
+// never binds two clauses together.
 func longestSharedSpan(a, b []rune) stanceSpan {
 	best := stanceSpan{}
 	for i := 0; i < len(a); i++ {
+		if strings.ContainsRune(stanceClauseDelimiters, a[i]) {
+			continue
+		}
 		for j := 0; j < len(b); j++ {
-			if a[i] != b[j] {
+			if a[i] != b[j] || strings.ContainsRune(stanceClauseDelimiters, b[j]) {
 				continue
 			}
-			k := 0
-			for i+k < len(a) && j+k < len(b) && a[i+k] == b[j+k] {
+			k := 1
+			for i+k < len(a) && j+k < len(b) && a[i+k] == b[j+k] &&
+				!strings.ContainsRune(stanceClauseDelimiters, a[i+k]) {
 				k++
 			}
-			if k > best.end-best.start && !strings.ContainsRune(string(a[i:i+k]), '，') &&
-				!strings.ContainsRune(string(a[i:i+k]), '。') {
+			if k > best.end-best.start {
 				best = stanceSpan{i, i + k}
 			}
 		}
@@ -76,15 +82,15 @@ func longestSharedSpan(a, b []rune) stanceSpan {
 }
 
 // scanBack collects negation markers and the nearest time qualifier
-// immediately before the span, up to the clause boundary or the window limit.
+// immediately before the span, back to the clause boundary. There is no
+// rune cap: a long modifier phrase between the stance verb and the span must
+// not hide the negation.
 func scanBack(text []rune, start int) (negations int, timeMarker string) {
-	runes := 0
-	for pos := start - 1; pos >= 0 && runes < 8; pos-- {
+	for pos := start - 1; pos >= 0; pos-- {
 		r := text[pos]
 		if strings.ContainsRune(stanceClauseDelimiters, r) {
 			break
 		}
-		runes++
 		if strings.ContainsRune(stanceNegationMarkers, r) {
 			negations++
 			continue
@@ -156,10 +162,10 @@ func quoteReportsOthers(utterance []rune, quoteStart int, quote []rune) bool {
 	if strings.HasPrefix(prefix, "我") && containsAny(prefix, stanceSpeechVerbs) {
 		return false
 	}
-	head := string(utterance[sentenceStart(utterance, quoteStart):quoteStart])
+	headRunes := stanceRunes(string(utterance[sentenceStart(utterance, quoteStart):quoteStart]))
 	verbAt := -1
 	for _, verb := range stanceSpeechVerbs {
-		at := strings.LastIndex(head, verb)
+		at := indexRunes(headRunes, stanceRunes(verb))
 		if at > verbAt {
 			verbAt = at
 		}
@@ -169,7 +175,6 @@ func quoteReportsOthers(utterance []rune, quoteStart int, quote []rune) bool {
 	}
 	// The subject sits just before the verb; a first-person subject means the
 	// speaker reported their own words, which stays allowed.
-	headRunes := stanceRunes(head)
 	from := verbAt - 6
 	if from < 0 {
 		from = 0
@@ -305,9 +310,11 @@ func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen 
 	if quoteReportsOthers(utterance, quoteStart, utterance[quoteStart:quoteEnd]) {
 		return false
 	}
-	// Numbers in the conclusion must exist in the utterance itself.
+	// Numbers in the conclusion must match the utterance's own numerals
+	// exactly; "100" inside "1000" is a different amount.
+	utteranceNumerals := numeralRuns(string(utterance))
 	for _, run := range numeralRuns(string(claim)) {
-		if !strings.Contains(string(utterance), run) {
+		if !containsString(utteranceNumerals, run) {
 			return false
 		}
 	}
@@ -324,23 +331,27 @@ func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen 
 }
 
 // claimPolarityMatches compares the conclusion's polarity with the utterance
-// two ways and accepts when either proves grounding:
+// and accepts only when both views agree:
 //
-//  1. The shared verbatim span exists and its negation context matches on
+//  1. The negation context right before the shared verbatim span matches on
 //     both sides (precise when the conclusion repeats the quoted wording).
 //  2. The negation-marker parity of the whole conclusion matches the parity
-//     of the clause carrying the quotation (covers proposition-phrase quotes
-//     that share no wording with the conclusion).
+//     of the clause carrying the quotation. This also covers
+//     proposition-phrase quotes that share no wording with the conclusion,
+//     and negations that sit further back than the local window reaches.
+//
+// Without a shared span only the clause parity can decide.
 func claimPolarityMatches(utterance, claim, core []rune, coreStart int) bool {
-	claimNegations, _ := scanBack(claim, indexRunes(claim, core))
-	utteranceNegations, _ := scanBack(utterance, coreStart)
-	if indexRunes(claim, core) >= 0 &&
-		(claimNegations%2 == 0) == (utteranceNegations%2 == 0) {
-		return true
+	clauseNegations := countNegations(string(utterance[clauseStart(utterance, coreStart):clauseEnd(utterance, coreStart)]))
+	claimTotal := countNegations(string(claim)) % 2
+	coreAt := indexRunes(claim, core)
+	if coreAt < 0 {
+		return claimTotal == clauseNegations%2
 	}
-	from := clauseStart(utterance, coreStart)
-	to := clauseEnd(utterance, coreStart)
-	return countNegations(string(claim))%2 == countNegations(string(utterance[from:to]))%2
+	claimNegations, _ := scanBack(claim, coreAt)
+	utteranceNegations, _ := scanBack(utterance, coreStart)
+	local := (claimNegations%2 == 0) == (utteranceNegations%2 == 0)
+	return local && claimTotal == clauseNegations%2
 }
 
 func clauseEnd(text []rune, start int) int {
@@ -375,7 +386,9 @@ func indexRunes(haystack, needle []rune) int {
 
 // sentenceGroundedInSource is the streaming counterpart: a cited sentence
 // must keep the cited utterance's polarity on the shared verbatim span and
-// must not fabricate numbers or drop the utterance's time qualifier.
+// must not fabricate numbers or drop the utterance's time qualifier. Every
+// occurrence of the anchor in the utterance is tried, so an anchor that also
+// appears in an unrelated clause cannot misbind the comparison.
 func sentenceGroundedInSource(utterance, sentence string) bool {
 	utteranceRunes := stanceRunes(utterance)
 	sentenceRunes := stanceRunes(sentence)
@@ -386,31 +399,49 @@ func sentenceGroundedInSource(utterance, sentence string) bool {
 		return true
 	}
 	core := sentenceRunes[shared.start:shared.end]
-	at := indexRunes(utteranceRunes, core)
-	if at < 0 {
-		return true
-	}
-	sentenceNegations, sentenceTime := scanBack(sentenceRunes, shared.start)
-	utteranceNegations, utteranceTime := scanBack(utteranceRunes, at)
-	if (sentenceNegations%2 == 0) != (utteranceNegations%2 == 0) {
-		return false
-	}
+	// A numeral in the sentence must match one of the utterance's numerals
+	// exactly; "100" inside "1000" is a different amount.
+	utteranceNumerals := numeralRuns(utterance)
 	for _, run := range numeralRuns(string(sentenceRunes)) {
-		if !strings.Contains(utterance, run) {
+		if !containsString(utteranceNumerals, run) {
 			return false
 		}
 	}
-	if utteranceTime != "" && sentenceTime == "" &&
-		containsAny(string(core), stanceStanceVerbs) {
-		// The utterance qualifies the stance in time; the sentence drops it.
-		return false
+	sentenceNegations, sentenceTime := scanBack(sentenceRunes, shared.start)
+	for at := indexRunes(utteranceRunes, core); at >= 0; {
+		utteranceNegations, utteranceTime := scanBack(utteranceRunes, at)
+		polarity := (sentenceNegations%2 == 0) == (utteranceNegations%2 == 0)
+		droppedTime := utteranceTime != "" && sentenceTime == "" &&
+			containsAny(string(core), stanceStanceVerbs)
+		if polarity && !droppedTime {
+			return true
+		}
+		next := indexRunes(utteranceRunes[at+1:], core)
+		if next < 0 {
+			break
+		}
+		at = at + 1 + next
 	}
-	return true
+	// The anchor bound to one clause, but a paraphrase may carry the stance of
+	// another clause in the same utterance ("…以前赞成，现在不赞成了"). Whole
+	// utterance parity is the last deterministic signal.
+	return countNegations(string(sentenceRunes))%2 == countNegations(utterance)%2
+}
+
+func containsString(runs []string, run string) bool {
+	for _, candidate := range runs {
+		if candidate == run {
+			return true
+		}
+	}
+	return false
 }
 
 var stanceCitationPattern = regexp.MustCompile(`\[库内 S\d+\]|\[E\d+\]`)
 
 var stanceLibraryCitation = regexp.MustCompile(`\[库内 S(\d+)\]`)
+
+var stanceTrailingCitation = regexp.MustCompile(`^\s*\[库内 S\d+\]`)
 
 // personaStanceGate streams the answer sentence by sentence. A sentence that
 // cites library evidence and contradicts that utterance — reversed polarity,
@@ -440,6 +471,16 @@ func (g *personaStanceGate) Write(delta string) string {
 		if cut < 0 {
 			break
 		}
+		// A citation marker that trails the sentence-final punctuation ("结论。")
+		// belongs to that sentence: pull it into the verified span instead of
+		// letting the bare marker pass as its own sentence.
+		for cut < len(g.pending) {
+			trailing := stanceTrailingCitation.FindStringSubmatch(string(g.pending[cut:]))
+			if trailing == nil {
+				break
+			}
+			cut += len(stanceRunes(trailing[0]))
+		}
 		sentence := string(g.pending[:cut])
 		g.pending = g.pending[cut:]
 		released.WriteString(g.verifySentence(sentence))
@@ -458,17 +499,21 @@ func (g *personaStanceGate) verifySentence(sentence string) string {
 	if strings.Contains(sentence, personaInferenceMark) {
 		return sentence
 	}
-	source := 0
-	if match := stanceLibraryCitation.FindStringSubmatch(sentence); match != nil {
-		if n, err := strconv.Atoi(match[1]); err == nil && n >= 1 && n <= len(g.hits) {
-			source = n
+	bare := stanceCitationPattern.ReplaceAllString(sentence, "")
+	cited := false
+	for _, match := range stanceLibraryCitation.FindAllStringSubmatch(sentence, -1) {
+		n, err := strconv.Atoi(match[1])
+		if err != nil || n < 1 || n > len(g.hits) {
+			continue
+		}
+		cited = true
+		// Every cited utterance must support the sentence; one contradiction
+		// withholds it even when another citation happens to agree.
+		if !sentenceGroundedInSource(g.hits[n-1].Text, bare) {
+			return ""
 		}
 	}
-	if source == 0 {
-		return sentence
-	}
-	if sentenceGroundedInSource(g.hits[source-1].Text, stanceCitationPattern.ReplaceAllString(sentence, "")) {
-		return sentence
-	}
-	return ""
+	// Uncited sentences are outside deterministic reach and stay released.
+	_ = cited
+	return sentence
 }

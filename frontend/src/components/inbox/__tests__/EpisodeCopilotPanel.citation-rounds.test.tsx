@@ -186,7 +186,7 @@ async function askAndComplete(
     });
     onEvent({ ...base, type: "complete", message: "" });
   });
-  await screen.findByText(new RegExp(answerText.slice(4, 12)));
+  await screen.findByText(new RegExp(answerText.slice(4, 12).replace(/[.*+?${}()|[\]\\]/g, "\\$&")));
   await act(async () => {
     releaseAsk!();
   });
@@ -322,6 +322,35 @@ describe("late citation checks keep independent rounds intact", () => {
     // Same fragment order, but the current round cites the new version: keep it.
     expect(screen.getByText(/引用的是新版本/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /打开来源 .* 本期/ })).toBeInTheDocument();
+  });
+
+  it("keeps an answer whose body never cited a dead appendix source", async () => {
+    let releaseCheck: ((value: EpisodePeoplePayload) => void) | undefined;
+    // The clicked hit sits at evidence index 2 (S2) and its attribution died.
+    const uncited = { ...hit202, episode_id: 203, source_version: "artifact-2", fragment_order: 9, text: "另一条检索到但未被正文引用的原话。" };
+    copilotMocks.getPeople.mockImplementationOnce(
+      () =>
+        new Promise<EpisodePeoplePayload>((resolve) => {
+          releaseCheck = resolve;
+        }),
+    );
+    copilotMocks.getPeople.mockResolvedValue(factsFor(203, "artifact-3", [fact(203, "artifact-3", 9)]));
+    render(
+      <StrictMode>
+        <EpisodeCopilotPanel item={item} />
+      </StrictMode>,
+    );
+    // The body cites S1 only; the appendix also lists the uncited S2 hit.
+    await askAndComplete("问：怎么复盘？", [hit201, uncited], "答：他会先听录音。 [库内 S1]");
+    const chip = screen.getAllByRole("button", { name: /打开来源 .* 另一集/ })[0];
+    fireEvent.click(chip);
+    await act(async () => {
+      releaseCheck!(factsFor(203, "artifact-9-replaced", [fact(203, "artifact-9-replaced", 9)]));
+    });
+    // The body never depended on the dead hit: it stays readable.
+    expect(screen.getByText(/他会先听录音/)).toBeInTheDocument();
+    expect(screen.getByText(/该出处已更新/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /重试/ })).not.toBeInTheDocument();
   });
 
   it("reports a late network error without clearing or blocking the new round", async () => {

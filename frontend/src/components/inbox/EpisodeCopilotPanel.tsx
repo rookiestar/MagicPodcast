@@ -186,6 +186,11 @@ export default function EpisodeCopilotPanel({
     null,
   );
   const crossReadingToken = useRef(0);
+  // Retrieved-but-uncited hits whose attribution died: their preview cards
+  // come down, while the answer body that never cited them stays.
+  const [deadEvidence, setDeadEvidence] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
   const [localRejectedProfileIDs, setLocalRejectedProfileIDs] = useState<
     ReadonlySet<EpisodeCopilotProfileID>
   >(new Set());
@@ -315,6 +320,7 @@ export default function EpisodeCopilotPanel({
     setCopyState("idle");
  setPersonSelectionInvalid(false);
     setSourceNotice(null);
+    setDeadEvidence(new Set());
     crossReadingToken.current += 1;
     setCrossReading(null);
     setTargetPerson(null);
@@ -553,6 +559,7 @@ export default function EpisodeCopilotPanel({
     terminalStreamErrorHandled.current = false;
     roundToken.current += 1;
     pendingWithdrawal.current = false;
+    setDeadEvidence(new Set());
     const controller = new AbortController();
     activeRequest.current = controller;
     const previousRequest = retryRequest.current;
@@ -782,11 +789,16 @@ export default function EpisodeCopilotPanel({
   const showRetry =
     (phase === "failed" && requestCanRetry) || phase === "cancelled";
   const answerComplete = phase === "completed";
+  const evidenceKey = (hit: EpisodeLibraryEvidence) =>
+    `${hit.episode_id}/${hit.source_version}/${hit.fragment_order}/${hit.person_id}`;
   const findingHit = (phase === "waiting" || phase === "streaming") && finding && Number.isInteger(finding.source)
     ? evidence[finding.source - 1] : undefined;
   const previewEvidence = findingHit && finding
     ? [{ hit: findingHit, index: finding.source }]
-    : evidence.slice(0, maxEvidencePreviews).map((hit, index) => ({ hit, index: index + 1 }));
+    : evidence
+      .filter((hit) => !deadEvidence.has(evidenceKey(hit)))
+      .slice(0, maxEvidencePreviews)
+      .map((hit, index) => ({ hit, index: evidence.indexOf(hit) + 1 }));
 
   const activityCard = run && (
     <EpisodeCopilotActivityCard
@@ -875,20 +887,28 @@ export default function EpisodeCopilotPanel({
       entry.source_version === hit.source_version &&
       entry.fragment_order === hit.fragment_order &&
       entry.person_id === hit.person_id;
-    const answerCites = (text: string) =>
-      parseLibrarySources(text).some((source) =>
-        source.episodeId === hit.episode_id &&
-        source.sourceVersion === hit.source_version &&
-        source.fragmentOrder === hit.fragment_order);
+    // Dependence means the answer BODY cites the hit inline. The source
+    // appendix lists every retrieved hit with a clickable chip, so an
+    // appendix listing alone must not erase the answer.
+    const answerDepends = (text: string, evidence: EpisodeLibraryEvidence[]) => {
+      const cut = text.indexOf("## 模拟说明");
+      const body = cut >= 0 ? text.slice(0, cut) : text;
+      const cited = [...body.matchAll(/\[库内 S(\d+)\]/g)].map((m) => Number(m[1]));
+      return cited.some((n) => n >= 1 && n <= evidence.length && dead(evidence[n - 1]));
+    };
     setEarlierTurns((turns) => turns.map((turn) => {
-      const used = turn.evidence.some(dead) || answerCites(turn.answer);
+      const used = answerDepends(turn.answer, turn.evidence);
       return used ? { ...turn, answer: "", evidence: [], completed: false } : turn;
     }));
     // The withdrawal scope follows what is actually on screen right now: a
-    // newer round that reuses the dead version and fragment is withdrawn and
-    // stopped; an independent newer answer keeps its body, previews and
-    // reading place. Same fragment order under a new version is kept.
-    if (evidenceRef.current.some(dead) || answerCites(answerRef.current)) {
+    // round whose body cites the dead version and fragment is withdrawn and
+    // stopped; a round that only retrieved the hit loses the preview card
+    // and its early conclusion; an independent answer keeps its body,
+    // previews and reading place. Same fragment order under a new version is
+    // kept.
+    const liveDependent = answerDepends(answerRef.current, evidenceRef.current);
+    const previewDead = evidenceRef.current.some(dead);
+    if (liveDependent) {
       pendingWithdrawal.current = true;
       setEvidence([]);
       setFinding(undefined);
@@ -900,6 +920,17 @@ export default function EpisodeCopilotPanel({
       setRequestCanRetry(true);
       setRequestError("引用的发言已更新，请重新提问核对。");
       return;
+    }
+    if (previewDead) {
+      setDeadEvidence((current) => new Set([
+        ...current,
+        `${hit.episode_id}/${hit.source_version}/${hit.fragment_order}/${hit.person_id}`,
+      ]));
+      setFinding((current) => {
+        if (!current) return current;
+        const entry = evidenceRef.current[current.source - 1];
+        return entry && dead(entry) ? undefined : current;
+      });
     }
     setSourceNotice("该出处已更新，依赖它的旧回答已撤下；当前回答不受影响。");
   };
