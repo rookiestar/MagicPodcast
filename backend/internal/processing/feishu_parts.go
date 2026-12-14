@@ -19,7 +19,7 @@ func (a *FeishuMinutesAdapter) SetAudioPlanner(plan func(context.Context, string
 // write intent. Earlier parts are immutable, complete snapshots without a plan.
 func validPartPlan(c feishuCheckpoint) bool {
 	if len(c.Parts) == 0 {
-		return len(c.Previous) == 0
+		return len(c.Previous) == 0 && len(c.Remaining) == 0
 	}
 	if len(c.Parts) < 2 || len(c.Previous) >= len(c.Parts) || c.Parts[0].StartMS != 0 {
 		return false
@@ -35,8 +35,11 @@ func validPartPlan(c feishuCheckpoint) bool {
 			}
 		}
 	}
-	for _, prev := range c.Previous {
-		if len(prev.Parts) != 0 || len(prev.Previous) != 0 || prev.AudioDigest != c.AudioDigest || prev.Phase != feishuPhaseTranscriptStored || !sha256Pattern.MatchString(prev.CoreDigest) || !validFeishuCheckpoint(prev) {
+	if len(c.Remaining) > 0 && len(c.Previous)+1+len(c.Remaining) != len(c.Parts) {
+		return false
+	}
+	for _, prev := range append(c.Previous[:len(c.Previous):len(c.Previous)], c.Remaining...) {
+		if len(prev.Parts) != 0 || len(prev.Remaining) != 0 || len(prev.Previous) != 0 || prev.AudioDigest != c.AudioDigest || prev.Phase != feishuPhaseTranscriptStored || !sha256Pattern.MatchString(prev.CoreDigest) || !validFeishuCheckpoint(prev) {
 			return false
 		}
 	}
@@ -67,7 +70,20 @@ func (a *FeishuMinutesAdapter) advancePart(ctx context.Context, r TranscriptionR
 	// even when a retry uses an earlier run's completed snapshots.
 	worker := *a
 	worker.partNumber = len(c.Previous) + 1
-	out, err := worker.resumePhase(ctx, r, c)
+	var out TranscriptionProgress
+	var err error
+	if c.Phase == feishuPhaseTranscriptStored {
+		out, err = worker.readStoredResult(ctx, r.PipelineVersion, c)
+		if ctx.Err() != nil {
+			return progressWithCheckpoint(c), ctx.Err()
+		}
+		if err != nil || c.CoreDigest != partCoreDigest(out) {
+			// Recover from the same remote Minute, never from a new upload.
+			return worker.readPartAgain(c)
+		}
+	} else {
+		out, err = worker.resumePhase(ctx, r, c)
+	}
 	if err != nil || out.Status != ExternalProgressCompleted {
 		return out, err
 	}
@@ -76,19 +92,32 @@ func (a *FeishuMinutesAdapter) advancePart(ctx context.Context, r TranscriptionR
 		return progressWithCheckpoint(c), NewAdapterError("part_snapshot_invalid", "分段内容校验失败，请核对原妙记", false)
 	}
 	if worker.partNumber < len(c.Parts) {
-		current.Parts = nil
-		current.Previous = nil
-		next := feishuCheckpoint{Version: c.Version, Phase: feishuPhaseDriveReady, AudioDigest: c.AudioDigest, Parts: c.Parts, Previous: append(c.Previous, current)}
+		next := feishuCheckpoint{Version: c.Version, Phase: feishuPhaseDriveReady, AudioDigest: c.AudioDigest}
+		if len(c.Remaining) > 0 {
+			next = c.Remaining[0]
+			next.Remaining = c.Remaining[1:]
+		}
+		next.Parts = c.Parts
+		next.SynthesisRunID = c.SynthesisRunID
+		next.Previous = append(c.Previous, current.snapshot())
 		return progressWithCheckpoint(next), nil
 	}
 	results := make([]TranscriptionProgress, 0, len(c.Parts))
-	for _, saved := range c.Previous {
+	for i, saved := range c.Previous {
 		item, readErr := a.readStoredResult(ctx, r.PipelineVersion, saved)
 		if readErr != nil || partCoreDigest(item) != saved.CoreDigest {
-			return progressWithCheckpoint(current), NewAdapterError("part_snapshot_invalid", "已完成分段无法校验，已停止汇总以保护原结果", false)
+			if ctx.Err() != nil {
+				return progressWithCheckpoint(current), ctx.Err()
+			}
+			saved.Parts = c.Parts
+			saved.SynthesisRunID = c.SynthesisRunID
+			saved.Previous = c.Previous[:i:i]
+			saved.Remaining = append(c.Previous[i+1:], current.snapshot())
+			return a.readPartAgain(saved)
 		}
 		results = append(results, item)
 	}
+	r.synthesisRunID = c.SynthesisRunID
 	merged, err := a.combineParts(ctx, r, c.Parts, append(results, out))
 	if err != nil {
 		return progressWithCheckpoint(current), err
@@ -96,6 +125,23 @@ func (a *FeishuMinutesAdapter) advancePart(ctx context.Context, r TranscriptionR
 	merged.Status = ExternalProgressCompleted
 	merged.Checkpoint = out.Checkpoint
 	return merged, nil
+}
+
+func (c feishuCheckpoint) snapshot() feishuCheckpoint {
+	c.Parts = nil
+	c.Previous = nil
+	c.Remaining = nil
+	return c
+}
+
+// Re-enter only the read phase. Later snapshots remain attached until the
+// repaired part completes, including across restarts or a Note resync.
+func (a *FeishuMinutesAdapter) readPartAgain(c feishuCheckpoint) (TranscriptionProgress, error) {
+	if !larkTokenPattern.MatchString(c.MinuteToken) {
+		return progressWithCheckpoint(c), NewAdapterError("part_snapshot_invalid", "无法核对原妙记，请检查来源", false)
+	}
+	next := feishuCheckpoint{Version: c.Version, Phase: feishuPhaseMinutesCreated, AudioDigest: c.AudioDigest, Parts: c.Parts, Previous: c.Previous, Remaining: c.Remaining, SynthesisRunID: c.SynthesisRunID, FileToken: c.FileToken, MinuteToken: c.MinuteToken, MinuteURL: c.MinuteURL}
+	return progressWithCheckpoint(next), nil
 }
 
 func partProgress(state json.RawMessage) (stage string, index, total, done int) {
@@ -106,6 +152,7 @@ func partProgress(state json.RawMessage) (stage string, index, total, done int) 
 	total = len(c.Parts)
 	done = len(c.Previous)
 	index = done + 1
+	done += len(c.Remaining)
 	stage = "transcribing"
 	switch c.Phase {
 	case feishuPhaseDriveReady:
@@ -114,7 +161,7 @@ func partProgress(state json.RawMessage) (stage string, index, total, done int) 
 		stage = "enrichment"
 	case feishuPhaseTranscriptStored:
 		done++
-		if done == total {
+		if index == total {
 			stage = "combining"
 		}
 	}

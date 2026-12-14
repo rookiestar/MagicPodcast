@@ -61,6 +61,8 @@ type FeishuMinutesAdapter struct {
 }
 
 type feishuCheckpoint struct {
+	Remaining                 []feishuCheckpoint `json:"remaining,omitempty"`
+	SynthesisRunID            uint               `json:"synthesis_run_id,omitempty"`
 	Parts                     []audioPart        `json:"parts,omitempty"`
 	Previous                  []feishuCheckpoint `json:"previous,omitempty"`
 	CoreDigest                string             `json:"core_digest,omitempty"`
@@ -173,6 +175,7 @@ func (a *FeishuMinutesAdapter) Begin(
 			return TranscriptionProgress{}, err
 		}
 		if len(checkpoint.Parts) > 0 {
+			checkpoint.SynthesisRunID = request.RunID
 			if !validPartPlan(checkpoint) {
 				return TranscriptionProgress{}, NewAdapterError("audio_plan_invalid", "音频分段不完整，请重新准备", true)
 			}

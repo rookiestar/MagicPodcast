@@ -77,6 +77,7 @@ func DefaultRetryPolicy() RetryPolicy {
 }
 
 type TranscriptionRequest struct {
+	synthesisRunID  uint
 	RunID           uint
 	EpisodeID       uint
 	AudioDigest     string

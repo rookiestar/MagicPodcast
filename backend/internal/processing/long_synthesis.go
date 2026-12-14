@@ -44,7 +44,13 @@ func (a *FeishuMinutesAdapter) synthesize(ctx context.Context, request Transcrip
 	if a.synthesis == nil {
 		return NewAdapterError("episode_synthesis_unavailable", "整集提炼服务尚未配置，请在恢复后重新汇总", true)
 	}
-	dir, err := a.runDirectory(request.RunID)
+	// Manual retries have a new execution ID but share the original plan.
+	// Only validated, content-addressed batches are read from this directory.
+	cacheRun := request.synthesisRunID
+	if cacheRun == 0 {
+		cacheRun = request.RunID
+	}
+	dir, err := a.runDirectory(cacheRun)
 	if err != nil {
 		return err
 	}

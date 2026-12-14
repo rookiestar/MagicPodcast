@@ -114,6 +114,7 @@ func TestWholeEpisodeBatchesVerifyReferencesAndReuseSuccess(t *testing.T) {
 	}
 	require.Error(t, a.synthesize(context.Background(), req, &out))
 	require.Empty(t, out.MinutesSummary)
+	req.synthesisRunID, req.RunID = req.RunID, 34
 	require.NoError(t, a.synthesize(context.Background(), req, &out))
 	require.Len(t, runtime.calls, 5)
 	require.Contains(t, runtime.calls[0], "开头主张")

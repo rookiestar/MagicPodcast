@@ -39,6 +39,8 @@ func TestSegmentedRunResumesSecondUploadAndPublishesOnce(t *testing.T) {
 			scriptedLarkStep{output: []byte(`{"data":{"document":{"content":"<h1>总结</h1><p>说明</p><h1>关键决策</h1><ul><li>采用方案</li></ul>"}}}`)},
 		)
 	}
+	reads := append([]scriptedLarkStep(nil), runner.steps[3:6]...)
+	reads = append(reads, runner.steps[9:12]...)
 	root := t.TempDir()
 	runtime := &fakeRuntime{result: RuntimeResult{EpisodeNotes: `{"summary":"整集总结","topics":[{"title":"议题","body":"观点","order":1}]}`}}
 	planned := 0
@@ -96,10 +98,22 @@ func TestSegmentedRunResumesSecondUploadAndPublishesOnce(t *testing.T) {
 	require.NotNil(t, waiting.NextAttemptAt)
 	runtime.err = nil
 	service.now = func() time.Time { return waiting.NextAttemptAt.Add(time.Second) }
+	// Both the current and a previously completed segment lose local
+	// snapshots. Rebuild only those files through read-only remote calls.
+	runner.steps = append(runner.steps, reads[3:]...)
+	runner.steps = append(runner.steps, reads[:3]...)
+	for _, idx := range []int{3, 9} {
+		require.NoError(t, os.Remove(filepath.Join(runner.calls[idx].cwd, "detail", "transcript.txt")))
+	}
+	for i := 0; i < 3; i++ {
+		state := advance(retry.Run.ID)
+		require.Equal(t, models.ProcessingRunStatusWaitingExternal, state.Status, state.ErrorMessage)
+	}
 	completed := advance(retry.Run.ID)
 	require.Equal(t, models.ProcessingRunStatusCompleted, completed.Status, completed.ErrorCode+" "+completed.ErrorMessage)
 	require.Equal(t, 1, planned)
-	require.Len(t, runner.calls, 12)
+	require.Len(t, runner.calls, 18)
+	assertNoFeishuWriteCommands(t, runner.calls[12:])
 	require.NotEqual(t, runner.calls[1].args[3], runner.calls[7].args[3])
 	for _, idx := range []int{1, 7} {
 		require.NoDirExists(t, runner.calls[idx].cwd)
