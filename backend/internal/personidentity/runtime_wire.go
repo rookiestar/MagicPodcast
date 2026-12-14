@@ -23,8 +23,12 @@ var compactIdentitySchema = func() json.RawMessage {
 // Unnamed row elements keep the model payload small. Their positions are
 // fixed by the prompt. Segment IDs are preserved for evidence lookups.
 func encodeIdentitySources(sources EpisodeSources) ([]byte, error) {
+	overlaps := make(map[int]string)
 	rows := make([][4]any, len(sources.Segments))
 	for i, segment := range sources.Segments {
+		if segment.OverlapSpeaker != "" {
+			overlaps[segment.Order] = segment.OverlapSpeaker
+		}
 		rows[i] = [4]any{segment.Order, segment.SpeakerLabel, segment.StartMS, segment.Text}
 	}
 	return json.Marshal(struct {
@@ -35,9 +39,10 @@ func encodeIdentitySources(sources EpisodeSources) ([]byte, error) {
 		EpisodePublishedDate string
 		ShowNotes            string
 		Segments             [][4]any
+		Overlaps             map[int]string `json:"Overlaps,omitempty"`
 	}{
 		sources.PodcastTitle, sources.PodcastAuthor, sources.PodcastDescription,
-		sources.EpisodeTitle, sources.EpisodePublishedDate, sources.ShowNotes, rows,
+		sources.EpisodeTitle, sources.EpisodePublishedDate, sources.ShowNotes, rows, overlaps,
 	})
 }
 

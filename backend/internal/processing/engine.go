@@ -1089,6 +1089,23 @@ func (e *Engine) upsertCheckpoint(
 			runID, now, phase, runID, step, phase).Error; err != nil {
 			return err
 		}
+		if stage, index, total, _ := partProgress(state); total > 0 {
+			label := fmt.Sprintf("part_%d_of_%d", index, total)
+			if stage == "combining" {
+				label = "part_combining"
+			}
+			if err := tx.Exec(`INSERT INTO processing_run_events (run_id, occurred_at, step, kind)
+       SELECT ?, ?, ?, 'milestone' WHERE NOT EXISTS (
+         SELECT 1 FROM processing_run_events WHERE run_id=? AND step=?)`, runID, now, label, runID, label).Error; err != nil {
+				return err
+			}
+			if index > 1 && stage == "preparing" {
+				// Only the transition to a new part receives a fresh retry budget.
+				if err := tx.Model(&models.EpisodeProcessingRun{}).Where("id=? AND status=? AND EXISTS (SELECT 1 FROM processing_checkpoints WHERE run_id=? AND step=? AND json_extract(state_json, '$.phase')=?)", runID, models.ProcessingRunStatusRunning, runID, step, feishuPhaseTranscriptStored).Updates(map[string]any{"retry_deadline_at": now.Add(e.service.retryPolicy.MaxElapsed), "attempt_count": 1}).Error; err != nil {
+					return err
+				}
+			}
+		}
 		return save(tx)
 	})
 }

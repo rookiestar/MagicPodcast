@@ -2,6 +2,7 @@ import type { EpisodeAudioAsset, ProcessingRunDetail, ProcessingRunEvent } from 
 import styles from "./InboxPage.module.css";
 
 export const stepLabels: Record<string, string> = {
+  part_combining: "开始汇总整集内容",
   audio_prepare: "准备与校验音频",
   transcription: "飞书妙记转写",
   minutes_enrichment: "等待飞书智能纪要",
@@ -59,6 +60,8 @@ function rowsFor(detail: ProcessingRunDetail | null, audio: EpisodeAudioAsset | 
 }
 
 function eventText(row: ProcessingRunEvent) {
+  const part = /^part_(\d+)_of_(\d+)$/.exec(row.step);
+  if (part) return `开始处理第 ${part[1]}/${part[2]} 段`;
   const name = stepLabels[row.step] || row.step || "转写任务";
   if (row.kind === "milestone") return name;
   if (isAudioRetry(row)) {

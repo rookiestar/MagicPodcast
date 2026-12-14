@@ -56,6 +56,10 @@ func IsProcessingRunTerminal(status string) bool {
 // EpisodeProcessingRun is the durable authority for one episode-processing
 // request. It deliberately does not reuse Workflow Job or consumption state.
 type EpisodeProcessingRun struct {
+	PartStage       string                `gorm:"-" json:"part_stage,omitempty"`
+	PartIndex       int                   `gorm:"-" json:"part_index,omitempty"`
+	PartCount       int                   `gorm:"-" json:"part_count,omitempty"`
+	CompletedParts  int                   `gorm:"-" json:"completed_parts,omitempty"`
 	ID              uint                  `gorm:"primaryKey" json:"id"`
 	EpisodeID       uint                  `gorm:"not null;index" json:"episode_id"`
 	Episode         Episode               `gorm:"foreignKey:EpisodeID;constraint:OnDelete:CASCADE" json:"-"`

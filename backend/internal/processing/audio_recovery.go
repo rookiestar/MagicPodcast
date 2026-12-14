@@ -1054,6 +1054,14 @@ func (s *AudioRecoveryStore) resolveSource(
 			false,
 		)
 	}
+	// A segment token cannot recover the original whole-file digest.
+	if len(state.Parts) > 0 {
+		return audioRecoverySource{}, newAudioRecoveryError(
+			AudioRecoveryErrorUnavailable,
+			"分段妙记无法还原原始音频，请从原来源恢复整集文件。逐字稿仍可阅读。",
+			false,
+		)
+	}
 	if !larkTokenPattern.MatchString(state.FileToken) {
 		return audioRecoverySource{}, newAudioRecoveryError(
 			AudioRecoveryErrorFileTokenMissing,
@@ -1126,8 +1134,6 @@ func validateRecoveryAudioAsset(
 		asset.SHA256 != expectedDigest ||
 		!sha256Pattern.MatchString(asset.SHA256) ||
 		asset.SizeBytes <= 0 || asset.SizeBytes > MaxManagedAudioBytes ||
-		asset.DurationSeconds <= 0 ||
-		asset.DurationSeconds > int(MaxManagedAudioDuration/time.Second) ||
 		strings.TrimSpace(asset.RelativePath) == "" {
 		return newAudioRecoveryError(
 			AudioRecoveryErrorManagedAudio,

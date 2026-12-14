@@ -50,6 +50,10 @@ type ReadyAudioLookup func(
 ) (path string, sha256 string, err error)
 
 type FeishuMinutesAdapter struct {
+	synthesis  RuntimeAdapter
+	planParts  func(context.Context, string) ([]audioPart, error)
+	renderPart func(context.Context, string, string, audioPart) error
+	partNumber int
 	runner     larkCommandRunner
 	workRoot   string
 	readyAudio ReadyAudioLookup
@@ -57,25 +61,28 @@ type FeishuMinutesAdapter struct {
 }
 
 type feishuCheckpoint struct {
-	Version                   int               `json:"version"`
-	Phase                     string            `json:"phase"`
-	AudioDigest               string            `json:"audio_digest"`
-	RemoteResultReconciled    bool              `json:"remote_result_reconciled,omitempty"`
-	FileToken                 string            `json:"file_token,omitempty"`
-	MinuteToken               string            `json:"minute_token,omitempty"`
-	MinuteURL                 string            `json:"minute_url,omitempty"`
-	TranscriptRelativePath    string            `json:"transcript_relative_path,omitempty"`
-	DetailRelativePath        string            `json:"detail_relative_path,omitempty"`
-	EnrichmentPendingAttempts int               `json:"enrichment_pending_attempts,omitempty"`
-	CoreReadyAt               string            `json:"core_ready_at,omitempty"`
-	EnrichmentDeadlineAt      string            `json:"enrichment_deadline_at,omitempty"`
-	EnrichmentRelativePath    string            `json:"enrichment_relative_path,omitempty"`
-	EnrichmentSHA256          string            `json:"enrichment_sha256,omitempty"`
-	WhiteboardRelativePath    string            `json:"whiteboard_relative_path,omitempty"`
-	WhiteboardSHA256          string            `json:"whiteboard_sha256,omitempty"`
-	VisualRelativePaths       []string          `json:"visual_relative_paths,omitempty"`
-	VisualSHA256              []string          `json:"visual_sha256,omitempty"`
-	EnrichmentRawSHA256       map[string]string `json:"enrichment_raw_sha256,omitempty"`
+	Parts                     []audioPart        `json:"parts,omitempty"`
+	Previous                  []feishuCheckpoint `json:"previous,omitempty"`
+	CoreDigest                string             `json:"core_digest,omitempty"`
+	Version                   int                `json:"version"`
+	Phase                     string             `json:"phase"`
+	AudioDigest               string             `json:"audio_digest"`
+	RemoteResultReconciled    bool               `json:"remote_result_reconciled,omitempty"`
+	FileToken                 string             `json:"file_token,omitempty"`
+	MinuteToken               string             `json:"minute_token,omitempty"`
+	MinuteURL                 string             `json:"minute_url,omitempty"`
+	TranscriptRelativePath    string             `json:"transcript_relative_path,omitempty"`
+	DetailRelativePath        string             `json:"detail_relative_path,omitempty"`
+	EnrichmentPendingAttempts int                `json:"enrichment_pending_attempts,omitempty"`
+	CoreReadyAt               string             `json:"core_ready_at,omitempty"`
+	EnrichmentDeadlineAt      string             `json:"enrichment_deadline_at,omitempty"`
+	EnrichmentRelativePath    string             `json:"enrichment_relative_path,omitempty"`
+	EnrichmentSHA256          string             `json:"enrichment_sha256,omitempty"`
+	WhiteboardRelativePath    string             `json:"whiteboard_relative_path,omitempty"`
+	WhiteboardSHA256          string             `json:"whiteboard_sha256,omitempty"`
+	VisualRelativePaths       []string           `json:"visual_relative_paths,omitempty"`
+	VisualSHA256              []string           `json:"visual_sha256,omitempty"`
+	EnrichmentRawSHA256       map[string]string  `json:"enrichment_raw_sha256,omitempty"`
 }
 
 func NewFeishuMinutesAdapter(
@@ -87,7 +94,11 @@ func NewFeishuMinutesAdapter(
 	if err != nil {
 		return nil, err
 	}
-	return newFeishuMinutesAdapterWithRunner(runner, workRoot, readyAudio)
+	adapter, err := newFeishuMinutesAdapterWithRunner(runner, workRoot, readyAudio)
+	if err == nil {
+		adapter.planParts = planAudioParts
+	}
+	return adapter, err
 }
 
 func newFeishuMinutesAdapterWithRunner(
@@ -114,6 +125,7 @@ func newFeishuMinutesAdapterWithRunner(
 	}
 	return &FeishuMinutesAdapter{
 		runner:     runner,
+		renderPart: renderAudioPart,
 		workRoot:   filepath.Clean(resolved),
 		readyAudio: readyAudio,
 	}, nil
@@ -148,7 +160,28 @@ func (a *FeishuMinutesAdapter) Begin(
 		Phase:       feishuPhaseDriveReady,
 		AudioDigest: request.AudioDigest,
 	}
-	return a.uploadDriveFile(ctx, request, checkpoint)
+	if a.planParts != nil && usesNativeMinutesPipeline(request.PipelineVersion) {
+		path, digest, err := a.readyAudio(ctx, request.EpisodeID)
+		if err != nil || digest != request.AudioDigest {
+			return TranscriptionProgress{}, NewAdapterError("audio_not_ready", "音频已变化，请重新准备", true)
+		}
+		if _, _, err = validateReadyAudioPath(path); err != nil {
+			return TranscriptionProgress{}, err
+		}
+		checkpoint.Parts, err = a.planParts(ctx, path)
+		if err != nil {
+			return TranscriptionProgress{}, err
+		}
+		if len(checkpoint.Parts) > 0 {
+			if !validPartPlan(checkpoint) {
+				return TranscriptionProgress{}, NewAdapterError("audio_plan_invalid", "音频分段不完整，请重新准备", true)
+			}
+			if err = persistFeishuCheckpoint(ctx, request, checkpoint); err != nil {
+				return TranscriptionProgress{}, err
+			}
+		}
+	}
+	return a.advancePart(ctx, request, checkpoint)
 }
 
 func (a *FeishuMinutesAdapter) Resume(
@@ -167,6 +200,10 @@ func (a *FeishuMinutesAdapter) Resume(
 			false,
 		)
 	}
+	return a.advancePart(ctx, request, checkpoint)
+}
+
+func (a *FeishuMinutesAdapter) resumePhase(ctx context.Context, request TranscriptionRequest, checkpoint feishuCheckpoint) (TranscriptionProgress, error) {
 	switch checkpoint.Phase {
 	case feishuPhaseDriveReady:
 		return a.uploadDriveFile(ctx, request, checkpoint)
@@ -261,6 +298,22 @@ func (a *FeishuMinutesAdapter) uploadDriveFile(
 			"downloaded audio no longer matches the processing run",
 			false,
 		)
+	}
+	if len(checkpoint.Parts) > 0 {
+		dir, dirErr := a.runDirectory(request.RunID)
+		if dirErr != nil {
+			return progressWithCheckpoint(checkpoint), dirErr
+		}
+		tempDir, tempErr := os.MkdirTemp(dir, "upload-")
+		if tempErr != nil {
+			return progressWithCheckpoint(checkpoint), NewAdapterError("audio_temp_unavailable", "无法创建分段文件，请检查磁盘空间", true)
+		}
+		defer os.RemoveAll(tempDir)
+		dst := filepath.Join(tempDir, checkpoint.partName(audioPath))
+		if err := a.renderPart(ctx, audioPath, dst, checkpoint.Parts[len(checkpoint.Previous)]); err != nil {
+			return progressWithCheckpoint(checkpoint), err
+		}
+		audioPath = dst
 	}
 	audioDirectory, audioName, err := validateReadyAudioPath(audioPath)
 	if err != nil {
@@ -684,6 +737,9 @@ func (a *FeishuMinutesAdapter) runDirectory(runID uint) (string, error) {
 		)
 	}
 	runDirectory := filepath.Join(a.workRoot, fmt.Sprintf("run-%d", runID))
+	if a.partNumber > 0 {
+		runDirectory += fmt.Sprintf("-part-%d", a.partNumber)
+	}
 	if err := os.MkdirAll(runDirectory, 0o700); err != nil {
 		return "", NewAdapterError(
 			"lark_workdir_unavailable",
@@ -801,7 +857,7 @@ func persistFeishuCheckpoint(
 		)
 	}
 	status := ExternalProgressWaiting
-	if checkpoint.Phase == feishuPhaseTranscriptStored {
+	if checkpoint.Phase == feishuPhaseTranscriptStored && len(checkpoint.Parts) == 0 {
 		status = ExternalProgressCompleted
 	}
 	if err := request.PersistCheckpoint(context.WithoutCancel(ctx), status, state); err != nil {
@@ -1248,6 +1304,9 @@ func (a *FeishuMinutesAdapter) finishCompletedEnrichment(
 	progress TranscriptionProgress,
 ) (TranscriptionProgress, error) {
 	checkpoint.Phase = feishuPhaseTranscriptStored
+	if len(checkpoint.Parts) > 0 {
+		checkpoint.CoreDigest = partCoreDigest(progress)
+	}
 	if err := persistFeishuCheckpoint(ctx, request, checkpoint); err != nil {
 		return enrichmentWaitingProgress(checkpoint), err
 	}
@@ -2236,7 +2295,7 @@ func restrictedIdentityRef(identity string) string {
 }
 
 func encodeFeishuCheckpoint(checkpoint feishuCheckpoint) (json.RawMessage, error) {
-	if !validFeishuCheckpoint(checkpoint) {
+	if !validFeishuCheckpoint(checkpoint) || !validPartPlan(checkpoint) {
 		return nil, fmt.Errorf("invalid Feishu checkpoint")
 	}
 	return json.Marshal(checkpoint)
@@ -2255,7 +2314,7 @@ func decodeFeishuCheckpoint(state json.RawMessage) (feishuCheckpoint, error) {
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return feishuCheckpoint{}, fmt.Errorf("trailing Feishu checkpoint data")
 	}
-	if !validFeishuCheckpoint(checkpoint) {
+	if !validFeishuCheckpoint(checkpoint) || !validPartPlan(checkpoint) {
 		return feishuCheckpoint{}, fmt.Errorf("invalid Feishu checkpoint")
 	}
 	return checkpoint, nil

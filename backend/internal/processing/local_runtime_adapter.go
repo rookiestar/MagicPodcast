@@ -100,13 +100,17 @@ func (a *LocalRuntimeAdapter) Execute(
 		_ = os.RemoveAll(workDir)
 	}()
 
+	prompt, schema := episodeNotesPrompt(request), episodeNotesOutputSchema
+	if request.synthesisPrompt != "" {
+		prompt, schema = request.synthesisPrompt, synthesisOutputSchema
+	}
 	snapshot, err := a.runtime.CreateExecution(
 		ctx,
 		codexruntime.ExecutionRequest{
 			Kind:             codexruntime.ExecutionKindEpisodeNotes,
 			WorkingDirectory: workDir,
-			Prompt:           episodeNotesPrompt(request),
-			OutputSchema:     cloneRuntimeJSON(episodeNotesOutputSchema),
+			Prompt:           prompt,
+			OutputSchema:     cloneRuntimeJSON(schema),
 		},
 	)
 	if err != nil {
@@ -130,7 +134,7 @@ func (a *LocalRuntimeAdapter) Execute(
 				a.cancelDetached(snapshot.ID)
 				return RuntimeResult{}, err
 			}
-			return a.readResult(ctx, snapshot.ID)
+			return a.readResult(ctx, snapshot.ID, request.synthesisPrompt != "")
 		case <-ctx.Done():
 			a.cancelDetached(snapshot.ID)
 			return RuntimeResult{}, ctx.Err()
@@ -157,7 +161,7 @@ func (a *LocalRuntimeAdapter) Cancel(
 
 func (a *LocalRuntimeAdapter) readResult(
 	ctx context.Context,
-	executionID codexruntime.ExecutionID,
+	executionID codexruntime.ExecutionID, synthesis bool,
 ) (RuntimeResult, error) {
 	snapshot, err := a.runtime.GetExecution(ctx, executionID)
 	if err != nil {
@@ -187,6 +191,9 @@ func (a *LocalRuntimeAdapter) readResult(
 		)
 	}
 
+	if synthesis {
+		return RuntimeResult{EpisodeNotes: string(snapshot.Result), RuntimeVersion: snapshot.RuntimeVersion, PromptVersion: synthesisVersion}, nil
+	}
 	var structured struct {
 		EpisodeNotes string `json:"episode_notes"`
 	}

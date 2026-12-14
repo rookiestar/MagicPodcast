@@ -11,6 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { IconArrowsDiagonal } from "@tabler/icons-react";
+import { formatPlaybackTime } from "@/lib/episodeDisplay";
 import MarkdownViewer from "@/components/workflows/MarkdownViewer";
 import {
   getOptimizedImageUrl,
@@ -19,6 +20,7 @@ import {
 } from "@/lib/imageOptimization";
 import { acquireDocumentScrollLock } from "@/lib/documentScrollLock";
 import type {
+  ArtifactContent,
   MinutesInlineImage,
   MinutesLink,
   MinutesQuote,
@@ -101,6 +103,12 @@ const minutesUpdateTime = new Intl.DateTimeFormat("zh-CN", {
 });
 
 interface MinutesSummaryViewProps {
+  episodeSummary?: string;
+  topics?: ArtifactContent["topics"];
+  minuteSources?: ArtifactContent["minute_sources"];
+  onLocate?: (startMs: number) => void;
+  sourceLabel?: string;
+  range?: string;
   updatedAt?: string;
   artifactSetId: number;
   content: string;
@@ -114,7 +122,55 @@ interface MinutesSummaryViewProps {
   inlineImages?: MinutesInlineImage[];
 }
 
-export default function MinutesSummaryView({
+export default function MinutesSummaryView(props: MinutesSummaryViewProps) {
+  const { episodeSummary, topics, minuteSources, mode, onLocate } = props;
+  if (!episodeSummary) return <MinutesDocument {...props} />;
+  const visual = mode === "visual";
+  return (
+    <div className={styles.minutesSummary}>
+      <header className={styles.minutesMasthead}>
+        <h2 className={styles.minutesSummaryTitle}>{visual ? "整集总结" : "整集纪要"}</h2>
+        <p className={styles.minutesAiNotice}>MagicPodcast 根据整集逐字稿提炼，可能有误</p>
+      </header>
+      {visual ? (
+        <>
+          <p className={styles.minutesProse}>{episodeSummary}</p>
+          {minuteSources?.map((source, index) => (
+            <div className={styles.minutesSource} key={source.start_ms}>
+              <MinutesDocument
+                artifactSetId={props.artifactSetId}
+                content={source.summary}
+                sourceLabel={`飞书智能纪要 · 第 ${index + 1} 段`}
+                quotes={source.quotes}
+                links={source.links}
+                decisions={source.decisions}
+                visualItems={props.visualItems?.filter(item => source.media_ids?.includes(item.media_id))}
+                range={`${formatPlaybackTime(source.start_ms / 1000)} – ${formatPlaybackTime(source.end_ms / 1000)}`}
+              />
+            </div>
+          ))}
+        </>
+      ) : topics?.length ? (
+        topics.map((topic, index) => (
+          <section className={styles.minutesSection} key={index}>
+            <h3 className={styles.minutesTopic}>
+              <button type="button" onClick={() => onLocate?.(topic.start_ms)}
+                aria-label={`定位逐字稿 ${formatPlaybackTime(topic.start_ms / 1000)} · ${topic.title}`}>
+                {formatPlaybackTime(topic.start_ms / 1000)}
+              </button>
+              {topic.title}
+            </h3>
+            <p className={styles.minutesProse}>{topic.body}</p>
+          </section>
+        ))
+      ) : <MarkdownViewer content={props.content} />}
+    </div>
+  );
+}
+
+function MinutesDocument({
+  sourceLabel,
+  range,
   artifactSetId,
   content,
   mode = "minutes",
@@ -418,9 +474,10 @@ export default function MinutesSummaryView({
                 id={`${titleId}-summary`}
                 className={styles.minutesSummaryTitle}
               >
-                单集纪要
+                {sourceLabel ?? "单集纪要"}
               </h2>
               <p className={styles.minutesAiNotice} role="note">
+                {range && <span>{range}</span>}
                 <span>飞书妙记 AI 生成，可能有误</span>
                 {updateLabel && <time dateTime={updatedAt}>{updateLabel} 更新</time>}
               </p>

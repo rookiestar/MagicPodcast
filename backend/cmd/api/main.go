@@ -198,6 +198,8 @@ func main() {
 		if err != nil {
 			logger.Fatalf("Failed to initialize Feishu Minutes adapter: %v", err)
 		}
+		minutesAdapter.SetSynthesis(runtimeAdapter)
+		minutesAdapter.SetAudioPlanner(audioStore.PlanAudioParts)
 		audioRecovery, err := processing.NewFeishuDriveAudioRecovery(
 			db,
 			audioStore,

@@ -7,6 +7,10 @@ export type ProcessingRunStatus =
   | "cancelled";
 
 export interface ProcessingRun {
+  part_index?: number;
+  part_count?: number;
+  completed_parts?: number;
+  part_stage?: "preparing" | "transcribing" | "enrichment" | "combining";
   id: number;
   episode_id: number;
   pipeline_version: string;
@@ -125,6 +129,17 @@ export interface EpisodeAudioAsset {
 }
 
 export interface ArtifactContent {
+  episode_summary?: string;
+  topics?: { title: string; body: string; start_ms: number }[];
+  minute_sources?: {
+    start_ms: number;
+    end_ms: number;
+    summary: string;
+    media_ids?: string[];
+    quotes?: MinutesQuote[];
+    links?: MinutesLink[];
+    decisions?: string[];
+  }[];
   kind: ArtifactContentKind;
   content: string;
   sha256: string;
@@ -215,6 +230,7 @@ export interface AudioRecoveryEnqueueResult {
 }
 
 export interface TranscriptSegment {
+  needs_review?: boolean;
   order: number;
   speaker: string;
   start_ms: number;

@@ -86,6 +86,9 @@ func (a *FeishuMinutesAdapter) resolveRetry(
 	if err != nil {
 		return state, ErrProcessingInputUnavailable
 	}
+	if len(state.Parts) > 0 {
+		name = state.partName(audioPath)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if state.Phase == feishuPhaseDriveIntent {

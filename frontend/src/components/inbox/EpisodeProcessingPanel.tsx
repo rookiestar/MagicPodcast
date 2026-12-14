@@ -136,6 +136,22 @@ const scheduleSkipLabels: Record<string, string> = {
   selection_interrupted_by_restart: "服务重启前未完成选择",
 };
 
+function partProgress(run?: ProcessingRun) {
+  if (!run?.part_count || !run.part_index) return "";
+  const part = `第 ${run.part_index}/${run.part_count} 段`;
+  const saved = run.completed_parts ? `，已保留 ${run.completed_parts} 段` : "";
+  if (run.status === "failed") {
+    if (run.part_stage === "combining") return "整集汇总失败" + saved;
+    return part + (run.part_stage === "enrichment" ? "智能纪要同步失败" : "转写失败") + saved;
+  }
+  if (!isActive(run)) return "";
+  if (run.current_step === "artifact_publish") return "正在发布整集内容";
+  if (run.part_stage === "combining") return "正在生成整集总结和纪要";
+  const stage = run.part_stage === "enrichment" ? "等待飞书智能纪要"
+    : run.part_stage === "preparing" ? "正在准备音频" : "正在转写";
+  return stage + " · " + part;
+}
+
 function isActive(run?: ProcessingRun) {
   return (
     run?.status === "queued" ||
@@ -254,6 +270,7 @@ function EpisodeProcessingPanel({
   );
   const [localArtifactTab, setLocalArtifactTab] =
     useState<ArtifactTab>("minutes");
+  const [localSeek, setLocalSeek] = useState<{id: number; startMs: number} | null>(null);
   const activeArtifactTab = routeArtifact ?? localArtifactTab;
   const setActiveArtifactTab = (tab: ArtifactTab) => {
     setLocalArtifactTab(tab);
@@ -616,6 +633,7 @@ function EpisodeProcessingPanel({
       transcriptArtifactContent.content.kind === "transcript",
   );
   const minutesVisualAvailable = Boolean(
+    minutesArtifactContent?.content.episode_summary ||
     minutesArtifactContent?.content.whiteboard ||
       minutesArtifactContent?.content.visual_items?.some(
         (visualItem) => visualItem.type === "whiteboard",
@@ -1098,6 +1116,8 @@ function EpisodeProcessingPanel({
     }
     if (isLoading) return "正在读取转写内容";
     if (error && !run && !audioAsset) return "转写信息暂时不可用";
+    const progress = partProgress(run);
+    if (progress) return progress;
     if (run?.status === "failed") return isMinutesResyncFailure ? "智能纪要同步失败" : "转写失败";
     if (run?.status === "cancelled") return "转写已取消";
     if (run?.status === "completed") return "转写已完成";
@@ -1355,6 +1375,7 @@ function EpisodeProcessingPanel({
               episodeId={item.episode_id}
               artifactSetId={selectedArtifactContent.artifactSetId}
               routeState={routeState}
+              initialSeekMs={localSeek?.id === selectedArtifactContent.artifactSetId ? localSeek.startMs : undefined}
               readOnlyPeople={historicalSource}
               segments={selectedArtifactContent.content.segments}
               mediaAvailable={selectedArtifactContent.content.media_available}
@@ -1369,6 +1390,25 @@ function EpisodeProcessingPanel({
             <MinutesSummaryView
               artifactSetId={selectedArtifactContent.artifactSetId}
               content={selectedArtifactContent.content.content}
+              episodeSummary={selectedArtifactContent.content.episode_summary}
+              topics={selectedArtifactContent.content.topics}
+              minuteSources={selectedArtifactContent.content.minute_sources}
+              onLocate={(startMs) => {
+                artifactTabWasUserSelected.current = true;
+                if (routeState) {
+                  updateQuery({
+                    tab: "transcript",
+                    artifact: "transcript",
+                    source: `artifact-${selectedArtifactContent.artifactSetId}`,
+                    fragment: null,
+                    t: String(startMs / 1000),
+                  });
+                } else {
+                  setLocalSeek({ id: selectedArtifactContent.artifactSetId, startMs });
+                  setActiveArtifactTab("transcript");
+                  onRouteArtifactChange?.("transcript");
+                }
+              }}
               keywords={selectedArtifactContent.content.keywords}
               decisions={selectedArtifactContent.content.decisions}
               quotes={selectedArtifactContent.content.quotes}
@@ -1480,7 +1520,7 @@ function EpisodeProcessingPanel({
             {currentArtifact && runActive && (
               <span className={styles.processingUpdate} role="status">
                 <IconClock size={16} aria-hidden="true" />
-                {isMutating || audioRetrying || !selectedArtifactContent || historicalSource
+                {isMutating || partProgress(run) || audioRetrying || !selectedArtifactContent || historicalSource
                   ? processingStateTitle
                   : run?.current_step === "minutes_enrichment"
                     ? "等待飞书智能纪要"
@@ -1523,6 +1563,11 @@ function EpisodeProcessingPanel({
       {showRunDetails && (
         <div id={logID} hidden={!logOpen} className={styles.processingDiagnosticsBody} aria-label="运行日志" role="region">
           {logOpen && <>
+            {run?.part_count ? (
+              <div className={styles.processingLegacyStatus}>
+                已完成 {run.completed_parts ?? 0}/{run.part_count} 段
+              </div>
+            ) : null}
             <ProcessingEventLog detail={detail} audio={audioAsset} />
             {!detail?.events?.length && (
               <div className={styles.processingLegacyStatus}>
@@ -1741,7 +1786,7 @@ function EpisodeProcessingPanel({
             ((artifactUpdatedAt && !transcriptUpdatedAt) || renderedArtifactTab === "summary" ||
               currentArtifact.capabilities.legacy_episode_notes) && (
             <div className={styles.processingArtifactMeta}>
-              {renderedArtifactTab === "summary" && <span>飞书智能纪要</span>}
+              {renderedArtifactTab === "summary" && !minutesArtifactContent?.content.episode_summary && <span>飞书智能纪要</span>}
               {artifactUpdatedAt && !transcriptUpdatedAt && (
                 <time dateTime={artifactUpdatedAt}>
                   更新于 {formatUpdatedAt(artifactUpdatedAt)}
