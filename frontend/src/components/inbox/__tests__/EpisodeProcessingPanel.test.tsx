@@ -248,7 +248,7 @@ describe("EpisodeProcessingPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /定位逐字稿 3:32:23/ }));
     expect(await screen.findByText("原话待核对")).toBeVisible();
     expect(screen.queryByText("第 2 段 · 说话人 1")).toBeNull();
-    expect(screen.getByText("Speaker 2")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Speaker 2" })).toBeVisible();
     expect(await screen.findByText("当前段落")).toBeVisible();
   });
 
