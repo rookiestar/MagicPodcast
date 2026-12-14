@@ -77,6 +77,7 @@ func DefaultRetryPolicy() RetryPolicy {
 }
 
 type TranscriptionRequest struct {
+	synthesisRunID  uint
 	RunID           uint
 	EpisodeID       uint
 	AudioDigest     string
@@ -104,10 +105,12 @@ type TranscriptionProgress struct {
 }
 
 type TranscriptSegment struct {
-	Order   int    `json:"order"`
-	Speaker string `json:"speaker"`
-	StartMS int64  `json:"start_ms"`
-	Text    string `json:"text"`
+	NeedsReview    bool   `json:"needs_review,omitempty"`
+	OverlapSpeaker string `json:"overlap_speaker,omitempty"`
+	Order          int    `json:"order"`
+	Speaker        string `json:"speaker"`
+	StartMS        int64  `json:"start_ms"`
+	Text           string `json:"text"`
 }
 
 type TranscriptionAdapter interface {
@@ -137,6 +140,7 @@ type TranscriptionCancellationReporter interface {
 }
 
 type RuntimeRequest struct {
+	synthesisPrompt string
 	RunID           uint
 	EpisodeID       uint
 	PipelineVersion string
@@ -197,6 +201,7 @@ type ArtifactStore interface {
 }
 
 type ArtifactContent struct {
+	EpisodeSynthesis
 	Kind           string              `json:"kind"`
 	Content        string              `json:"content"`
 	SHA256         string              `json:"sha256"`

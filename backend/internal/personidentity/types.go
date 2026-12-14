@@ -33,10 +33,11 @@ const (
 )
 
 type Segment struct {
-	Order        int
-	SpeakerLabel string
-	StartMS      int64
-	Text         string
+	OverlapSpeaker string
+	Order          int
+	SpeakerLabel   string
+	StartMS        int64
+	Text           string
 }
 
 type EpisodeSources struct {
@@ -161,10 +162,11 @@ func SegmentsFromTranscript(segments []processing.TranscriptSegment) []Segment {
 	out := make([]Segment, 0, len(segments))
 	for _, segment := range segments {
 		out = append(out, Segment{
-			Order:        segment.Order,
-			SpeakerLabel: segment.Speaker,
-			StartMS:      segment.StartMS,
-			Text:         segment.Text,
+			Order:          segment.Order,
+			SpeakerLabel:   segment.Speaker,
+			OverlapSpeaker: segment.OverlapSpeaker,
+			StartMS:        segment.StartMS,
+			Text:           segment.Text,
 		})
 	}
 	return out

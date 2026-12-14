@@ -63,7 +63,14 @@ func (s *RuntimeSuggester) Suggest(ctx context.Context, sources EpisodeSources) 
 	for _, segment := range sources.Segments {
 		speakers[segment.SpeakerLabel] = struct{}{}
 	}
-	prompt := personPromptPreamble + personOutputInstructions + personInputInstructions + "<source_data>" + string(data) + "</source_data>"
+	prompt := personPromptPreamble + personOutputInstructions + personInputInstructions
+	for _, seg := range sources.Segments {
+		if seg.OverlapSpeaker != "" {
+			prompt += "Overlaps 是交界处重叠发言的片段编号与相邻段标签的对应线索，仅供提出同一人物候选，不能独立确认身份。不同段的相同编号没有对应关系。"
+			break
+		}
+	}
+	prompt += "<source_data>" + string(data) + "</source_data>"
 	observation.recordInputBuilt(len(prompt), len(compactIdentitySchema), len(sources.Segments), len(speakers))
 	raw, err := s.execute(ctx, dir, prompt, compactIdentitySchema)
 	if err != nil {

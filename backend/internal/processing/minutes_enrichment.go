@@ -150,6 +150,7 @@ type ManagedMinutesVisual struct {
 }
 
 type MinutesEnrichment struct {
+	EpisodeSynthesis
 	SchemaVersion string               `json:"schema_version"`
 	Chapters      []MinutesChapter     `json:"chapters,omitempty"`
 	Keywords      []string             `json:"keywords,omitempty"`
@@ -169,7 +170,7 @@ type ManagedImage struct {
 }
 
 func (e MinutesEnrichment) Empty() bool {
-	return len(e.Chapters) == 0 &&
+	return e.EpisodeSummary == "" && len(e.Chapters) == 0 &&
 		len(e.Keywords) == 0 &&
 		len(e.Decisions) == 0 &&
 		len(e.Quotes) == 0 &&
@@ -181,14 +182,15 @@ func (e MinutesEnrichment) Empty() bool {
 
 func (e MinutesEnrichment) Public() MinutesEnrichment {
 	public := MinutesEnrichment{
-		SchemaVersion: minutesEnrichmentSchemaVersion,
-		Chapters:      append([]MinutesChapter(nil), e.Chapters...),
-		Keywords:      append([]string(nil), e.Keywords...),
-		Decisions:     append([]string(nil), e.Decisions...),
-		Quotes:        append([]MinutesQuote(nil), e.Quotes...),
-		Links:         append([]MinutesLink(nil), e.Links...),
-		VisualItems:   append([]MinutesVisualItem(nil), e.VisualItems...),
-		InlineImages:  append([]MinutesInlineImage(nil), e.InlineImages...),
+		EpisodeSynthesis: e.EpisodeSynthesis,
+		SchemaVersion:    minutesEnrichmentSchemaVersion,
+		Chapters:         append([]MinutesChapter(nil), e.Chapters...),
+		Keywords:         append([]string(nil), e.Keywords...),
+		Decisions:        append([]string(nil), e.Decisions...),
+		Quotes:           append([]MinutesQuote(nil), e.Quotes...),
+		Links:            append([]MinutesLink(nil), e.Links...),
+		VisualItems:      append([]MinutesVisualItem(nil), e.VisualItems...),
+		InlineImages:     append([]MinutesInlineImage(nil), e.InlineImages...),
 	}
 	if e.Whiteboard != nil {
 		copied := *e.Whiteboard
@@ -200,6 +202,13 @@ func (e MinutesEnrichment) Public() MinutesEnrichment {
 func (e MinutesEnrichment) normalized() MinutesEnrichment {
 	e.SchemaVersion = minutesEnrichmentSchemaVersion
 	e.Chapters = normalizeMinutesChapters(e.Chapters)
+	e.MinuteSources = append([]MinuteSource(nil), e.MinuteSources...)
+	for i := range e.MinuteSources {
+		s := &e.MinuteSources[i]
+		s.Quotes = normalizeMinutesQuotes(s.Quotes)
+		s.Decisions = filterMeaningfulTexts(s.Decisions)
+		s.Links = normalizeMinutesLinks(s.Links)
+	}
 	e.Keywords = uniqueNonEmptyStrings(e.Keywords)
 	e.Decisions = filterMeaningfulTexts(e.Decisions)
 	e.Quotes = normalizeMinutesQuotes(e.Quotes)
@@ -428,6 +437,9 @@ func decodeMinutesEnrichment(raw []byte) (MinutesEnrichment, error) {
 }
 
 func validateMinutesEnrichment(enrichment MinutesEnrichment) error {
+	if err := enrichment.EpisodeSynthesis.validate(enrichment.VisualItems); err != nil {
+		return err
+	}
 	if enrichment.Whiteboard != nil && !validMinutesWhiteboard(*enrichment.Whiteboard) {
 		return fmt.Errorf("minutes enrichment whiteboard is invalid")
 	}

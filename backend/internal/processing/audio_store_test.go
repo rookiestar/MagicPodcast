@@ -335,15 +335,16 @@ func TestDiskAudioStoreCleansPartialFileAfterTruncatedResponse(t *testing.T) {
 }
 
 func TestDiskAudioStoreValidatesDurationAndContentType(t *testing.T) {
-	t.Run("duration", func(t *testing.T) {
-		for _, duration := range []int{0, -1, int(MaxManagedAudioDuration/time.Second) + 1} {
+	t.Run("feed duration is a hint", func(t *testing.T) {
+		for _, duration := range []int{0, -1, int(maxUploadDuration/time.Second) + 1} {
 			db := openAudioStoreTestDB(t)
 			store, err := NewDiskAudioStore(db, t.TempDir())
 			require.NoError(t, err)
 			episode := createAudioEpisode(t, db, "https://audio.example/file.mp3", duration)
 
-			_, err = store.Enqueue(context.Background(), episode.ID)
-			requireAudioErrorCode(t, err, AudioErrorDurationInvalid)
+			queued, err := store.Enqueue(context.Background(), episode.ID)
+			require.NoError(t, err)
+			require.Equal(t, max(0, duration), queued.Asset.DurationSeconds)
 		}
 	})
 
@@ -867,7 +868,7 @@ func mustFileInfo(t *testing.T, path string) os.FileInfo {
 
 func TestManagedAudioConstantsMatchContract(t *testing.T) {
 	require.Equal(t, int64(6*1024*1024*1024), MaxManagedAudioBytes)
-	require.Equal(t, 6*time.Hour, MaxManagedAudioDuration)
+	require.Equal(t, 6*time.Hour, maxUploadDuration)
 	require.Equal(
 		t,
 		[]string{"aac", "amr", "avi", "flv", "m4a", "m4v", "mov", "mp3", "mp4", "mpeg", "ogg", "wav", "wma", "wmv"},

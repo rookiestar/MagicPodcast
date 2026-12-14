@@ -613,6 +613,7 @@ func applyMinutesEnrichment(result *ArtifactContent, enrichment MinutesEnrichmen
 		return
 	}
 	normalized := enrichment.Public()
+	result.EpisodeSynthesis = normalized.EpisodeSynthesis
 	result.Chapters = normalized.Chapters
 	result.Keywords = normalized.Keywords
 	result.Decisions = normalized.Decisions

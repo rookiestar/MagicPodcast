@@ -4364,3 +4364,34 @@
   color: #6f4a22;
   font-size: var(--type-meta-size);
 }
+
+.minutesSource {
+  min-width: 0;
+  padding-top: 24px;
+  border-top: 1px solid var(--editorial-rule);
+}
+
+.minutesProse {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  color: var(--ink);
+  font: 400 var(--type-reading-size) / var(--type-reading-leading) var(--font-sans);
+}
+
+.minutesSection .minutesTopic {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  overflow-wrap: anywhere;
+  font-size: var(--type-reading-size);
+}
+
+.minutesTopic button {
+  flex-shrink: 0;
+  color: var(--orange-dark);
+  font: 500 var(--type-label-size) / 1.5 var(--font-mono);
+  padding: 5px 0;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}

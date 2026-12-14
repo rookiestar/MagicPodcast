@@ -67,6 +67,8 @@ magicpodcast-production
 - 对数据库、`.env`、备份、日志和发布目录保持现有权限；
 - 生产目录没有未提交的代码修改或非忽略的临时文件。
 
+启用飞书转写时，在 Mac mini 安装 FFmpeg（Homebrew 的 `ffmpeg` 包），用服务账户确认 `ffmpeg -version` 和 `ffprobe -version` 均正常。服务运行环境包含 `/opt/homebrew/bin` 和 `/usr/local/bin`。每集上传前会解码测量真实音频时长。原始文件最多 6 GiB，超过 6 小时或 6 GB 的音频按段串行上传，在原文件之外还需留出一段临时音频的空间。相邻段共享约 15 秒，飞书可能对重叠部分重复计量。保留整集原文件用于回听，飞书中的分段文件无法单独还原原文件。
+
 首次接入前在 Mac mini 只做检查：
 
 ```bash

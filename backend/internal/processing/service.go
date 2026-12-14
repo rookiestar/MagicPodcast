@@ -636,6 +636,9 @@ func (s *Service) GetProcessingRun(ctx context.Context, runID uint) (RunDetail, 
 	if err != nil {
 		return RunDetail{}, err
 	}
+	if err := s.hydratePartProgress(ctx, &run); err != nil {
+		return RunDetail{}, err
+	}
 	detail := RunDetail{Run: run, Deliveries: []models.KnowledgeDelivery{}}
 	if err := s.db.WithContext(ctx).Where("run_id = ?", runID).
 		Order("occurred_at DESC, id DESC").Find(&detail.Events).Error; err != nil {
@@ -1195,6 +1198,11 @@ func shouldRestartTranscriptionOnRetry(
 	if !usesNativeMinutesPipeline(run.PipelineVersion) {
 		return false
 	}
+	if checkpoint.Adapter == feishuMinutesAdapterName {
+		if c, err := decodeFeishuCheckpoint([]byte(checkpoint.StateJSON)); err == nil && len(c.Parts) > 0 {
+			return false
+		}
+	}
 	switch run.ErrorCode {
 	case transcriptTimelineInvalidCode:
 		if checkpoint.Adapter != feishuMinutesAdapterName ||
@@ -1580,6 +1588,27 @@ func (s *Service) RecoverNonTerminalRuns(
 			}
 			result.FailedRunIDs = append(result.FailedRunIDs, run.ID)
 		case models.ProcessingRunStatusRunning:
+			// A part may have finished uploading or entered synthesis when
+			// the worker exited. Resume its durable phase; write intents still
+			// require reconciliation and must never repeat a remote write.
+			if run.CurrentStep == StepTranscription || run.CurrentStep == StepMinutesEnrichment {
+				var cp models.ProcessingCheckpoint
+				if err := s.db.WithContext(ctx).Where("run_id=? AND step=?", run.ID, StepTranscription).Limit(1).Find(&cp).Error; err != nil {
+					return result, err
+				}
+				if cp.Adapter == feishuMinutesAdapterName && cp.AdapterVersion == feishuMinutesAdapterVersion && checkpointIsValid(cp) {
+					if c, err := decodeFeishuCheckpoint([]byte(cp.StateJSON)); err == nil && len(c.Parts) > 0 && c.AudioDigest == run.AudioDigest {
+						update := s.db.WithContext(ctx).Model(&models.EpisodeProcessingRun{}).Where("id=? AND status=?", run.ID, run.Status).Updates(map[string]any{"status": models.ProcessingRunStatusWaitingExternal, "updated_at": recoveredAt.UTC()})
+						if update.Error != nil {
+							return result, update.Error
+						}
+						if update.RowsAffected == 1 {
+							result.RecoverableRunIDs = append(result.RecoverableRunIDs, run.ID)
+						}
+						continue
+					}
+				}
+			}
 			if err := s.failRun(
 				ctx,
 				run.ID,
