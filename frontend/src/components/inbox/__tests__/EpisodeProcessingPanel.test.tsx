@@ -219,8 +219,8 @@ describe("EpisodeProcessingPanel", () => {
       ...transcriptContent(undefined),
       audio_duration_seconds: 24300,
       segments: [
-        { order: 1, start_ms: 0, speaker: "第 1 段 · 说话人 1", text: "开场" },
-        { order: 2, start_ms: 12743000, speaker: "第 2 段 · 说话人 1", text: "后半段", needs_review: true },
+        { order: 1, start_ms: 0, speaker: "第 1 段 · 说话人 1", reading_speaker: "Speaker 1", text: "开场" },
+        { order: 2, start_ms: 12743000, speaker: "第 2 段 · 说话人 1", reading_speaker: "Speaker 2", text: "后半段", needs_review: true },
       ],
     } : {
       kind, content: "不应重复的纪要", sha256: "b".repeat(64), media_available: false,
@@ -234,13 +234,21 @@ describe("EpisodeProcessingPanel", () => {
     renderWithPrimaryAction();
     expect(await screen.findByText("跨段总结正文")).toBeVisible();
     expect(screen.getByText("原始引文")).toBeVisible();
+    expect(screen.queryByText("3:22:23 – 6:45:00")).toBeNull();
+    expect(screen.queryByText("第一段来源")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "原始资料" }));
     expect(screen.getByText("3:22:23 – 6:45:00")).toBeVisible();
+    expect(screen.getByText("第一段来源")).toBeVisible();
+    expect(screen.getByText("第二段来源")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "原始资料" }));
+    expect(screen.queryByText("第一段来源")).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "纪要" }));
     expect(await screen.findByText("由提议到修订")).toBeVisible();
     expect(screen.queryByText("不应重复的纪要")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /定位逐字稿 3:32:23/ }));
-    expect(await screen.findByText("交界处待核对")).toBeVisible();
-    expect(screen.getByText("第 2 段 · 说话人 1")).toBeVisible();
+    expect(await screen.findByText("原话待核对")).toBeVisible();
+    expect(screen.queryByText("第 2 段 · 说话人 1")).toBeNull();
+    expect(screen.getByRole("button", { name: "Speaker 2" })).toBeVisible();
     expect(await screen.findByText("当前段落")).toBeVisible();
   });
 

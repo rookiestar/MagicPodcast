@@ -781,6 +781,14 @@ func (s *Service) GetArtifactContent(
 		return ArtifactContent{}, err
 	}
 	if kind == "transcript" {
+		view, readErr := ReadingTranscript(ctx, s.db, artifact, content)
+		if readErr != nil {
+			if ctx.Err() != nil {
+				return ArtifactContent{}, ctx.Err()
+			}
+			view = independentSpeakers(content)
+		}
+		content = view
 		matchingAudio, hasAudio := s.matchingManagedAudio(ctx, artifact)
 		content.MediaAvailable = hasAudio
 		if hasAudio && matchingAudio.DurationSeconds > 0 {

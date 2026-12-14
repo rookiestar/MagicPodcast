@@ -123,6 +123,7 @@ export interface EpisodeAttributionView {
   source_version: string;
   fragment_order: number;
   speaker_label: string;
+  reading_speaker?: string;
   start_ms: number;
   text: string;
   status: string;
@@ -132,6 +133,9 @@ export interface EpisodeAttributionView {
 }
 
 export interface EpisodePeoplePayload {
+  reading_speakers?: Record<string, string>;
+  split_speakers?: Record<string, boolean>;
+  speaker_exceptions?: Record<number, boolean>;
   revision?: number;
   draft?: PersonReviewDraft;
  preparation_state?: EpisodeCopilotContextScope["preparation_state"];

@@ -10,8 +10,10 @@ const states: Record<string, string> = {
   insufficient: "姓名待确认", not_assessed: "本次未给出判断", invalid_evidence: "证据待核对",
 };
 
-export default function SpeakerRelationReview({ match, candidates, group, disabled, adjusted, currentName, panelBodyRef, onChange, onLocate }: {
+export default function SpeakerRelationReview({ match, label = match.speaker_label, aliases, candidates, group, disabled, adjusted, currentName, panelBodyRef, onChange, onLocate }: {
   match: PersonReviewMatch;
+  label?: string;
+  aliases?: ReadonlyMap<string, string>;
   candidates: SpeakerRelationCandidate[];
   group: TranscriptSegment[];
   disabled: boolean;
@@ -28,11 +30,20 @@ export default function SpeakerRelationReview({ match, candidates, group, disabl
   const rangeSummaryRef = useRef<HTMLElement>(null);
   const pendingCollapse = useRef(false);
   const relation = match.relation!;
+  // Only annotate generated explanations. Keep source quotes and the
+  // evidence returned with draft decisions byte-for-byte intact.
+  const explain = (reason: string) => {
+    if (!aliases || !reason) return reason;
+    for (const [source, alias] of [...aliases].sort(([a], [b]) => b.length - a.length)) {
+      reason = reason.replaceAll(source, alias);
+    }
+    return reason;
+  };
   const evidenceCandidates = relation.candidates;
   const hasChoice = !!match.choice && !!match.display_name.trim();
   const chosenSuggestion = evidenceCandidates.find(candidate => candidate.id === match.choice);
   const manualChoice = hasChoice && (!chosenSuggestion || chosenSuggestion.display_name !== match.display_name.trim());
-  const changed = group.some(segment => match.orders.includes(segment.order) && currentName(segment) !== segment.speaker && currentName(segment) !== match.display_name);
+  const changed = group.some(segment => match.orders.includes(segment.order) && currentName(segment) !== (aliases?.get(segment.speaker) || segment.reading_speaker || segment.speaker) && currentName(segment) !== match.display_name);
   const collapseRange = () => {
     if (!rangeOpen) return;
     pendingCollapse.current = true;
@@ -52,13 +63,13 @@ export default function SpeakerRelationReview({ match, candidates, group, disabl
     }
     summary?.focus({ preventScroll: true });
   }, [rangeOpen, panelBodyRef]);
-  return <section ref={cardRef} className={styles.match} aria-label={`核对 ${match.speaker_label}`}>
+  return <section ref={cardRef} className={styles.match} aria-label={`核对 ${label}`}>
     <div className={styles.matchHeader}>
       <label className={styles.matchTitle}>
-        <input type="checkbox" aria-label={`应用 ${match.speaker_label}`} checked={match.selected}
+        <input type="checkbox" aria-label={`应用 ${label}`} checked={match.selected}
           disabled={disabled || !hasChoice || !match.orders.length}
           onChange={event => onChange({ selected: event.target.checked })} />
-        {match.speaker_label}<span>→</span>{hasChoice ? match.display_name : "未匹配"}
+        {label}<span>→</span>{hasChoice ? match.display_name : "未匹配"}
       </label>
       <button type="button" className={styles.editAction} disabled={disabled} aria-expanded={editing}
         onClick={() => setEditing(!editing)}>{editing ? "收起编辑" : hasChoice ? "更换人物" : "选择人物"}</button>
@@ -66,7 +77,7 @@ export default function SpeakerRelationReview({ match, candidates, group, disabl
     <p>{match.orders.length} 段{match.orders.length === group.length ? " · 全部发言" : " · 人工调整范围"} · {match.applied ? (adjusted ? "当前归属已调整" : "已应用") : manualChoice ? "人工选择 · 待确认" : hasChoice && relation.state === "conflict" ? "候选已选择 · 待确认" : states[relation.state] || "待确认"}</p>
     {editing && <div className={styles.fields}>
       <label>人物
-        <select aria-label={`${match.speaker_label} 人物`} value={match.choice || ""} disabled={disabled}
+        <select aria-label={`${label} 人物`} value={match.choice || ""} disabled={disabled}
           onChange={event => {
             const choice = event.target.value;
             const candidate = candidates.find(person => person.id === choice);
@@ -79,9 +90,9 @@ export default function SpeakerRelationReview({ match, candidates, group, disabl
         </select>
       </label>
       {match.choice && <>
-        <label>姓名<input aria-label={`${match.speaker_label} 姓名`} value={match.display_name} disabled={disabled}
+        <label>姓名<input aria-label={`${label} 姓名`} value={match.display_name} disabled={disabled}
           onChange={event => onChange({ display_name: event.target.value })} /></label>
-        <label>角色<select aria-label={`${match.speaker_label} 角色`} value={match.role} disabled={disabled}
+        <label>角色<select aria-label={`${label} 角色`} value={match.role} disabled={disabled}
           onChange={event => onChange({ role: event.target.value, role_edited: true })}>
           <option value="unknown">未确认</option><option value="host">主持人</option><option value="guest">嘉宾</option>
         </select></label>
@@ -89,10 +100,10 @@ export default function SpeakerRelationReview({ match, candidates, group, disabl
     </div>}
     <details>
       <summary>{manualChoice ? "查看原始建议依据" : "查看依据"}</summary>
-      {relation.reason && <p>{relation.reason}</p>}
+      {relation.reason && <p>{explain(relation.reason)}</p>}
       {evidenceCandidates.map(candidate => <div key={candidate.id}>
         <strong>{candidate.display_name}</strong>
-        <p>{candidate.reason}</p>
+        <p>{explain(candidate.reason)}</p>
         {[...(candidate.evidence || []).map(e => ({...e, counter: false})), ...(candidate.counter_evidence || []).map(e => ({...e, counter: true}))].map((evidence, index) => <div className={styles.evidencePreview} key={`${candidate.id}:${index}`}>
           <small>{evidence.counter ? "待解决的矛盾" : "支持依据"} · {evidence.source === "transcript" ? `片段 ${evidence.fragment}` : "节目资料"}</small>
           <blockquote>{evidence.quote}</blockquote>
@@ -109,7 +120,7 @@ export default function SpeakerRelationReview({ match, candidates, group, disabl
         else setRangeOpen(true);
       }}>调整范围 · {match.orders.length} / {group.length} 段</summary>
       <div className={styles.rangeBar}>
-        <span className={styles.rangeIdentity}>{match.speaker_label}<span aria-hidden="true">→</span>{hasChoice ? match.display_name : "未匹配"}</span>
+        <span className={styles.rangeIdentity}>{label}<span aria-hidden="true">→</span>{hasChoice ? match.display_name : "未匹配"}</span>
         <span className={styles.rangeCount}>已选 {match.orders.length} / {group.length} 段</span>
         <button type="button" onClick={collapseRange}>收起范围</button>
       </div>

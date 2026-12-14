@@ -126,6 +126,54 @@ func TestGORMContextLoaderUsesOnlyCurrentEpisodeStateAndWorksReadOnly(
 	}
 }
 
+func TestGORMContextLoaderFollowsOnlyExplicitSpeakerConfirmations(t *testing.T) {
+	db := openContextLoaderDatabase(t)
+	podcast := models.Podcast{Title: "访谈", FeedURL: "https://example.com/read.xml", XYZID: "long-interview"}
+	require.NoError(t, db.Create(&podcast).Error)
+	episode := models.Episode{PodcastID: podcast.ID, Title: "长访谈", GUID: "copilot-long"}
+	require.NoError(t, db.Create(&episode).Error)
+	run := completedContextLoaderRun(episode.ID, "1", time.Now().UTC())
+	require.NoError(t, db.Create(&run).Error)
+	artifact := models.EpisodeArtifactSet{
+		RunID: run.ID, EpisodeID: episode.ID, PipelineVersion: run.PipelineVersion, RootPath: "/managed/current",
+		ManifestPath: "manifest.json", ManifestSHA256: strings.Repeat("1", 64), TranscriptSHA256: strings.Repeat("2", 64),
+		NotesSHA256: strings.Repeat("3", 64), IsCurrent: true,
+	}
+	require.NoError(t, db.Create(&artifact).Error)
+	segment := processing.TranscriptSegment{Order: 1, Speaker: "第 2 段 · Speaker 3", StartMS: 10800100, Text: "这是第 2 段原话。"}
+	reader := &recordingArtifactReader{
+		transcripts: map[uint]string{artifact.ID: "# 逐字稿\n\n第 2 段 · Speaker 3 03:00:00.100\n这是第 2 段原话。\n"},
+		segments:    map[uint][]processing.TranscriptSegment{artifact.ID: {segment}},
+	}
+	loader, err := NewGORMContextLoader(db, reader)
+	require.NoError(t, err)
+	person := models.Person{DisplayName: "陈晨", StableKey: "chen"}
+	require.NoError(t, db.Create(&person).Error)
+	attribution := models.SpeechAttribution{
+		EpisodeID: episode.ID, PersonID: &person.ID, SourceKind: models.SpeechSourceTranscript, SourceVersion: fmt.Sprintf("artifact-%d", artifact.ID),
+		Status: models.SpeechAttributionStatusConfirmed, FragmentOrder: segment.Order, SpeakerLabel: segment.Speaker, StartMS: segment.StartMS, Text: segment.Text,
+	}
+	require.NoError(t, db.Create(&attribution).Error)
+	check := func(speaker string) {
+		t.Helper()
+		info, err := loader.Load(context.Background(), episode.ID, false)
+		require.NoError(t, err)
+		require.Equal(t, "# 逐字稿\n\n"+speaker+" 03:00:00.100\n这是第 2 段原话。", info.Transcript)
+	}
+	check("Speaker 1")
+	confirmation := models.PersonUserConfirmation{
+		EpisodeID: episode.ID, AssignedPersonID: &person.ID, Kind: models.PersonConfirmationKindAttribution,
+		SourceKind: attribution.SourceKind, SourceVersion: attribution.SourceVersion, FragmentOrder: segment.Order,
+		Status: attribution.Status, SpeakerLabel: segment.Speaker, SourceText: segment.Text,
+	}
+	require.NoError(t, db.Create(&confirmation).Error)
+	check("陈晨")
+	require.NoError(t, db.Model(&person).Update("display_name", "陈辰").Error)
+	check("陈辰")
+	require.NoError(t, db.Delete(&confirmation).Error)
+	check("Speaker 1")
+}
+
 func completedContextLoaderRun(
 	episodeID uint,
 	digestRune string,
@@ -167,6 +215,7 @@ func openContextLoaderDatabase(t *testing.T) *gorm.DB {
 
 type recordingArtifactReader struct {
 	transcripts map[uint]string
+	segments    map[uint][]processing.TranscriptSegment
 	readIDs     []uint
 }
 
@@ -180,9 +229,10 @@ func (r *recordingArtifactReader) ReadText(
 	}
 	r.readIDs = append(r.readIDs, artifact.ID)
 	return processing.ArtifactContent{
-		Kind:    kind,
-		Content: r.transcripts[artifact.ID],
-		SHA256:  artifact.TranscriptSHA256,
+		Kind:     kind,
+		Content:  r.transcripts[artifact.ID],
+		Segments: r.segments[artifact.ID],
+		SHA256:   artifact.TranscriptSHA256,
 	}, nil
 }
 

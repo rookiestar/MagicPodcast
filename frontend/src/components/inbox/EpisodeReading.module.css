@@ -1,0 +1,142 @@
+.toolbar,
+.toolbar > div,
+.sourceToggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.toolbar button,
+.sourceToggle,
+.outline button {
+  padding: 7px 0;
+  color: var(--orange-dark);
+  font: 500 var(--type-label-size) / 1.55 var(--font-sans);
+}
+
+.toolbar button:hover,
+.sourceToggle:hover,
+.outline button:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.sourceToggle {
+  width: 100%;
+  min-height: 44px;
+  border-top: 1px solid var(--editorial-rule);
+  font-size: var(--type-reading-size);
+}
+
+.sourceToggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.outline {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink);
+  font: 400 var(--type-reading-size) / var(--type-reading-leading) var(--font-sans);
+  overflow-wrap: anywhere;
+}
+
+.outline[data-expanded="true"] {
+  font-size: calc(var(--type-reading-size) * 1.35);
+}
+
+.outline li {
+  position: relative;
+  padding-block: 0.6em;
+}
+
+.outline li > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.8em;
+}
+
+.outline p {
+  margin: 0;
+}
+
+.outline button {
+  font-family: var(--font-mono);
+}
+
+.outline[data-tree="true"] li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2.6fr);
+  align-items: center;
+  gap: 0 2em;
+  padding-left: 1.45em;
+}
+
+.outline[data-tree="true"] li::before,
+.outline[data-tree="true"] li::after {
+  position: absolute;
+  content: "";
+  left: 0;
+  height: 50%;
+  width: 0.95em;
+  border-left: 1px solid var(--editorial-rule);
+}
+
+.outline[data-tree="true"] li::before {
+  top: 0;
+  border-bottom: 1px solid var(--orange-dark);
+}
+
+.outline[data-tree="true"] li::after {
+  bottom: 0;
+}
+
+.outline[data-tree="true"] li:last-child::after {
+  display: none;
+}
+
+.outline[data-tree="true"] li > div {
+  display: grid;
+  justify-items: start;
+  color: var(--orange-dark);
+}
+
+.outline[data-tree="true"] p {
+  position: relative;
+}
+
+.outline[data-tree="true"] p::before {
+  position: absolute;
+  content: "";
+  top: 50%;
+  left: -1.6em;
+  width: 1.1em;
+  border-top: 1px solid var(--editorial-rule);
+}
+
+@media (max-width: 680px) {
+  .outline[data-tree="true"] li {
+    display: block;
+    padding-left: 1.15em;
+  }
+
+  .outline[data-tree="true"] li > div {
+    display: flex;
+  }
+
+  .outline[data-tree="true"] li::before {
+    height: 1.65em;
+    width: 0.75em;
+  }
+
+  .outline[data-tree="true"] li::after {
+    height: calc(100% - 1.65em);
+  }
+
+  .outline[data-tree="true"] p::before {
+    display: none;
+  }
+}

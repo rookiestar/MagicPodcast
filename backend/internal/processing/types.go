@@ -105,6 +105,7 @@ type TranscriptionProgress struct {
 }
 
 type TranscriptSegment struct {
+	ReadingSpeaker string `json:"reading_speaker,omitempty"`
 	NeedsReview    bool   `json:"needs_review,omitempty"`
 	OverlapSpeaker string `json:"overlap_speaker,omitempty"`
 	Order          int    `json:"order"`

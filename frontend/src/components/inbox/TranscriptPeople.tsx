@@ -24,6 +24,7 @@ import type {
 import type { TranscriptSegment } from "@/types/processing";
 import { type EpisodeRoute, parseEpisodeRoute, updateQuery, useUnsavedNavigation } from "@/lib/navigation";
 import EpisodePersonEvidence, { personEvidence } from "./EpisodePersonEvidence";
+import ReadingGroup, { ReadingPreview, readingRange } from "./ReadingGroup";
 import SpeakerRelationReview from "./SpeakerRelationReview";
 import styles from "./TranscriptPeople.module.css";
 
@@ -258,9 +259,39 @@ export function useTranscriptPeople(
     () => new Map(applied.map(a => [a.fragment_order, a])),
     [applied],
   );
+  const readingSpeaker = useCallback((segment: TranscriptSegment) =>
+    (current && people?.reading_speakers?.[segment.speaker]) || segment.reading_speaker || segment.speaker,
+  [current, people?.reading_speakers]);
   const nameFor = (segment: TranscriptSegment) =>
-    byOrder.get(segment.order)?.display_name ||
-    segment.speaker;
+    byOrder.get(segment.order)?.display_name || readingSpeaker(segment);
+  const reading = !!segments[0]?.reading_speaker;
+  const { groups, labels } = useMemo(() => {
+    const groups = new Map<string, TranscriptSegment[]>();
+    const labels = new Map<string, string>();
+    for (const segment of segments) {
+      const label = readingSpeaker(segment);
+      labels.set(segment.speaker, label);
+      if (!groups.has(label)) groups.set(label, []);
+      groups.get(label)!.push(segment);
+    }
+    return { groups, labels };
+  }, [segments, readingSpeaker]);
+  const protectedOrders = useMemo(() => {
+    const orders = new Set<number>();
+    if (reading && current) {
+      for (const row of people?.attributions ?? []) {
+        if (row.user_confirmed) orders.add(row.fragment_order);
+      }
+      for (const order of Object.keys(people?.speaker_exceptions ?? {})) orders.add(Number(order));
+    }
+    return orders;
+  }, [reading, current, people]);
+  const matches = useMemo(() => draft?.matches.map(match => {
+    if (!reading || draftOutdated) return match;
+    if (match.applied) return { ...match, selected: false };
+    const orders = match.orders.filter(order => !protectedOrders.has(order));
+    return { ...match, orders, selected: match.selected && orders.length > 0 };
+  }), [draft, reading, draftOutdated, protectedOrders]);
   const notify = () =>
     window.dispatchEvent(
       new CustomEvent("episode-people-changed", { detail: episodeId }),
@@ -418,7 +449,9 @@ export function useTranscriptPeople(
             draft_id: draft.id,
             revision: people?.revision ?? 0,
             source_version: draft.source_version,
-            matches: draft.matches,
+            matches: apply && matches
+              ? matches.map((match, index) => match.selected ? match : { ...draft.matches[index], selected: false })
+              : draft.matches,
           },
           apply,
         ),
@@ -457,25 +490,45 @@ export function useTranscriptPeople(
       return;
     }
     const assigned = byOrder.get(segment.order);
-    const ids = new Set(
-      applied
-        .filter((a) => a.speaker_label === segment.speaker)
-        .map((a) => a.person_id),
-    );
-    const group = segments.filter((s) => s.speaker === segment.speaker);
-    const mixed =
-      ids.size > 1 ||
-      (ids.size === 1 &&
-        applied.filter((a) => a.speaker_label === segment.speaker).length !==
-          group.length);
+    const group = groups.get(readingSpeaker(segment)) ?? [];
+    const ids = new Set(group.map(s => byOrder.get(s.order)?.person_id));
+    const mixed = ids.size > 1 || (reading && people?.speaker_exceptions?.[segment.order]);
     setEditor({
       order: segment.order,
       name: assigned?.display_name ?? "",
       personId: assigned?.person_id ?? 0,
-      scope: mixed ? "fragment" : "speaker",
+      scope: mixed ? "fragment" : reading ? "reading" : "speaker",
     });
     setError("");
   };
+  const separate = (source: TranscriptSegment[], restore: boolean) => {
+    if (!episodeId || !current || dirty || readOnly || busy) return;
+    void run(restore ? "正在撤销拆分…" : "正在拆分…", () =>
+      episodeCopilotApi.manualPerson(episodeId, {
+        revision: people?.revision ?? 0,
+        source_version: sourceVersion,
+        fragment_order: source[0].order,
+        expected_orders: source.map(s => s.order),
+        scope: restore ? "restore" : "split",
+        person_id: 0, display_name: "", clear: false,
+      }), true);
+  };
+  const anchor = editor && segments.find((s) => s.order === editor.order);
+  const affected = (clear: boolean) => {
+    if (!anchor || !editor) return [];
+    if (editor.scope === "fragment") return [anchor];
+    const group = groups.get(readingSpeaker(anchor)) ?? [];
+    if (!reading) return group;
+    const id = byOrder.get(anchor.order)?.person_id;
+    return group.filter(s => {
+      const assigned = byOrder.get(s.order)?.person_id;
+      return !people?.speaker_exceptions?.[s.order] && (assigned || !protectedOrders.has(s.order)) &&
+        (assigned === id || (!clear && !assigned));
+    });
+  };
+  const preview = affected(false);
+  const clearPreview = affected(true);
+  const count = preview.length;
   const saveManual = async (clear = false) => {
     if (!episodeId || !editor) return;
     if (dirty) {
@@ -490,6 +543,7 @@ export function useTranscriptPeople(
           source_version: sourceVersion,
           fragment_order: editor.order,
           scope: editor.scope,
+          ...(editor.scope === "reading" && { expected_orders: (clear ? clearPreview : preview).map(s => s.order) }),
           person_id: editor.personId,
           display_name: editor.name.trim(),
           clear,
@@ -498,12 +552,6 @@ export function useTranscriptPeople(
     );
     if (success) setEditor(null);
   };
-  const anchor = editor && segments.find((s) => s.order === editor.order);
-  const count = anchor
-    ? editor?.scope === "speaker"
-      ? segments.filter((s) => s.speaker === anchor.speaker).length
-      : 1
-    : 0;
   const names = [
     ...new Set(applied.map((a) => a.display_name).filter(Boolean)),
   ];
@@ -511,12 +559,12 @@ export function useTranscriptPeople(
     close();
     locate(order);
   };
-  const speakers = [...new Set(segments.map((s) => s.speaker))];
+  const speakers = [...groups.keys()];
   const unmatched = speakers.filter((speaker) =>
-    !applied.some((a) => a.speaker_label === speaker) &&
-    !draft?.matches.some((m) => m.speaker_label === speaker && (m.relation ? !!m.choice : m.orders.length > 0)),
+    !applied.some((a) => labels.get(a.speaker_label) === speaker) &&
+    !draft?.matches.some((m) => labels.get(m.speaker_label) === speaker && (m.relation ? !!m.choice : m.orders.length > 0)),
   );
-  const selectedCount = draftOutdated ? 0 : new Set(draft?.matches.filter((m) => m.selected && !m.applied)
+  const selectedCount = draftOutdated ? 0 : new Set(matches?.filter((m) => m.selected && !m.applied)
     .flatMap((m) => m.orders) ?? []).size;
   const reload = () => {
     if (operation.current) return;
@@ -537,9 +585,159 @@ export function useTranscriptPeople(
     element?.scrollIntoView({ block: "nearest" });
     element?.focus({ preventScroll: true });
   }, [open, people, routeState?.person]);
+  const renderMatch = (match: PersonReviewMatch) => {
+    const original = segments.filter(segment => segment.speaker === match.speaker_label);
+    const group = reading && !match.applied ? original.filter(s => !protectedOrders.has(s.order)) : original;
+    const label = reading ? (readingRange(original) || "旧记录") : match.speaker_label;
+    if (match.relation?.state === "unbound") return null;
+    if (match.relation) return <SpeakerRelationReview key={match.key}
+      match={match} label={label} aliases={reading ? labels : undefined} candidates={relationCandidates}
+      adjusted={!!match.applied && match.orders.some(order => applied.find(a => a.fragment_order === order)?.person_id !== match.person_id)}
+      group={group}
+      disabled={!!busy || draftOutdated || readOnly || (reading && !!match.applied)}
+      currentName={nameFor} onLocate={locateFromPanel}
+      panelBodyRef={panelBodyElement}
+      onChange={patch => editMatch(match.key, patch)} />;
+    const before = [
+      ...new Set(
+        match.orders.map(
+          (order) =>
+            applied.find((a) => a.fragment_order === order)
+              ?.display_name ||
+            labels.get(match.speaker_label) ||
+            "未匹配",
+        ),
+      ),
+    ];
+    const adjusted =
+      match.applied &&
+      match.orders.some(
+        (order) =>
+          applied.find((a) => a.fragment_order === order)
+            ?.person_id !== match.person_id,
+      );
+    return (
+      <section className={styles.match} key={match.key}>
+        <div className={styles.matchHeader}>
+        <label className={styles.matchTitle}>
+          <input
+            type="checkbox"
+            checked={match.selected}
+            disabled={
+              !!busy || draftOutdated || !match.orders.length || readOnly || (reading && !!match.applied)
+            }
+            onChange={(e) =>
+              editMatch(match.key, { selected: e.target.checked })
+            }
+          />
+          {label || "尚未匹配 Speaker"}
+          <span>→</span>
+          {match.display_name}
+        </label>
+        <button type="button" className={styles.editAction}
+          aria-label={`编辑匹配 ${match.display_name}`} disabled={!!busy || draftOutdated || readOnly}
+          aria-expanded={editingMatch === match.key}
+          onClick={() => setEditingMatch(editingMatch === match.key ? null : match.key)}>
+          {editingMatch === match.key ? "收起编辑" : "编辑"}
+        </button>
+        </div>
+        <p>
+          {match.applied
+            ? adjusted
+              ? "曾应用，当前归属已有调整"
+              : "已应用"
+            : match.uncertain
+              ? "存在不确定项，请核对"
+              : "识别建议，尚需确认"}{" "}
+          · {match.role === "host" ? "主持人" : match.role === "guest" ? "嘉宾" : "角色待确认"} · {match.orders.length} 段
+          {group.length === match.orders.length && group.length > 0
+            ? "（该范围全部发言）"
+            : "（局部或未匹配）"}
+        </p>
+        {before.length > 0 && (
+          <p>
+            当前：{before.join("、")} → 建议：{match.display_name}
+          </p>
+        )}
+        {editingMatch === match.key && <div className={styles.fields}>
+          <label>
+            姓名
+            <input
+              aria-label={`姓名 ${reading ? label : match.key}`}
+              value={match.display_name}
+              disabled={!!busy || draftOutdated || readOnly}
+              onChange={(e) =>
+                editMatch(match.key, { display_name: e.target.value })
+              }
+            />
+          </label>
+          <label>
+            角色
+            <select
+              value={match.role}
+              disabled={!!busy || draftOutdated || readOnly}
+              onChange={(e) =>
+                editMatch(match.key, {
+                  role: e.target.value,
+                  role_edited: true,
+                })
+              }
+            >
+              <option value="unknown">未确认</option>
+              <option value="host">主持人</option>
+              <option value="guest">嘉宾</option>
+            </select>
+          </label>
+        </div>}
+        {personEvidence(match.evidence_locator).filter((e) => e.label === "发言归属依据").slice(0, 1).map((e) =>
+          <div className={styles.evidencePreview} key={e.quote}>
+            <blockquote className="whitespace-pre-line">“{e.quote}”</blockquote>
+            <span>发言归属依据 · {e.fragment ? `片段 ${e.fragment}` : e.source}</span>
+          </div>)}
+        <EpisodePersonEvidence
+          name={match.display_name}
+          locator={match.evidence_locator}
+          onLocate={locateFromPanel}
+        />
+        <details>
+          <summary>核对匹配范围 · {match.role === "host" ? "主持人" : match.role === "guest" ? "嘉宾" : "角色待确认"} · {match.orders.length} 段</summary>
+          {group.length === 0 && (
+            <p>尚无可靠发言绑定，可在逐字稿手动编辑 Speaker。</p>
+          )}
+          {group.map((seg) => (
+            <div className={styles.fragment} key={seg.order}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={match.orders.includes(seg.order)}
+                  disabled={!!busy || draftOutdated || readOnly}
+                  onChange={(e) =>
+                    editMatch(match.key, {
+                      orders: e.target.checked
+                        ? [...match.orders, seg.order].sort(
+                            (a, b) => a - b,
+                          )
+                        : match.orders.filter((n) => n !== seg.order),
+                    })
+                  }
+                />
+                {seg.text}
+              </label>
+              <small>当前：{nameFor(seg)} → {match.orders.includes(seg.order) ? match.display_name : "保持原状"}</small>
+              <button type="button" onClick={() => locateFromPanel(seg.order)}>
+                定位 / 试听
+              </button>
+            </div>
+          ))}
+        </details>
+        {group.length > match.orders.length && <p className={styles.exception}>另有 {group.length - match.orders.length} 段未选入本次应用；可在匹配范围中手动调整。</p>}
+      </section>
+    );
+  };
   return {
     open,
     nameFor,
+    readingSpeaker,
     speakerLabel: (segment: TranscriptSegment) =>
       episodeId && !readOnly ? (
         <span className={styles.label}>
@@ -562,7 +760,7 @@ export function useTranscriptPeople(
           </button>
         </span>
       ) : (
-        <span>{segment.speaker}</span>
+        <span>{nameFor(segment)}</span>
       ),
     toolbar: episodeId && !readOnly ? (
       <div className={styles.toolbar}>
@@ -684,7 +882,7 @@ export function useTranscriptPeople(
                 来源已变化，此记录仅供核对。请重新识别当前逐字稿。
               </p>
             )}
-            {speakers.filter((speaker) => !draft?.matches.some((m) => m.speaker_label === speaker && (m.relation || m.orders.length))).map((speaker, i) => {
+            {!reading && speakers.filter((speaker) => !draft?.matches.some((m) => m.speaker_label === speaker && (m.relation || m.orders.length))).map((speaker, i) => {
               const group = segments.filter((s) => s.speaker === speaker);
               const assigned = applied.filter((a) => a.speaker_label === speaker);
               const assignedNames = [...new Set(assigned.map((a) => a.display_name))];
@@ -723,155 +921,14 @@ export function useTranscriptPeople(
                 )}
               </section>;
             })}
-            {draft?.matches.map((match) => {
-              if (match.relation?.state === "unbound") return null;
-              if (match.relation) return <SpeakerRelationReview key={match.key}
-                match={match} candidates={relationCandidates}
-                adjusted={!!match.applied && match.orders.some(order => applied.find(a => a.fragment_order === order)?.person_id !== match.person_id)}
-                group={segments.filter(segment => segment.speaker === match.speaker_label)}
-                disabled={!!busy || draftOutdated || readOnly}
-                currentName={nameFor} onLocate={locateFromPanel}
-                panelBodyRef={panelBodyElement}
-                onChange={patch => editMatch(match.key, patch)} />;
-              const group = segments.filter(
-                (s) => s.speaker === match.speaker_label,
-              );
-              const before = [
-                ...new Set(
-                  match.orders.map(
-                    (order) =>
-                      applied.find((a) => a.fragment_order === order)
-                        ?.display_name ||
-                      segments.find((s) => s.order === order)?.speaker ||
-                      "未匹配",
-                  ),
-                ),
-              ];
-              const adjusted =
-                match.applied &&
-                match.orders.some(
-                  (order) =>
-                    applied.find((a) => a.fragment_order === order)
-                      ?.person_id !== match.person_id,
-                );
-              return (
-                <section className={styles.match} key={match.key}>
-                  <div className={styles.matchHeader}>
-                  <label className={styles.matchTitle}>
-                    <input
-                      type="checkbox"
-                      checked={match.selected}
-                      disabled={
-                        !!busy || draftOutdated || !match.orders.length || readOnly
-                      }
-                      onChange={(e) =>
-                        editMatch(match.key, { selected: e.target.checked })
-                      }
-                    />
-                    {match.speaker_label || "尚未匹配 Speaker"}
-                    <span>→</span>
-                    {match.display_name}
-                  </label>
-                  <button type="button" className={styles.editAction}
-                    aria-label={`编辑匹配 ${match.display_name}`} disabled={!!busy || draftOutdated || readOnly}
-                    aria-expanded={editingMatch === match.key}
-                    onClick={() => setEditingMatch(editingMatch === match.key ? null : match.key)}>
-                    {editingMatch === match.key ? "收起编辑" : "编辑"}
-                  </button>
-                  </div>
-                  <p>
-                    {match.applied
-                      ? adjusted
-                        ? "曾应用，当前归属已有调整"
-                        : "已应用"
-                      : match.uncertain
-                        ? "存在不确定项，请核对"
-                        : "识别建议，尚需确认"}{" "}
-                    · {match.role === "host" ? "主持人" : match.role === "guest" ? "嘉宾" : "角色待确认"} · {match.orders.length} 段
-                    {group.length === match.orders.length && group.length > 0
-                      ? "（该 Speaker 全部发言）"
-                      : "（局部或未匹配）"}
-                  </p>
-                  {before.length > 0 && (
-                    <p>
-                      当前：{before.join("、")} → 建议：{match.display_name}
-                    </p>
-                  )}
-                  {editingMatch === match.key && <div className={styles.fields}>
-                    <label>
-                      姓名
-                      <input
-                        aria-label={`姓名 ${match.key}`}
-                        value={match.display_name}
-                        disabled={!!busy || draftOutdated || readOnly}
-                        onChange={(e) =>
-                          editMatch(match.key, { display_name: e.target.value })
-                        }
-                      />
-                    </label>
-                    <label>
-                      角色
-                      <select
-                        value={match.role}
-                        disabled={!!busy || draftOutdated || readOnly}
-                        onChange={(e) =>
-                          editMatch(match.key, {
-                            role: e.target.value,
-                            role_edited: true,
-                          })
-                        }
-                      >
-                        <option value="unknown">未确认</option>
-                        <option value="host">主持人</option>
-                        <option value="guest">嘉宾</option>
-                      </select>
-                    </label>
-                  </div>}
-                  {personEvidence(match.evidence_locator).filter((e) => e.label === "发言归属依据").slice(0, 1).map((e) =>
-                    <div className={styles.evidencePreview} key={e.quote}>
-                      <blockquote className="whitespace-pre-line">“{e.quote}”</blockquote>
-                      <span>发言归属依据 · {e.fragment ? `片段 ${e.fragment}` : e.source}</span>
-                    </div>)}
-                  <EpisodePersonEvidence
-                    name={match.display_name}
-                    locator={match.evidence_locator}
-                    onLocate={locateFromPanel}
-                  />
-                  <details>
-                    <summary>核对匹配范围 · {match.role === "host" ? "主持人" : match.role === "guest" ? "嘉宾" : "角色待确认"} · {match.orders.length} 段</summary>
-                    {group.length === 0 && (
-                      <p>尚无可靠发言绑定，可在逐字稿手动编辑 Speaker。</p>
-                    )}
-                    {group.map((seg) => (
-                      <div className={styles.fragment} key={seg.order}>
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={match.orders.includes(seg.order)}
-                            disabled={!!busy || draftOutdated || readOnly}
-                            onChange={(e) =>
-                              editMatch(match.key, {
-                                orders: e.target.checked
-                                  ? [...match.orders, seg.order].sort(
-                                      (a, b) => a - b,
-                                    )
-                                  : match.orders.filter((n) => n !== seg.order),
-                              })
-                            }
-                          />
-                          {seg.text}
-                        </label>
-                        <small>当前：{nameFor(seg)} → {match.orders.includes(seg.order) ? match.display_name : "保持原状"}</small>
-                        <button type="button" onClick={() => locateFromPanel(seg.order)}>
-                          定位 / 试听
-                        </button>
-                      </div>
-                    ))}
-                  </details>
-                  {group.length > match.orders.length && <p className={styles.exception}>另有 {group.length - match.orders.length} 段未选入本次应用；可在匹配范围中手动调整。</p>}
-                </section>
-              );
-            })}
+            {reading && speakers.map(speaker => <ReadingGroup
+              key={speaker} label={speaker} group={groups.get(speaker)!}
+              nameFor={nameFor} locate={locateFromPanel} edit={editSpeaker}
+              disabled={!!busy || dirty || !current || readOnly}
+              split={people?.split_speakers} separate={separate}>
+              {matches?.filter(match => labels.get(match.speaker_label) === speaker).map(renderMatch)}
+            </ReadingGroup>)}
+            {matches?.filter(match => !reading || !labels.has(match.speaker_label)).map(renderMatch)}
             {draft && draft.matches.length === 0 && (
               <p>没有识别出可核对的人物，可直接编辑逐字稿中的 Speaker。</p>
             )}
@@ -916,7 +973,7 @@ export function useTranscriptPeople(
             <button type="button" className="editorial-btn editorial-btn--primary" onClick={close}>收起</button>
           </footer> : draft && (
             <footer>
-              <span className={styles.footerSummary}>本次将更新 {selectedCount} 段发言<small>仅覆盖所选发言的现有归属。</small></span>
+              <span className={styles.footerSummary}>本次将更新 {selectedCount} 段发言<small>{reading ? "保留已确认的姓名和单条例外。" : "仅覆盖所选发言的现有归属。"}</small></span>
               {!dirty && <button type="button" className={styles.reidentify} disabled={!!busy || needsReadback || readOnly}
                 onClick={(event) => void prepare(event.timeStamp)}>重新识别</button>}
               {dirty && (
@@ -981,7 +1038,7 @@ export function useTranscriptPeople(
               >
                 <h3>编辑发言人物</h3>
                 <p>
-                  {anchor.speaker} · 片段 {anchor.order}
+                  {readingSpeaker(anchor)} · 片段 {anchor.order}
                 </p>
                 <label>
                   选择本集人物
@@ -1022,7 +1079,7 @@ export function useTranscriptPeople(
                 <fieldset>
                   <legend>应用范围</legend>
                   {[
-                    ["speaker", "该说话人的全部发言"],
+                    [reading ? "reading" : "speaker", "该说话人的全部发言"],
                     ["fragment", "仅此段"],
                   ].map(([value, label]) => (
                     <label key={value}>
@@ -1038,6 +1095,14 @@ export function useTranscriptPeople(
                   ))}
                 </fieldset>
                 <p>将更新本集 {count} 段发言的归属。</p>
+                {reading && <>
+                  {editor.scope === "reading" && <p>保留已单独纠正、解除或确认给其他人的发言。</p>}
+                  <ReadingPreview group={preview} nameFor={nameFor} locate={order => {
+                    setEditor(null);
+                    locateFromPanel(order);
+                  }} />
+                  {editor.scope === "reading" && byOrder.has(anchor.order) && <p>解除匹配仅影响其中 {clearPreview.length} 条已确认发言。</p>}
+                </>}
                 {error && (
                   <p role="alert" className={styles.error}>
                     {error}
@@ -1055,7 +1120,7 @@ export function useTranscriptPeople(
                     type="button"
                     disabled={
                       !!busy ||
-                      !applied.some((a) => a.fragment_order === editor.order)
+                      !clearPreview.length || !applied.some((a) => a.fragment_order === editor.order)
                     }
                     onClick={() => void saveManual(true)}
                   >
@@ -1064,7 +1129,7 @@ export function useTranscriptPeople(
                   <button
                     type="button"
                     className="editorial-btn editorial-btn--primary"
-                    disabled={!!busy || !editor.name.trim() || !people}
+                    disabled={!!busy || !editor.name.trim() || !people || !count}
                     onClick={() => void saveManual()}
                   >
                     确认应用
