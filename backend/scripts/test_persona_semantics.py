@@ -156,7 +156,7 @@ class ComparisonLocatorProtocol(unittest.TestCase):
 class ShortlistRequests(unittest.TestCase):
     def test_disconnected_request_stops_before_model_execution(self):
         ranker = object.__new__(ShortlistReranker)
-        ranker.tokenizer = Mock(return_value={"input_ids": [[1], [2]]})
+        ranker.tokenizer = Mock(return_value={"input_ids": [1]})
         ranker.prefix, ranker.suffix = [], []
         ranker.torch = Mock()
         ranker.torch.inference_mode = contextlib.nullcontext
@@ -169,6 +169,36 @@ class ShortlistRequests(unittest.TestCase):
         for invalid in ([2], [-1], [True], 3):
             with self.assertRaises(ValueError):
                 ranker.order("问题", ["一", "二"], [0, 1], invalid, lambda: True)
+
+
+class PassageRankingContext(unittest.TestCase):
+    """#587: the selection tells the passage ranker what "这里" refers to."""
+
+    def rank(self, request):
+        from persona_reranker import PassageReranker
+
+        ranker = object.__new__(PassageReranker)
+        ranker.lock, ranker.shortlist, ranker.device = threading.Lock(), None, "cpu"
+        ranker.scores = Mock(side_effect=lambda query, docs, check: [0.0] * len(docs))
+        ranker.rank(request, lambda: True)
+        return [call.args[0] for call in ranker.scores.call_args_list]
+
+    def test_selection_head_joins_the_question_but_not_the_facets(self):
+        from persona_reranker import CONTEXT_MAX_CHARS
+
+        question = "他这里为什么这样说？"
+        selection = "招聘标准" + "远" * 12_000
+        self.assertEqual(self.rank({"query": question, "passages": ["一"]}), [question])
+        queries = self.rank({"query": question, "query_context": selection, "passages": ["一"]})
+        self.assertEqual(queries, [question + "\n" + selection[:CONTEXT_MAX_CHARS]])
+        compare = "以前怎么看招聘，现在又怎么看定价？"
+        queries = self.rank({"query": compare, "query_context": "招聘", "passages": ["一"], "compare": True})
+        self.assertEqual(queries[0], compare + "\n招聘")
+        self.assertTrue(all("\n招聘" not in q for q in queries[1:]), queries)
+
+    def test_non_text_selection_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "invalid reranking request"):
+            self.rank({"query": "问题", "query_context": ["选区"], "passages": ["一"]})
 
 
 class WorkerResilience(unittest.TestCase):
@@ -331,29 +361,55 @@ class WorkerResilience(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    os.environ.get("PERSONA_EMBEDDING_MODEL"), "requires the pinned local BGE model"
+    os.environ.get("PERSONA_SHORTLIST_MODEL"), "requires the pinned local shortlist model"
 )
 class ShortlistPromptSpace(unittest.TestCase):
-    """#587: question, selection and each candidate keep separate spaces."""
+    """#587: question, selection and each candidate keep separate spaces.
 
-    def test_long_selection_crowds_out_documents(self):
-        from persona_shortlist import ShortlistReranker
-        ranker = object.__new__(ShortlistReranker)
-        # 484-char selection sample plus the 12,000-char cap sample: both are
-        # truncated to the context head, never past the question into the
-        # candidate document.
-        for selection_len in (25, 484, 11_000, 12_000):
-            context = "选" * selection_len
-            doc_a = ShortlistReranker.build_prompt("指令", "问题", context, "候选原话甲：我不赞成无限制加班。")
-            doc_b = ShortlistReranker.build_prompt("指令", "问题", context, "候选原话乙：我赞成弹性加班。")
-            with self.subTest(selection_len=selection_len):
-                self.assertIn("候选原话甲：我不赞成无限制加班。", doc_a)
-                self.assertIn("候选原话乙：我赞成弹性加班。", doc_b)
-                self.assertNotEqual(doc_a, doc_b)
-                self.assertIn("<Document>: 候选原话", doc_a)
-                self.assertIn("<Context>: " + "选" * min(selection_len, ShortlistReranker.CONTEXT_MAX_CHARS), doc_a)
+    Checked on the real tokenizer: every model input keeps its own passage,
+    whatever the question and selection length.
+    """
 
-class ShortlistRequests(unittest.TestCase):
+    def setUp(self):
+        from transformers import AutoTokenizer
+
+        self.ranker = object.__new__(ShortlistReranker)
+        self.ranker.tokenizer = AutoTokenizer.from_pretrained(os.environ["PERSONA_SHORTLIST_MODEL"])
+        self.ranker.prefix = self.ranker.tokenizer.encode(
+            '<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be "yes" or "no".<|im_end|>\n<|im_start|>user\n',
+            add_special_tokens=False,
+        )
+        self.ranker.suffix = self.ranker.tokenizer.encode(
+            "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", add_special_tokens=False
+        )
+
+    def test_every_input_keeps_its_own_passage(self):
+        from persona_shortlist import INSTRUCTION
+
+        selection = ("主持人问到团队管理时，嘉宾讲了一段远程协作和招聘标准的经历。" * 400)[:12_000]
+        passage_a = "我们当时决定先砍掉一半功能，" + "用户真正反复使用的只有导入和检索两项。" * 10 + "甲段结尾。"
+        passage_b = "我们后来改了招聘标准，" + "面试时让候选人现场拆解一个真实的用户反馈。" * 10 + "乙段结尾。"
+        short_a, short_b = "候选原话甲：我不赞成无限制加班。", "候选原话乙：我赞成弹性加班。"
+        budget = ShortlistReranker.MAX_TOKENS - len(self.ranker.prefix) - len(self.ranker.suffix)
+        for question in ("他这里为什么这样说？", ("他这里为什么这样说？请结合团队规模和产品方向详细解释。" * 80)[:2_000]):
+            for selection_len in (0, 25, 484, 11_000, 12_000):
+                ids = self.ranker.encode_prompts(
+                    INSTRUCTION, question, selection[:selection_len], [passage_a, passage_b, short_a, short_b]
+                )
+                text = [self.ranker.tokenizer.decode(i) for i in ids]
+                with self.subTest(question_len=len(question), selection_len=selection_len):
+                    self.assertTrue(all(len(i) <= budget for i in ids))
+                    self.assertTrue(all("<Document>" in t for t in text))
+                    self.assertNotEqual(ids[0], ids[1])
+                    self.assertIn(short_a, text[2])
+                    self.assertIn(short_b, text[3])
+                    self.assertEqual("<Context>" in text[0], selection_len > 0)
+
+
+@unittest.skipUnless(
+    os.environ.get("PERSONA_EMBEDDING_MODEL"), "requires the pinned local BGE model"
+)
+class LocalIndexLifecycle(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="mp-vec-", dir="/tmp")
         self.addCleanup(temporary.cleanup)

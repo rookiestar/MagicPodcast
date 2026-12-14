@@ -2,6 +2,8 @@
 
 import hashlib
 
+from persona_reranker import CONTEXT_MAX_CHARS
+
 WEIGHTS = "27cd75a405b9c1b46b59abfd88aaa209e6fed2a1972cde9b70e7659537c5e65b"
 INSTRUCTION = (
     "Retrieve a podcast quotation that directly answers the question about its speaker. "
@@ -47,7 +49,13 @@ class ShortlistReranker:
     # The reader's selection is kept in its own labelled segment with its own
     # budget so a long selection cannot crowd the candidate passage out of
     # the model input. The head carries what "这里/这个" refers to.
-    CONTEXT_MAX_CHARS = 120
+    CONTEXT_MAX_CHARS = CONTEXT_MAX_CHARS
+    MAX_TOKENS = 384
+    # Tokens reserved for the candidate passage whatever the question and
+    # selection length; a long question must not truncate every passage to the
+    # same prefix and make different candidates score identically.
+    PASSAGE_MIN_TOKENS = 160
+    CONTEXT_MAX_TOKENS = 64
 
     @classmethod
     def build_prompt(cls, instruction, query, context, passage):
@@ -59,6 +67,27 @@ class ShortlistReranker:
             parts.append(f"<Context>: {context[:cls.CONTEXT_MAX_CHARS]}")
         parts.append(f"<Document>: {passage}")
         return "\n".join(parts)
+
+    def encode_prompts(self, instruction, query, context, passages):
+        """Token ids per passage, each segment truncated within its own budget.
+
+        The instruction, question, selection and passage are encoded
+        separately. The passage keeps whatever the other segments leave and
+        never less than PASSAGE_MIN_TOKENS; the question and selection are cut
+        first. Every input therefore carries its own passage text.
+        """
+        encode = lambda text: self.tokenizer(text, add_special_tokens=False)["input_ids"]
+        budget = self.MAX_TOKENS - len(self.prefix) - len(self.suffix)
+        head = encode(f"<Instruct>: {instruction}\n<Query>: ")
+        marker = encode("\n<Document>: ")
+        question = encode(query)
+        background = encode(f"\n<Context>: {context[:self.CONTEXT_MAX_CHARS]}") if context else []
+        background = background[: self.CONTEXT_MAX_TOKENS]
+        room = budget - len(head) - len(marker) - self.PASSAGE_MIN_TOKENS
+        question = question[: max(0, room - len(background))]
+        background = background[: max(0, room - len(question))]
+        fixed = head + question + background + marker
+        return [fixed + encode(passage)[: budget - len(fixed)] for passage in passages]
 
     def order(
         self,
@@ -97,16 +126,9 @@ class ShortlistReranker:
     def score_candidates(self, query, passages, selected, first_choices, connected, preview=None, context=""):
         if not selected:
             return []
-        prompts = [
-            self.build_prompt(INSTRUCTION, query, context, passages[i])
-            for i in selected
-        ]
-        tokens = self.tokenizer(
-            prompts,
-            truncation=True,
-            max_length=384 - len(self.prefix) - len(self.suffix),
-            add_special_tokens=False,
-        )["input_ids"]
+        tokens = self.encode_prompts(
+            INSTRUCTION, query, context, [passages[i] for i in selected]
+        )
         sequences = [self.prefix + t + self.suffix for t in tokens]
         first = [selected.index(i) for i in first_choices if i in selected][:6]
         remaining = sorted(
