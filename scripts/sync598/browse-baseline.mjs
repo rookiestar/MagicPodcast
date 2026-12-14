@@ -107,18 +107,31 @@ async function visit(browser, baseUrl, target, timeoutMs) {
   const page = await context.newPage();
   const failures = new Set();
   const apiTimings = [];
+  let backgroundErrors = 0;
   const baseOrigin = new URL(baseUrl).origin;
   const apiRegex = /^\/api\//;
+  // 只有页面主 API（target.apis）或文档本身出错才算失败；
+  // 其他背景 4xx（如空闲时的同步任务轮询 404）只计数，不判失败。
+  const critical = (url, resourceType) =>
+    url.origin === baseOrigin &&
+    (target.apis?.test(url.pathname) || resourceType === "document");
   page.on("response", (response) => {
     const url = new URL(response.url());
     if (url.origin === baseOrigin && apiRegex.test(url.pathname)) {
       apiTimings.push({ path: url.pathname, status: response.status() });
     }
-    if (response.status() >= 400 && url.origin === baseOrigin) failures.add("http_error");
+    if (response.status() >= 400 && url.origin === baseOrigin) {
+      if (critical(url, response.request().resourceType())) failures.add("http_error");
+      else backgroundErrors += 1;
+    }
   });
   page.on("requestfailed", (request) => {
     if (request.failure()?.errorText === "net::ERR_ABORTED") return;
-    if (new URL(request.url()).origin === baseOrigin) failures.add("network_error");
+    const url = new URL(request.url());
+    if (url.origin === baseOrigin) {
+      if (critical(url, request.resourceType())) failures.add("network_error");
+      else backgroundErrors += 1;
+    }
   });
 
   const requiredEndpoints = target.requiredEndpoints ?? Object.keys(target.endpoints);
@@ -149,6 +162,7 @@ async function visit(browser, baseUrl, target, timeoutMs) {
     return {
       ok: failures.size === 0,
       failures: [...failures],
+      backgroundErrors,
       endpoints,
       document: timing.document,
       api: timing.api,
@@ -175,12 +189,14 @@ function summarizeVisits(target, samples) {
 
 async function pickDetailPath(baseUrl, timeoutMs, override) {
   if (override) return override;
-  const response = await fetch(new URL("/api/v1/podcasts?page=1&page_size=100&sort_by=episode_count&order=desc&view=summary", baseUrl),
+  // 不假设服务端支持特定排序参数：取前 100 档，本地挑单集数最大的一档。
+  const response = await fetch(new URL("/api/v1/podcasts?page=1&page_size=100&view=summary", baseUrl),
     { signal: AbortSignal.timeout(timeoutMs) });
   const payload = await response.json();
   const rows = payload?.data?.podcasts ?? payload?.data ?? [];
-  const largest = Array.isArray(rows) ? rows.reduce((best, row) =>
-    (row.episode_count ?? 0) > (best?.episode_count ?? 0) ? row : best, null) : null;
+  const list = Array.isArray(rows) ? rows : [];
+  const largest = list.reduce((best, row) =>
+    (row.episode_count ?? 0) > (best?.episode_count ?? 0) ? row : best, null);
   if (!largest?.id) throw new Error("no podcast available for detail probe");
   return `/podcasts/${largest.id}`;
 }
@@ -214,16 +230,21 @@ async function main() {
     { name: "home", path: "/", endpoints: {
       reportBody: ".workflow-report-body p, .workflow-report-body li",
       recentTitle: ".discovery-candidate-card a",
-    }, requiredEndpoints: ["reportBody"] },
+    }, requiredEndpoints: ["reportBody"],
+      apis: /^\/api\/v1\/discovery\/(reports|candidates)/ },
     { name: "inbox", path: "/inbox", endpoints: {
-      inboxItem: "[data-queue-column] .line-clamp-2, .line-clamp-2",
-    }, requiredEndpoints: ["inboxItem"] },
+      // Inbox 队列条目标题是 CSS module（哈希前缀不稳定），按语义后缀匹配。
+      inboxItem: "[class*='episodeTitle']",
+    }, requiredEndpoints: ["inboxItem"],
+      apis: /^\/api\/v1\/consumption\// },
     { name: "podcasts", path: "/podcasts", endpoints: {
       podcastTitle: "h3.line-clamp-1",
-    }, requiredEndpoints: ["podcastTitle"] },
+    }, requiredEndpoints: ["podcastTitle"],
+      apis: /^\/api\/v1\/podcasts$/ },
     { name: "podcast-detail", path: podcastPath, endpoints: {
-      detailEpisode: ".line-clamp-2",
-    }, requiredEndpoints: ["detailEpisode"] },
+      detailEpisode: "a.podcast-episode-title",
+    }, requiredEndpoints: ["detailEpisode"],
+      apis: /^\/api\/v1\/podcasts\/\d+/ },
   ];
   const wanted = values.targets ? new Set(values.targets.split(",").map((s) => s.trim())) : null;
   const targets = allTargets.filter((target) => !wanted || wanted.has(target.name));

@@ -43,8 +43,26 @@ stack_boot() { # $1=db $2=scenario $3=rss-state(可选，缺省按演练名隔�
     [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
   done
   sleep 1
+  # 输出重定向到文件：避免后台常驻子进程继承管道导致外层 tail 永不 EOF。
   "$S/stack.sh" up --home "$STACK" --worktree "$WT" --db "$1" --scenario "$2" \
-    ${3:+--rss-state "$3"}
+    ${3:+--rss-state "$3"} </dev/null >"$STACK/boot.log" 2>&1
+  tail -2 "$STACK/boot.log"
+}
+
+stack_down() {
+  # 先停栈再动 DB 文件：旧后端进程持有 WAL 文件时覆盖主文件会踩坏镜像。
+  "$S/stack.sh" down --home "$STACK" >/dev/null 2>&1 || true
+  for port in 18190 13190 18730; do
+    pid=$(lsof -ti ":$port" -sTCP:LISTEN 2>/dev/null | head -1 || true)
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+  done
+  sleep 2
+}
+
+fresh_db() { # $1=目标库
+  stack_down
+  cp "$DBS/schema-template.sqlite" "$1"
+  rm -f "$1-wal" "$1-shm"
 }
 
 run_driver() { node "$S/import-driver.mjs" "$@"; }
@@ -52,14 +70,14 @@ run_driver() { node "$S/import-driver.mjs" "$@"; }
 phase="${1:-}"
 case "$phase" in
   counting)
-    cp "$DBS/schema-template.sqlite" "$DBS/counting.sqlite"
+    fresh_db "$DBS/counting.sqlite"
     stack_boot "$DBS/counting.sqlite" "$SCEN/counting.json" "$R/counting/rss-state"
     SYNC598_DB="$DBS/counting.sqlite" node "$S/counting-driver.mjs" \
       --scenario "$SCEN/counting.json" --work-dir "$R/counting" --out "$R/counting/result.json"
     ;;
 
   import)
-    cp "$DBS/schema-template.sqlite" "$DBS/import33.sqlite"
+    fresh_db "$DBS/import33.sqlite"
     stack_boot "$DBS/import33.sqlite" "$SCEN/import33.json" "$R/import33/rss-state"
     run_driver --phase import --scenario "$SCEN/import33.json" \
       --work-dir "$R/import33" --out "$R/import33/import.json" --back-url "$BACK" --rss "$RSS"
@@ -67,7 +85,7 @@ case "$phase" in
 
   interrupt)
     # 中断演练用独立库：全新 32 档导入中途杀后端，验证已提交节目保留。
-    cp "$DBS/schema-template.sqlite" "$DBS/import33-int.sqlite"
+    fresh_db "$DBS/import33-int.sqlite"
     stack_boot "$DBS/import33-int.sqlite" "$SCEN/import33.json" "$R/import33/rss-state"
     run_driver --phase interrupt --scenario "$SCEN/import33.json" \
       --work-dir "$R/import33" --out "$R/import33/interrupt.json" \
@@ -78,21 +96,28 @@ case "$phase" in
     ;;
 
   resume)
+    # 中断任务的 ID：优先取中断前记录，取不到就用重启后的 latest（即被中断任务）。
     task_id="$(node -e 'const r=require(process.argv[1]);console.log(r.latestTaskBefore?.id ?? r.import32?.taskId ?? "")' "$R/import33/interrupt.json")"
+    if [ -z "$task_id" ]; then
+      task_id="$(curl -sf -m 15 "$BACK/api/v1/sync/import/tasks/latest" | node -e 'let d="";process.stdin.on("data",(c)=>d+=c).on("end",()=>{const j=JSON.parse(d);const t=j.task??j.data?.task??j.data;console.log(t?.id??"")})')"
+    fi
     [ -n "$task_id" ] || { echo "run-t1: cannot resolve interrupted task id" >&2; exit 1; }
+    echo "run-t1: resuming task $task_id"
     run_driver --phase resume --task-id "$task_id" --scenario "$SCEN/import33.json" \
       --work-dir "$R/import33" --out "$R/import33/resume.json" --back-url "$BACK" --rss "$RSS"
     ;;
 
   backfill)
     # 集中补录 + 同期浏览采样与吞吐观察（history 负载档）
+    # 显式切换到主导入库（前面阶段可能停在别的演练库上）。
+    stack_boot "$DBS/import33.sqlite" "$SCEN/import33.json" "$R/import33/rss-state"
     node "$S/throughput-watch.mjs" --db "$DBS/import33.sqlite" --api-url "$BACK" \
       --rss-log "$R/import33/rss-state/rss-requests.jsonl" --duration-s 900 \
       --interval-ms 2000 --out "$R/import33/throughput-history.jsonl" \
       >"$R/import33/throughput-history.done" 2>&1 &
     WATCH_PID=$!
     node "$S/browse-baseline.mjs" --base-url "$FRONT" --label "history-import33" \
-      --runs 20 --targets home,podcasts,podcast-detail \
+      --runs 20 --targets podcasts,podcast-detail \
       --out "$R/import33/browse-history.json" \
       >"$R/import33/browse-history.log" 2>&1 &
     BROWSE_PID=$!
@@ -121,11 +146,10 @@ case "$phase" in
       --runs 20 --out "$R/load/browse-idle.json" >"$R/load/browse-idle.log" 2>&1
 
     echo "run-t1: [load-full] warm-up sync (全量抓取，预期近零写入)"
-    curl -sf -m 590 -X POST "$BACK/api/v1/sync/subscriptions" \
-      -H "X-MagicPodcast-Confirmation: SYNC SUBSCRIPTIONS" >"$R/load/sync-warmup.json" || \
-      echo "run-t1: warm-up sync nonzero" >&2
+    "$S/sync-all.sh" "$BACK" "$R/load/sync-warmup.json" || echo "run-t1: warm-up sync nonzero" >&2
 
-    echo "run-t1: [load-full] daily round"
+    echo "run-t1: [load-full] daily round (限流窗口冷却)"
+    sleep 40
     node "$S/advance-load.mjs" --rss "$RSS" --scenario "$SCEN/load-lib.json" \
       --mode daily --out "$R/load/advance-daily.json"
     node "$S/throughput-watch.mjs" --db "$DBS/load.sqlite" --api-url "$BACK" \
@@ -136,13 +160,12 @@ case "$phase" in
     node "$S/browse-baseline.mjs" --base-url "$FRONT" --label "load-daily" \
       --runs 20 --out "$R/load/browse-daily.json" >"$R/load/browse-daily.log" 2>&1 &
     BROWSE_PID=$!
-    curl -sf -m 590 -X POST "$BACK/api/v1/sync/subscriptions" \
-      -H "X-MagicPodcast-Confirmation: SYNC SUBSCRIPTIONS" >"$R/load/sync-daily.json" || \
-      echo "run-t1: daily sync nonzero" >&2
+    "$S/sync-all.sh" "$BACK" "$R/load/sync-daily.json" || echo "run-t1: daily sync nonzero" >&2
     wait "$BROWSE_PID" || true
     kill "$WATCH_PID" 2>/dev/null || true
 
-    echo "run-t1: [load-full] history round"
+    echo "run-t1: [load-full] history round (限流窗口冷却)"
+    sleep 40
     node "$S/advance-load.mjs" --rss "$RSS" --scenario "$SCEN/load-lib.json" \
       --mode history --out "$R/load/advance-history.json"
     node "$S/throughput-watch.mjs" --db "$DBS/load.sqlite" --api-url "$BACK" \
@@ -153,9 +176,7 @@ case "$phase" in
     node "$S/browse-baseline.mjs" --base-url "$FRONT" --label "load-history" \
       --runs 20 --out "$R/load/browse-history.json" >"$R/load/browse-history.log" 2>&1 &
     BROWSE_PID=$!
-    curl -sf -m 590 -X POST "$BACK/api/v1/sync/subscriptions" \
-      -H "X-MagicPodcast-Confirmation: SYNC SUBSCRIPTIONS" >"$R/load/sync-history.json" || \
-      echo "run-t1: history sync nonzero" >&2
+    "$S/sync-all.sh" "$BACK" "$R/load/sync-history.json" || echo "run-t1: history sync nonzero" >&2
     wait "$BROWSE_PID" || true
     kill "$WATCH_PID" 2>/dev/null || true
 

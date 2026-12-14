@@ -130,17 +130,26 @@ async function importSse(opmlPath, label) {
 
 async function getTask(taskId) {
   const result = await api(`/api/v1/sync/import/tasks/${taskId}`, {}, 30_000);
-  return { status: result.status, task: result.payload?.data ?? result.payload };
+  const payload = result.payload ?? {};
+  const task = payload.task ?? payload.data?.task ?? payload.data ?? payload;
+  return { status: result.status, task };
 }
 
 async function retryTask(taskId) {
-  const result = await api(`/api/v1/sync/import/tasks/${taskId}/retry`, {
-    method: "POST",
-    headers: { "X-MagicPodcast-Confirmation": CONFIRM_RETRY },
-  }, 60_000);
-  const body = result.payload?.data ?? result.payload;
-  const childId = body?.task_id ?? body?.id ?? body?.task?.id ?? null;
-  return { status: result.status, body, childId };
+  // sync 路由组限流 2 次/分钟：429 时按 retry_after 退避，最多重发 3 次。
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const result = await api(`/api/v1/sync/import/tasks/${taskId}/retry`, {
+      method: "POST",
+      headers: { "X-MagicPodcast-Confirmation": CONFIRM_RETRY },
+    }, 60_000);
+    const body = result.payload?.data ?? result.payload;
+    const childId = body?.task_id ?? body?.id ?? body?.task?.id ?? null;
+    if (result.status !== 429) return { status: result.status, body, childId, attempts: attempt };
+    const waitMs = (body?.error?.details?.retry_after_seconds ?? 35) * 1000 + 1500;
+    console.error(`retryTask: 429 rate limited, waiting ${waitMs}ms (attempt ${attempt})`);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
+  return { status: 429, body: null, childId: null, attempts: 3 };
 }
 
 async function waitForTask(taskId, { timeoutMs = 590_000 } = {}) {
@@ -176,17 +185,25 @@ async function waitForRetry(targetId, { timeoutMs = 590_000 } = {}) {
 
 async function syncAll(label) {
   const started = performance.now();
-  let result;
-  try {
-    result = await api("/api/v1/sync/subscriptions", {
-      method: "POST",
-      headers: { "X-MagicPodcast-Confirmation": CONFIRM_SYNC },
-    }, 590_000);
-  } catch (error) {
-    return { label, error: String(error.message ?? error),
-      ms: Math.round(performance.now() - started) };
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    let result;
+    try {
+      result = await api("/api/v1/sync/subscriptions", {
+        method: "POST",
+        headers: { "X-MagicPodcast-Confirmation": CONFIRM_SYNC },
+      }, 590_000);
+    } catch (error) {
+      return { label, error: String(error.message ?? error),
+        ms: Math.round(performance.now() - started) };
+    }
+    if (result.status !== 429) {
+      return { label, status: result.status, ms: result.ms, payload: result.payload };
+    }
+    const waitMs = (result.payload?.error?.details?.retry_after_seconds ?? 35) * 1000 + 1500;
+    console.error(`syncAll: 429 rate limited, waiting ${waitMs}ms (attempt ${attempt})`);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
-  return { label, status: result.status, ms: result.ms, payload: result.payload };
+  return { label, status: 429, ms: Math.round(performance.now() - started), payload: null };
 }
 
 async function dbCounts(dbPath) {
@@ -249,8 +266,9 @@ ${outlines.join("\n")}
 
 const episodesViaApi = async (podcastId) => {
   const result = await api(`/api/v1/podcasts/${podcastId}/episodes?page=1&page_size=1&view=summary`, {}, 30_000);
-  const data = result.payload?.data;
-  return data?.total ?? data?.pagination?.total ?? null;
+  const payload = result.payload ?? {};
+  return payload?.pagination?.total ?? payload?.data?.pagination?.total
+    ?? payload?.data?.total ?? null;
 };
 
 async function main() {
@@ -298,6 +316,15 @@ async function main() {
       if (!pidFile || !existsSync(pidFile)) throw new Error("--backend-pidfile is required for interrupt");
       const pid = Number(readFileSync(pidFile, "utf8").trim());
       const latestBefore = await api("/api/v1/sync/import/tasks/latest", {}, 30_000);
+
+      // 32 档全量导入约 300ms 就能跑完，直接杀会打不中。
+      // 给一部分 feed 挂 30s 慢响应故障，把导入拖在写入中途再杀。
+      const slowed = [];
+      for (const slug of first32.filter((_, i) => i % 4 === 0)) {
+        await rssFault(slug, "slow");
+        slowed.push(slug);
+      }
+      record.slowedFeeds = slowed;
 
       // 启动导入（SSE 在后台消费），N 秒后杀后端。
       const importPromise = importSse(opml32, "interrupted-batch-32");

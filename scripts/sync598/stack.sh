@@ -177,17 +177,19 @@ case "$cmd" in
       PORT="$front_port" \
       NEXT_TELEMETRY_DISABLED=1 \
       nohup ./node_modules/.bin/next start -H 127.0.0.1 -p "$front_port" \
-        </dev/null >"$home/logs/frontend.log" 2>&1 & echo $! > "$home/pids/frontend.pid" )
+        </dev/null >"$home/logs/frontend.log" 2>&1 & echo $! > "$home/pids/frontend.pid"; disown $! 2>/dev/null || true )
     sleep 2
     # 前端 "/" 会 307 到 /discovery；跟随重定向确认页面可用即可。
+    code="000"
     for _ in $(seq 1 60); do
-      code=$(curl -sL -o /dev/null -w "%{http_code}" "http://127.0.0.1:$front_port/" || echo 000)
+      code=$(curl -sL -m 5 -o /dev/null -w "%{http_code}" "http://127.0.0.1:$front_port/" || echo 000)
       [ "$code" = "200" ] && break
       sleep 1
     done
     [ "$code" = "200" ] || { echo "stack: frontend failed to become ready at http://127.0.0.1:$front_port" >&2; exit 1; }
 
     echo "stack: rss=$( [ -n "$scenario" ] && echo "http://127.0.0.1:$rss_port" || echo off ) backend=http://127.0.0.1:$back_port frontend=http://127.0.0.1:$front_port"
+    exit 0
     ;;
 
   down)
