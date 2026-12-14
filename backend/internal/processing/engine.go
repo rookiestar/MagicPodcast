@@ -543,8 +543,24 @@ func (e *Engine) Advance(
 		runtimeResult.EpisodeNotes,
 		progress.SourceRefs,
 	)
+	// Freeze one reading view for all destinations. Later speaker edits only
+	// affect new reads, never the immutable publication or prior deliveries.
+	view, viewErr := ReadingTranscript(runCtx, e.service.db, artifact, ArtifactContent{
+		Kind: "transcript", Content: pkg.Transcript, Segments: progress.Segments,
+	})
+	if viewErr != nil {
+		viewErr = NewAdapterError("delivery_transcript_unavailable", "暂时无法读取逐字稿的说话人信息", true)
+	} else if view.Content != pkg.Transcript {
+		pkg.Transcript = view.Content
+		pkg.TranscriptSHA256 = digestBytes([]byte(view.Content))
+		for key := range pkg.Sources {
+			if strings.HasPrefix(key, "part-") {
+				delete(pkg.Sources, key)
+			}
+		}
+	}
 	for _, binding := range e.bridges {
-		if err := e.deliver(runCtx, artifact, pkg, binding); err != nil {
+		if err := e.deliver(runCtx, artifact, pkg, viewErr, binding); err != nil {
 			// Delivery state is persisted independently; local processing
 			// remains completed even when a target fails.
 			continue
@@ -1349,6 +1365,7 @@ func (e *Engine) deliver(
 	ctx context.Context,
 	artifact models.EpisodeArtifactSet,
 	pkg KnowledgePackage,
+	deliverErr error,
 	binding BridgeBinding,
 ) error {
 	key := deliveryKey(
@@ -1393,12 +1410,15 @@ func (e *Engine) deliver(
 		return err
 	}
 
-	receipt, deliverErr := binding.Adapter.Deliver(ctx, DeliveryRequest{
-		ArtifactSetID: artifact.ID,
-		DeliveryKey:   key,
-		Destination:   binding.Destination,
-		Package:       pkg,
-	})
+	var receipt DeliveryReceipt
+	if deliverErr == nil {
+		receipt, deliverErr = binding.Adapter.Deliver(ctx, DeliveryRequest{
+			ArtifactSetID: artifact.ID,
+			DeliveryKey:   key,
+			Destination:   binding.Destination,
+			Package:       pkg,
+		})
+	}
 	if deliverErr != nil {
 		classified := classifyAdapterError(deliverErr)
 		return e.service.db.WithContext(context.WithoutCancel(ctx)).

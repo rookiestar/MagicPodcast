@@ -357,3 +357,8 @@
 .progress li[data-state=active] small { color: #99410f; }
 @keyframes people-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+.readingPreview { max-height: min(36dvh, 360px); overflow-y: auto; padding: 6px 0; }
+.readingPreview summary { cursor: pointer; font-variant-numeric: tabular-nums; }
+.match > details { margin-top: 10px; }
+.match > .match { padding: 14px 0 0; border: 0; border-top: 1px solid var(--rule, #d9d2c6); border-radius: 0; }
+.editor { min-width: 0; overflow-wrap: anywhere; }

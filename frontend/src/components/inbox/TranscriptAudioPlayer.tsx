@@ -70,11 +70,16 @@ const transcriptScrollKeys = new Set([
 // labels in the current transcript and cycle once the palette runs out.
 const SPEAKER_TONE_COUNT = 4;
 
-function buildSpeakerTones(segments: TranscriptSegment[]) {
+function buildSpeakerTones(segments: TranscriptSegment[], readingSpeaker: (segment: TranscriptSegment) => string) {
   const tones = new Map<string, number>();
   for (const segment of segments) {
-    if (!tones.has(segment.speaker)) {
-      tones.set(segment.speaker, tones.size % SPEAKER_TONE_COUNT);
+    const label = readingSpeaker(segment);
+    if (!tones.has(label)) {
+      // A split may insert a new group before existing ones. Keep the
+      // established anonymous number's color even when that happens.
+      const number = segment.reading_speaker && /^Speaker ([1-9]\d*)$/.exec(label);
+      const index = number ? Number(number[1]) - 1 : tones.size;
+      tones.set(label, index % SPEAKER_TONE_COUNT);
     }
   }
   return tones;
@@ -453,8 +458,6 @@ export default function TranscriptAudioPlayer({
     ],
   );
 
-  const speakerTones = useMemo(() => buildSpeakerTones(segments), [segments]);
-
   const visibleChapters = chapters.filter(
     (chapter) => chapter.title.trim() || chapter.summary?.trim(),
   );
@@ -681,6 +684,8 @@ export default function TranscriptAudioPlayer({
     });
   };
   const people = useTranscriptPeople(episodeId, artifactSetId, segments, locate, routeState, readOnlyPeople);
+  const { readingSpeaker } = people;
+  const speakerTones = useMemo(() => buildSpeakerTones(segments, readingSpeaker), [segments, readingSpeaker]);
 
   return (
     <div className={styles.transcriptExperience}>
@@ -949,7 +954,7 @@ export default function TranscriptAudioPlayer({
                   }}
                   className={styles.transcriptSegment}
                   data-fragment-order={segment.order}
-                  data-speaker-tone={speakerTones.get(segment.speaker)}
+                  data-speaker-tone={speakerTones.get(readingSpeaker(segment))}
                   aria-current={isCurrent ? "true" : undefined}
                 >
                   <span className={styles.transcriptSegmentHeader}>
@@ -972,7 +977,7 @@ export default function TranscriptAudioPlayer({
                         <time dateTime={`PT${segment.start_ms / 1000}S`}>{timestamp}</time>
                       </a>
                     ) : <time dateTime={`PT${segment.start_ms / 1000}S`}>{timestamp}</time>}
-                    {segment.needs_review && <span className={styles.minutesAiNotice}>交界处待核对</span>}
+                    {segment.needs_review && <span className={styles.minutesAiNotice}>原话待核对</span>}
                     <span
                       className={styles.transcriptCurrentMarker}
                       data-current={isCurrent}

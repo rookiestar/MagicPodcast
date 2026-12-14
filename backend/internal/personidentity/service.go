@@ -144,6 +144,23 @@ func (s *Service) ListEpisodePeople(ctx context.Context, episodeID uint) (Episod
 		result, err = reader.listEpisodePeople(ctx, episodeID)
 		return err
 	})
+	if err == nil && s.reader != nil && result.SourceVersion != "" &&
+		((result.Revision > 0 && len(result.Attributions) == 0) || (len(result.Attributions) > 0 && processing.IsPartSpeaker(result.Attributions[0].SpeakerLabel))) {
+		// Read the original timeline outside the people transaction. Artifact
+		// readers may acquire their own connection.
+		if src, readErr := s.currentSources(ctx, episodeID); readErr == nil && src.SourceVersion == result.SourceVersion {
+			ids := map[int]uint{}
+			for _, view := range result.Attributions {
+				if view.Status == StatusConfirmed && view.PersonID != nil && view.UserConfirmed {
+					ids[view.FragmentOrder] = *view.PersonID
+				}
+			}
+			result.ReadingSpeakers, result.SplitSpeakers, err = processing.ReadingAliases(ctx, s.db, episodeID, src.SourceVersion, readingTimeline(src), ids)
+			for i, view := range result.Attributions {
+				result.Attributions[i].ReadingSpeaker = result.ReadingSpeakers[view.SpeakerLabel]
+			}
+		}
+	}
 	return result, err
 }
 
@@ -292,7 +309,9 @@ func (s *Service) listEpisodePeople(ctx context.Context, episodeID uint) (Episod
 	if err != nil {
 		return EpisodePeople{}, err
 	}
+	split, exceptions := readingOverrides(confirmations, currentVersion)
 	return EpisodePeople{
+		SplitSpeakers: split, SpeakerExceptions: exceptions,
 		Draft: draft, Revision: state.Revision,
 		PreparationState:    preparationState,
 		preparationRevision: state.Revision,

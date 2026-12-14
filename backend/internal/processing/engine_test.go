@@ -135,12 +135,14 @@ func TestEngineRecoversExternalWaitPublishesAndKeepsDeliveryIndependent(t *testi
 		context.Background(),
 		*detail.Artifact,
 		pkg,
+		nil,
 		BridgeBinding{Destination: "kb-test", Adapter: bridge},
 	))
 	require.NoError(t, secondEngine.deliver(
 		context.Background(),
 		*detail.Artifact,
 		pkg,
+		nil,
 		BridgeBinding{Destination: "kb-test", Adapter: bridge},
 	))
 	detail, err = service.GetProcessingRun(context.Background(), run.ID)
@@ -187,6 +189,61 @@ func TestEngineRecoversExternalWaitPublishesAndKeepsDeliveryIndependent(t *testi
 	var completion models.EpisodeCompletion
 	require.NoError(t, db.First(&completion, "episode_id = ?", episode.ID).Error)
 	require.Equal(t, completedAt, completion.CompletedAt)
+}
+
+func TestEngineDeliversOnlyTheReadingTranscriptOnce(t *testing.T) {
+	db := openProcessingTestDB(t)
+	service, resolver := newProcessingServiceWithResolver(db)
+	resolver.Set(ProcessingInput{AudioDigest: strings.Repeat("a", 64), PipelineVersion: NativeMinutesPipelineVersion})
+	episode := createProcessingEpisode(t, db, true, "reading-delivery")
+	run := startProcessingRun(t, service, episode.ID)
+	store, err := NewDiskArtifactStore(t.TempDir())
+	require.NoError(t, err)
+	const original = "# 逐字稿\n\n第 1 段 · Speaker 2 00:00:00.100\n这是第 2 段原话。\n"
+	progress := TranscriptionProgress{
+		Status:         ExternalProgressCompleted,
+		Checkpoint:     json.RawMessage(`{"minute_ref":"native-complete"}`),
+		MinutesSummary: "# 纪要\n\n妙记原生总结\n",
+		Transcript:     original,
+		Segments:       []TranscriptSegment{{Order: 1, Speaker: "第 1 段 · Speaker 2", StartMS: 100, Text: "这是第 2 段原话。"}},
+		RawArtifacts:   map[string][]byte{"minutes-detail.json": []byte(`{"ok":true}`)},
+		SourceRefs:     map[string]string{"transcription": "feishu-minutes", "part-001-reference": "internal"},
+		SkillVersions:  map[string]string{"lark-minutes": "1.0.0"},
+	}
+	bridge := &fakeBridge{target: "test-bridge", version: "fake-v2"}
+	binding := BridgeBinding{Destination: "test-library", Adapter: bridge}
+	engine, err := NewEngine(service, &fakeTranscriber{beginProgress: []TranscriptionProgress{progress}}, &fakeRuntime{}, store, []BridgeBinding{binding})
+	require.NoError(t, err)
+	ctx := context.Background()
+	_, err = engine.Advance(ctx, run.ID)
+	require.NoError(t, err)
+	detail, err := service.GetProcessingRun(ctx, run.ID)
+	require.NoError(t, err)
+	require.NotNil(t, detail.Artifact)
+	pkg := bridge.LastPackage()
+	require.Equal(t, "# 逐字稿\n\nSpeaker 1 00:00:00.100\n这是第 2 段原话。\n", pkg.Transcript)
+	require.Equal(t, digestBytes([]byte(pkg.Transcript)), pkg.TranscriptSHA256)
+	require.NotContains(t, pkg.Sources, "part-001-reference")
+	require.Equal(t, "feishu-minutes", pkg.Sources["transcription"])
+	stored, err := store.ReadText(ctx, *detail.Artifact, "transcript")
+	require.NoError(t, err)
+	require.Equal(t, original, stored.Content)
+	require.Equal(t, detail.Artifact.TranscriptTimelineSHA256, pkg.TranscriptTimelineSHA256)
+	_, err = ReadingTranscript(ctx, db, *detail.Artifact, stored)
+	require.NoError(t, err)
+	require.NoError(t, engine.deliver(ctx, *detail.Artifact, pkg, nil, binding))
+	require.Equal(t, 1, bridge.CallCount())
+
+	// Never fall back to sending source labels if a projection cannot be read.
+	binding.Destination = "second-library"
+	pkg.Transcript = original
+	unavailable := NewAdapterError("delivery_transcript_unavailable", "暂时无法读取逐字稿的说话人信息", true)
+	require.NoError(t, engine.deliver(ctx, *detail.Artifact, pkg, unavailable, binding))
+	require.Equal(t, 1, bridge.CallCount())
+	var failure models.KnowledgeDelivery
+	require.NoError(t, db.First(&failure, "destination = ?", binding.Destination).Error)
+	require.Equal(t, models.DeliveryStatusFailed, failure.Status)
+	require.True(t, failure.ErrorRetryable)
 }
 
 func TestEngineNativeMinutesPipelineSkipsRuntimeAndPublishesCompleteArtifacts(t *testing.T) {
@@ -1303,12 +1360,14 @@ func TestEngineKnowledgeDeliveriesAreIndependentPerTargetAndDestination(t *testi
 		context.Background(),
 		artifact,
 		pkg,
+		nil,
 		BridgeBinding{Destination: "notebook-a", Adapter: failing},
 	))
 	require.NoError(t, engine.deliver(
 		context.Background(),
 		artifact,
 		pkg,
+		nil,
 		BridgeBinding{Destination: "library", Adapter: successful},
 	))
 
@@ -1375,6 +1434,7 @@ func TestEnginePersistsSuccessfulDeliveryAfterContextCancellation(t *testing.T) 
 			Transcript:      "# Transcript\n",
 			EpisodeNotes:    "# Episode notes\n",
 		},
+		nil,
 		BridgeBinding{Destination: "notebook-a", Adapter: bridge},
 	))
 

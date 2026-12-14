@@ -33,6 +33,7 @@ import type {
 import styles from "./InboxPage.module.css";
 import ProcessingEventLog, { stepLabels } from "./ProcessingEventLog";
 import MinutesSummaryView from "./MinutesSummaryView";
+import { hasEpisodeReading, readingChapters } from "./episodeReading";
 import TranscriptAudioPlayer, {
   DEFAULT_TRANSCRIPT_PLAYBACK_RATE,
   type TranscriptPlaybackRate,
@@ -632,8 +633,12 @@ function EpisodeProcessingPanel({
       transcriptArtifactContent?.artifactSetId === currentArtifact.id &&
       transcriptArtifactContent.content.kind === "transcript",
   );
+  const chapters = useMemo(
+    () => readingChapters(transcriptArtifactContent?.content.chapters),
+    [transcriptArtifactContent?.content.chapters],
+  );
   const minutesVisualAvailable = Boolean(
-    minutesArtifactContent?.content.episode_summary ||
+    hasEpisodeReading(minutesArtifactContent?.content) ||
     minutesArtifactContent?.content.whiteboard ||
       minutesArtifactContent?.content.visual_items?.some(
         (visualItem) => visualItem.type === "whiteboard",
@@ -1384,13 +1389,19 @@ function EpisodeProcessingPanel({
               }
               playbackRate={transcriptPlaybackRate}
               onPlaybackRateChange={setTranscriptPlaybackRate}
-              chapters={selectedArtifactContent.content.chapters}
+              chapters={chapters}
             />
           ) : selectedArtifactContent.content.kind === "minutes_summary" ? (
             <MinutesSummaryView
               artifactSetId={selectedArtifactContent.artifactSetId}
               content={selectedArtifactContent.content.content}
               episodeSummary={selectedArtifactContent.content.episode_summary}
+              durationMs={item.duration * 1000}
+              onReloadTopics={async () => {
+                const saved = await processingApi.getArtifactContent(selectedArtifactContent.artifactSetId, "minutes_summary");
+                if (saved.sha256 !== selectedArtifactContent.content.sha256) return [];
+                return saved.topics ?? [];
+              }}
               topics={selectedArtifactContent.content.topics}
               minuteSources={selectedArtifactContent.content.minute_sources}
               onLocate={(startMs) => {
@@ -1786,7 +1797,7 @@ function EpisodeProcessingPanel({
             ((artifactUpdatedAt && !transcriptUpdatedAt) || renderedArtifactTab === "summary" ||
               currentArtifact.capabilities.legacy_episode_notes) && (
             <div className={styles.processingArtifactMeta}>
-              {renderedArtifactTab === "summary" && !minutesArtifactContent?.content.episode_summary && <span>飞书智能纪要</span>}
+              {renderedArtifactTab === "summary" && !hasEpisodeReading(minutesArtifactContent?.content) && <span>飞书智能纪要</span>}
               {artifactUpdatedAt && !transcriptUpdatedAt && (
                 <time dateTime={artifactUpdatedAt}>
                   更新于 {formatUpdatedAt(artifactUpdatedAt)}

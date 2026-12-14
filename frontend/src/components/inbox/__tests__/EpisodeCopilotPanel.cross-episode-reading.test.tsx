@@ -136,7 +136,15 @@ const factsFor202 = (): EpisodePeoplePayload => ({
   people: scope.people!,
   attributions: [
     attribution(202, "artifact-4", 5, "前一邻段的发言。"),
-    attribution(202, "artifact-4", 6, "前邻段的发言。"),
+    {
+      ...attribution(202, "artifact-4", 6, "前邻段的发言。"),
+      speaker_label: "第 1 段 · Speaker 2",
+      reading_speaker: "Speaker 2",
+      display_name: "未核对姓名",
+      person_id: null,
+      status: "pending",
+      user_confirmed: false,
+    },
     attribution(202, "artifact-4", 7, "另一集的关键原话。"),
     attribution(202, "artifact-4", 8, "后邻段的发言。"),
     attribution(202, "artifact-4", 9, "后一邻段的发言。"),
@@ -215,6 +223,9 @@ describe("cross-episode reading keeps the original question alive", () => {
     expect(target).not.toBeNull();
     expect(screen.getByText(/引用片段/)).toBeInTheDocument();
     expect(screen.getAllByText(/邻段/).length).toBeGreaterThan(0);
+    expect(dialog).toHaveTextContent("引用片段 · 陈晨");
+    expect(dialog).toHaveTextContent("邻段 · Speaker 2");
+    expect(dialog).not.toHaveTextContent(/第 1 段|未核对姓名/);
     // No route change happened while the answer is still generating.
     expect(navigate).not.toHaveBeenCalled();
     expect(onOpenSourceEpisode).not.toHaveBeenCalled();
@@ -328,6 +339,14 @@ describe("cross-episode reading keeps the original question alive", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /打开来源 .* 另一期访谈/ }));
     await screen.findByRole("dialog");
+    const updated = factsFor202();
+    updated.attributions[1].reading_speaker = "Speaker 5";
+    copilotMocks.getPeople.mockResolvedValue(updated);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("episode-people-changed", { detail: 202 }));
+    });
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("邻段 · Speaker 5"));
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("邻段 · Speaker 2");
     // The cited episode re-publishes a new version while the reader reads.
     copilotMocks.getPeople.mockResolvedValue({
       ...factsFor202(),

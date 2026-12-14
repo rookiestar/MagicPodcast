@@ -832,6 +832,26 @@ describe("多证据 Speaker 核对", () => {
     const candidate = {id: "person:0", display_name: "小林", role: "host", status: "confirmed", identity_note: "主持人", level: "inferred", reason: "名单与持续主持关系一致", evidence_locator: "{}", evidence: [{source: "transcript", fragment: 1, quote: segments[0].text}], counter_evidence: []};
     return {...proposal, draft: {...proposal.draft!, matches: [{...proposal.draft!.matches[0], key: "speaker:Speaker 1", selected: false, choice: conflict ? "" : candidate.id, display_name: conflict ? "Speaker 1" : "小林", relation: {version: 1, state: conflict ? "conflict" : "inferred", reason: "请核对对应关系", candidates: conflict ? [candidate, {...candidate,id:"person:1", display_name:"小周"}] : [candidate]}}]}};
   }
+  it("presents the episode alias in historical reasons while retaining immutable quotes", async () => {
+    const data = withRelation();
+    const raw = "第 2 段 · Speaker 2";
+    const match = data.draft!.matches[0];
+    match.speaker_label = raw;
+    match.relation!.reason = raw + " 在开场介绍了自己";
+    match.relation!.candidates[0].reason = raw + " 提到了主持工作";
+    vi.mocked(episodeCopilotApi.getPeople).mockResolvedValueOnce(data);
+    render(<TranscriptAudioPlayer episodeId={7} artifactSetId={8}
+      segments={segments.map(s => ({...s, speaker: raw, reading_speaker: "Speaker 1"}))}
+      mediaAvailable={false} playbackRate={1} onPlaybackRateChange={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", {name: "继续核对"}));
+    const panel = screen.getByRole("dialog", {name: "人物与发言核对"});
+    fireEvent.click(within(panel).getByText("查看依据"));
+    expect(within(panel).getByText("Speaker 1 在开场介绍了自己")).toBeVisible();
+    expect(within(panel).getByText("Speaker 1 提到了主持工作")).toBeVisible();
+    expect(panel.textContent).not.toContain(raw);
+    expect(match.relation!.reason).toContain(raw);
+  });
+
   it("keeps an inferred whole group visible and unchecked until explicitly selected", async () => {
     const payload = withRelation();
     vi.mocked(episodeCopilotApi.getPeople).mockResolvedValue(payload);
@@ -990,4 +1010,81 @@ describe("长范围吸顶与收起", () => {
     expect(rangeDetails(second)).toHaveAttribute("open");
     expect(within(second).getByRole("button", { name: "收起范围" })).toBeVisible();
   }, 30000);
+});
+
+describe("整集人物与发言", () => {
+  const originals = ["第 1 段 · Speaker 1", "第 2 段 · Speaker 2"];
+  const timeline = segments.map((segment, i) => ({
+    ...segment, speaker: originals[i], reading_speaker: "Speaker 1", needs_review: i === 1,
+  }));
+  function LongPlayer() {
+    return <TranscriptAudioPlayer episodeId={7} artifactSetId={8} segments={timeline}
+      mediaAvailable={false} playbackRate={1} onPlaybackRateChange={() => {}} />;
+  }
+
+  it("previews one group and requires an explicit decision before applying across original labels", async () => {
+    render(<LongPlayer />);
+    fireEvent.click(await screen.findByRole("button", { name: "识别人物" }));
+    const panel = await screen.findByRole("dialog", { name: "人物与发言核对" });
+    expect(within(panel).getByText("1 位说话人")).toBeInTheDocument();
+    expect(within(panel).getByText("1 条发言需要核对")).toBeInTheDocument();
+    expect(panel.textContent).not.toMatch(/第 [12] 段 ·/);
+    fireEvent.click(within(panel).getByText("填写姓名"));
+    let dialog = screen.getByRole("dialog", { name: "编辑发言人物" });
+    expect(within(dialog).getByText(/预览 2 条发言/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByText("取消"));
+    expect(episodeCopilotApi.manualPerson).not.toHaveBeenCalled();
+    fireEvent.click(within(panel).getByText("填写姓名"));
+    dialog = screen.getByRole("dialog", { name: "编辑发言人物" });
+    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "访谈嘉宾" } });
+    vi.mocked(episodeCopilotApi.manualPerson).mockResolvedValueOnce(empty);
+    fireEvent.click(within(dialog).getByText("确认应用"));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(episodeCopilotApi.manualPerson).toHaveBeenCalledWith(7, expect.objectContaining({
+      scope: "reading", expected_orders: [1, 2], display_name: "访谈嘉宾",
+    }));
+  });
+
+  it("separates a time range, then restores inference without assigning a name", async () => {
+    const split = { ...empty, revision: 1, split_speakers: { [originals[1]]: true },
+      reading_speakers: { [originals[0]]: "Speaker 1", [originals[1]]: "Speaker 2" } };
+    vi.mocked(episodeCopilotApi.manualPerson).mockResolvedValueOnce(split).mockResolvedValueOnce(empty);
+    render(<LongPlayer />);
+    fireEvent.click(await screen.findByRole("button", { name: "识别人物" }));
+    fireEvent.click(screen.getByText("调整说话人分组"));
+    fireEvent.click(screen.getAllByText("拆为独立说话人")[1]);
+    await screen.findByText("2 位说话人");
+    expect(episodeCopilotApi.manualPerson).toHaveBeenCalledWith(7, expect.objectContaining({
+      scope: "split", expected_orders: [2], display_name: "",
+    }));
+    fireEvent.click(screen.getByText("调整说话人分组"));
+    fireEvent.click(screen.getByText("撤销拆分"));
+    await screen.findByText("1 位说话人");
+    expect(episodeCopilotApi.manualPerson).toHaveBeenLastCalledWith(7, expect.objectContaining({
+      scope: "restore", revision: 1, expected_orders: [2],
+    }));
+  });
+
+  it("leaves a single confirmed name untouched when applying a saved draft", async () => {
+    const matches = originals.map((speaker_label, i) => ({
+      ...proposal.draft!.matches[0], key: String(i), orders: [i + 1], speaker_label,
+    }));
+    const payload = {
+      ...applied, draft: { ...proposal.draft!, matches },
+      attributions: [{ ...applied.attributions[0], speaker_label: originals[0] }],
+    };
+    vi.mocked(episodeCopilotApi.getPeople).mockResolvedValueOnce(payload);
+    vi.mocked(episodeCopilotApi.reviewPeople).mockResolvedValueOnce(payload);
+    render(<LongPlayer />);
+    await screen.findByRole("button", { name: "林老师" });
+    expect(screen.getAllByRole("button", {name: "Speaker 1"})).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "继续核对" }));
+    const panel = screen.getByRole("dialog", {name: "人物与发言核对"});
+    expect(panel.textContent).not.toMatch(/第 [12] 段 ·/);
+    expect(panel.textContent).toContain("本次将更新 1 段发言");
+    fireEvent.click(within(panel).getByText("确认并应用"));
+    await waitFor(() => expect(episodeCopilotApi.reviewPeople).toHaveBeenCalledWith(7, expect.objectContaining({
+      matches: [{...matches[0], selected: false}, matches[1]],
+    }), true));
+  });
 });
