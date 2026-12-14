@@ -1,0 +1,126 @@
+package processing
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"magicpodcast/internal/models"
+)
+
+func TestSegmentedRunResumesSecondUploadAndPublishesOnce(t *testing.T) {
+	ctx := context.Background()
+	db := openProcessingTestDB(t)
+	service, resolver := newProcessingServiceWithResolver(db)
+	digest := strings.Repeat("a", 64)
+	resolver.Set(ProcessingInput{AudioDigest: digest, PipelineVersion: NativeMinutesPipelineVersion})
+	episode := createProcessingEpisode(t, db, true, "long")
+	run := startProcessingRun(t, service, episode.ID)
+	store, err := NewDiskArtifactStore(t.TempDir())
+	require.NoError(t, err)
+	audio := filepath.Join(mustCanonicalPath(t, t.TempDir()), "source.mp3")
+	require.NoError(t, os.WriteFile(audio, []byte("fixture"), 0600))
+	runner := &scriptedLarkRunner{}
+	for i := 1; i <= 2; i++ {
+		section := i
+		runner.steps = append(runner.steps,
+			scriptedLarkStep{output: []byte(verifiedFeishuDriveUser)},
+			scriptedLarkStep{output: []byte(fmt.Sprintf(`{"file_token":"boxcn_file_%d"}`, i))},
+			scriptedLarkStep{output: []byte(fmt.Sprintf(`{"minute_url":"https://example.feishu.cn/minutes/obcn_minute_%d"}`, i))},
+			scriptedLarkStep{output: []byte(fmt.Sprintf(`{"minutes":[{"minute_token":"obcn_minute_%d","note_id":"note_abc_123","artifacts":{"summary":"原始纪要","chapters":[],"keywords":[],"transcript_file":"detail/transcript.txt"}}]}`, i)), beforeReturn: func(cwd string) {
+				require.NoError(t, os.WriteFile(filepath.Join(cwd, "detail", "transcript.txt"), []byte(fmt.Sprintf("说话人 1 00:00:01.500\n观点%d\n", section)), 0600))
+			}},
+			scriptedLarkStep{output: []byte(`{"note_doc_token":"docx_note_123"}`)},
+			scriptedLarkStep{output: []byte(`{"data":{"document":{"content":"<h1>总结</h1><p>说明</p><h1>关键决策</h1><ul><li>采用方案</li></ul>"}}}`)},
+		)
+	}
+	reads := append([]scriptedLarkStep(nil), runner.steps[3:6]...)
+	reads = append(reads, runner.steps[9:12]...)
+	root := t.TempDir()
+	runtime := &fakeRuntime{result: RuntimeResult{EpisodeNotes: `{"summary":"整集总结","topics":[{"title":"议题","body":"观点","order":1}]}`}}
+	planned := 0
+	failSecond := true
+	newEngine := func() *Engine {
+		adapter, err := newFeishuMinutesAdapterWithRunner(runner, root, func(context.Context, uint) (string, string, error) { return audio, digest, nil })
+		require.NoError(t, err)
+		adapter.SetSynthesis(runtime)
+		adapter.SetAudioPlanner(func(context.Context, string) ([]audioPart, error) {
+			planned++
+			return []audioPart{{0, 12158000}, {12143000, 24300000}}, nil
+		})
+		adapter.renderPart = func(_ context.Context, src, dst string, p audioPart) error {
+			if p.StartMS > 0 && failSecond {
+				failSecond = false
+				return NewAdapterError("audio_render_failed", "磁盘空间不足", false)
+			}
+			return os.WriteFile(dst, []byte("part"), 0600)
+		}
+		engine, err := NewEngine(service, adapter, runtime, store, nil)
+		require.NoError(t, err)
+		return engine
+	}
+	advance := func(id uint) models.EpisodeProcessingRun {
+		next, err := newEngine().Advance(ctx, id)
+		require.NoError(t, err)
+		return next
+	}
+	for i := 0; i < 3; i++ {
+		step := advance(run.ID)
+		require.Equal(t, models.ProcessingRunStatusWaitingExternal, step.Status, step.ErrorMessage)
+	}
+	detail, err := service.GetProcessingRun(ctx, run.ID)
+	require.NoError(t, err)
+	require.Equal(t, 2, detail.Run.PartIndex)
+	require.Equal(t, 1, detail.Run.CompletedParts)
+	require.Nil(t, detail.CurrentArtifact)
+	require.NotContains(t, string(mustJSON(t, detail)), "obcn_minute")
+	// Simulate a lost worker after claiming the next segment.
+	_, err = newEngine().claimExternalWait(ctx, run.ID)
+	require.NoError(t, err)
+	recovered, err := service.RecoverNonTerminalRuns(ctx, time.Now())
+	require.NoError(t, err)
+	require.Contains(t, recovered.RecoverableRunIDs, run.ID)
+	failed := advance(run.ID)
+	require.Equal(t, "audio_render_failed", failed.ErrorCode)
+	retry, err := service.RetryProcessingRun(ctx, run.ID)
+	require.NoError(t, err)
+	for i := 0; i < 2; i++ {
+		require.Equal(t, models.ProcessingRunStatusWaitingExternal, advance(retry.Run.ID).Status)
+	}
+	runtime.err = fmt.Errorf("synthesis offline")
+	waiting := advance(retry.Run.ID)
+	require.Equal(t, "episode_synthesis_failed", waiting.ErrorCode)
+	require.NotNil(t, waiting.NextAttemptAt)
+	runtime.err = nil
+	service.now = func() time.Time { return waiting.NextAttemptAt.Add(time.Second) }
+	// Both the current and a previously completed segment lose local
+	// snapshots. Rebuild only those files through read-only remote calls.
+	runner.steps = append(runner.steps, reads[3:]...)
+	runner.steps = append(runner.steps, reads[:3]...)
+	for _, idx := range []int{3, 9} {
+		require.NoError(t, os.Remove(filepath.Join(runner.calls[idx].cwd, "detail", "transcript.txt")))
+	}
+	for i := 0; i < 3; i++ {
+		state := advance(retry.Run.ID)
+		require.Equal(t, models.ProcessingRunStatusWaitingExternal, state.Status, state.ErrorMessage)
+	}
+	completed := advance(retry.Run.ID)
+	require.Equal(t, models.ProcessingRunStatusCompleted, completed.Status, completed.ErrorCode+" "+completed.ErrorMessage)
+	require.Equal(t, 1, planned)
+	require.Len(t, runner.calls, 18)
+	assertNoFeishuWriteCommands(t, runner.calls[12:])
+	require.NotEqual(t, runner.calls[1].args[3], runner.calls[7].args[3])
+	for _, idx := range []int{1, 7} {
+		require.NoDirExists(t, runner.calls[idx].cwd)
+	}
+	require.Equal(t, 2, runtime.ExecuteCallCount())
+	require.Equal(t, completed.ID, advance(completed.ID).ID)
+	var count int64
+	require.NoError(t, db.Model(&models.EpisodeArtifactSet{}).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+}

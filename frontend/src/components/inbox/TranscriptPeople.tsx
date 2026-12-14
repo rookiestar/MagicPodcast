@@ -248,13 +248,18 @@ export function useTranscriptPeople(
   }, [episodeId, artifactSetId, accept]);
   const current = people?.source_version === sourceVersion;
   const draftOutdated = !!draft && (draft.outdated || draft.source_version !== sourceVersion || !current);
-  const applied = current
+  const applied = useMemo(() => current
     ? (people?.attributions ?? []).filter(
         (a) => a.status === "confirmed" && a.user_confirmed && a.person_id,
       )
-    : [];
+    : [], [current, people?.attributions]);
+  // Long transcripts resolve the same speaker names on every playback update.
+  const byOrder = useMemo(
+    () => new Map(applied.map(a => [a.fragment_order, a])),
+    [applied],
+  );
   const nameFor = (segment: TranscriptSegment) =>
-    applied.find((a) => a.fragment_order === segment.order)?.display_name ||
+    byOrder.get(segment.order)?.display_name ||
     segment.speaker;
   const notify = () =>
     window.dispatchEvent(
@@ -451,7 +456,7 @@ export function useTranscriptPeople(
       setError("草稿尚未保存，请先保存或放弃本次修改。");
       return;
     }
-    const assigned = applied.find((a) => a.fragment_order === segment.order);
+    const assigned = byOrder.get(segment.order);
     const ids = new Set(
       applied
         .filter((a) => a.speaker_label === segment.speaker)

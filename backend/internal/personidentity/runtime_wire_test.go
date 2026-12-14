@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"magicpodcast/internal/codexruntime"
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/processing"
 )
 
 func TestIdentityInputPreservesTranscriptAndAttributionCoordinates(t *testing.T) {
@@ -118,4 +119,19 @@ func TestInvalidQuoteReferenceKeepsPreviouslySavedDraft(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, first.Draft, current.Draft)
 	require.Empty(t, current.Attributions)
+}
+
+func TestSplitEpisodeOverlapIsOnlyAHint(t *testing.T) {
+	segments := SegmentsFromTranscript([]processing.TranscriptSegment{
+		{Order: 1, Speaker: "第 1 段 · A", Text: "这是第一位。", OverlapSpeaker: "第 2 段 · B"},
+		{Order: 2, Speaker: "第 2 段 · A", Text: "这是另一位。"},
+		{Order: 3, Speaker: "第 2 段 · B", Text: "这需要核对。"},
+	})
+	data, err := encodeIdentitySources(EpisodeSources{Segments: segments})
+	require.NoError(t, err)
+	var out struct{ Overlaps map[int]string }
+	require.NoError(t, json.Unmarshal(data, &out))
+	require.Equal(t, map[int]string{1: "第 2 段 · B"}, out.Overlaps)
+	require.NotEqual(t, segments[0].SpeakerLabel, segments[1].SpeakerLabel)
+	require.NotEqual(t, segments[0].SpeakerLabel, segments[2].SpeakerLabel)
 }

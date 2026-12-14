@@ -28,8 +28,7 @@ import (
 )
 
 const (
-	MaxManagedAudioBytes    int64 = 6 * 1024 * 1024 * 1024
-	MaxManagedAudioDuration       = 6 * time.Hour
+	MaxManagedAudioBytes int64 = 6 * 1024 * 1024 * 1024
 
 	defaultAudioDownloadTimeout = 30 * time.Minute
 	defaultAudioClaimTTL        = 35 * time.Minute
@@ -329,7 +328,7 @@ func (s *DiskAudioStore) Enqueue(
 		EpisodeID:       episode.ID,
 		SourceDigest:    sourceDigest,
 		Status:          models.EpisodeAudioAssetStatusQueued,
-		DurationSeconds: episode.Duration,
+		DurationSeconds: max(0, episode.Duration),
 		QueuedAt:        now,
 		CreatedAt:       now,
 		UpdatedAt:       now,
@@ -739,7 +738,7 @@ func (s *DiskAudioStore) Prepare(
 			"relative_path":    filepath.ToSlash(relativePath),
 			"sha256":           digest,
 			"size_bytes":       written,
-			"duration_seconds": episode.Duration,
+			"duration_seconds": max(0, episode.Duration),
 			"media_type":       mediaType,
 			"extension":        extension,
 			"error_code":       "",
@@ -765,7 +764,7 @@ func (s *DiskAudioStore) Prepare(
 		Path:            finalPath,
 		SHA256:          digest,
 		SizeBytes:       written,
-		DurationSeconds: episode.Duration,
+		DurationSeconds: max(0, episode.Duration),
 		MediaType:       mediaType,
 	}, nil
 }
@@ -881,14 +880,7 @@ func (s *DiskAudioStore) loadAndValidateEpisode(
 			true,
 		)
 	}
-	if episode.Duration <= 0 ||
-		episode.Duration > int(MaxManagedAudioDuration/time.Second) {
-		return models.Episode{}, "", newAudioStoreError(
-			AudioErrorDurationInvalid,
-			"episode duration must be between one second and six hours",
-			false,
-		)
-	}
+	// Feed duration is only an estimate. The Feishu planner measures decoded audio before upload.
 	sourceURL, err := parseEpisodeAudioURL(episode.MediumURL)
 	if err != nil {
 		return models.Episode{}, "", err
@@ -1237,8 +1229,7 @@ func (s *DiskAudioStore) resolveReadyAsset(
 	if asset.Status != models.EpisodeAudioAssetStatusReady ||
 		len(asset.SHA256) != sha256.Size*2 ||
 		asset.SizeBytes <= 0 ||
-		asset.DurationSeconds <= 0 ||
-		asset.DurationSeconds > int(MaxManagedAudioDuration/time.Second) ||
+		asset.SizeBytes > s.maxBytes ||
 		!extensionAllowed ||
 		!mediaTypeAllowed {
 		return ReadyAudio{}, newAudioStoreError(

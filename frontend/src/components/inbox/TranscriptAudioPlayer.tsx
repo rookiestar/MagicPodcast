@@ -972,6 +972,7 @@ export default function TranscriptAudioPlayer({
                         <time dateTime={`PT${segment.start_ms / 1000}S`}>{timestamp}</time>
                       </a>
                     ) : <time dateTime={`PT${segment.start_ms / 1000}S`}>{timestamp}</time>}
+                    {segment.needs_review && <span className={styles.minutesAiNotice}>交界处待核对</span>}
                     <span
                       className={styles.transcriptCurrentMarker}
                       data-current={isCurrent}
