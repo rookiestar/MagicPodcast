@@ -403,7 +403,30 @@ class ShortlistPromptSpace(unittest.TestCase):
                     self.assertNotEqual(ids[0], ids[1])
                     self.assertIn(short_a, text[2])
                     self.assertIn(short_b, text[3])
-                    self.assertEqual("<Context>" in text[0], selection_len > 0)
+                    # A short question leaves room for the selection; a long
+                    # one keeps the question and drops the background.
+                    self.assertEqual("<Context>" in text[0], selection_len > 0 and len(question) < 100)
+
+    def test_question_is_kept_before_the_selection(self):
+        from persona_shortlist import INSTRUCTION
+
+        # The actual ask is at the end of a long preamble. With short
+        # passages the whole question fits, so a selection must not cut it.
+        question = "先交代一下背景：" + "我们团队最近在讨论远程协作和招聘。" * 9 + "我真正想问的是他为什么反对无限制加班？"
+        selection = "主持人问到团队管理时，嘉宾讲了一段远程协作和招聘标准的经历。" * 20
+        passages = ["我不赞成无限制加班。", "我赞成弹性工作。"]
+        budget = ShortlistReranker.MAX_TOKENS - len(self.ranker.prefix) - len(self.ranker.suffix)
+        ids = self.ranker.encode_prompts(INSTRUCTION, question, selection, passages)
+        text = [self.ranker.tokenizer.decode(i) for i in ids]
+        self.assertTrue(all(len(i) <= budget for i in ids))
+        for t, passage in zip(text, passages):
+            self.assertIn(question, t)
+            self.assertIn(passage, t)
+        self.assertEqual(
+            ids[0][: ids[0].index(self.ranker.tokenizer.encode("<Document>", add_special_tokens=False)[0])],
+            ids[1][: ids[1].index(self.ranker.tokenizer.encode("<Document>", add_special_tokens=False)[0])],
+            "every passage is scored against the same question and selection",
+        )
 
 
 @unittest.skipUnless(

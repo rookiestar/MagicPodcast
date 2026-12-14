@@ -52,10 +52,14 @@ class ShortlistReranker:
     CONTEXT_MAX_CHARS = CONTEXT_MAX_CHARS
     MAX_TOKENS = 384
     # Tokens reserved for the candidate passage whatever the question and
-    # selection length; a long question must not truncate every passage to the
-    # same prefix and make different candidates score identically.
+    # selection length (or the longest passage, if shorter); a long question
+    # must not truncate every passage to the same prefix and make different
+    # candidates score identically.
     PASSAGE_MIN_TOKENS = 160
     CONTEXT_MAX_TOKENS = 64
+    # Below this many selection tokens the background is dropped rather than
+    # shown as a bare label.
+    CONTEXT_MIN_TOKENS = 8
 
     @classmethod
     def build_prompt(cls, instruction, query, context, passage):
@@ -72,22 +76,29 @@ class ShortlistReranker:
         """Token ids per passage, each segment truncated within its own budget.
 
         The instruction, question, selection and passage are encoded
-        separately. The passage keeps whatever the other segments leave and
-        never less than PASSAGE_MIN_TOKENS; the question and selection are cut
-        first. Every input therefore carries its own passage text.
+        separately. Every passage keeps PASSAGE_MIN_TOKENS (or all of the
+        longest passage, if shorter). The question comes next, and the
+        selection only takes what the question leaves: it explains what the
+        question refers to and must not cut the question itself. All
+        passages share the same question and selection, so their scores stay
+        comparable.
         """
         encode = lambda text: self.tokenizer(text, add_special_tokens=False)["input_ids"]
         budget = self.MAX_TOKENS - len(self.prefix) - len(self.suffix)
         head = encode(f"<Instruct>: {instruction}\n<Query>: ")
         marker = encode("\n<Document>: ")
-        question = encode(query)
-        background = encode(f"\n<Context>: {context[:self.CONTEXT_MAX_CHARS]}") if context else []
-        background = background[: self.CONTEXT_MAX_TOKENS]
-        room = budget - len(head) - len(marker) - self.PASSAGE_MIN_TOKENS
-        question = question[: max(0, room - len(background))]
-        background = background[: max(0, room - len(question))]
+        documents = [encode(passage) for passage in passages]
+        reserve = min(self.PASSAGE_MIN_TOKENS, max(map(len, documents), default=0))
+        room = budget - len(head) - len(marker) - reserve
+        question = encode(query)[: max(0, room)]
+        background = []
+        if context:
+            label = encode("\n<Context>: ")
+            space = min(self.CONTEXT_MAX_TOKENS, room - len(question)) - len(label)
+            if space >= self.CONTEXT_MIN_TOKENS:
+                background = label + encode(context[: self.CONTEXT_MAX_CHARS])[:space]
         fixed = head + question + background + marker
-        return [fixed + encode(passage)[: budget - len(fixed)] for passage in passages]
+        return [fixed + document[: budget - len(fixed)] for document in documents]
 
     def order(
         self,
