@@ -8,11 +8,6 @@ on:
         required: false
         default: ""
         type: string
-      observation:
-        description: Request a 30-second observation for eligible UI changes
-        type: choice
-        options: [standard, short]
-        default: standard
       parallel_build:
         description: Build frontend and backend together on the production Mac mini
         type: boolean
@@ -119,7 +114,6 @@ jobs:
       observation_dir: ${{ steps.baseline.outputs.directory }}
       deploy_attempt: ${{ steps.baseline.outputs.attempt }}
       runner_name: ${{ steps.baseline.outputs.runner_name }}
-      observation_seconds: ${{ steps.baseline.outputs.seconds }}
     environment:
       name: production
     timeout-minutes: 30
@@ -162,7 +156,6 @@ jobs:
           persist-credentials: false
 
       - name: Deploy fixed SHA
-        id: release
         env:
           MAGICPODCAST_DIAGNOSTICS_DIR: ${{ vars.MAGICPODCAST_PRODUCTION_DIR }}/.magicpodcast-releases/diagnostics/actions-${{ github.run_id }}-${{ github.run_attempt }}
           DEPLOY_SHA: ${{ needs.preflight.outputs.deploy_sha }}
@@ -178,20 +171,20 @@ jobs:
             echo "This commit predates the production rolling release controller." >&2
             exit 1
           }
-          previous_sha="$(git -C "$PRODUCTION_DIR" rev-parse HEAD)"
+          # Historical release controllers without this hook still use the outer recorder.
+          if grep -Fq MAGICPODCAST_CUTOVER_REPORT "$GITHUB_WORKSPACE/scripts/rolling-production.mjs"; then
+            export MAGICPODCAST_CUTOVER_REPORT="$MAGICPODCAST_DIAGNOSTICS_DIR/cutover.json"
+          fi
           node "$WORKFLOW_TOOLS/scripts/record-release-continuity.mjs" http://127.0.0.1:8088 \
             "$MAGICPODCAST_DIAGNOSTICS_DIR/cutover.json" -- \
             "$GITHUB_WORKSPACE/scripts/production-deploy.sh" deploy "$DEPLOY_SHA"
-          echo "previous_sha=$previous_sha" >> "$GITHUB_OUTPUT"
 
       - name: Record backend before runner cleanup
         id: baseline
         env:
           DEPLOY_SHA: ${{ needs.preflight.outputs.deploy_sha }}
-          PREVIOUS_SHA: ${{ steps.release.outputs.previous_sha }}
           DEPLOY_RUN_ID: ${{ github.run_id }}
           DEPLOY_RUN_ATTEMPT: ${{ github.run_attempt }}
-          REQUESTED_OBSERVATION: ${{ inputs.observation }}
           WORKFLOW_TOOLS: ${{ needs.preflight.outputs.deploy_sha == github.sha && '.' || 'release-workflow' }}
         run: |
           set -euo pipefail
@@ -206,15 +199,10 @@ jobs:
             export MAGICPODCAST_OBSERVE_BACKEND_PORT="$(jq -er .backendPort "$targets")"
           fi
           node "$directory/observe.mjs" capture "$directory/backend.json"
-          seconds=60
-          if [ "$REQUESTED_OBSERVATION" = short ]; then
-            seconds="$(node "$directory/observe.mjs" duration "$PRODUCTION_DIR" "$PREVIOUS_SHA" "$DEPLOY_SHA")"
-          fi
           {
             echo "directory=$directory"
             echo "attempt=$DEPLOY_RUN_ATTEMPT"
             echo "runner_name=$RUNNER_NAME"
-            echo "seconds=$seconds"
           } >> "$GITHUB_OUTPUT"
 
       - name: Preserve release diagnostics
@@ -243,7 +231,6 @@ jobs:
       DEPLOY_RUN_ID: ${{ github.run_id }}
       DEPLOY_RUN_ATTEMPT: ${{ needs.deploy.outputs.deploy_attempt }}
       DEPLOY_RUNNER: ${{ needs.deploy.outputs.runner_name }}
-      OBSERVATION_SECONDS: ${{ needs.deploy.outputs.observation_seconds }}
     steps:
       - name: Verify original backend and production requests after runner cleanup
         run: |
@@ -253,5 +240,4 @@ jobs:
             exit 1
           }
           [ -n "$OBSERVATION_DIR" ] && [ -n "$DEPLOY_RUN_ATTEMPT" ]
-          case "$OBSERVATION_SECONDS" in 30|60) ;; *) exit 1 ;; esac
-          node "$OBSERVATION_DIR/observe.mjs" observe "$OBSERVATION_DIR/backend.json" "$OBSERVATION_SECONDS"
+          node "$OBSERVATION_DIR/observe.mjs" observe "$OBSERVATION_DIR/backend.json"
