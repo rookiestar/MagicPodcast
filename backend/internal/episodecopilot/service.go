@@ -372,11 +372,30 @@ func (s *Service) run(
 	}
 	defer discardDraft()
 	var preparedAnswer string
+	compositionAnnounced := false
+	// The coverage judgment doubles as the answer composer for library-
+	// sufficient questions, and that model call is the reader's longest
+	// silent stretch. Announce it as a real stage so the panel shows honest
+	// progress instead of a stale search line.
+	announceComposition := func(message string) {
+		if !compositionAnnounced {
+			compositionAnnounced = activities.announce(
+				ctx,
+				events,
+				baseEvent,
+				s.now().UTC(),
+				StageComposeAnswer,
+				"started",
+				message,
+			)
+		}
+	}
 	comparisonVerified := library.Coverage.Comparison == "verified" && library.Coverage.Complete && request.Selection == "" && !request.IncludePrivateNote
 	if comparisonVerified && librarySufficient && librarySearchError == nil {
 		preparedAnswer = comparisonAnswer
 	}
 	if request.TargetPersonID != 0 && librarySufficient && !comparisonVerified {
+		announceComposition("库内证据已核实，正在组织回答…")
 		sufficient, answer, err := s.assessLibrary(ctx, request, personaPerson, library, workDir)
 		if err != nil {
 			code, message, retryable := classifyRuntimeError(err)
@@ -620,6 +639,17 @@ func (s *Service) run(
 	answerReadyAt := time.Time{}
 	answerStart := s.now().UTC()
 	if preparedAnswer != "" {
+		if compositionAnnounced {
+			_ = activities.announce(
+				ctx,
+				events,
+				baseEvent,
+				s.now().UTC(),
+				StageComposeAnswer,
+				"completed",
+				"回答已组织完成",
+			)
+		}
 		if !writeModelDelta(preparedAnswer) {
 			return
 		}
