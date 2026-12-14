@@ -204,7 +204,13 @@ func renderAudioPart(ctx context.Context, src, dst string, part audioPart) error
 	defer cancel()
 	dir := filepath.Dir(dst)
 	var stat syscall.Statfs_t
-	if err := syscall.Statfs(dir, &stat); err != nil || uint64(stat.Bavail)*uint64(stat.Bsize) < uint64(length*16+16<<20) {
+	if err := syscall.Statfs(dir, &stat); err != nil {
+		return NewAdapterError(AudioErrorStorageFailed, "无法检查分段临时空间，请检查转写设备的存储权限。", true)
+	}
+	// Reserve a margin for the container and allow a 128 kbit/s budget
+	// for the fallback encoder. Limit a large lossless remux to free space.
+	available := int64(stat.Bavail)*int64(stat.Bsize) - (16 << 20)
+	if available < length*16 {
 		return NewAdapterError(AudioErrorStorageFailed, "分段临时空间不足，请清理转写设备磁盘后重试。", true)
 	}
 	ext := filepath.Ext(dst)
@@ -241,7 +247,7 @@ func renderAudioPart(ctx context.Context, src, dst string, part audioPart) error
 		if part.StartMS > 0 {
 			args = append(args, "-ss", mediaSeconds(part.StartMS))
 		}
-		args = append(args, "-t", mediaSeconds(length))
+		args = append(args, "-t", mediaSeconds(length), "-fs", strconv.FormatInt(min(available, maxUploadBytes), 10))
 		if copyAudio {
 			args = append(args, "-c:a", "copy")
 		} else {
@@ -257,6 +263,9 @@ func renderAudioPart(ctx context.Context, src, dst string, part audioPart) error
 		info, err := os.Stat(path)
 		if err == nil && info.Size() > 0 && info.Size() <= maxUploadBytes {
 			actual, err := decodedAudioMS(ctx, path)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err == nil && actual <= maxUploadDuration.Milliseconds() && max(actual-length, length-actual) <= 100 {
 				if err := os.Rename(path, dst); err != nil {
 					return NewAdapterError(AudioErrorStorageFailed, "无法保存分段文件，请检查磁盘后重试。", true)

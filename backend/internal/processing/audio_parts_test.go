@@ -114,6 +114,11 @@ func TestAudioPartNaturalPauseAndOffset(t *testing.T) {
 	for _, ext := range []string{".wav", ".m4a", ".mp3"} {
 		src := filepath.Join(dir, "pause"+ext)
 		createMedia(t, "-f", "lavfi", "-i", "sine=duration=9", "-f", "lavfi", "-i", "anullsrc=d=2", "-f", "lavfi", "-i", "sine=duration=10", "-filter_complex", "[0:a][1:a][2:a]concat=n=3:v=0:a=1", src)
+		if ext == ".m4a" {
+			actual, err := decodedAudioMS(ctx, src)
+			require.NoError(t, err)
+			require.EqualValues(t, 21000, actual, "exclude partial AAC frame padding")
+		}
 		center, err := nearestPause(ctx, src, 8000, 21000)
 		require.NoError(t, err)
 		require.InDelta(t, 10000, center, 50)
