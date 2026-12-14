@@ -116,3 +116,64 @@ func TestRejectedCurrentSourceCancelsTheConcurrentComparison(t *testing.T) {
 	require.Nil(t, finding)
 	require.ErrorIs(t, err, contentsearch.ErrStaleDocument)
 }
+
+func TestMergeComparisonHitsCountsRepublishedRecordingOnce(t *testing.T) {
+	utterance := "同一份录音里的原话，讲的是创业初期的现金流。"
+	dup := func(episode uint) contentsearch.Hit {
+		return contentsearch.Hit{EpisodeID: episode, SourceVersion: "v1", FragmentOrder: 4, Text: utterance,
+			SourceKind: contentsearch.SourceTranscript, AttributionStatus: "confirmed"}
+	}
+	original := []contentsearch.Hit{dup(101)}
+	// The supplementary corpus re-introduces the same recording under a second
+	// episode id plus one genuinely different passage.
+	sides := [][]contentsearch.Hit{{dup(202), {EpisodeID: 303, SourceVersion: "v1", FragmentOrder: 8,
+		Text: "另一期的不同观点，谈的是后期扩张。", SourceKind: contentsearch.SourceTranscript, AttributionStatus: "confirmed"}}}
+	out := mergeComparisonHits(original, []int{1}, sides, 10)
+	counts := map[string]int{}
+	for _, hit := range out {
+		counts[hit.Text]++
+	}
+	require.Equal(t, 1, counts[utterance], "republished recording must appear once")
+	require.Equal(t, 1, counts["另一期的不同观点，谈的是后期扩张。"])
+	// A sufficiency plan claiming both duplicate entries cannot stand in for
+	// two episodes even when the controlled model marks it fully supported.
+	genuine := func(episode uint, text string) contentsearch.Hit {
+		return contentsearch.Hit{EpisodeID: episode, SourceVersion: "v1", FragmentOrder: 2, Text: text,
+			SourceKind: contentsearch.SourceTranscript, AttributionStatus: "confirmed"}
+	}
+	hits := []contentsearch.Hit{genuine(401, "第一期：我先赞成小步试错。"), genuine(402, "第二期：我后来反对盲目扩张。")}
+	dupPairPlan := comparisonPlan{FullySupported: true, Supported: []int{1, 1}, Missing: []contentsearch.ComparisonSide{}}
+	require.False(t, dupPairPlan.coversComparison(hits))
+	independent := comparisonPlan{FullySupported: true, Supported: []int{1, 2}, Missing: []contentsearch.ComparisonSide{}}
+	require.True(t, independent.coversComparison(hits))
+	// Shared opening lines across genuinely different episodes both survive.
+	opening := "大家好。"
+	shared := []contentsearch.Hit{
+		genuine(501, opening+"第一期谈产品。"),
+		genuine(502, opening+"第二期谈融资。"),
+	}
+	plan := comparisonPlan{FullySupported: true, Supported: []int{1, 2}, Missing: []contentsearch.ComparisonSide{}}
+	require.True(t, plan.coversComparison(shared))
+	out = mergeComparisonHits(shared[:1], []int{1}, [][]contentsearch.Hit{{shared[1]}}, 10)
+	require.Len(t, out, 2)
+}
+
+func TestMergeComparisonHitsMembershipStableUnderSideOrder(t *testing.T) {
+	hit := func(episode uint, order int, text string) contentsearch.Hit {
+		return contentsearch.Hit{EpisodeID: episode, SourceVersion: "v1", FragmentOrder: order, Text: text,
+			SourceKind: contentsearch.SourceTranscript, AttributionStatus: "confirmed"}
+	}
+	original := []contentsearch.Hit{hit(1, 1, "首轮原文。")}
+	side := []contentsearch.Hit{hit(2, 2, "补查第一。"), hit(3, 3, "补查第二。"), hit(2, 4, "同集另一段。")}
+	forward := mergeComparisonHits(original, nil, [][]contentsearch.Hit{side}, 10)
+	reversed := mergeComparisonHits(original, nil, [][]contentsearch.Hit{{side[2], side[1], side[0]}}, 10)
+	set := func(hits []contentsearch.Hit) map[string]bool {
+		out := map[string]bool{}
+		for _, h := range hits {
+			out[h.Text] = true
+		}
+		return out
+	}
+	require.Equal(t, set(forward), set(reversed))
+	require.Len(t, forward, 4)
+}

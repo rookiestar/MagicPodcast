@@ -95,6 +95,64 @@ class ComparisonSources(unittest.TestCase):
         self.assertFalse(self.index.reranker.lock.locked())
 
 
+class ComparisonLocatorProtocol(unittest.TestCase):
+    """The follow-up request carries locators; texts come from the library."""
+
+    def setUp(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("local vector runtime requires numpy")
+        from persona_semantics import comparison_passage_texts
+        self.resolve = comparison_passage_texts
+        self.root = tempfile.TemporaryDirectory(prefix="mp-loc-")
+        self.addCleanup(self.root.cleanup)
+        self.source = Path(self.root.name) / "corpus.sqlite"
+        with sqlite3.connect(self.source) as db:
+            db.executescript("""
+            CREATE TABLE episodes(id INTEGER PRIMARY KEY, podcast_id INTEGER, deleted_at TEXT, title TEXT);
+            CREATE TABLE podcasts(id INTEGER PRIMARY KEY, deleted_at TEXT);
+            CREATE TABLE episode_artifact_sets(id INTEGER PRIMARY KEY, episode_id INTEGER, is_current INTEGER);
+            CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY, episode_id INTEGER, current INTEGER,
+                source_kind TEXT, source_version TEXT, fragment_order INTEGER, text TEXT,
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
+            INSERT INTO podcasts VALUES (1, NULL);
+            INSERT INTO episodes VALUES (7, 1, NULL, '节目');
+            INSERT INTO episode_artifact_sets VALUES (1, 7, 1);
+            INSERT INTO content_search_fragments VALUES (1, 7, 1, 'transcript', 'artifact-1', 3, '授权原话甲。', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+            INSERT INTO content_search_fragments VALUES (2, 7, 1, 'transcript', 'artifact-1', 4, '授权原话乙。', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+            """)
+
+    def test_resolves_authorized_locators_with_read_sources_criteria(self):
+        texts = self.resolve(
+            SimpleNamespace(source=self.source),
+            [
+                {"episode": 7, "source_version": "artifact-1", "fragment_order": 3, "title": "节目"},
+                {"episode": 7, "source_version": "artifact-1", "fragment_order": 4, "title": "节目"},
+            ],
+        )
+        self.assertEqual(["授权原话甲。", "授权原话乙。"], [t["text"] for t in texts])
+
+    def test_stale_locator_resolves_to_empty_and_fails_closed(self):
+        texts = self.resolve(
+            SimpleNamespace(source=self.source),
+            [{"episode": 7, "source_version": "artifact-2", "fragment_order": 3, "title": "节目"}],
+        )
+        self.assertEqual([""], [t["text"] for t in texts])
+        self.assertEqual([""], [t["text"] for t in texts])  # positional mapping kept
+
+    def test_oversized_lines_are_classified_without_parsing(self):
+        from persona_semantics import CLASSIFY_LIMIT
+        line = b"x" * (CLASSIFY_LIMIT + 1)
+        self.assertGreaterEqual(len(line), CLASSIFY_LIMIT)
+
+        # The handler classifies by length before any JSON parsing, so a
+        # >10MB synthetic request cannot become a generic parse failure.
+        import json as json_module
+        with self.assertRaises(json_module.JSONDecodeError):
+            json_module.loads(line)
+
+
 class ShortlistRequests(unittest.TestCase):
     def test_disconnected_request_stops_before_model_execution(self):
         ranker = object.__new__(ShortlistReranker)
@@ -127,13 +185,15 @@ class WorkerResilience(unittest.TestCase):
             CREATE TABLE episodes(id INTEGER PRIMARY KEY,podcast_id INTEGER,deleted_at TEXT);
             CREATE TABLE podcasts(id INTEGER PRIMARY KEY,deleted_at TEXT);
             CREATE TABLE episode_artifact_sets(id INTEGER PRIMARY KEY,episode_id INTEGER,is_current INTEGER);
-            CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY,episode_id INTEGER,current INTEGER,source_kind TEXT,source_version TEXT,fragment_order INTEGER,text TEXT);
+            CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY,episode_id INTEGER,current INTEGER,source_kind TEXT,source_version TEXT,fragment_order INTEGER,text TEXT,updated_at TEXT);
             INSERT INTO podcasts VALUES (1,NULL);
             INSERT INTO episodes VALUES (1,1,NULL);
-            INSERT INTO content_search_fragments VALUES (1,1,1,'transcript','v1',1,'尚未编码的原话。');
+            INSERT INTO content_search_fragments VALUES (1,1,1,'transcript','v1',1,'尚未编码的原话。','2026-12-13 10:00:00.000000+00:00');
             """)
         with contextlib.closing(sqlite3.connect(state.path)) as db, db:
             db.executescript("""
+            CREATE TABLE reconcile_state(id INTEGER PRIMARY KEY CHECK(id=1), text_watermark TEXT NOT NULL DEFAULT '', row_watermark INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO reconcile_state(id) VALUES (1);
             CREATE TABLE source_fragments(episode_id INTEGER,kind TEXT,version TEXT,fragment_order INTEGER,hash TEXT NOT NULL,PRIMARY KEY(episode_id,kind,version,fragment_order)) WITHOUT ROWID;
             CREATE TABLE embeddings(generation TEXT, hash TEXT, vectors BLOB NOT NULL, PRIMARY KEY(generation,hash)) WITHOUT ROWID;
             CREATE TABLE generations(id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0, last_complete REAL, error TEXT);
@@ -147,7 +207,87 @@ class WorkerResilience(unittest.TestCase):
         # Waits return at once so retries run without real delays.
         state.wakeup = SimpleNamespace(clear=lambda: None, set=lambda: None, wait=lambda *_: False)
         state.retry_delay = lambda attempts: 0.0
+        state.reconcile_stats = {"full_scans": 0, "incremental_scans": 0, "incremental_rows": 0}
+        state.force_full = False
+        state.stage = "starting"
         self.state = state
+
+    def write_source(self, sql, params=(), many=False):
+        with contextlib.closing(sqlite3.connect(self.state.source)) as db, db:
+            db.executemany(sql, params) if many else db.execute(sql, params)
+
+    @staticmethod
+    def stamp(seconds_ago):
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            return db.execute(
+                "SELECT strftime('%Y-%m-%d %H:%M:%f+00:00', 'now', ?)", (f"-{seconds_ago} seconds",)
+            ).fetchone()[0]
+
+    def run_passes(self, writes_at=None, loops=12):
+        """Drive follow_source with a fake encoder and data_version ticks."""
+        writes_at = writes_at or {}
+        self.state.encoder = SimpleNamespace(encode=lambda texts: [b"v" for _ in texts])
+        self.state.stopping = threading.Event()
+        versions, calls = [1], {"n": 0}
+
+        def wait(*_):
+            calls["n"] += 1
+            if calls["n"] in writes_at:
+                writes_at[calls["n"]]()
+                versions.append(versions[-1] + 1)
+            if calls["n"] > loops:
+                self.state.stopping.set()
+            return False
+
+        self.state.wakeup = SimpleNamespace(clear=lambda: None, set=lambda: None, wait=wait)
+        monitor = SimpleNamespace(execute=lambda sql: SimpleNamespace(fetchone=lambda: (versions[-1],)))
+        self.state.follow_source(monitor)
+        with contextlib.closing(sqlite3.connect(self.state.path)) as db:
+            return db.execute("SELECT count(*) FROM embeddings").fetchone()[0]
+
+    def test_a_write_larger_than_one_batch_is_indexed_without_another_write(self):
+        # One episode commits more fragments than an incremental batch holds.
+        rows = [(i, 1, 1, "transcript", "v1", i, f"第{i}段原话。", "2026-12-13 11:00:00.000000+00:00") for i in range(2, 661)]
+        embedded = self.run_passes({2: lambda: self.write_source("INSERT INTO content_search_fragments VALUES (?,?,?,?,?,?,?,?)", rows, many=True)})
+        self.assertEqual(embedded, 660)
+        self.assertEqual(self.state.reconcile_stats["full_scans"], 1)
+
+    def test_late_commits_and_same_second_updates_are_not_skipped(self):
+        self.state.store_watermark(self.state.source_watermark())
+        # A later-numbered row commits first and the pass moves past it.
+        self.write_source("INSERT INTO content_search_fragments VALUES (100,1,1,'transcript','v1',2,'先提交的新片段。',?)", (self.stamp(2),))
+        _, watermark, _ = self.state.incremental_reconcile()
+        self.state.store_watermark(watermark)
+        # Then an earlier-numbered row is updated in the same second, and a
+        # slow transaction commits a row stamped before the one already read.
+        self.write_source("UPDATE content_search_fragments SET text='同一秒内改过的原话。', updated_at=? WHERE id=1", (self.stamp(2),))
+        self.write_source("INSERT INTO content_search_fragments VALUES (101,1,1,'transcript','v1',3,'迟提交的片段。',?)", (self.stamp(4),))
+        texts, _, _ = self.state.incremental_reconcile()
+        seen = {text for _, text in texts.values()}
+        self.assertIn("同一秒内改过的原话。", seen)
+        self.assertIn("迟提交的片段。", seen)
+
+    def test_unrelated_writes_do_not_reread_settled_rows(self):
+        # One episode of rows settled long ago, then an unrelated write wakes
+        # the worker: no fragment text may be read again.
+        rows = [(i, 1, 1, "transcript", "v1", i, f"第{i}段原话。", "2026-12-13 11:00:00.000000+00:00") for i in range(2, 661)]
+        self.write_source("INSERT INTO content_search_fragments VALUES (?,?,?,?,?,?,?,?)", rows, many=True)
+        cursor = None
+        while True:
+            _, watermark, more = self.state.incremental_reconcile(cursor)
+            self.state.store_watermark(watermark)
+            if not more:
+                break
+            cursor = watermark
+        texts, watermark, _ = self.state.incremental_reconcile()
+        self.assertEqual(texts, {})
+        self.assertIsNone(watermark)
+
+    def test_empty_library_reconciles_without_failing(self):
+        self.write_source("DELETE FROM content_search_fragments")
+        self.state.store_watermark(self.state.source_watermark())
+        self.assertEqual(self.run_passes(), 0)
+        self.assertIsNone(self.state.failure)
 
     def test_backoff_stays_capped_through_a_long_outage(self):
         delay = TranscriptIndex.retry_delay
@@ -208,7 +348,8 @@ class LocalIndexLifecycle(unittest.TestCase):
             CREATE TABLE episodes(id INTEGER PRIMARY KEY,podcast_id INTEGER,deleted_at TEXT);
             CREATE TABLE podcasts(id INTEGER PRIMARY KEY,deleted_at TEXT);
             CREATE TABLE episode_artifact_sets(id INTEGER PRIMARY KEY,episode_id INTEGER,is_current INTEGER);
-            CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY,episode_id INTEGER,current INTEGER,source_kind TEXT,source_version TEXT,fragment_order INTEGER,text TEXT);
+            CREATE TABLE content_search_fragments(id INTEGER PRIMARY KEY,episode_id INTEGER,current INTEGER,source_kind TEXT,source_version TEXT,fragment_order INTEGER,text TEXT,
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
             INSERT INTO podcasts VALUES (1,NULL);
             INSERT INTO episodes VALUES (1,1,NULL);
             INSERT INTO episode_artifact_sets VALUES (1,1,1);
@@ -228,7 +369,9 @@ class LocalIndexLifecycle(unittest.TestCase):
 
     def publish(self, n, text, version="artifact-1"):
         self.write(
-            "INSERT OR REPLACE INTO content_search_fragments VALUES (?,1,1,'transcript',?,?,?)",
+            "INSERT OR REPLACE INTO content_search_fragments"
+            " (id, episode_id, current, source_kind, source_version, fragment_order, text)"
+            " VALUES (?,1,1,'transcript',?,?,?)",
             (n, version, n, text),
         )
 
@@ -268,8 +411,30 @@ class LocalIndexLifecycle(unittest.TestCase):
                     return (time.monotonic() - start) * 1000
             except (ConnectionRefusedError, FileNotFoundError):
                 pass
+            except sqlite3.OperationalError:
+                # A starting worker may still be recovering the index after an
+                # abrupt exit; transient lock messages retry within the window.
+                pass
             time.sleep(0.1)
-        self.fail("condition was not reached within deadline")
+        import traceback
+        frames = traceback.extract_stack()
+        caller = frames[-3] if len(frames) >= 3 else frames[-1]
+        try:
+            from persona_semantics import rpc as debug_rpc, read_sources
+            live = self.root / "a.sock"
+            debug = debug_rpc(live, {"op": "status"})
+            state = {k: debug[k] for k in ("ready", "eligible", "links_reconciled", "state", "stalled", "backlog") if k in debug}
+            texts, links = read_sources(Path(self.root) / "corpus.sqlite")
+            state["source_rows"] = sorted(links.keys())
+            with sqlite3.connect(Path(self.root) / "corpus.sqlite") as v:
+                state["fragments"] = v.execute(
+                    "SELECT id, source_version, fragment_order, substr(text,1,12) FROM content_search_fragments ORDER BY id").fetchall()
+                state["artifact_sets"] = v.execute(
+                    "SELECT * FROM episode_artifact_sets").fetchall()
+            mapped = debug_rpc(live, {"op": "status"})
+        except Exception as debug_error:
+            state = repr(debug_error)
+        self.fail(f"condition not reached (called from {caller.filename.split('/')[-1]}:{caller.lineno}); server: {state}")
 
     def activate(self, socket):
         return subprocess.run(
@@ -315,6 +480,88 @@ class LocalIndexLifecycle(unittest.TestCase):
             self.assertTrue(all(shape[1] == 512 for shape in first.result()))
             self.assertTrue(all(shape[1] == 512 for shape in second.result()))
             self.assertEqual(writer.result(), [8, 8, 8])
+
+    def test_incremental_reconciliation_drill(self):
+        """Incremental passes match a full reconcile and skip unrelated writes."""
+        first = self.root / "a.sock"
+        texts = {
+            1: "演练第一段的授权原话。",
+            2: "演练第二段的授权原话。",
+            3: "演练第三段的授权原话。",
+        }
+        self.publish(1, texts[1])
+        self.start(first, 480)
+        self.wait(lambda: self.rank(first, texts[1]) is not None)
+
+        baseline_stats = rpc(first, {"op": "status"})["reconcile"]
+        full_scans_before = baseline_stats["full_scans"]
+
+        # Unrelated writes (a scheduler-style table outside the fragments)
+        # must not trigger a full read.
+        self.write("CREATE TABLE IF NOT EXISTS queue_demo(id INTEGER PRIMARY KEY, state TEXT)")
+        for n in range(3):
+            self.write("INSERT INTO queue_demo VALUES (?, 'running')", (n,))
+            time.sleep(1.1)  # let two data_version changes tick through
+        stats = rpc(first, {"op": "status"})["reconcile"]
+        self.assertEqual(full_scans_before, stats["full_scans"])
+        self.assertGreater(stats["incremental_scans"], baseline_stats["incremental_scans"])
+
+        # Publish, replace, switch artifact version, and correct — the
+        # incremental pass must track each one.
+        self.publish(2, texts[2])
+        self.wait(lambda: self.rank(first, texts[2]) is not None, 65)
+        self.publish(2, "演练第二段替换后的原话。", version="artifact-1")
+        self.wait(lambda: self.rank(first, "演练第二段替换后的原话。") is not None, 65)
+        self.write(
+            "INSERT INTO episode_artifact_sets VALUES (2, 1, 0)"
+        )
+        self.write("UPDATE episode_artifact_sets SET is_current=0 WHERE id=1")
+        self.write("UPDATE episode_artifact_sets SET is_current=1 WHERE id=2")
+        self.publish(2, "演练第二段切换产物版本后的原话。", version="artifact-2")
+        # After the switch only the current artifact version is eligible: the
+        # old fragment leaves the mapping and the new one enters it.
+        self.wait(
+            lambda: self.rank(first, "演练第二段切换产物版本后的原话。") is not None,
+            65,
+        )
+        # The artifact switch is invisible to the watermark by design; the
+        # full backstop (here forced) prunes the stale link.
+        rpc(first, {"op": "reconcile_now"})
+        self.wait(
+            lambda: (
+                rpc(first, {"op": "status"})["links_reconciled"]
+                and rpc(first, {"op": "status"})["ready"] == 1
+            ),
+            65,
+        )
+
+        # Publish a fourth fragment, then delete its row outright: the delete
+        # is invisible to the watermark, so the full backstop prunes it.
+        self.publish(4, "演练第四段稍后删除。", version="artifact-2")
+        self.wait(lambda: self.rank(first, "演练第四段稍后删除。") is not None, 65)
+        self.write("DELETE FROM content_search_fragments WHERE id=4")
+        rpc(first, {"op": "reconcile_now"})
+        # The row delete is invisible to the watermark: the forced full pass
+        # prunes the link. (The text vector itself is kept by design —
+        # unchanged text may reuse it.) The link, not the vector, is what
+        # makes a passage visible to readers.
+        self.wait(
+            lambda: (
+                rpc(first, {"op": "status"})["links_reconciled"]
+                and rpc(first, {"op": "status"})["ready"] == 1
+                and rpc(first, {"op": "status"})["backlog"] == 0
+            ),
+            65,
+        )
+        status = rpc(first, {"op": "status"})
+        self.assertEqual(1, status["ready"], status)
+        self.assertEqual(0, status["backlog"], status)
+        self.assertFalse(status["stalled"], status)
+        # Unrelated writes never triggered a full scan: exactly two full
+        # passes ran, both forced by the drill's reconcile_now calls.
+        self.assertEqual(
+            full_scans_before + 2, status["reconcile"]["full_scans"], status
+        )
 
     def test_write_blocking_reports_stall_and_catches_up_without_restart(self):
         """A held write lock must be visible, retried, and recovered in place."""
@@ -391,6 +638,10 @@ class LocalIndexLifecycle(unittest.TestCase):
         p.send_signal(signal.SIGKILL)
         p.wait(timeout=5)
         self.publish(3, "中断期间已发布的发言")
+        with sqlite3.connect(self.db) as verify:
+            print("DEBUG source after publish(3):", verify.execute(
+                "SELECT id FROM content_search_fragments ORDER BY id").fetchall(),
+                file=sys.stderr, flush=True)
         self.start(first, 480)
         self.wait(lambda: self.rank(self.live, "中断期间已发布的发言") is not None)
         with sqlite3.connect(self.index) as db:

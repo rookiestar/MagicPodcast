@@ -111,7 +111,6 @@ func (s *Service) searchLibrary(
 	ctx context.Context,
 	request QuestionRequest,
 	person personidentity.PersonView,
-	snapshots map[uint]personidentity.EpisodePeople,
 	publish func([]contentsearch.Hit, contentsearch.Coverage, *LibraryFinding) error,
 ) (personaLibrary, bool, error) {
 	if s.search == nil {
@@ -126,20 +125,14 @@ func (s *Service) searchLibrary(
 	if err != nil {
 		return personaLibrary{}, false, err
 	}
-	// Capture effective attribution views before either search query. Search
-	// results must be compared with the facts that were current when they were
-	// read, otherwise a correction between search and snapshotting can make a
-	// stale hit look valid.
-	for _, episodeID := range ids {
-		if _, exists := snapshots[episodeID]; exists {
-			continue
-		}
-		current, err := s.people.ListEpisodePeople(ctx, episodeID)
-		if err != nil {
-			return personaLibrary{}, false, err
-		}
-		snapshots[episodeID] = current
-	}
+	// No per-episode snapshot is taken before the search (it used to load
+	// every episode this person appears in, ~260 queries each). Retrieval
+	// itself only returns current, reliably attributed fragments, and every
+	// preview, finding and answer stream verifies the participating hits and
+	// the target person's appearance against the authoritative store before
+	// and while anything reaches the reader. A correction that lands between
+	// retrieval and publication therefore still interrupts; corrections of
+	// unrelated people or passages cannot stall the answer.
 	mode := s.retrievalMode
 	if mode == "" {
 		mode = contentsearch.Hybrid
@@ -166,28 +159,74 @@ func (s *Service) searchLibrary(
 		if publish != nil && result.Coverage.Complete {
 			show = func(f *LibraryFinding) error { return publish(result.Hits, result.Coverage, f) }
 		}
-		refined, err := s.refineComparison(ctx, request, base.Scope, result.Hits, snapshots, show)
+		refined, err := s.refineComparison(ctx, request, base.Scope, result.Hits, show)
 		if err != nil {
 			return found, false, err
 		}
 		found.Hits, found.Coverage.Comparison, found.preparedAnswer, found.finding = refined.hits, refined.status, refined.answer, refined.finding
 	}
-	relevant := map[uint]struct{}{request.EpisodeID: {}}
-	for _, hit := range found.Hits {
-		relevant[hit.EpisodeID] = struct{}{}
-	}
-	for episodeID := range snapshots {
-		if _, ok := relevant[episodeID]; !ok {
-			delete(snapshots, episodeID)
-		}
-	}
 	return found, len(found.Hits) > 0 && (found.Coverage.Semantic == "ready" || found.Coverage.Semantic == "partial" || libraryCovers(query, person, found.Hits)), nil
 }
 
+// Comparison cues split into strong and weak. A strong cue states the
+// cross-episode comparison outright; a weak cue ("变化、分别、相比…") also
+// appears in ordinary single-episode questions ("他怎么看气候变化"), so it
+// only counts together with an episode or time reference. Ordinary questions
+// must not pay the comparison path's ranking and follow-up costs.
+var comparisonStrongMarkers = []string{"跨集", "不同集", "几期", "两期", "两集", "两次", "两场访谈", "两段采访", "另一期", "另一集", "上次和这次", "两处"}
+
+var comparisonWeakMarkers = []string{"相比", "对比", "变化", "改变", "前后", "分别", "早期和", "后来"}
+
+// "分别" asks about two sides only when it names a pair ("分别谈谈这两类");
+// "那三家公司分别叫什么" lists items within one answer.
+var comparisonPairMarkers = []string{"两个", "两类", "两组", "两位", "两种", "哪两"}
+
+// "这一期" names the open episode only, so it cannot turn a weak cue into a
+// cross-episode comparison.
+var comparisonReferenceMarkers = []string{"以前", "当时", "那时候", "那期", "那集", "那次", "早期", "现在", "上一期", "如今"}
+
+var comparisonChangeWords = []string{"变化", "改变", "转变"}
+
+var comparisonChangeTimeWords = []string{"后来", "前后", "以前", "早期", "当时", "那时候", "现在", "如今", "那会儿"}
+
 func comparisonQuestion(query string) bool {
-	for _, term := range []string{"跨集", "不同集", "几期", "两期", "两次", "分别", "两集", "两场访谈", "两段采访", "两处", "另一集", "另一期", "上次和这次", "相比", "对比", "变化", "改变", "前后", "早期和", "后来"} {
+	for _, term := range comparisonStrongMarkers {
 		if strings.Contains(query, term) {
 			return true
+		}
+	}
+	if strings.Contains(query, "分别") {
+		for _, term := range comparisonPairMarkers {
+			if strings.Contains(query, term) {
+				return true
+			}
+		}
+	}
+	weak := false
+	for _, term := range comparisonWeakMarkers {
+		if strings.Contains(query, term) {
+			weak = true
+			break
+		}
+	}
+	if weak {
+		for _, term := range comparisonReferenceMarkers {
+			if strings.Contains(query, term) {
+				return true
+			}
+		}
+	}
+	// "后来有变化吗" compares across time even without an episode word, but
+	// "后来聊到的投资部分" does not: the change word must pair with an
+	// explicit time word, never with the topic ask alone.
+	for _, change := range comparisonChangeWords {
+		if !strings.Contains(query, change) {
+			continue
+		}
+		for _, timeWord := range comparisonChangeTimeWords {
+			if strings.Contains(query, timeWord) {
+				return true
+			}
 		}
 	}
 	return strings.Count(query, "那期")+strings.Count(query, "那集") >= 2

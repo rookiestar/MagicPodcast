@@ -95,16 +95,32 @@ func (s *Service) EvidenceCurrent(ctx context.Context, personID uint, hits []Hit
 	if len(hits) == 0 {
 		return true, nil
 	}
+	// The same fragment may reach here more than once (previewed and then
+	// cited). COUNT(*) counts each matching row once, so compare against the
+	// number of distinct fragments, not the length of the list.
+	type fragment struct {
+		episode uint
+		kind    string
+		version string
+		order   int
+		text    string
+	}
+	seen := make(map[fragment]bool, len(hits))
 	parts := make([]string, 0, len(hits))
 	args := make([]any, 0, 5*len(hits))
 	for _, hit := range hits {
+		key := fragment{hit.EpisodeID, hit.SourceKind, hit.SourceVersion, hit.FragmentOrder, hit.Text}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		parts = append(parts, "(episode_id=? AND source_kind=? AND source_version=? AND fragment_order=? AND text=?)")
 		args = append(args, hit.EpisodeID, hit.SourceKind, hit.SourceVersion, hit.FragmentOrder, hit.Text)
 	}
 	var count int64
 	err := s.currentFragments(ctx).Where("person_id=?", personID).Where(reliableAttributionSQL).
 		Where("("+strings.Join(parts, " OR ")+")", args...).Count(&count).Error
-	return count == int64(len(hits)), err
+	return count == int64(len(parts)), err
 }
 
 func (s *Service) Search(ctx context.Context, request Request) (Result, error) {

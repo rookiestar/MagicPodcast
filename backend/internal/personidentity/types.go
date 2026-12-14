@@ -136,6 +136,7 @@ type Module interface {
 	ReliableSpeech(context.Context, uint, uint) ([]AttributionFact, error)
 	CurrentFacts(context.Context, uint) ([]AttributionFact, error)
 	AccessiblePersonEpisodes(context.Context, uint) ([]uint, error)
+	PersonAppearanceCurrent(context.Context, uint, []uint) (bool, error)
 }
 
 type CandidateSuggester interface {

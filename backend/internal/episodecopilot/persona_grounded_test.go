@@ -338,3 +338,69 @@ func TestStanceAntonymRespectsNegation(t *testing.T) {
 	out := gate.Write("我不支持无限制加班 [库内 S1]。\n") + gate.Flush()
 	require.Equal(t, "我不支持无限制加班 [库内 S1]。\n", out)
 }
+
+func TestComparisonQuestionStrongAndWeakCues(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  bool
+	}{
+		{"strong explicit", "把你在两期里对这个话题的说法对比一下", true},
+		{"strong different episodes", "不同集里你的观点有冲突吗？", true},
+		{"strong another episode", "你在另一期是怎么说的？", true},
+		{"strong last and this", "上次和这次的说法有什么不同？", true},
+		{"weak with time reference", "你对远程办公的看法后来有变化吗？", true},
+		{"weak with episode reference", "这几期的观点分别是什么？那时候你还在职。", true},
+		{"double episode mention", "那期的说法和后来那集的说法一致吗？", true},
+		{"negatives: climate change", "他怎么看气候变化？", false},
+		{"negatives: separately list", "他把这几个观点分别展开讲了吗？", false},
+		{"negatives: compare two options", "他觉得 A 和 B 相比哪个好？", false},
+		{"negatives: change of mind in one episode", "节目后半段他的语气有什么变化？", false},
+		{"negatives: later part only", "后来他聊到的投资部分讲了什么？", false},
+		{"negatives: this episode only", "这一期他分别讲了哪几点？", false},
+		{"strong several episodes", "他在其他几期里也聊过这个吗？", true},
+		{"strong these episodes", "这几期的观点分别是什么？", true},
+		{"strong two occasions", "你两次谈到工具，侧重有什么不同？", true},
+		{"paired respectively", "做模型和做交易的人，你分别怎么问这两类问题？", true},
+		{"negatives: listing three items", "那三家公司分别叫什么？", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, comparisonQuestion(tc.query), tc.query)
+		})
+	}
+}
+
+// The answer cites the evidence it previewed. Completion must verify that
+// fragment once and finish, not report the attribution as changed.
+func TestPersonaAnswerCitingPreviewedEvidenceCompletes(t *testing.T) {
+	text := "我不赞成无限制加班，长期靠加班堆产出会把团队拖垮。"
+	people := &fakePeopleModule{
+		listed: personidentity.EpisodePeople{EpisodeID: 81, SourceVersion: "v1", IndexReady: true, People: []personidentity.PersonView{{
+			ConfirmedSpeech: 1, ID: 9, DisplayName: "张三", Role: personidentity.RoleHost, Status: personidentity.StatusConfirmed,
+		}}},
+		ids: []uint{81},
+	}
+	search := &fakeSearchModule{result: contentsearch.Result{
+		Hits: []contentsearch.Hit{{
+			EpisodeID: 81, SourceKind: "transcript", SourceVersion: "v1", FragmentOrder: 3, Text: text,
+			AttributionStatus: "confirmed", PersonID: uintPtr(9),
+		}},
+		Coverage: contentsearch.Coverage{Complete: true, Reason: contentsearch.CoverageComplete},
+	}}
+	rt := newFakeRuntime(fakeExecution{
+		deltas: []string{"我不赞成无限制加班 [库内 S1]。\n"},
+		result: json.RawMessage(`{"text":"我不赞成无限制加班"}`),
+	})
+	service, err := NewService(&fakeContextLoader{context: EpisodeContext{EpisodeID: 81, Transcript: text}}, rt, t.TempDir(), WithLibrary(people, search))
+	require.NoError(t, err)
+	events, err := service.Ask(context.Background(), QuestionRequest{EpisodeID: 81, Question: "他对加班怎么看？", TargetPersonID: 9})
+	require.NoError(t, err)
+	complete := false
+	for event := range events {
+		require.NotEqual(t, EventTypeError, event.Type, event.Message)
+		if event.Type == EventTypeComplete {
+			complete = true
+		}
+	}
+	require.True(t, complete)
+}

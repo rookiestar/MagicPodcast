@@ -88,7 +88,7 @@ func TestPersonaFrozenRankings(t *testing.T) {
 			}
 		}
 		require.Equal(t, q.PersonID, person.ID)
-		result, _, err := service.searchLibrary(ctx, QuestionRequest{EpisodeID: q.EpisodeID, TargetPersonID: q.PersonID, ProfileID: "balanced", Question: q.Question, Selection: q.Selection}, person, map[uint]personidentity.EpisodePeople{q.EpisodeID: state}, nil)
+		result, _, err := service.searchLibrary(ctx, QuestionRequest{EpisodeID: q.EpisodeID, TargetPersonID: q.PersonID, ProfileID: "balanced", Question: q.Question, Selection: q.Selection}, person, nil)
 		cancel()
 		line := map[string]any{"id": q.ID, "hits": result.Hits, "coverage": result.Coverage, "duration_ms": time.Since(start).Milliseconds()}
 		if err != nil {
