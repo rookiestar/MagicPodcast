@@ -94,9 +94,28 @@ func TestServicePersonaAskUsesLibraryFirstAndKeepsNoAtPath(t *testing.T) {
 		require.NoError(t, err)
 		var body strings.Builder
 		complete := false
+		sawEvidence := false
+		var composeStart, composeDone *StreamEvent
+		var firstDeltaBeforeCompose bool
 		for ev := range events {
 			require.NotEqual(t, EventTypeError, ev.Type)
+			if ev.Type == EventTypeEvidence {
+				sawEvidence = true
+			}
+			if ev.Type == EventTypeStatus && ev.Stage == StageComposeAnswer && composeStart == nil {
+				cp := ev
+				composeStart = &cp
+				if firstDeltaBeforeCompose {
+					t.Errorf("compose status arrived after the answer text started")
+				}
+			} else if ev.Type == EventTypeStatus && ev.Stage == StageComposeAnswer && composeStart != nil && composeDone == nil {
+				cp := ev
+				composeDone = &cp
+			}
 			if ev.Type == EventTypeAnswerDelta {
+				if composeStart == nil {
+					firstDeltaBeforeCompose = true
+				}
 				body.WriteString(ev.Message)
 			}
 			if ev.Type == EventTypeComplete {
@@ -104,6 +123,10 @@ func TestServicePersonaAskUsesLibraryFirstAndKeepsNoAtPath(t *testing.T) {
 			}
 		}
 		require.True(t, complete)
+		require.True(t, sawEvidence, "evidence must be published before composition")
+		require.NotNil(t, composeStart, "the silent composition call must be announced to the reader")
+		require.Contains(t, composeStart.Message, "正在组织回答")
+		require.NotNil(t, composeDone, "the composition stage must close before the answer writes")
 		require.Len(t, rt.Requests(), 1)
 		require.Contains(t, body.String(), "我不赞成无限制加班。 [库内 S1]")
 		require.Contains(t, body.String(), "## 库内来源")
