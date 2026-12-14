@@ -333,11 +333,32 @@ func (f *fakeSearchModule) Search(_ context.Context, request contentsearch.Reque
 }
 
 // EvidenceCurrent mirrors the authoritative-store check: the delivered
-// snapshot is the record of record unless a test marks a real change.
+// snapshot is the record of record unless a test marks a real change. Like
+// the real SQL, it counts each stored fragment once, so a caller that passes
+// the same fragment twice is held to the same distinct count.
 func (f *fakeSearchModule) EvidenceCurrent(_ context.Context, _ uint, hits []contentsearch.Hit) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return !f.fragmentBroken, nil
+	if f.fragmentBroken {
+		return false, nil
+	}
+	type fragment struct {
+		episode       uint
+		kind, version string
+		order         int
+	}
+	stored := map[fragment]bool{}
+	for _, hit := range f.result.Hits {
+		stored[fragment{hit.EpisodeID, hit.SourceKind, hit.SourceVersion, hit.FragmentOrder}] = true
+	}
+	matched := map[fragment]bool{}
+	for _, hit := range hits {
+		key := fragment{hit.EpisodeID, hit.SourceKind, hit.SourceVersion, hit.FragmentOrder}
+		if stored[key] {
+			matched[key] = true
+		}
+	}
+	return len(matched) == len(hits), nil
 }
 
 func (f *fakeSearchModule) ReplaceEpisode(context.Context, contentsearch.EpisodeDocument) error {

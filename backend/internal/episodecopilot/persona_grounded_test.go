@@ -369,3 +369,38 @@ func TestComparisonQuestionStrongAndWeakCues(t *testing.T) {
 		})
 	}
 }
+
+// The answer cites the evidence it previewed. Completion must verify that
+// fragment once and finish, not report the attribution as changed.
+func TestPersonaAnswerCitingPreviewedEvidenceCompletes(t *testing.T) {
+	text := "我不赞成无限制加班，长期靠加班堆产出会把团队拖垮。"
+	people := &fakePeopleModule{
+		listed: personidentity.EpisodePeople{EpisodeID: 81, SourceVersion: "v1", IndexReady: true, People: []personidentity.PersonView{{
+			ConfirmedSpeech: 1, ID: 9, DisplayName: "张三", Role: personidentity.RoleHost, Status: personidentity.StatusConfirmed,
+		}}},
+		ids: []uint{81},
+	}
+	search := &fakeSearchModule{result: contentsearch.Result{
+		Hits: []contentsearch.Hit{{
+			EpisodeID: 81, SourceKind: "transcript", SourceVersion: "v1", FragmentOrder: 3, Text: text,
+			AttributionStatus: "confirmed", PersonID: uintPtr(9),
+		}},
+		Coverage: contentsearch.Coverage{Complete: true, Reason: contentsearch.CoverageComplete},
+	}}
+	rt := newFakeRuntime(fakeExecution{
+		deltas: []string{"我不赞成无限制加班 [库内 S1]。\n"},
+		result: json.RawMessage(`{"text":"我不赞成无限制加班"}`),
+	})
+	service, err := NewService(&fakeContextLoader{context: EpisodeContext{EpisodeID: 81, Transcript: text}}, rt, t.TempDir(), WithLibrary(people, search))
+	require.NoError(t, err)
+	events, err := service.Ask(context.Background(), QuestionRequest{EpisodeID: 81, Question: "他对加班怎么看？", TargetPersonID: 9})
+	require.NoError(t, err)
+	complete := false
+	for event := range events {
+		require.NotEqual(t, EventTypeError, event.Type, event.Message)
+		if event.Type == EventTypeComplete {
+			complete = true
+		}
+	}
+	require.True(t, complete)
+}

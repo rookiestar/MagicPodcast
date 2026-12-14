@@ -247,16 +247,7 @@ func (s *Service) run(
 		}
 		recordParticipating := func(hits []contentsearch.Hit) {
 			for _, hit := range hits {
-				known := false
-				for _, kept := range participating {
-					if kept.EpisodeID == hit.EpisodeID && kept.SourceVersion == hit.SourceVersion && kept.FragmentOrder == hit.FragmentOrder {
-						known = true
-						break
-					}
-				}
-				if !known {
-					participating = append(participating, hit)
-				}
+				participating = appendDistinctHit(participating, hit)
 			}
 		}
 		publishEvidence := func(hits []contentsearch.Hit, coverage contentsearch.Coverage, finding *LibraryFinding) error {
@@ -743,19 +734,18 @@ func (s *Service) run(
 	// Verify exactly what this answer depends on: the streamed citations plus
 	// the evidence that was previewed or supplied to the model.
 	if request.TargetPersonID != 0 {
+		// Union of previewed and cited evidence, one entry per fragment: a
+		// cited hit is usually one that was already previewed.
 		gateHits := append([]contentsearch.Hit(nil), participating...)
 		for _, match := range libraryCitationPattern.FindAllStringSubmatch(streamedAnswer.String(), -1) {
 			if n, err := strconv.Atoi(match[1]); err == nil && n >= 1 && n <= len(library.Hits) {
-				gateHits = append(gateHits, library.Hits[n-1])
+				gateHits = appendDistinctHit(gateHits, library.Hits[n-1])
 			}
 		}
 		if !s.personaEvidenceCurrent(ctx, personaPerson.ID, comparisonEpisodes(request.EpisodeID, gateHits), gateHits) {
 			emitFailure(ctx, events, baseEvent, "person_attribution_changed", "发言归属已更新，请重新提问。", true)
 			return
 		}
-	} else if len(participating) > 0 {
-		// Non-persona answers carry no library citations; nothing extra to verify.
-		_ = participating
 	}
 	if !emitAnswerDelta(gatedTail) {
 		return
@@ -1504,3 +1494,15 @@ func truncateRunes(value string, limit int) string {
 }
 
 const comparisonAnswerOpening = "比较能由两期原话回答时，开头直接写清读者所问的两方要点，每一方紧接各自的出处。之后只补充理解这些判断所需的限定或理由。保留发言者是在提问、陈述还是推测，以及有关数额、时间和适用条件；不重复收尾。"
+
+// appendDistinctHit adds hit unless the same fragment (episode, source kind,
+// version and order) is already present.
+func appendDistinctHit(hits []contentsearch.Hit, hit contentsearch.Hit) []contentsearch.Hit {
+	for _, kept := range hits {
+		if kept.EpisodeID == hit.EpisodeID && kept.SourceKind == hit.SourceKind &&
+			kept.SourceVersion == hit.SourceVersion && kept.FragmentOrder == hit.FragmentOrder {
+			return hits
+		}
+	}
+	return append(hits, hit)
+}

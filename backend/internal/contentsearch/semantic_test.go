@@ -69,6 +69,10 @@ func TestHybridLimitsVectorCandidatesToAuthoritativeFacts(t *testing.T) {
 	ok, err := s.EvidenceCurrent(ctx, person, resp.Hits)
 	require.NoError(t, err)
 	require.True(t, ok)
+	// A fragment that was previewed and then cited reaches the check twice.
+	ok, err = s.EvidenceCurrent(ctx, person, append(append([]Hit(nil), resp.Hits...), resp.Hits...))
+	require.NoError(t, err)
+	require.True(t, ok, "a repeated fragment is still one current fragment")
 	// Leave the search and vector rows intact. Revocation alone must remove authority.
 	require.NoError(t, db.Where("episode_id=? AND kind=? AND fragment_order=?", want.EpisodeID, "fragment_attribution", want.FragmentOrder).Delete(&models.PersonUserConfirmation{}).Error)
 	ok, err = s.EvidenceCurrent(ctx, person, resp.Hits)
