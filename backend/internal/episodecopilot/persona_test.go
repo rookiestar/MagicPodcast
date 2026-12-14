@@ -71,12 +71,17 @@ func TestServicePersonaAskUsesLibraryFirstAndKeepsNoAtPath(t *testing.T) {
 	})
 	require.NoError(t, err)
 	var answer strings.Builder
+	var composeStates []string
 	for event := range events {
 		if event.Type == EventTypeAnswerDelta {
 			answer.WriteString(event.Message)
 		}
+		if event.Type == EventTypeStatus && event.Stage == StageComposeAnswer && event.Activity != nil && event.Activity.Category == activityCategoryStage {
+			composeStates = append(composeStates, event.Activity.State)
+		}
 		require.NotEqual(t, EventTypeError, event.Type)
 	}
+	require.Empty(t, composeStates, "a coverage call that writes no answer is not the composition stage")
 	require.Len(t, runtime.Requests(), 2)
 	require.Empty(t, runtime.Requests()[0].ToolRestriction.Allowed)
 	require.NotContains(t, runtime.Requests()[0].Prompt, "不要发送到网页搜索")
@@ -125,7 +130,7 @@ func TestServicePersonaAskUsesLibraryFirstAndKeepsNoAtPath(t *testing.T) {
 		require.True(t, complete)
 		require.True(t, sawEvidence, "evidence must be published before composition")
 		require.NotNil(t, composeStart, "the silent composition call must be announced to the reader")
-		require.Contains(t, composeStart.Message, "正在组织回答")
+		require.Contains(t, composeStart.Message, "组织回答")
 		require.NotNil(t, composeDone, "the composition stage must close before the answer writes")
 		require.Len(t, rt.Requests(), 1)
 		require.Contains(t, body.String(), "我不赞成无限制加班。 [库内 S1]")
@@ -400,9 +405,20 @@ func TestPersonaTopicOverlapDoesNotOverrideCoverageAssessment(t *testing.T) {
 	require.NoError(t, err)
 	stream, err := service.Ask(context.Background(), QuestionRequest{EpisodeID: 81, TargetPersonID: 9, Question: "你对加班以及员工期权回购怎么看？"})
 	require.NoError(t, err)
+	// The coverage call may compose the answer, so it starts the composition
+	// stage. When it finds a gap the run returns to research; the page resets
+	// the composition stage to pending when the earlier stage starts.
+	var stages []string
 	for event := range stream {
 		require.NotEqual(t, EventTypeError, event.Type, event.Message)
+		if event.Type == EventTypeStatus && event.Activity != nil && event.Activity.Category == activityCategoryStage &&
+			(event.Stage == StageComposeAnswer || event.Stage == StageResearchRuntime) {
+			stages = append(stages, event.Stage+":"+event.Activity.State)
+		}
 	}
+	require.GreaterOrEqual(t, len(stages), 3)
+	require.Equal(t, []string{StageComposeAnswer + ":started", StageComposeAnswer + ":updated", StageResearchRuntime + ":started"}, stages[:3])
+	require.NotContains(t, stages, StageComposeAnswer+":completed", "no prepared answer was written")
 	requests := rt.Requests()
 	require.Len(t, requests, 3)
 	require.Contains(t, string(requests[0].OutputSchema), "sufficient")

@@ -54,10 +54,10 @@ type Request struct {
 	// question: retrieval may merge them, but ranking and any model prompt
 	// must keep each in its own space so a long selection cannot crowd out
 	// candidate passages.
-	QueryContext     string
-	Scope           Scope
-	Filter          Filter
-	Limit           int
+	QueryContext string
+	Scope        Scope
+	Filter       Filter
+	Limit        int
 }
 
 type Hit struct {
