@@ -175,8 +175,11 @@ type EpisodeSyncResult struct {
 	// 分批上限截断）。此时单集同步游标不推进，不得把部分完成报为全部完成。
 	Incomplete bool `json:"incomplete,omitempty"`
 	// RemainingItems 是因单批上限截断后尚未处理的条目数。
-	RemainingItems int                 `json:"remaining_items,omitempty"`
-	FeedAccess     *feed.AccessOutcome `json:"feed_access,omitempty"`
+	RemainingItems int `json:"remaining_items,omitempty"`
+	// AmbiguousLinkConflicts 记录「稳定链接命中多行」的复用歧义跳过数（#600）。
+	// 该类条目不新增、不覆盖，原因写入同步日志供核对。
+	AmbiguousLinkConflicts int                 `json:"ambiguous_link_conflicts,omitempty"`
+	FeedAccess             *feed.AccessOutcome `json:"feed_access,omitempty"`
 }
 
 // NewService 创建同步服务

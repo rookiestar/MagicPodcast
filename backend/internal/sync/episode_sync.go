@@ -352,6 +352,28 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		result.Errors += len(episodes)
 		return fmt.Errorf("查询已有单集身份失败: %w", err)
 	}
+	// #600 T2：预解析每条的稳定链接（不带既有值），供「guid 与音频地址同时
+	// 变化且缺少期数」时的安全复用核对；只在本窗口出现的链接上批量查询。
+	incomingLinks := make([]string, len(items))
+	linksForLookup := make([]string, 0, len(items))
+	for index, item := range items {
+		linkDecision := originallink.Resolve(originallink.Input{
+			Feed:    originallink.FeedIdentity{FeedURL: podcast.FeedURL},
+			RSSLink: item.Link,
+			GUID:    item.GUID,
+			Content: item.Content + "\n" + item.Description,
+		})
+		incomingLinks[index] = linkDecision.URL
+		if linkDecision.URL != "" {
+			linksForLookup = append(linksForLookup, linkDecision.URL)
+		}
+	}
+	existingByLink, err := s.loadExistingEpisodesByLink(podcast.ID, linksForLookup)
+	if err != nil {
+		logger.Infof("   ❌ 查询已有单集链接失败: %v", err)
+		result.Errors += len(episodes)
+		return fmt.Errorf("查询已有单集链接失败: %w", err)
+	}
 	var priorBackfills map[string]*models.Episode
 	if showID != "" && config.UsePublicEpisodeList {
 		priorBackfills, err = s.previousXiaoyuzhouBackfills(ctx, podcast.ID, items, episodes, existingByGUID)
@@ -420,6 +442,24 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				matchedByExternalRef = true
 			}
 		}
+		matchedByLinkFallback := false
+		if !exists {
+			// #600 T2 安全复用：无期数、guid 与音频地址同时变化的同一集，
+			// 仅当同节目内稳定链接唯一命中且标题/发布时间/时长一致时复用原 ID。
+			verdict := safeLinkReuse(podcast, episode, incomingLinks[index], existingByLink)
+			if verdict.reuse {
+				existing = *verdict.existing
+				exists = true
+				matchedByLinkFallback = true
+				logger.Infof("   🔗 稳定链接复用既有单集 %d: %s（%s）", existing.ID, item.Title, verdict.reason)
+			} else if len(existingByLink[incomingLinks[index]]) > 1 {
+				// 有歧义（复用链接）时显式记录可查原因，本条不新增不覆盖。
+				logger.Infof("   ⚠️ 跳过episode: %s - %s", item.Title, verdict.reason)
+				result.AmbiguousLinkConflicts++
+				result.Skipped++
+				continue
+			}
+		}
 
 		if exists && existing.PodcastID != podcast.ID {
 			logger.Infof("   ❌ 跳过episode: %s - GUID已属于其他播客", item.Title)
@@ -479,6 +519,9 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				if identityKey, ok := episodeIdentityKey(episode); ok {
 					existingByIdentity[identityKey] = *episode
 				}
+				if episode.Link != "" {
+					existingByLink[episode.Link] = append(existingByLink[episode.Link], *episode)
+				}
 				videoCandidates = enqueueVideoProbe(videoCandidates, *episode, true, true)
 			}
 			continue
@@ -520,11 +563,20 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 						firstWriteErr = fmt.Errorf("更新单集 %q 失败: %w", item.Title, err)
 					}
 				} else {
-					logger.Infof("   🔄 更新episode: %s", item.Title)
+					if matchedByLinkFallback {
+						logger.Infof("   🔗 更新episode（稳定链接复用原单集 %d）: %s", existing.ID, item.Title)
+					} else {
+						logger.Infof("   🔄 更新episode: %s", item.Title)
+					}
 					result.Updated++
 					existingByGUID[episode.GUID] = *episode
 					if identityKey, ok := episodeIdentityKey(episode); ok {
 						existingByIdentity[identityKey] = *episode
+					}
+					// 链接索引跟随最新行内容，后续批内条目按最新链接核对。
+					removeEpisodeFromLinkIndex(existingByLink, existing.Link, existing.ID)
+					if episode.Link != "" {
+						existingByLink[episode.Link] = append(existingByLink[episode.Link], *episode)
 					}
 					videoCandidates = enqueueVideoProbe(videoCandidates, *episode, false, contentChanged)
 				}
@@ -682,6 +734,37 @@ func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*mod
 		}
 	}
 	return existingByIdentity, nil
+}
+
+func (s *Service) loadExistingEpisodesByLink(podcastID uint, links []string) (map[string][]models.Episode, error) {
+	existingByLink := make(map[string][]models.Episode)
+	uniqueLinks := make([]string, 0, len(links))
+	seen := make(map[string]struct{}, len(links))
+	for _, link := range links {
+		if link == "" {
+			continue
+		}
+		if _, exists := seen[link]; exists {
+			continue
+		}
+		seen[link] = struct{}{}
+		uniqueLinks = append(uniqueLinks, link)
+	}
+	for start := 0; start < len(uniqueLinks); start += episodeGUIDLookupBatchSize {
+		end := start + episodeGUIDLookupBatchSize
+		if end > len(uniqueLinks) {
+			end = len(uniqueLinks)
+		}
+		var existingEpisodes []models.Episode
+		if err := s.db.Where("podcast_id = ? AND deleted_at IS NULL AND link IN ?", podcastID, uniqueLinks[start:end]).
+			Find(&existingEpisodes).Error; err != nil {
+			return nil, err
+		}
+		for _, episode := range existingEpisodes {
+			existingByLink[episode.Link] = append(existingByLink[episode.Link], episode)
+		}
+	}
+	return existingByLink, nil
 }
 
 func (s *Service) refreshPodcastEpisodeSyncFields(podcast *models.Podcast, result *EpisodeSyncResult) error {
