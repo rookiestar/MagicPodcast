@@ -141,6 +141,17 @@ var stanceSpeechVerbs = []string{"说", "讲", "问道", "问", "答道", "答",
 
 var stanceOtherSpeaker = []string{"主持人", "嘉宾", "来宾", "对方", "大家", "他", "她", "它"}
 
+// Phrases that contain a speech verb but do not attribute words to anyone:
+// spoken fillers that frame the speaker's own point ("就是说", "比如说",
+// "坦白说") and nouns that share the verb's character ("问题").
+var stanceNonReportingPhrases = []string{
+	"也就是说", "就是说", "但是说", "可是说", "原因是说", "比如说", "譬如说", "例如说", "打个比方说", "比方说",
+	"坦白说", "坦白讲", "老实说", "老实讲", "说实话", "说真的", "说白了", "说到底", "换句话说",
+	"一般来说", "总的来说", "简单来说", "具体来说", "严格来说", "相对来说", "对我来说", "怎么说呢", "怎么说",
+	"所以说", "你要说", "要说", "应该说", "可以说", "不得不说", "话说", "再说",
+	"问题", "学问", "顾问",
+}
+
 var stanceTimeQualifiers = []string{"几年前", "几个月前", "年前", "去年", "前年", "上个月", "以前", "当初", "当时", "那时候", "那会儿", "现在", "如今", "目前", "而今", "当下"}
 
 var stanceStanceVerbs = []string{"赞成", "反对", "支持", "同意", "觉得", "认为", "喜欢"}
@@ -262,7 +273,11 @@ func quoteReportsOthers(utterance []rune, quoteStart int, quote []rune) bool {
 	if strings.HasPrefix(prefix, "我") && containsAny(prefix, stanceSpeechVerbs) {
 		return false
 	}
-	headRunes := stanceRunes(string(utterance[sentenceStart(utterance, quoteStart):quoteStart]))
+	head := string(utterance[sentenceStart(utterance, quoteStart):quoteStart])
+	for _, phrase := range stanceNonReportingPhrases {
+		head = strings.ReplaceAll(head, phrase, strings.Repeat("·", len([]rune(phrase))))
+	}
+	headRunes := stanceRunes(head)
 	verbAt := -1
 	for _, verb := range stanceSpeechVerbs {
 		at := indexRunes(headRunes, stanceRunes(verb))
