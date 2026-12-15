@@ -508,6 +508,10 @@ func SetupRouter(options ...Option) *gin.Engine {
 
 		// 托管 Fixture/Snapshot 只用于离线开发与验收，禁止后台调度、
 		// missed-run 补偿和任何由启动触发的站外动作。
+		// #603 T5：持久批量任务 runner 只由显式任务驱动，与定时调度无关，
+		// 调度器禁用（隔离/离线环境）时同样必须可用。
+		syncHandler.StartSyncBatchManager()
+
 		if os.Getenv("MAGICPODCAST_DISABLE_SCHEDULER") == "1" {
 			logger.Info("ℹ️  工作流调度器已由托管数据 Profile 禁用")
 		} else {
@@ -525,7 +529,6 @@ func SetupRouter(options ...Option) *gin.Engine {
 					syncsvc.StartHistorySyncManager(db, syncService)
 					syncService.StartFeedReviews()
 				}
-				syncHandler.StartSyncBatchManager() // #603 T5：持久批量同步任务 runner
 				return workflowScheduler.Start()
 			}
 			if dependencies.startBackground != nil {

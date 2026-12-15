@@ -57,7 +57,7 @@ function unwrapTask(payload: unknown): SyncBatchTask {
 export const syncBatchApi = {
   latest: async (): Promise<SyncBatchTask | null> => {
     try {
-      const response = await api.get("/sync/batch/latest");
+      const response = await api.get("/api/v1/sync/batch/latest");
       return unwrapTask(response.data);
     } catch (error) {
       if (isNotFound(error)) return null;
@@ -66,13 +66,13 @@ export const syncBatchApi = {
   },
 
   get: async (taskId: number): Promise<SyncBatchTask> => {
-    const response = await api.get(`/sync/batch/${taskId}`);
+    const response = await api.get(`/api/v1/sync/batch/${taskId}`);
     return unwrapTask(response.data);
   },
 
   cancel: async (taskId: number): Promise<SyncBatchTask> => {
     const response = await api.post(
-      `/sync/batch/${taskId}/cancel`,
+      `/api/v1/sync/batch/${taskId}/cancel`,
       { confirmation_text: "CANCEL SYNC" },
       { headers: { "X-MagicPodcast-Confirmation": "CANCEL SYNC" } },
     );
@@ -81,7 +81,7 @@ export const syncBatchApi = {
 
   retry: async (taskId: number): Promise<SyncBatchTask> => {
     const response = await api.post(
-      `/sync/batch/${taskId}/retry`,
+      `/api/v1/sync/batch/${taskId}/retry`,
       { confirmation_text: "RETRY SYNC" },
       { headers: { "X-MagicPodcast-Confirmation": "RETRY SYNC" } },
     );
