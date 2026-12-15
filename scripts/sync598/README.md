@@ -15,6 +15,8 @@
 | `stack.sh` | 隔离栈：RSS + 后端 + 前端，全部回环 + 独立端口 + 独立 DB；配置镜像生产形态、外部集成惰性化 |
 | `import-driver.mjs` | AC1 演练：32+1 导入、受限源重试、中断续跑、集中补录、日常增量、逐档核对 |
 | `counting-driver.mjs` | AC2 对账：导入 116 档 → 三轮同步 → 接口口径 vs 库内唯一单集对账 |
+| `identity-driver.mjs` | T2 身份复用：无期数 + reguid/换音频场景的修复前后对照（核对以库内只读查询为准；接口列表有 5 分钟进程内缓存） |
+| `rss-server.mjs` 附加 | `advance` 支持 `reguid`（标识变更代次）；场景可设 `titleStyle: "plain"`（无期数标题）与生成模式条目自带稳定单集链接 |
 | `browse-baseline.mjs` | AC4 浏览基线：5 个可见终点 × 冷开/回访 ≥20 次，中位/P95/最大/失败分母 + 同期接口耗时 |
 | `throughput-watch.mjs` | 同期观察：episodes 行数增速、RSS 抓取进度、业务接口耗时采样 |
 | `advance-load.mjs` | 负载推进：674 档「数千新增/上万更新」的 daily/history 两档 |

@@ -130,22 +130,35 @@ async function main() {
   const after = await podcastEpisodes(first.title);
   record.after = after;
 
-  // 核对。
+  // 核对：以库内只读查询为准（接口列表有 5 分钟进程内缓存，立即读会拿旧值）。
+  const dbPath = process.env.SYNC598_DB;
+  if (!dbPath) throw new Error("SYNC598_DB env var is required");
+  const { execFileSync } = await import("node:child_process");
+  const dbQuery = (sql) => execFileSync("sqlite3", [`file:${dbPath}?mode=ro`, sql],
+    { encoding: "utf8", timeout: 30_000 }).trim();
+  const rows = dbQuery(
+    `SELECT e.id || '␟' || e.guid || '␟' || e.medium_url || '␟' || e.notes FROM episodes e JOIN podcasts p ON p.id = e.podcast_id
+     WHERE p.title = '${first.title.replaceAll("'", "''")}' ORDER BY e.id;`).split("\n").filter(Boolean)
+    .map((line) => { const [id, guid, mediumUrl, notes] = line.split("␟"); return {
+      id: Number(id), guid, mediumUrl, notes: notes ?? "" }; });
   const beforeIds = new Set(before.episodes.map((row) => row.id));
-  const afterIds = new Set(after.episodes.map((row) => row.id));
+  const afterDbIds = new Set(rows.map((row) => row.id));
   record.verdict = {
     uniqueCountBefore: before.total,
-    uniqueCountAfter: after.total,
-    allIdsReused: before.episodes.every((row) => afterIds.has(row.id))
-      && after.episodes.every((row) => beforeIds.has(row.id)),
-    audioUpdated: after.episodes.some((row) => row.mediumUrl?.includes("audio-b")),
+    uniqueCountAfter: rows.length,
+    apiCountAfterCacheAware: after.total,
+    allIdsReused: before.episodes.every((row) => afterDbIds.has(row.id))
+      && rows.length === before.episodes.length,
+    audioUpdated: rows.some((row) => row.mediumUrl?.includes("audio-b")),
+    guidsAdvanced: rows.every((row) => row.guid?.includes("-r1-")),
     noteAnchorStillOnSameId: false,
   };
-  const anchorAfter = after.episodes.find((row) => row.id === anchor.id);
-  if (anchorAfter) {
-    record.verdict.noteAnchorStillOnSameId = (anchorAfter.notes ?? "") === "T2 身份复用验证笔记";
-    record.verdict.anchorDetail = { id: anchorAfter.id, notes: anchorAfter.notes, mediumUrl: anchorAfter.mediumUrl };
+  const anchorRow = rows.find((row) => row.id === anchor.id);
+  if (anchorRow) {
+    record.verdict.noteAnchorStillOnSameId = anchorRow.notes === "T2 身份复用验证笔记";
+    record.verdict.anchorDetail = { id: anchorRow.id, notes: anchorRow.notes, mediumUrl: anchorRow.mediumUrl };
   }
+  record.dbRows = rows.slice(0, 5);
   writeFileSync(values.out, JSON.stringify(record, null, 2));
   console.error(`identity-driver[${values.label}]: count ${record.verdict.uniqueCountBefore} -> ${record.verdict.uniqueCountAfter}, reuse=${record.verdict.allIdsReused}, noteKept=${record.verdict.noteAnchorStillOnSameId}`);
 }
