@@ -452,7 +452,10 @@ def library_answer_budgets(attempts, categories):
         category = categories[trial["question"]]
         label = "cross_episode" if category == "cross" else "ordinary"
         bucket = buckets.setdefault(label, {
-            "limit_ms": 40000 if category == "cross" else 30000,
+            # 2026-12-16: ordinary library questions moved from 30 s to 40 s,
+            # the same budget as cross-episode questions. The uniform 30 s
+            # score in timing_report stays as the original-spec result.
+            "limit_ms": 40000,
             "attempts": 0, "within_budget": 0, "missing": 0,
         })
         value = trial.get("effective_answer_ms")
