@@ -19,6 +19,29 @@ import (
 
 const episodeGUIDLookupBatchSize = 500
 
+// #602 T4 写让步节拍：SQLite 单连接运行时，不间断的逐行写入会让同一连接上
+// 排队的前台读饿死（T1 基线：持续写入期首页冷开 P95 超预算 +650ms）。
+// 每写 syncWriteYieldInterval 行让出连接 syncWriteYieldDuration，前台读的
+// 额外等待上界 ≈ interval×写耗时 + 让步时长（约百余毫秒），吞吐代价约 1-2%。
+const (
+	syncWriteYieldInterval = 16
+	syncWriteYieldDuration = 8 * time.Millisecond
+)
+
+// yieldAfterWrite 在累计写入达到节拍时短暂休眠，把连接让给前台读；
+// 让步窗口内顺带做 PASSIVE checkpoint，把 WAL 收尾工作从「写满 1000 页的
+// 隐式停顿」摊到我们自己选的空隙里（T1 历史档尖刺 533/1804ms 的来源）。
+func (s *Service) yieldAfterWrite(db *gorm.DB, writes *int) {
+	*writes++
+	if *writes >= syncWriteYieldInterval {
+		*writes = 0
+		if err := db.Exec("PRAGMA wal_checkpoint(PASSIVE)").Error; err != nil {
+			logger.Debugf("   写让步 checkpoint 跳过: %v", err)
+		}
+		time.Sleep(syncWriteYieldDuration)
+	}
+}
+
 // FullSyncEpoch 是全量同步使用的基准时间
 // 2000-01-01 之前RSS/播客格式还不普及,足够早覆盖所有现有节目
 var FullSyncEpoch = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -383,6 +406,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		}
 	}
 	var firstWriteErr error
+	writesSinceYield := 0
 	videoCandidates := make([]videoProbeCandidate, 0)
 
 	for index, episode := range episodes {
@@ -515,6 +539,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			} else {
 				logger.Infof("   ✅ 新增episode: %s", item.Title)
 				result.Created++
+				s.yieldAfterWrite(s.db, &writesSinceYield)
 				existingByGUID[episode.GUID] = *episode
 				if identityKey, ok := episodeIdentityKey(episode); ok {
 					existingByIdentity[identityKey] = *episode
@@ -570,6 +595,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 						logger.Infof("   🔄 更新episode: %s", item.Title)
 					}
 					result.Updated++
+					s.yieldAfterWrite(s.db, &writesSinceYield)
 					existingByGUID[episode.GUID] = *episode
 					if identityKey, ok := episodeIdentityKey(episode); ok {
 						existingByIdentity[identityKey] = *episode
