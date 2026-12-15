@@ -12,7 +12,7 @@ class Evaluation(unittest.TestCase):
     def test_first_answer_budget_uses_frozen_category_and_keeps_missing_rows(self):
         score = module["library_answer_budgets"]
         categories = {"a": "exact", "b": "cross"}
-        ordinary = {"question": "a", "actual_path": "library", "effective_answer_ms": 30000}
+        ordinary = {"question": "a", "actual_path": "library", "effective_answer_ms": 40000}
         cross = dict(ordinary, question="b", effective_answer_ms=40000)
         rows = [ordinary] * 18 + [cross, dict(cross, actual_path="web")]
         result = score(rows, categories)
@@ -20,10 +20,17 @@ class Evaluation(unittest.TestCase):
         self.assertEqual(19, result["within_budget"])
         self.assertEqual(1, result["by_type"]["cross_episode"]["missing"])
         self.assertFalse(score(rows[:-1], categories)["gate"])
-        for change in [{"question": "a"}, {"effective_answer_ms": 40001},
+        for change in [{"effective_answer_ms": 40001},
                        {"timeout": True}, {"effective_answer_ms": None}]:
             with self.subTest(change=change):
                 self.assertFalse(score(rows[:18] + [dict(cross, **change), rows[-1]], categories)["gate"])
+        # Ordinary questions share the 40 s budget (2026-12-16); 40.001 s misses it.
+        # Each frozen category is still reported in its own bucket.
+        self.assertEqual(40000, result["by_type"]["ordinary"]["limit_ms"])
+        self.assertEqual(18, result["by_type"]["ordinary"]["attempts"])
+        self.assertEqual(2, result["by_type"]["cross_episode"]["attempts"])
+        late = [dict(ordinary, effective_answer_ms=40001)] + rows[1:]
+        self.assertEqual(18, score(late, categories)["within_budget"])
 
     def test_effective_answer_defaults_to_what_the_reader_could_see(self):
         text = "回答了问题并引用原文"
@@ -82,8 +89,8 @@ class Evaluation(unittest.TestCase):
         self.assertEqual(35000, row["effective_answer_ms"])
         categories = {"q": "exact"}
         score = module["library_answer_budgets"]([row], categories)
-        self.assertEqual(0, score["within_budget"])
-        self.assertFalse(score["gate"])
+        self.assertEqual(1, score["within_budget"])
+        self.assertFalse(score["gate"], "a single attempt never satisfies the 20-run gate")
         cross_score = module["library_answer_budgets"]([row], {"q": "cross"})
         self.assertEqual(1, cross_score["within_budget"])
         self.assertEqual(40000, cross_score["by_type"]["cross_episode"]["limit_ms"])
