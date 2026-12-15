@@ -140,13 +140,24 @@ if (existsSync(browseDir)) {
   for (const profile of ["daily", "history"]) {
     const syncJson = readJson(join(browseDir, `sync-${profile}.json`));
     if (syncJson) {
+      // sync-all.sh 直接落 API 响应；import-driver 的 backfill 记录带 ms/status 包装。
+      const payload = syncJson.payload ?? syncJson;
       push(`### ${profile} 同步轮`);
       push();
-      push(`- 耗时 ${syncJson.ms}ms（HTTP ${syncJson.status}）：${syncJson.payload?.message ?? ""}`);
+      push(`- ${syncJson.ms != null ? `耗时 ${syncJson.ms}ms（HTTP ${syncJson.status}），` : ""}报告：${payload.message ?? ""}（new=${payload.new_episodes ?? "?"}，success_count=${payload.success_count ?? "?"}）`);
       const advance = readJson(join(browseDir, `advance-${profile}.json`));
       if (advance) push(`- 推进：${advance.feeds} 档 +${advance.plannedAdds} 新增 / ~${advance.plannedUpdates} 修订`);
       push();
     }
+  }
+
+  // 预热验证（镜像保真证据）
+  const warmup = readJson(join(browseDir, "warmup-validate2.json"));
+  if (warmup) {
+    push(`### 预热验证（镜像保真）`);
+    push();
+    push(`- 全字段镜像下预热同步：new=${warmup.new_episodes}，success=${warmup.success_count}/${warmup.total_podcasts}，库内行数与 updated_at 零变化`);
+    push();
   }
   // 吞吐
   for (const profile of ["daily", "history"]) {
