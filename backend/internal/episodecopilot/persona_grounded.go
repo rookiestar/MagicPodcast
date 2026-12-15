@@ -273,11 +273,7 @@ func quoteReportsOthers(utterance []rune, quoteStart int, quote []rune) bool {
 	if strings.HasPrefix(prefix, "我") && containsAny(prefix, stanceSpeechVerbs) {
 		return false
 	}
-	head := string(utterance[sentenceStart(utterance, quoteStart):quoteStart])
-	for _, phrase := range stanceNonReportingPhrases {
-		head = strings.ReplaceAll(head, phrase, strings.Repeat("·", len([]rune(phrase))))
-	}
-	headRunes := stanceRunes(head)
+	headRunes := maskNonReportingPhrases(utterance[sentenceStart(utterance, quoteStart):quoteStart])
 	verbAt := -1
 	for _, verb := range stanceSpeechVerbs {
 		at := indexRunes(headRunes, stanceRunes(verb))
@@ -303,6 +299,31 @@ func quoteReportsOthers(utterance []rune, quoteStart int, quote []rune) bool {
 	}
 	// An unverifiable subject is treated as reported speech.
 	return true
+}
+
+// maskNonReportingPhrases hides phrases that contain a speech verb but name no
+// speaker. A phrase right after another speaker ("他就是说", "主持人的意思就是说")
+// stays visible, so that report is still caught.
+func maskNonReportingPhrases(head []rune) []rune {
+	out := append([]rune(nil), head...)
+	for _, phrase := range stanceNonReportingPhrases {
+		p := stanceRunes(phrase)
+		for from := 0; from < len(out); {
+			at := indexRunes(out[from:], p)
+			if at < 0 {
+				break
+			}
+			at += from
+			window := out[max(clauseStart(out, at), at-6):at]
+			if !containsAny(string(window), stanceOtherSpeaker) {
+				for i := range p {
+					out[at+i] = '·'
+				}
+			}
+			from = at + len(p)
+		}
+	}
+	return out
 }
 
 // quoteUnderSentenceCondition rejects stance quotes lifted from the middle of
