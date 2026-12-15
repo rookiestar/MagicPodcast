@@ -456,7 +456,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				// 有歧义（复用链接）时显式记录可查原因，本条不新增不覆盖。
 				logger.Infof("   ⚠️ 跳过episode: %s - %s", item.Title, verdict.reason)
 				result.AmbiguousLinkConflicts++
-				result.Skipped++
+				result.Conflicts++
 				continue
 			}
 		}
@@ -543,7 +543,8 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			if config.UpdateExisting {
 				contentChanged := episodeNeedsUpdate(&existing, episode)
 				if !contentChanged {
-					result.Skipped++
+					// #600/#601：内容未变化单独计数，与守卫跳过区分开。
+					result.Unchanged++
 					videoCandidates = enqueueVideoProbe(videoCandidates, existing, false, false)
 					continue
 				}

@@ -681,7 +681,7 @@ func TestMetadataSyncDoesNotEmitPerPodcastFetchNoise(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotContains(t, progressMessages, "正在抓取: Fetch Noise Test")
 	// #398 R6：源站标题随资料检查更新，成功消息使用更新后的标题。
-	assert.Contains(t, progressMessages, "[1/1] 成功同步: Test Feed (单集: +1, ~0)")
+	assert.Contains(t, progressMessages, "[1/1] 成功同步: Test Feed (单集: +1, ~0, 未变=0, 冲突=0, 失败=0)")
 }
 
 func TestSyncPodcastEpisodeItemsPreloadsExistingEpisodesAndPreservesUserFields(t *testing.T) {
@@ -935,7 +935,7 @@ func TestSyncPodcastEpisodeItemsSkipsUnchangedExistingEpisode(t *testing.T) {
 
 	assert.Equal(t, 0, result.Created)
 	assert.Equal(t, 0, result.Updated)
-	assert.Equal(t, 1, result.Skipped)
+	assert.Equal(t, 1, result.Unchanged)
 	assert.Equal(t, 0, result.Errors)
 
 	var unchanged models.Episode

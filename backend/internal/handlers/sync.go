@@ -380,22 +380,47 @@ func (h *SyncHandler) SyncSubscriptions(c *gin.Context) {
 	logger.Info("开始同步所有订阅...")
 
 	result, err := h.syncService.SyncAllPodcasts()
-	if err != nil {
+	if err != nil && result.TotalPodcasts == 0 {
+		// 整轮没有可表达的业务结果（基础设施故障）才走 HTTP 错误。
 		logger.Infof("同步失败: %v", err)
 		middleware.InternalErrorResponseWithCode(c, "SYNC_ERROR", fmt.Sprintf("同步失败: %v", err))
 		return
 	}
+	if err != nil {
+		// 有节目未完成：HTTP 仍算完成（本轮已执行），业务结论单独表达（#601）。
+		logger.Infof("同步部分完成: %v", err)
+	}
+	if result.BusinessStatus == "" {
+		if result.FailedPodcasts > 0 || result.EpisodeErrors > 0 {
+			result.BusinessStatus = "partial"
+		} else {
+			result.BusinessStatus = "success"
+		}
+	}
 
-	logger.Infof("同步完成: %d 个新单集", result.NewEpisodes)
+	message := fmt.Sprintf("同步完成，获取 %d 个新单集", result.NewEpisodes)
+	if result.BusinessStatus == "partial" {
+		message = fmt.Sprintf("同步部分完成：%d 个节目未完成，已提交 %d 个新单集、%d 个更新，错误 %d 条",
+			result.FailedPodcasts, result.NewEpisodes, result.UpdatedEpisodes, result.EpisodeErrors)
+	}
+	logger.Infof("%s", message)
 
 	c.JSON(200, gin.H{
-		"success":        true,
-		"message":        fmt.Sprintf("同步完成，获取 %d 个新单集", result.NewEpisodes),
-		"total_podcasts": result.TotalPodcasts,
-		"success_count":  result.SuccessPodcasts,
-		"failed_count":   result.FailedPodcasts,
-		"new_episodes":   result.NewEpisodes,
-		"errors":         result.Errors,
+		"success":          true,
+		"business_status":  result.BusinessStatus,
+		"message":          message,
+		"total_podcasts":   result.TotalPodcasts,
+		"success_count":    result.SuccessPodcasts,
+		"failed_count":     result.FailedPodcasts,
+		"skipped_count":    result.SkippedPodcasts,
+		"no_update_count":  result.NoUpdatePodcasts,
+		"restricted_count": result.AccessRestrictedPodcasts,
+		"new_episodes":     result.NewEpisodes,
+		"updated_episodes": result.UpdatedEpisodes,
+		"unchanged_episodes": result.UnchangedEpisodes,
+		"conflict_episodes":  result.ConflictEpisodes,
+		"episode_errors":     result.EpisodeErrors,
+		"errors":             result.Errors,
 	})
 }
 

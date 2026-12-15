@@ -23,6 +23,9 @@ func (s *Service) syncPodcastMetadataWithRetry(podcast *models.Podcast, workerID
 	var lastErr error
 	var noUpdate bool
 	retries := 0
+	// #601：失败前最后一次尝试可能已实际提交部分单集（逐行自动提交），
+	// 汇总必须拿到这份部分结果，否则出现「库里有、报告没有」的差额。
+	var lastEpisodeResult *EpisodeSyncResult
 
 	for attempt := 0; attempt <= policy.Budget; attempt++ {
 		if attempt > 0 {
@@ -47,6 +50,9 @@ func (s *Service) syncPodcastMetadataWithRetry(podcast *models.Podcast, workerID
 		err, noUpdateResult, episodeResult := s.syncPodcastMetadataWithUpdateCheck(podcast)
 		if release != nil {
 			release()
+		}
+		if episodeResult != nil {
+			lastEpisodeResult = episodeResult
 		}
 		if err == nil {
 			return metadataSyncResult{
@@ -74,6 +80,6 @@ func (s *Service) syncPodcastMetadataWithRetry(podcast *models.Podcast, workerID
 		err:           lastErr,
 		retries:       retries,
 		noUpdate:      noUpdate,
-		episodeResult: nil,
+		episodeResult: lastEpisodeResult,
 	}
 }

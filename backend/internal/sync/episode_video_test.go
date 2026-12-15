@@ -128,7 +128,7 @@ func TestSyncPodcastEpisodeItemsSkipsTerminalUnchangedAndCapsProbes(t *testing.T
 	result, err := service.syncPodcastEpisodeItems(podcast, items, DefaultEpisodeSyncConfig)
 	require.NoError(t, err)
 	require.Equal(t, 8, result.Created)
-	require.Equal(t, 1, result.Skipped)
+	require.Equal(t, 1, result.Unchanged)
 	require.Equal(t, int32(maxVideoProbesPerPodcast), hits.Load())
 
 	var unchanged models.Episode

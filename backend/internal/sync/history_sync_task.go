@@ -696,7 +696,8 @@ func (m *HistorySyncManager) executeTask(ctx context.Context, task *models.Podca
 		release()
 		lastErr = err
 		if result != nil {
-			if frontierSum := result.Created + result.Updated + result.Skipped; frontierSum > frontier {
+			// 未变与冲突跳过同样是「已核对完成」的条目，计入边界推进（#601）。
+			if frontierSum := result.Created + result.Updated + result.Unchanged + result.Conflicts + result.Skipped; frontierSum > frontier {
 				frontier = frontierSum
 			}
 			created += result.Created

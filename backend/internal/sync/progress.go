@@ -62,6 +62,8 @@ type SyncSummary struct {
 	SkippedPodcasts  int    `json:"skipped_podcasts"`        // 跳过的播客数
 	StubPodcasts     int    `json:"stub_podcasts,omitempty"` // 导入时因临时错误创建的待同步记录
 	NoUpdatePodcasts int    `json:"no_update_podcasts"`      // 无更新的播客数
+	// 来源受限（403/UA 拒绝/地区限制）的节目数：仍计入 skipped，但单独可见。
+	AccessRestrictedPodcasts int `json:"access_restricted_podcasts,omitempty"`
 	// 导入专用统计：确认合并、冲突跳过与无变化（#398 R12）。
 	MergedPodcasts    int           `json:"merged_podcasts,omitempty"`
 	ConflictPodcasts  int           `json:"conflict_podcasts,omitempty"`
@@ -69,6 +71,10 @@ type SyncSummary struct {
 	TotalEpisodes     int           `json:"total_episodes"`   // 同步的总单集数
 	NewEpisodes       int           `json:"new_episodes"`     // 新增的单集数
 	UpdatedEpisodes   int           `json:"updated_episodes"` // 更新的单集数
+	// 单集互斥细分（#601）：新增+更新+未变+冲突+跳过+失败=已核对条目。
+	UnchangedEpisodes int           `json:"unchanged_episodes,omitempty"`
+	ConflictEpisodes  int           `json:"conflict_episodes,omitempty"`
+	EpisodeErrors     int           `json:"episode_errors,omitempty"`
 	Duration          time.Duration `json:"duration"`         // 总耗时
 }
 
