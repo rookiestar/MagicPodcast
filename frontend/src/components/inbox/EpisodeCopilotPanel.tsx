@@ -109,6 +109,32 @@ interface CrossEpisodeReading {
   }[];
 }
 
+function readingFragments(
+  facts: EpisodePeoplePayload | null,
+  version: string,
+  order: number,
+): CrossEpisodeReading["fragments"] {
+  if (!facts) return [];
+  return facts.attributions
+    .filter((fact) => fact.source_kind === "transcript" &&
+      fact.source_version === version && Math.abs(fact.fragment_order - order) <= 2)
+    .sort((a, b) => a.fragment_order - b.fragment_order)
+    .map((fact) => {
+      const name = fact.status === "confirmed" && fact.user_confirmed
+        ? facts.people.find((person) => person.id === fact.person_id)?.display_name ?? fact.display_name
+        : undefined;
+      // Older responses may still carry the internal label without its alias.
+      const legacy = /^第\s*\d+\s*段\s*·/.test(fact.speaker_label) ? "待核对说话人" : fact.speaker_label;
+      return {
+        order: fact.fragment_order,
+        speaker: name || fact.reading_speaker || legacy,
+        text: fact.text,
+        startMs: fact.start_ms,
+        isTarget: fact.fragment_order === order,
+      };
+    });
+}
+
 type RequestPhase =
   | "idle"
   | "waiting"
@@ -408,12 +434,17 @@ export default function EpisodeCopilotPanel({
   useEffect(() => {
     if (!crossReading) return;
     let alive = true;
+    let revision = 0;
     const check = async () => {
+      const requested = ++revision;
       try {
         const facts = await episodeCopilotApi.getPeople(crossReading.episodeId);
-        if (!alive) return;
+        if (!alive || requested !== revision) return;
         const invalid = facts.source_version !== crossReading.sourceVersion ||
+          (crossReading.personId != null && !facts.people.some((person) =>
+            person.id === crossReading.personId && person.status === "confirmed")) ||
           !facts.attributions.some((fact) =>
+            fact.source_kind === "transcript" &&
             fact.fragment_order === crossReading.fragmentOrder &&
             fact.source_version === crossReading.sourceVersion &&
             fact.status === "confirmed" && fact.user_confirmed &&
@@ -423,7 +454,13 @@ export default function EpisodeCopilotPanel({
           crossReadingToken.current += 1;
           setCrossReading(null);
           setSourceNotice("原话所在版本已更新，已关闭跨集阅读。");
+          return;
         }
+        setCrossReading({
+          ...crossReading,
+          personName: facts.people.find((person) => person.id === crossReading.personId)?.display_name ?? "",
+          fragments: readingFragments(facts, crossReading.sourceVersion, crossReading.fragmentOrder),
+        });
       } catch {
         // A network hiccup must not close what the reader is reading.
       }
@@ -847,6 +884,7 @@ export default function EpisodeCopilotPanel({
       const invalid = facts.source_version !== hit.source_version ||
         !facts.people.some((person) => person.id === hit.person_id && person.status === "confirmed") ||
         !facts.attributions.some((fact) =>
+          fact.source_kind === "transcript" &&
           fact.fragment_order === hit.fragment_order && fact.person_id === hit.person_id &&
           fact.source_version === hit.source_version && fact.status === "confirmed" &&
           fact.user_confirmed && fact.text === hit.text);
@@ -971,42 +1009,7 @@ export default function EpisodeCopilotPanel({
     const episodeId = source.episodeId;
     const order = source.fragmentOrder;
     const version = source.sourceVersion;
-    const attributions = (facts?.attributions ?? [])
-      .filter((fact) => fact.source_kind === "transcript" && fact.source_version === version)
-      .slice()
-      .sort((a, b) => a.fragment_order - b.fragment_order);
-    const speakerOf = (fact: (typeof attributions)[number]) =>
-      facts?.people.find((person) => person.id === fact.person_id)?.display_name ??
-      fact.display_name ??
-      fact.speaker_label;
-    const windowed = attributions.length
-      ? attributions.filter(
-          (fact) => Math.abs(fact.fragment_order - order) <= 2,
-        )
-      : [];
-    const fragments = (windowed.length
-      ? windowed
-      : hit
-        ? [{
-            id: 0,
-            person_id: hit.person_id,
-            display_name: undefined,
-            source_kind: "transcript",
-            source_version: hit.source_version,
-            fragment_order: hit.fragment_order,
-            speaker_label: "",
-            start_ms: hit.start_ms,
-            text: hit.text,
-            status: "confirmed",
-          }]
-        : []
-    ).map((fact) => ({
-      order: fact.fragment_order,
-      speaker: speakerOf(fact),
-      text: fact.text,
-      startMs: fact.start_ms,
-      isTarget: fact.fragment_order === order,
-    }));
+    const fragments = readingFragments(facts, version, order);
     setCrossReading({
       episodeId,
       sourceVersion: version,

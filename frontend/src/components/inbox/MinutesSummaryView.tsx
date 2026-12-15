@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Fragment,
   useEffect,
   useId,
   useRef,
@@ -10,7 +11,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { IconArrowsDiagonal } from "@tabler/icons-react";
+import { IconArrowsDiagonal, IconChevronDown } from "@tabler/icons-react";
 import { formatPlaybackTime } from "@/lib/episodeDisplay";
 import MarkdownViewer from "@/components/workflows/MarkdownViewer";
 import {
@@ -28,6 +29,9 @@ import type {
   MinutesWhiteboard,
 } from "@/types/processing";
 import styles from "./InboxPage.module.css";
+import EpisodeMindMap from "./EpisodeMindMap";
+import reading from "./EpisodeReading.module.css";
+import { placeReadingImages, readingMaterials, readingVisual, type EpisodeTopic } from "./episodeReading";
 
 const MIN_LIGHTBOX_ZOOM = 1;
 const MAX_LIGHTBOX_ZOOM = 4;
@@ -103,6 +107,8 @@ const minutesUpdateTime = new Intl.DateTimeFormat("zh-CN", {
 });
 
 interface MinutesSummaryViewProps {
+  durationMs?: number;
+  onReloadTopics?: () => Promise<EpisodeTopic[]>;
   episodeSummary?: string;
   topics?: ArtifactContent["topics"];
   minuteSources?: ArtifactContent["minute_sources"];
@@ -123,34 +129,94 @@ interface MinutesSummaryViewProps {
 }
 
 export default function MinutesSummaryView(props: MinutesSummaryViewProps) {
-  const { episodeSummary, topics, minuteSources, mode, onLocate } = props;
-  if (!episodeSummary) return <MinutesDocument {...props} />;
+  if (!props.episodeSummary?.trim() && !props.topics?.length && !props.minuteSources?.length) {
+    return <MinutesDocument {...props} />;
+  }
+  return <EpisodeReading key={`${props.artifactSetId}:${props.mode}`} {...props} />;
+}
+
+function EpisodeReading({
+  artifactSetId, episodeSummary, minuteSources = [], topics = [], mode, onLocate,
+  visualItems = [], inlineImages = [], whiteboard, durationMs, onReloadTopics,
+}: MinutesSummaryViewProps) {
+  const [open, setOpen] = useState(false);
+  const sourceId = useId();
   const visual = mode === "visual";
+  const paragraphs = episodeSummary?.trim().split(/\n+/).map(p => p.trim()).filter(Boolean) ?? [];
+  const images = normalizeMinutesVisualItems(visualItems, whiteboard)
+    .map(item => readingVisual(item, text => safeMinutesLinkTitle(text, "")));
+  const { placed, gallery } = placeReadingImages(images, inlineImages, paragraphs);
+  const { quotes, links } = readingMaterials(minuteSources, isSafeMinutesLink);
+  const unassigned = images.filter(image => !minuteSources.some(source => source.media_ids?.includes(image.media_id)));
+  const showSources = minuteSources.length > 0 || unassigned.length > 0;
+  const renderImages = (items?: MinutesVisualItem[], title?: string) => items?.length ? (
+    <MinutesDocument artifactSetId={artifactSetId} content="" curated visualItems={items} imageTitle={title} />
+  ) : null;
+
   return (
     <div className={styles.minutesSummary}>
       <header className={styles.minutesMasthead}>
-        <h2 className={styles.minutesSummaryTitle}>{visual ? "整集总结" : "整集纪要"}</h2>
-        <p className={styles.minutesAiNotice}>MagicPodcast 根据整集逐字稿提炼，可能有误</p>
+        <h2 className={styles.minutesSummaryTitle}>{visual ? "总结" : "单集纪要"}</h2>
+        <p className={styles.minutesAiNotice}>MagicPodcast 根据逐字稿提炼，可能有误</p>
       </header>
       {visual ? (
         <>
-          <p className={styles.minutesProse}>{episodeSummary}</p>
-          {minuteSources?.map((source, index) => (
-            <div className={styles.minutesSource} key={source.start_ms}>
-              <MinutesDocument
-                artifactSetId={props.artifactSetId}
-                content={source.summary}
-                sourceLabel={`飞书智能纪要 · 第 ${index + 1} 段`}
-                quotes={source.quotes}
-                links={source.links}
-                decisions={source.decisions}
-                visualItems={props.visualItems?.filter(item => source.media_ids?.includes(item.media_id))}
-                range={`${formatPlaybackTime(source.start_ms / 1000)} – ${formatPlaybackTime(source.end_ms / 1000)}`}
-              />
+          {paragraphs.length ? (
+            <section className={styles.minutesSection}>
+              {paragraphs.map((paragraph, index) => (
+                <Fragment key={index}>
+                  <p className={styles.minutesProse}>{paragraph}</p>
+                  {renderImages(placed.get(index))}
+                </Fragment>
+              ))}
+            </section>
+          ) : (
+            <p className={styles.minutesProse}>整集总结暂不可用。{showSources && "可展开原始资料核对。"}</p>
+          )}
+          <EpisodeMindMap topics={topics} onLocate={onLocate} onReload={onReloadTopics}
+            durationMs={Math.max(0, ...minuteSources.map(source => source.end_ms)) || durationMs || 0} />
+          {!!(quotes.length || links.length || gallery.length) && (
+            <div className={styles.minutesSummary}>
+              <p className={styles.minutesAiNotice}>以下资料来自飞书智能纪要</p>
+              <MinutesDocument artifactSetId={artifactSetId} content="" curated quotes={quotes}
+                links={links} visualItems={gallery} imageTitle="专题图表" />
             </div>
-          ))}
+          )}
+          {showSources && (
+            <div>
+              <button type="button" className={reading.sourceToggle} aria-expanded={open}
+                aria-controls={sourceId} onClick={() => setOpen(value => !value)}>
+                原始资料 <IconChevronDown size={18} aria-hidden="true" />
+              </button>
+              <div id={sourceId} hidden={!open}>
+                {open && !images.length && !minuteSources.some(source => source.media_ids?.length) && (
+                  <p className={styles.minutesAiNotice}>这份资料没有可用的原图。</p>
+                )}
+                {open && minuteSources.map((source, index) => {
+                  const originals = images.filter(image => source.media_ids?.includes(image.media_id));
+                  return (
+                    <div className={styles.minutesSource} key={index}>
+                      <MinutesDocument
+                        artifactSetId={artifactSetId}
+                        content={source.summary || "原始纪要正文暂不可用。"}
+                        sourceLabel={`飞书智能纪要 · ${index + 1}`}
+                        quotes={source.quotes}
+                        links={source.links}
+                        decisions={source.decisions}
+                        visualItems={originals.map(item => ({ ...item, type: "image" }))}
+                        range={`${formatPlaybackTime(source.start_ms / 1000)} – ${formatPlaybackTime(source.end_ms / 1000)}`}
+                      />
+                      {!!source.media_ids?.some(id => !originals.some(item => item.media_id === id)) &&
+                        <p className={styles.minutesAiNotice}>部分原图暂不可用。</p>}
+                    </div>
+                  );
+                })}
+                {open && renderImages(unassigned.map(item => ({ ...item, type: "image" })), "飞书原图")}
+              </div>
+            </div>
+          )}
         </>
-      ) : topics?.length ? (
+      ) : topics.length ? (
         topics.map((topic, index) => (
           <section className={styles.minutesSection} key={index}>
             <h3 className={styles.minutesTopic}>
@@ -163,12 +229,14 @@ export default function MinutesSummaryView(props: MinutesSummaryViewProps) {
             <p className={styles.minutesProse}>{topic.body}</p>
           </section>
         ))
-      ) : <MarkdownViewer content={props.content} />}
+      ) : <p className={styles.minutesProse}>主题纪要暂不可用，请查看总结或逐字稿。</p>}
     </div>
   );
 }
 
 function MinutesDocument({
+  curated,
+  imageTitle,
   sourceLabel,
   range,
   artifactSetId,
@@ -182,7 +250,7 @@ function MinutesDocument({
   whiteboard,
   visualItems = [],
   inlineImages = [],
-}: MinutesSummaryViewProps) {
+}: MinutesSummaryViewProps & { curated?: boolean; imageTitle?: string }) {
   const updated = updatedAt ? new Date(updatedAt) : null;
   const updateLabel = updated && Number.isFinite(updated.getTime())
     ? minutesUpdateTime.format(updated)
@@ -465,7 +533,7 @@ function MinutesDocument({
         </section>
       ) : (
         <>
-          <section
+          {!curated && <section
             className={styles.minutesSection}
             aria-labelledby={`${titleId}-summary`}
           >
@@ -496,7 +564,7 @@ function MinutesDocument({
               content={minutesContent}
               renderImage={isVisualMode ? undefined : renderInlineImage}
             />
-          </section>
+          </section>}
           {(visibleDecisions.length > 0 ||
             hasMinutesImagePlacement(decisionImagePlacement)) && (
             <section
@@ -541,7 +609,7 @@ function MinutesDocument({
               {visibleQuotes.length > 0 ? (
                 <ul className={styles.minutesQuoteList}>
                   {visibleQuotes.map((item, index) => (
-                    <li key={item.quote}>
+                    <li key={index}>
                       <blockquote>
                         <p>{item.quote}</p>
                       </blockquote>
@@ -597,8 +665,9 @@ function MinutesDocument({
           {trailingInlineImages.length > 0 ? (
             <section
               className={styles.minutesSection}
-              aria-label="纪要正文图片"
+              aria-label={imageTitle ?? "纪要正文图片"}
             >
+              {imageTitle && <h2 className={styles.minutesSummaryTitle}>{imageTitle}</h2>}
               {renderInlineImages(trailingInlineImages)}
             </section>
           ) : null}

@@ -33,6 +33,7 @@ const (
 )
 
 type Segment struct {
+	NeedsReview    bool
 	OverlapSpeaker string
 	Order          int
 	SpeakerLabel   string
@@ -71,6 +72,7 @@ type PersonView struct {
 }
 
 type AttributionView struct {
+	ReadingSpeaker  string `json:"reading_speaker,omitempty"`
 	ID              uint   `json:"id"`
 	PersonID        *uint  `json:"person_id"`
 	DisplayName     string `json:"display_name,omitempty"`
@@ -87,6 +89,10 @@ type AttributionView struct {
 }
 
 type EpisodePeople struct {
+	ReadingSpeakers   map[string]string `json:"reading_speakers,omitempty"`
+	SplitSpeakers     map[string]bool   `json:"split_speakers,omitempty"`
+	SpeakerExceptions map[int]bool      `json:"speaker_exceptions,omitempty"`
+
 	Revision            uint         `json:"revision"`
 	Draft               *ReviewDraft `json:"draft,omitempty"`
 	PreparationState    string       `json:"preparation_state"`
@@ -165,6 +171,7 @@ func SegmentsFromTranscript(segments []processing.TranscriptSegment) []Segment {
 			Order:          segment.Order,
 			SpeakerLabel:   segment.Speaker,
 			OverlapSpeaker: segment.OverlapSpeaker,
+			NeedsReview:    segment.NeedsReview,
 			StartMS:        segment.StartMS,
 			Text:           segment.Text,
 		})

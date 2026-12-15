@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/processing"
 )
 
 type ReviewMatch struct {
@@ -46,13 +47,14 @@ type ReviewRequest struct {
 	Matches       []ReviewMatch `json:"matches"`
 }
 type ManualMatch struct {
-	Revision      uint   `json:"revision"`
-	SourceVersion string `json:"source_version"`
-	FragmentOrder int    `json:"fragment_order"`
-	Scope         string `json:"scope"`
-	PersonID      uint   `json:"person_id"`
-	DisplayName   string `json:"display_name"`
-	Clear         bool   `json:"clear"`
+	ExpectedOrders []int  `json:"expected_orders,omitempty"`
+	Revision       uint   `json:"revision"`
+	SourceVersion  string `json:"source_version"`
+	FragmentOrder  int    `json:"fragment_order"`
+	Scope          string `json:"scope"`
+	PersonID       uint   `json:"person_id"`
+	DisplayName    string `json:"display_name"`
+	Clear          bool   `json:"clear"`
 }
 
 func (s *Service) latestDraft(ctx context.Context, episodeID uint) (*ReviewDraft, error) {
@@ -201,6 +203,9 @@ func (s *Service) Review(ctx context.Context, episodeID uint, request ReviewRequ
 			return err
 		}
 		if apply {
+			if err := validateReadingDraft(tx, src, request.Matches); err != nil {
+				return err
+			}
 			if err := s.applyMatches(ctx, tx, src, request.Matches); err != nil {
 				return err
 			}
@@ -396,7 +401,7 @@ func (s *Service) ApplyManual(ctx context.Context, episodeID uint, request Manua
 	if err != nil {
 		return EpisodePeople{}, err
 	}
-	if request.SourceVersion != src.SourceVersion || (request.Scope != "speaker" && request.Scope != "fragment") {
+	if request.SourceVersion != src.SourceVersion {
 		return EpisodePeople{}, ErrSourcesChanged
 	}
 	var anchor *Segment
@@ -406,14 +411,9 @@ func (s *Service) ApplyManual(ctx context.Context, episodeID uint, request Manua
 			break
 		}
 	}
-	if anchor == nil || (!request.Clear && (strings.TrimSpace(request.DisplayName) == "" || len([]rune(request.DisplayName)) > 200)) {
+	changeSplit := request.Scope == "split" || request.Scope == "restore"
+	if anchor == nil || (!changeSplit && !request.Clear && (strings.TrimSpace(request.DisplayName) == "" || len([]rune(request.DisplayName)) > 200)) {
 		return EpisodePeople{}, ErrInvalidCorrection
-	}
-	orders := []int{}
-	for _, seg := range src.Segments {
-		if seg.Order == anchor.Order || (request.Scope == "speaker" && seg.SpeakerLabel == anchor.SpeakerLabel) {
-			orders = append(orders, seg.Order)
-		}
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var state models.PersonPreparation
@@ -430,16 +430,35 @@ func (s *Service) ApplyManual(ctx context.Context, episodeID uint, request Manua
 		if err := validatePreparationSource(tx, episodeID, src.SourceVersion, metadata); err != nil {
 			return err
 		}
+		orders, err := manualOrders(ctx, tx, src, *anchor, request)
+		if err != nil {
+			return err
+		}
+		if changeSplit {
+			if request.Scope == "split" {
+				return pinSpeaker(tx, src, *anchor, processing.SpeakerSplitSource)
+			}
+			if err := tx.Where("episode_id = ? AND source_version = ? AND source_kind = ? AND speaker_label = ? AND kind = ?", episodeID, src.SourceVersion, processing.SpeakerSplitSource, anchor.SpeakerLabel, models.PersonConfirmationKindAttribution).Delete(&models.PersonUserConfirmation{}).Error; err != nil {
+				return err
+			}
+			_, err = reservePreparation(tx, episodeID)
+			return err
+		}
+		if request.Scope == "fragment" && processing.IsPartSpeaker(anchor.SpeakerLabel) {
+			if err := pinSpeaker(tx, src, *anchor, speakerExceptionSource); err != nil {
+				return err
+			}
+		}
 		revision, err := reservePreparation(tx, episodeID)
 		if err != nil {
 			return err
 		}
 		if request.Clear {
 			for _, order := range orders {
-				if err := tx.Model(&models.SpeechAttribution{}).Where("episode_id = ? AND source_version = ? AND fragment_order = ?", episodeID, src.SourceVersion, order).Updates(map[string]any{"person_id": nil, "appearance_id": nil, "status": StatusPending}).Error; err != nil {
+				if err := tx.Model(&models.SpeechAttribution{}).Where("episode_id = ? AND source_version = ? AND source_kind = ? AND fragment_order = ?", episodeID, src.SourceVersion, SourceTranscript, order).Updates(map[string]any{"person_id": nil, "appearance_id": nil, "status": StatusPending}).Error; err != nil {
 					return err
 				}
-				if err := tx.Where("episode_id = ? AND source_version = ? AND fragment_order = ? AND kind = ?", episodeID, src.SourceVersion, order, models.PersonConfirmationKindAttribution).Delete(&models.PersonUserConfirmation{}).Error; err != nil {
+				if err := tx.Where("episode_id = ? AND source_version = ? AND source_kind = ? AND fragment_order = ? AND kind = ?", episodeID, src.SourceVersion, SourceTranscript, order, models.PersonConfirmationKindAttribution).Delete(&models.PersonUserConfirmation{}).Error; err != nil {
 					return err
 				}
 			}
@@ -454,6 +473,9 @@ func (s *Service) ApplyManual(ctx context.Context, episodeID uint, request Manua
 				overrides, err := loadAppearanceOverrides(tx, episodeID)
 				if err != nil {
 					return err
+				}
+				if overrides[request.PersonID].Excluded {
+					return ErrNotEpisodeParticipant
 				}
 				if overrides[request.PersonID].Role != nil {
 					role = *overrides[request.PersonID].Role

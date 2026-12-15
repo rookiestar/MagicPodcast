@@ -158,6 +158,23 @@ afterEach(() => {
 });
 
 describe("TranscriptAudioPlayer", () => {
+  it("keeps both voices and colors across reversed source labels without exposing the source", () => {
+    const rows = [1, 2, 2, 1].map((value, i) => ({
+      order: i + 620,
+      speaker: `第 ${i < 2 ? 1 : 2} 段 · Speaker ${value}`,
+      reading_speaker: `Speaker ${1 + (i % 2)}`,
+      start_ms: 12160000 + i * 1000,
+      text: `原话 ${i}`,
+    }));
+    const { container } = renderPlayer({ segments: rows });
+    expect(container.textContent).not.toContain("段 ·");
+    const tones = Array.from(container.querySelectorAll("[data-speaker-tone]"),
+      node => node.getAttribute("data-speaker-tone"));
+    expect(tones).toEqual(["0", "1", "0", "1"]);
+    expect(screen.getAllByText("Speaker 1")).toHaveLength(2);
+    expect(screen.getAllByText("Speaker 2")).toHaveLength(2);
+  });
+
   it("locates a version-bound fragment without loading or playing audio", () => {
     const { container } = render(<StrictMode><StatefulTranscriptAudioPlayer audioDurationSeconds={120} routeState={parseEpisodeRoute("/episodes/7?source=artifact-82&fragment=2")} /></StrictMode>);
     expect(screen.getByText("00:30 / 02:00")).toBeVisible();

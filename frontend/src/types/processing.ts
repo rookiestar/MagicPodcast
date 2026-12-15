@@ -230,6 +230,7 @@ export interface AudioRecoveryEnqueueResult {
 }
 
 export interface TranscriptSegment {
+  reading_speaker?: string;
   needs_review?: boolean;
   order: number;
   speaker: string;

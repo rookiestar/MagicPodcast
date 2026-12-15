@@ -129,6 +129,13 @@ func (l *GORMContextLoader) Load(
 			ErrContextUnavailable,
 		)
 	}
+	content, err = processing.ReadingTranscript(ctx, l.db, artifact, content)
+	if err != nil {
+		return EpisodeContext{}, fmt.Errorf(
+			"%w: current transcript speakers unavailable",
+			ErrContextUnavailable,
+		)
+	}
 	result.Transcript = strings.TrimSpace(content.Content)
 	return result, nil
 }
