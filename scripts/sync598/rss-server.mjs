@@ -26,6 +26,11 @@ import { parseArgs } from "node:util";
 
 const RSS_PORT_DEFAULT = 18730;
 
+// 镜像模式：lib-<podcastId> feed 的既有条目直接取自真实库导出（prepare-fixture
+// 的 episodes.json），逐字段保真（guid/标题/发布时间/描述/内容/链接/音频/时长/图片），
+// 让首轮同步按 guid 命中既有行、零写入；advance 仍可追加合成新集或换音频地址。
+const MIRROR_KEY_FIELDS = ["g", "t", "d", "a", "l", "e", "n", "c", "k", "i", "u"];
+
 // ---------- 确定性伪随机（可重放） ----------
 
 function mulberry32(seed) {
@@ -73,12 +78,14 @@ function loadScenario(path) {
 // ---------- feed 状态（epoch 由磁盘持久化，重启不丢） ----------
 
 class FeedState {
-  constructor(spec, baseTimeMs, tzOffsetMinutes) {
+  constructor(spec, baseTimeMs, tzOffsetMinutes, mirrorItems) {
     this.spec = spec;
     this.baseTimeMs = baseTimeMs;
     this.tzOffsetMinutes = tzOffsetMinutes;
     this.slug = spec.slug;
     this.audioHosts = spec.audioHosts ?? ["audio-a.sync598.local", "audio-b.sync598.local"];
+    // 镜像条目（可能为空数组 = 生成模式）
+    this.mirrorItems = mirrorItems ?? null;
     // epoch >= 0；0 = 首次导入看到的完整历史。
     this.epoch = 0;
     // epoch 记录：每代的 add/update/mutateAudio，用于生成确定性的代际差异。
@@ -87,10 +94,14 @@ class FeedState {
     this.armedFault = null; // 单次故障（http500/mid-stream-drop），触发即解除
   }
 
+  get baseCount() {
+    if (this.mirrorItems) return this.mirrorItems.length;
+    return this.spec.episodes;
+  }
+
   get episodeCount() {
-    const base = this.spec.episodes;
     const added = this.generations.reduce((sum, gen) => sum + gen.add, 0);
-    return base + added;
+    return this.baseCount + added;
   }
 
   advance({ add = 0, update = 0, mutateAudio = false }) {
@@ -101,7 +112,27 @@ class FeedState {
 
   // 生成第 n 集（n 从 1 开始计）在 epoch 下的稳定元数据。
   // 身份锚点：guid 永不改变；音频地址在 mutateAudio 之后代次更换 host 别名。
+  // 镜像模式：n ≤ baseCount 时取镜像行并按公式子集做音频地址变更；n 超出部分
+  // 为 advance 追加的合成新集（guid 带 epoch 代次）。
   item(n, epoch) {
+    if (this.mirrorItems) {
+      const mirror = this.mirrorItems[n - 1];
+      if (mirror) {
+        return this.mirrorItem(mirror, n, epoch);
+      }
+      const appendedIndex = n - this.baseCount; // 1 起
+      const rng = mulberry32(hashString(`${this.slug}:append:${appendedIndex}`));
+      const minutes = 30 + Math.floor(rng() * 80);
+      return {
+        n,
+        guid: `sync598-${this.slug}-x${appendedIndex}`,
+        title: `${this.spec.title ?? this.slug} 追加第 ${appendedIndex} 期`,
+        audioUrl: `http://${this.audioHosts[0]}/audio/${this.slug}/x${appendedIndex}.mp3`,
+        publishedMs: this.baseTimeMs + appendedIndex * 3600 * 1000,
+        durationMinutes: minutes,
+        mirror: null,
+      };
+    }
     const rng = mulberry32(hashString(`${this.slug}:${n}`));
     const titleSeed = Math.floor(rng() * 5);
     // 追加集：编号超过基础集数，发布时间为 baseTime + (n - base) 天。
@@ -139,6 +170,31 @@ class FeedState {
     };
   }
 
+  // 镜像条目：全字段取自库内导出；音频地址按代次公式对子集换源，制造实质更新。
+  // 每轮只对「本轮新命中」的条目变更（已变更的轮次号不变，不再触发更新）。
+  mirrorItem(mirror, n, epoch) {
+    let mutationRound = 0;
+    for (let gen = 1; gen <= epoch; gen += 1) {
+      const g = this.generations[gen];
+      const mutated = g.update > 0 &&
+        ((n * 31 + gen * 17) % Math.max(1, this.episodeCount)) < g.update;
+      if (mutated) mutationRound += 1;
+    }
+    const baseAudio = mirror.a || `http://${this.audioHosts[0]}/audio/${this.slug}/ep${n}.mp3`;
+    const audioUrl = mutationRound
+      ? `http://${this.audioHosts[mutationRound % this.audioHosts.length]}/audio/${this.slug}/ep${n}.mp3?src=round${mutationRound}`
+      : baseAudio;
+    return {
+      n,
+      guid: mirror.g,
+      title: mirror.t,
+      audioUrl,
+      publishedMs: mirror.d,
+      durationMinutes: null,
+      mirror,
+    };
+  }
+
   // feed 内容由 epoch 完全决定，配合 ETag 做条件 GET。
   xml(port) {
     const count = this.episodeCount;
@@ -154,12 +210,31 @@ class FeedState {
     } else if (order === "oldest-first") {
       numbers.reverse();
     }
-    const esc = (text) => text
+    const esc = (text) => String(text)
       .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
       .replaceAll('"', "&quot;");
+    const escControl = (text) => esc(String(text ?? "")
+      // XML 1.0 不接受的控制字符，防止库内长文本破坏文档
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ""));
     const rfc822 = (ms) => new Date(ms).toUTCString();
     for (const n of numbers) {
       const item = this.item(n, this.epoch);
+      if (item.mirror) {
+        const m = item.mirror;
+        const parts = [`    <item>`,
+          `      <guid isPermaLink="false">${escControl(m.g)}</guid>`,
+          `      <title>${escControl(m.t)}</title>`,
+          m.k ? `      <link>${escControl(m.k)}</link>` : null,
+          `      <pubDate>${rfc822(m.d)}</pubDate>`,
+          `      <enclosure url="${escControl(item.audioUrl)}" length="${m.l ?? 0}" type="${m.e ? escControl(m.e) : "audio/mpeg"}"/>`,
+          m.u ? `      <itunes:duration>${m.u}</itunes:duration>` : null,
+          m.i ? `      <itunes:image href="${escControl(m.i)}"/>` : null,
+          `      <description>${escControl(m.n ?? "")}</description>`,
+          m.c ? `      <content:encoded>${escControl(m.c)}</content:encoded>` : null,
+          `    </item>`];
+        items.push(parts.filter(Boolean).join("\n"));
+        continue;
+      }
       const revisedNote = item.revised
         ? `<itunes:subtitle>修订于第 ${this.epoch} 轮同步</itunes:subtitle>`
         : "";
@@ -174,7 +249,7 @@ class FeedState {
     </item>`);
     }
     return `<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:atom="http://www.w3.org/2005/Atom">
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
   <channel>
     <title>${esc(this.spec.title ?? this.slug)}</title>
     <link>http://127.0.0.1:${port}/page/${esc(this.slug)}</link>
@@ -198,6 +273,7 @@ function main() {
     options: {
       scenario: { type: "string", required: true },
       state: { type: "string", required: true },
+      mirror: { type: "string" },
       port: { type: "string", default: String(RSS_PORT_DEFAULT) },
     },
   });
@@ -211,8 +287,28 @@ function main() {
 
   const baseTimeMs = new Date(scenario.baseTime).getTime();
   if (!Number.isFinite(baseTimeMs)) throw new Error("scenario.baseTime is not a valid date");
-  const feeds = new Map(scenario.podcasts.map((spec) => [spec.slug, new FeedState(
-    spec, baseTimeMs, scenario.timezoneOffsetMinutes)]));
+
+  // 镜像索引：podcastId -> 条目数组（lib-<id> feed 使用）。
+  const mirrorByPodcast = new Map();
+  if (values.mirror) {
+    const rows = JSON.parse(readFileSync(values.mirror, "utf8"));
+    for (const row of rows) {
+      let list = mirrorByPodcast.get(row.p);
+      if (!list) { list = []; mirrorByPodcast.set(row.p, list); }
+      list.push(row);
+    }
+    let total = 0;
+    for (const list of mirrorByPodcast.values()) total += list.length;
+    console.error(`rss-server: mirror loaded for ${mirrorByPodcast.size} podcasts, ${total} episodes`);
+  }
+
+  const feeds = new Map(scenario.podcasts.map((spec) => {
+    const mirrorMatch = /^lib-(\d+)$/.exec(spec.slug);
+    const mirrorItems = values.mirror && mirrorMatch
+      ? (mirrorByPodcast.get(Number(mirrorMatch[1])) ?? [])
+      : null;
+    return [spec.slug, new FeedState(spec, baseTimeMs, scenario.timezoneOffsetMinutes, mirrorItems)];
+  }));
 
   // 恢复已持久化的 epoch 状态。
   const statePath = join(values.state, "feed-state.json");

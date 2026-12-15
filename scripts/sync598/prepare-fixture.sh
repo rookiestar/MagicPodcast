@@ -81,6 +81,15 @@ SQL
     sqlite3 "$out" -json \
       "SELECT id, title, (SELECT count(*) FROM episodes e WHERE e.podcast_id = p.id AND e.deleted_at IS NULL) AS episodes FROM podcasts p WHERE is_subscribed = 1 AND deleted_at IS NULL;" \
       > "$out.podcasts.json"
+
+    # 导出真实单集镜像（全字段）：lib-<id> feed 的既有条目沿用真实 guid/标题/
+    # 发布时间/描述/内容/链接/音频/时长/图片/封装类型，保证首轮同步按 guid 命中
+    # 既有行且 episodeNeedsUpdate 逐字段相等（零写入）；advance 追加合成新集、
+    # 按比例换音频地址制造实质更新。
+    sqlite3 "$out" -json \
+      "SELECT podcast_id AS p, guid AS g, title AS t, strftime('%s', published_date) * 1000 AS d, medium_url AS a, enclosure_length AS l, enclosure_type AS e, show_notes AS n, content AS c, link AS k, image_url AS i, duration AS u FROM episodes WHERE deleted_at IS NULL AND guid IS NOT NULL AND guid != '' ORDER BY podcast_id, published_date DESC;" \
+      > "$out.episodes.json"
+    echo "derive-load: mirror episodes -> $out.episodes.json"
     node -e '
       const fs = require("node:fs");
       const rows = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));

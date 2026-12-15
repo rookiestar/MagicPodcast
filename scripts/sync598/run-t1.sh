@@ -34,7 +34,7 @@ RSS="http://127.0.0.1:18730"
 export NODE_PATH="${NODE_PATH:-/tmp/persona-580-harness/node_modules}"
 export PERSONA_CHROMIUM="${PERSONA_CHROMIUM:-$HOME/Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell}"
 
-stack_boot() { # $1=db $2=scenario $3=rss-state(可选，缺省按演练名隔离)
+stack_boot() { # $1=db $2=scenario $3=rss-state(可选) $4=rss-mirror(可选)
   "$S/stack.sh" down --home "$STACK" >/dev/null 2>&1 || true
   sleep 1
   # 清理可能残留的监听（仅限本栈端口）
@@ -45,7 +45,7 @@ stack_boot() { # $1=db $2=scenario $3=rss-state(可选，缺省按演练名隔�
   sleep 1
   # 输出重定向到文件：避免后台常驻子进程继承管道导致外层 tail 永不 EOF。
   "$S/stack.sh" up --home "$STACK" --worktree "$WT" --db "$1" --scenario "$2" \
-    ${3:+--rss-state "$3"} </dev/null >"$STACK/boot.log" 2>&1
+    ${3:+--rss-state "$3"} ${4:+--rss-mirror "$4"} </dev/null >"$STACK/boot.log" 2>&1
   tail -2 "$STACK/boot.log"
 }
 
@@ -137,10 +137,33 @@ case "$phase" in
       --work-dir "$R/import33" --out "$R/import33/verify.json" --back-url "$BACK" --rss "$RSS"
     ;;
 
+  fault-drill)
+    # 「部分写入后失败」样本：断流样刊挂中途断流故障 → 同步记录失败 →
+    # 解除后再次同步追平。演示来源失败的保留原因与恢复路径。
+    stack_boot "$DBS/import33.sqlite" "$SCEN/import33.json" "$R/import33/rss-state"
+    curl -sf -m 10 -X POST "$RSS/admin/fault" \
+      -d '{"slug":"dropper-01","fault":"mid-stream-drop"}' >/dev/null
+    "$S/sync-all.sh" "$BACK" "$R/import33/fault-sync.json" || true
+    curl -sf -m 10 -X POST "$RSS/admin/fault" -d '{"slug":"dropper-01","fault":null}' >/dev/null
+    sleep 40
+    "$S/sync-all.sh" "$BACK" "$R/import33/fault-recovery.json" || true
+    node -e '
+      const fs = require("node:fs");
+      const failed = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      const recovered = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+      fs.writeFileSync(process.argv[3], JSON.stringify({
+        faultRound: failed.payload ?? failed,
+        recoveryRound: recovered.payload ?? recovered,
+        at: new Date().toISOString(),
+      }, null, 2));
+      console.error("fault-drill: recorded");
+    ' "$R/import33/fault-sync.json" "$R/import33/fault-recovery.json" "$R/import33/fault-drill.json"
+    ;;
+
   load-full)
     # 官方负载序列：一次启动内跑完 空闲→预热→日常→历史→结束后，
     # 保持进程内游标/ETag 状态（与 12-14 事件的长驻进程形态一致）。
-    stack_boot "$DBS/load.sqlite" "$SCEN/load-lib.json" "$R/load/rss-state"
+    stack_boot "$DBS/load.sqlite" "$SCEN/load-lib.json" "$R/load/rss-state" "$DBS/load.sqlite.episodes.json"
     echo "run-t1: [load-full] idle browse"
     node "$S/browse-baseline.mjs" --base-url "$FRONT" --label "load-idle" \
       --runs 20 --out "$R/load/browse-idle.json" >"$R/load/browse-idle.log" 2>&1
@@ -190,12 +213,12 @@ case "$phase" in
     profile="${phase#load-}"
     case "$profile" in
       idle)
-        stack_boot "$DBS/load.sqlite" "$SCEN/load-lib.json" "$R/load/rss-state"
+        stack_boot "$DBS/load.sqlite" "$SCEN/load-lib.json" "$R/load/rss-state" "$DBS/load.sqlite.episodes.json"
         node "$S/browse-baseline.mjs" --base-url "$FRONT" --label "load-idle" \
           --runs 20 --out "$R/load/browse-idle.json" >"$R/load/browse-idle.log" 2>&1
         ;;
       daily|history)
-        stack_boot "$DBS/load.sqlite" "$SCEN/load-lib.json" "$R/load/rss-state"
+        stack_boot "$DBS/load.sqlite" "$SCEN/load-lib.json" "$R/load/rss-state" "$DBS/load.sqlite.episodes.json"
         # 负载轮：先推进受控源（daily=每档+2新/+15修订+换址；history=全量+2新/+40修订/换址）
         node "$S/advance-load.mjs" --rss "$RSS" --scenario "$SCEN/load-lib.json" \
           --mode "$profile" --out "$R/load/advance-$profile.json"
@@ -214,7 +237,7 @@ case "$phase" in
         kill "$WATCH_PID" 2>/dev/null || true
         ;;
       after)
-        stack_boot "$DBS/load.sqlite" "$SCEN/load-lib.json" "$R/load/rss-state"
+        stack_boot "$DBS/load.sqlite" "$SCEN/load-lib.json" "$R/load/rss-state" "$DBS/load.sqlite.episodes.json"
         node "$S/browse-baseline.mjs" --base-url "$FRONT" --label "load-after" \
           --runs 20 --out "$R/load/browse-after.json" >"$R/load/browse-after.log" 2>&1
         ;;

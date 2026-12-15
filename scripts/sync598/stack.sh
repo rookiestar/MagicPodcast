@@ -118,7 +118,7 @@ port_free() {
 cmd="${1:-}"; shift || true
 case "$cmd" in
   up)
-    home=""; worktree=""; scenario=""; db=""; rss_state=""; rss_port=$PORTS_RSS_DEFAULT; back_port=$PORTS_BACK_DEFAULT; front_port=$PORTS_FRONT_DEFAULT
+    home=""; worktree=""; scenario=""; db=""; rss_state=""; rss_mirror=""; rss_port=$PORTS_RSS_DEFAULT; back_port=$PORTS_BACK_DEFAULT; front_port=$PORTS_FRONT_DEFAULT
     while [ $# -gt 0 ]; do
       case "$1" in
         --home) home="$2"; shift 2;;
@@ -126,6 +126,7 @@ case "$cmd" in
         --scenario) scenario="$2"; shift 2;;
         --db) db="$2"; shift 2;;
         --rss-state) rss_state="$2"; shift 2;;
+        --rss-mirror) rss_mirror="$2"; shift 2;;
         --rss-port) rss_port="$2"; shift 2;;
         --back-port) back_port="$2"; shift 2;;
         --front-port) front_port="$2"; shift 2;;
@@ -151,6 +152,7 @@ case "$cmd" in
     if [ -n "$scenario" ]; then
       node "$worktree/scripts/sync598/rss-server.mjs" \
         --scenario "$scenario" --state "$rss_state_dir" --port "$rss_port" \
+        ${rss_mirror:+--mirror "$rss_mirror"} \
         </dev/null >"$home/logs/rss.log" 2>&1 &
       echo $! > "$home/pids/rss.pid"
       disown $! 2>/dev/null || true
