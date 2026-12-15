@@ -206,6 +206,9 @@ export default function EpisodeCopilotPanel({
   const [evidence, setEvidence] = useState<EpisodeLibraryEvidence[]>([]);
   const [finding, setFinding] = useState<EpisodeCopilotStreamEvent["finding"]>();
   const [semanticStatus, setSemanticStatus] = useState<EpisodeCopilotStreamEvent["semantic_status"] | "reranking_unavailable">();
+  // #589: when the search examined more candidates than it returned, the
+  // reader is told how many were actually selected this round.
+  const [candidateCounts, setCandidateCounts] = useState<{ examined: number; selected: number } | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
   const [requestCanRetry, setRequestCanRetry] = useState(false);
   // A source check that finished after the reader moved on explains itself
@@ -340,6 +343,7 @@ export default function EpisodeCopilotPanel({
     setEvidence([]);
     setFinding(undefined);
     setSemanticStatus(undefined);
+    setCandidateCounts(null);
     setRequestError(null);
     setRequestCanRetry(false);
     setSourceNotice(null);
@@ -530,6 +534,13 @@ export default function EpisodeCopilotPanel({
       setEvidence(event.evidence ?? []);
       setFinding(event.finding);
       setSemanticStatus(event.reranking_status === "unavailable" ? "reranking_unavailable" : event.semantic_status);
+      setCandidateCounts(
+        typeof event.candidates_examined === "number" &&
+        typeof event.candidates_selected === "number" &&
+        event.candidates_examined > event.candidates_selected
+          ? { examined: event.candidates_examined, selected: event.candidates_selected }
+          : null,
+      );
       return;
     }
     if (event.type === "answer_delta") {
@@ -646,6 +657,7 @@ export default function EpisodeCopilotPanel({
     setEvidence([]);
     setFinding(undefined);
     setSemanticStatus(undefined);
+    setCandidateCounts(null);
     if (!preserveAnswer || request.target_person_id) setAnswer("");
     setPhase("waiting");
     setStatusMessage(
@@ -1165,6 +1177,11 @@ export default function EpisodeCopilotPanel({
 
             {sourceNotice && (
               <p className={styles.copilotNotice} role="status">{sourceNotice}</p>
+            )}
+            {candidateCounts && (
+              <p className={styles.copilotNotice} role="status">
+                本次从 {candidateCounts.examined} 条候选中选取了其中 {candidateCounts.selected} 条。
+              </p>
             )}
             {semanticStatus === "unavailable" && <p className={styles.copilotNotice}>本地语义检索暂时不可用，本次使用关键词检索。</p>}
             {semanticStatus === "reranking_unavailable" && <p className={styles.copilotNotice}>本次按关键词和语义匹配度展示出处，精排暂时不可用。</p>}

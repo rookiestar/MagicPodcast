@@ -136,8 +136,17 @@ func awaitSemantic(ctx context.Context, fetch func(context.Context) semanticRepl
 	}
 }
 
+// rankPayload builds the rerank request. The question and the reader's
+// selection travel in separate fields: a long selection must not crowd the
+// candidate passages out of the worker's model input.
+func rankPayload(request Request, docs []string, aliases map[string][]string, hints [2][]int) map[string]any {
+	return map[string]any{"op": "rerank", "query": request.Query, "query_context": request.QueryContext, "compare": request.CompareEpisodes, "passages": docs, "aliases": aliases, "facet_indices": hints}
+}
+
 func rankCandidates(ctx context.Context, rows []searchRow, request Request, socket string, coverage *Coverage, preview func(candidate) error) ([]candidate, error) {
-	query := strings.TrimSpace(request.Query)
+	// Retrieval keeps the merged text (the selection is understanding context
+	// and may carry recall terms); ranking and prompts keep them separate.
+	query := strings.TrimSpace(strings.Join([]string{request.Query, request.QueryContext}, "\n"))
 	tokens := tokenize(query)
 	phrases := quotedPhrases(query)
 	lexical := make([]candidate, 0, len(rows))
@@ -493,7 +502,7 @@ func rerankPassages(ctx context.Context, socket string, request Request, hits []
 			}
 		}
 	}
-	payload := map[string]any{"op": "rerank", "query": request.Query, "compare": request.CompareEpisodes, "passages": docs, "aliases": aliases, "facet_indices": hints}
+	payload := rankPayload(request, docs, aliases, hints)
 	if !request.CompareEpisodes {
 		var semantic []int
 		for i, c := range pool {

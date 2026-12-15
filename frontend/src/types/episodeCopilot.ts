@@ -165,6 +165,8 @@ export interface EpisodeCopilotStreamEvent {
   reranking_status?: "ready" | "unavailable";
   semantic_failure?: "timeout" | "unavailable";
   semantic_status?: "ready" | "partial" | "not_ready" | "unavailable";
+  candidates_examined?: number;
+  candidates_selected?: number;
   type: EpisodeCopilotEventType;
   stage?: string;
   message?: string;
