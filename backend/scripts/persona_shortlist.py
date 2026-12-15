@@ -61,17 +61,6 @@ class ShortlistReranker:
     # shown as a bare label.
     CONTEXT_MIN_TOKENS = 8
 
-    @classmethod
-    def build_prompt(cls, instruction, query, context, passage):
-        parts = [
-            f"<Instruct>: {instruction}",
-            f"<Query>: {query}",
-        ]
-        if context:
-            parts.append(f"<Context>: {context[:cls.CONTEXT_MAX_CHARS]}")
-        parts.append(f"<Document>: {passage}")
-        return "\n".join(parts)
-
     def encode_prompts(self, instruction, query, context, passages):
         """Token ids per passage, each segment truncated within its own budget.
 
