@@ -155,6 +155,8 @@ func TestEpisodeWriteFailureKeepsCursorAndRetriesWithoutDuplicates(t *testing.T)
 }
 
 func TestEpisodeCapTruncationDrainsTailOnNextSync(t *testing.T) {
+	// #603 T5：超窗来源在同一调用内自动续批补齐（乱序 1,201 集跨批自动
+	// 完成），游标只在全部条目成功提交后推进；再次同步零新增不虚增。
 	server := newCursorFeedServer(t, cursorFeedXML(4))
 	db := setupTestDB(t)
 	service, err := NewService(db, "")
@@ -167,23 +169,17 @@ func TestEpisodeCapTruncationDrainsTailOnNextSync(t *testing.T) {
 
 	first, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, capped)
 	require.NoError(t, err)
-	assert.Equal(t, 2, first.Created)
-	assert.True(t, first.Incomplete, "截断批次不得报为全部完成")
-	assert.Equal(t, 2, first.RemainingItems)
+	assert.Equal(t, 4, first.Created, "续批在同一调用内补齐超窗尾部")
+	assert.False(t, first.Incomplete, "续批完成即全部完成")
+	assert.Equal(t, 0, first.RemainingItems)
 	var refreshed models.Podcast
 	require.NoError(t, db.First(&refreshed, podcast.ID).Error)
-	assert.Nil(t, refreshed.LastEpisodeSyncAt, "截断批次不得推进游标")
+	require.NotNil(t, refreshed.LastEpisodeSyncAt, "全部提交后推进游标")
 
 	second, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, capped)
 	require.NoError(t, err)
-	assert.Equal(t, 2, second.Created, "下次同步补齐剩余条目")
+	assert.Equal(t, 0, second.Created, "重试不虚增")
 	assert.False(t, second.Incomplete)
-	require.NoError(t, db.First(&refreshed, podcast.ID).Error)
-	require.NotNil(t, refreshed.LastEpisodeSyncAt)
-
-	third, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, capped)
-	require.NoError(t, err)
-	assert.Equal(t, 0, third.Created)
 	var count int64
 	require.NoError(t, db.Model(&models.Episode{}).Where("podcast_id = ?", podcast.ID).Count(&count).Error)
 	assert.Equal(t, int64(4), count)

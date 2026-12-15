@@ -355,7 +355,11 @@ func SetupRouter(options ...Option) *gin.Engine {
 			sync.POST("/import/preview", middleware.RequestBodyLimit(middleware.DefaultUploadRequestLimitBytes), syncHandler.PreviewOPMLImport)        // 导入预览（只读，不写库）
 			sync.POST("/import", middleware.RequestBodyLimit(middleware.DefaultUploadRequestLimitBytes), syncOperation, syncHandler.ImportOPML)        // 导入OPML文件
 			sync.POST("/import-sse", middleware.RequestBodyLimit(middleware.DefaultUploadRequestLimitBytes), syncOperation, syncHandler.ImportOPMLSSE) // 导入OPML文件（SSE流式）
-			sync.POST("/subscriptions", syncOperation, syncHandler.SyncSubscriptions)                                                                  // 同步所有订阅
+			sync.POST("/subscriptions", syncOperation, syncHandler.SyncSubscriptions)                                                                  // 同步所有订阅（启动持久批量任务，#603）
+			sync.GET("/batch/latest", syncHandler.GetLatestSyncBatchTask)                                                                              // 最近一个同步批量任务
+			sync.GET("/batch/:id", syncHandler.GetSyncBatchTask)                                                                                        // 批量任务详情与逐档进度
+			sync.POST("/batch/:id/cancel", syncOperation, syncHandler.CancelSyncBatchTask)                                                              // 取消批量任务（保留已提交内容）
+			sync.POST("/batch/:id/retry", syncOperation, syncHandler.RetrySyncBatchTask)                                                                // 重试只补未完成档
 			sync.POST("/import/tasks/:id/retry", syncOperation, syncHandler.RetryImportTask)                                                           // 仅重试失败/待同步条目
 			sync.GET("/import/tasks/latest", syncHandler.GetLatestImportTask)                                                                          // 最近一次导入任务（页面恢复）
 			sync.GET("/import/tasks/:id", syncHandler.GetImportTaskStatus)                                                                             // 导入任务状态与逐条结果
@@ -521,6 +525,7 @@ func SetupRouter(options ...Option) *gin.Engine {
 					syncsvc.StartHistorySyncManager(db, syncService)
 					syncService.StartFeedReviews()
 				}
+				syncHandler.StartSyncBatchManager() // #603 T5：持久批量同步任务 runner
 				return workflowScheduler.Start()
 			}
 			if dependencies.startBackground != nil {

@@ -620,7 +620,9 @@ func TestManualHistorySyncTakesOverPausedWorkflowTask(t *testing.T) {
 	}
 }
 
-func TestHistorySyncStopsBetweenBatchesWhenCoverageDisabled(t *testing.T) {
+func TestHistorySyncContinuesWindowsToCompletion(t *testing.T) {
+	// #603 T5：超窗来源在同一轮内自动续批补齐（不再把尾部留给下一轮）。
+	// 覆盖门禁仍在任务领取/入队时把关；运行中途的覆盖变化不打断续批。
 	var enabled atomic.Bool
 	enabled.Store(true)
 	SetHistoryCoverageGuard(func(*gorm.DB, uint) bool { return enabled.Load() })
@@ -645,15 +647,14 @@ func TestHistorySyncStopsBetweenBatchesWhenCoverageDisabled(t *testing.T) {
 	m := newHistorySyncManager(db, svc)
 	m.processPodcast(p.ID)
 	require.NoError(t, db.First(&tasks[0], tasks[0].ID).Error)
-	require.Equal(t, models.HistorySyncStatusPending, tasks[0].Status)
-	require.EqualValues(t, 1000, countEpisodesForPodcast(t, db, p.ID))
-	enabled.Store(true)
-	// Already cached RSS can be read safely; if source is fetched again it still pauses
-	// only after its final batch, which is enough to complete the remaining 200.
-	m.processPodcast(p.ID)
-	require.NoError(t, db.First(&tasks[0], tasks[0].ID).Error)
 	require.Equal(t, models.HistorySyncStatusCompleted, tasks[0].Status)
 	require.EqualValues(t, 1200, countEpisodesForPodcast(t, db, p.ID))
+
+	// 覆盖关闭后重新入队不得再跑（门禁在领取时把关）。
+	require.NoError(t, db.Model(&tasks[0]).Update("status", models.HistorySyncStatusPending).Error)
+	m.processPodcast(p.ID)
+	require.NoError(t, db.First(&tasks[0], tasks[0].ID).Error)
+	require.Equal(t, models.HistorySyncStatusPending, tasks[0].Status, "覆盖关闭时不得领取执行")
 }
 
 func TestHistorySyncSweepAdvancesPastPausedTasks(t *testing.T) {

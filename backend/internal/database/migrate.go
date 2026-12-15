@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion = 41
+const CurrentSchemaVersion = 42
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -422,6 +422,20 @@ func migrationRegistry() []Migration {
 			},
 			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
 				{Operation: SchemaChangeCreateIndex, Table: "episodes", Object: models.EpisodeActiveLinkIndexName},
+			}},
+		},
+		{
+			Version:     42,
+			Name:        "sync-batch-tasks",
+			Description: "Persistent subscription-sync batch tasks for resumable/cancellable background sync (#603).",
+			Apply: func(db *gorm.DB) error {
+				// 新表无历史数据：旧库升级不回填（#603 AC2）。
+				return db.AutoMigrate(&models.SyncBatchTask{})
+			},
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeCreateTable, Table: "sync_batch_tasks"},
+				{Operation: SchemaChangeCreateIndex, Table: "sync_batch_tasks", Object: "idx_sync_batch_kind_status"},
+				{Operation: SchemaChangeCreateIndex, Table: "sync_batch_tasks", Object: "idx_sync_batch_tasks_instance_id"},
 			}},
 		},
 	}

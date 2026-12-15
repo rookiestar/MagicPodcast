@@ -19,6 +19,10 @@ import (
 
 const episodeGUIDLookupBatchSize = 500
 
+// maxEpisodeSyncWindows 单次调用内的续批防御上限（#603 T5）：1,201 集乱序
+// 来源 2 窗即可完成；40 窗（约 4 万条）只会在来源异常改写时触发。
+const maxEpisodeSyncWindows = 40
+
 // #602 T4 写让步节拍：SQLite 单连接运行时，不间断的逐行写入会让同一连接上
 // 排队的前台读饿死（T1 基线：持续写入期首页冷开 P95 超预算 +650ms）。
 // 每写 syncWriteYieldInterval 行让出连接 syncWriteYieldDuration，前台读的
@@ -310,21 +314,25 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 			result.Incomplete = true
 			break
 		}
-		if truncated && (result.Created > 0 || result.Updated > 0) {
-			// 本批仍有未处理条目且窗口产生了写入：游标不得越过未处理范围。
-			result.Incomplete = true
-			result.RemainingItems = len(items) - end
-			logger.Infof("   ⚠️  超过单次同步上限，本批处理 %d/%d 个，剩余 %d 个待下次同步",
-				end, len(items), result.RemainingItems)
-			break
-		}
 		if !truncated {
 			// 全部条目成功提交：以本次同步开始时间为游标推进点。
+			result.RemainingItems = 0
 			if err := s.refreshPodcastEpisodeSyncFieldsWithCursor(podcast, result, updateLastFetchedAt, cursor); err != nil {
 				result.Incomplete = true
 				return result, err
 			}
 			return result, nil
+		}
+		// #603 T5：窗口有写入也继续续批（乱序 1,201 集等超窗来源在同一
+		// 调用内自动完成，不再要求手动再同步一次）。窗口数受
+		// maxEpisodeSyncWindows 防御上限约束；写入让步（#602）保证续批
+		// 期间前台读不受饿。游标仍只在全部条目成功提交后推进。
+		result.RemainingItems = len(items) - end
+		if offset+windowSize >= maxEpisodeSyncWindows*windowSize {
+			logger.Infof("   ⚠️  续批达到防御上限 %d 窗，本批处理至 %d/%d，剩余 %d 个待下次同步",
+				maxEpisodeSyncWindows, end, len(items), result.RemainingItems)
+			result.Incomplete = true
+			break
 		}
 	}
 

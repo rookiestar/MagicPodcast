@@ -19,12 +19,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"os"
 )
 
 // SyncHandler 同步处理器
 type SyncHandler struct {
-	syncService *sync.Service
-	db          *gorm.DB
+	syncService  *sync.Service
+	db           *gorm.DB
+	batchManager *sync.SyncBatchManager
 }
 
 // NewSyncHandler 创建同步处理器
@@ -41,10 +43,22 @@ func NewSyncHandler() (*SyncHandler, error) {
 		return nil, fmt.Errorf("failed to create sync service: %w", err)
 	}
 
+	// #603 T5：持久批量任务管理器（进程单例，随后台启动）。
+	instanceID := fmt.Sprintf("boot-%d-%s", os.Getpid(), time.Now().Format("0102150405"))
+	batchManager := sync.NewSyncBatchManager(db, syncService, instanceID)
+
 	return &SyncHandler{
-		syncService: syncService,
-		db:          db,
+		syncService:  syncService,
+		db:           db,
+		batchManager: batchManager,
 	}, nil
+}
+
+// StartSyncBatchManager 启动批量任务 runner（router 装配后台时调用一次）。
+func (h *SyncHandler) StartSyncBatchManager() {
+	if h.batchManager != nil {
+		h.batchManager.Start()
+	}
 }
 
 // ImportOPMLRequest OPML导入请求
@@ -379,48 +393,34 @@ func (h *SyncHandler) SyncSubscriptions(c *gin.Context) {
 
 	logger.Info("开始同步所有订阅...")
 
-	result, err := h.syncService.SyncAllPodcasts()
-	if err != nil && result.TotalPodcasts == 0 {
-		// 整轮没有可表达的业务结果（基础设施故障）才走 HTTP 错误。
-		logger.Infof("同步失败: %v", err)
-		middleware.InternalErrorResponseWithCode(c, "SYNC_ERROR", fmt.Sprintf("同步失败: %v", err))
+	// #603 T5：同步已关注节目 = 持久批量任务。快速返回任务标识、范围与
+	// 是否复用；确认头（SYNC SUBSCRIPTIONS）与限流保持不变；结果经
+	// GET /api/v1/sync/batch 查询，SSE/普通入口共享同一任务。
+	if h.batchManager == nil {
+		middleware.InternalErrorResponseWithCode(c, "SYNC_BATCH_UNAVAILABLE", "同步批量任务管理器不可用")
 		return
 	}
+	task, reused, err := h.batchManager.StartBatchTask(models.SyncBatchTriggerManual)
 	if err != nil {
-		// 有节目未完成：HTTP 仍算完成（本轮已执行），业务结论单独表达（#601）。
-		logger.Infof("同步部分完成: %v", err)
+		logger.Errorf("启动同步批量任务失败: %v", err)
+		middleware.InternalErrorResponseWithCode(c, "SYNC_BATCH_START_ERROR", fmt.Sprintf("启动同步任务失败: %v", err))
+		return
 	}
-	if result.BusinessStatus == "" {
-		if result.FailedPodcasts > 0 || result.EpisodeErrors > 0 {
-			result.BusinessStatus = "partial"
-		} else {
-			result.BusinessStatus = "success"
-		}
+	message := "同步任务已排队，可关闭页面，结果稍后可查询"
+	if reused {
+		message = "已有进行中的同步任务，已复用"
 	}
+	logger.Infof("%s (task=%d total=%d)", message, task.ID, task.TotalPodcasts)
 
-	message := fmt.Sprintf("同步完成，获取 %d 个新单集", result.NewEpisodes)
-	if result.BusinessStatus == "partial" {
-		message = fmt.Sprintf("同步部分完成：%d 个节目未完成，已提交 %d 个新单集、%d 个更新，错误 %d 条",
-			result.FailedPodcasts, result.NewEpisodes, result.UpdatedEpisodes, result.EpisodeErrors)
-	}
-	logger.Infof("%s", message)
-
-	c.JSON(200, gin.H{
-		"success":          true,
-		"business_status":  result.BusinessStatus,
-		"message":          message,
-		"total_podcasts":   result.TotalPodcasts,
-		"success_count":    result.SuccessPodcasts,
-		"failed_count":     result.FailedPodcasts,
-		"skipped_count":    result.SkippedPodcasts,
-		"no_update_count":  result.NoUpdatePodcasts,
-		"restricted_count": result.AccessRestrictedPodcasts,
-		"new_episodes":     result.NewEpisodes,
-		"updated_episodes": result.UpdatedEpisodes,
-		"unchanged_episodes": result.UnchangedEpisodes,
-		"conflict_episodes":  result.ConflictEpisodes,
-		"episode_errors":     result.EpisodeErrors,
-		"errors":             result.Errors,
+	c.JSON(http.StatusOK, gin.H{
+		"success":         true,
+		"reused":          reused,
+		"task_id":         task.ID,
+		"status":          task.Status,
+		"total_podcasts":  task.TotalPodcasts,
+		"business_status": task.BusinessStatus,
+		"message":         message,
+		"data":            gin.H{"task_id": task.ID, "status": task.Status},
 	})
 }
 
