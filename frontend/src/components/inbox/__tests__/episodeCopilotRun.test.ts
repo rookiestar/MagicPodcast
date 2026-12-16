@@ -221,3 +221,35 @@ it("does not claim unused web stages ran for a persona answer", () => {
  const result=applyStreamEvent(createRunState(1000,true),{type:"complete",transcript_used:true,private_note_included:false},1100);
  expect(result.stages.filter((stage)=>["research_runtime","public_research"].includes(stage.id)).map((stage)=>stage.status)).toEqual(["skipped","skipped"]);
 });
+
+it("returns early composition to pending when a persona answer goes back to research", () => {
+  const stage = (id: string, state: string, ordinal: number) =>
+    statusEvent({
+      id: `stage:${id}`,
+      ordinal,
+      stage: id,
+      category: "stage",
+      state,
+      observed_at: "2026-09-06T12:00:00Z",
+    });
+  const status = (run: ReturnType<typeof createRunState>, id: string) =>
+    run.stages.find((entry) => entry.id === id)?.status;
+  let run = createRunState(0, true);
+  run = applyStreamEvent(run, stage("library_search", "started", 1), 10);
+  run = applyStreamEvent(run, stage("library_search", "completed", 2), 20);
+  // The coverage call starts composing, then finds a gap.
+  run = applyStreamEvent(run, stage("compose_answer", "started", 3), 30);
+  expect(status(run, "compose_answer")).toBe("running");
+  run = applyStreamEvent(run, stage("compose_answer", "updated", 4), 35);
+  run = applyStreamEvent(run, stage("research_runtime", "started", 5), 40);
+  expect(status(run, "research_runtime")).toBe("running");
+  expect(status(run, "compose_answer")).toBe("pending");
+  expect(run.stages.find((entry) => entry.id === "compose_answer")?.startedAt).toBeNull();
+  run = applyStreamEvent(run, stage("answer_runtime", "started", 6), 50);
+  // The real composition restarts with the first answer text.
+  run = applyAnswerDelta(run, 60);
+  expect(status(run, "answer_runtime")).toBe("done");
+  expect(status(run, "compose_answer")).toBe("running");
+  expect(run.stages.find((entry) => entry.id === "compose_answer")?.startedAt).toBe(60);
+  expect(run.stages.filter((entry) => entry.status === "running").map((entry) => entry.id)).toEqual(["compose_answer"]);
+});

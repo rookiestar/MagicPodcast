@@ -1,6 +1,7 @@
 package router
 
 import (
+	"magicpodcast/internal/airouting"
 	"os"
 	"time"
 
@@ -34,7 +35,10 @@ var globalScheduler *scheduler.Scheduler
 // 全局PromptManager实例（用于Prompt模板API）
 var globalPromptManager *llm.PromptManager
 
+func WithTrial(v *airouting.Live) Option { return func(d *routerDependencies) { d.trial = v } }
+
 type routerDependencies struct {
+	trial               *airouting.Live
 	searchReader        *gorm.DB
 	processingService   *processing.Service
 	processingCanceler  processing.RunCanceler
@@ -378,6 +382,7 @@ func SetupRouter(options ...Option) *gin.Engine {
 		// Workflow 路由
 		// 创建workflow执行器
 		db := database.GetDB()
+		handlers.RegisterGrantAdmin(v1, db, dependencies.trial)
 		syncService, err := syncsvc.NewService(db, workflowPodcastIndexPath(cfg))
 		if err != nil {
 			// sync service初始化失败不影响workflow handler创建

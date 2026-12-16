@@ -151,6 +151,40 @@ func TestPersonaStanceGateWithholdsReversedCitedSentences(t *testing.T) {
 	require.Equal(t, "照此推演他可能赞成加班【推演】。\n", out)
 }
 
+func TestSpokenFillersAreNotReportedSpeech(t *testing.T) {
+	person := uint(9)
+	for _, tc := range []struct {
+		utterance, quote, claim string
+		own                     bool
+	}{
+		{"就是说做产品最重要的是先听用户怎么用。", "做产品最重要的是先听用户怎么用", "做产品最重要的是先听用户怎么用。", true},
+		{"比如说我们当时先砍掉了一半功能。", "我们当时先砍掉了一半功能", "我们当时先砍掉了一半功能。", true},
+		{"你要说我最喜欢的诗人，大概是杜甫和李商隐。", "大概是杜甫和李商隐", "我最喜欢的诗人大概是杜甫和李商隐。", true},
+		{"坦白说这件事我们做错了。", "这件事我们做错了", "这件事我们做错了。", true},
+		{"说实话我不赞成无限制加班。", "我不赞成无限制加班", "我不赞成无限制加班。", true},
+		{"我倒觉得没有什么安全问题，我就是觉得很多东西变得不再稀缺了。", "我就是觉得很多东西变得不再稀缺了", "我觉得很多东西变得不再稀缺了。", true},
+		{"原因是说电商平台的交付是商品。", "电商平台的交付是商品", "电商平台的交付是商品。", true},
+		{"所以就是说，但是说绝大多数人其实安身立命都没什么问题。", "绝大多数人其实安身立命都没什么问题", "绝大多数人其实安身立命都没什么问题。", true},
+		// The filler does not hide another speaker or a reversed stance.
+		{"就是说主持人说加班没问题。", "加班没问题", "加班没问题。", false},
+		{"比如说他说加班没问题。", "加班没问题", "加班没问题。", false},
+		{"主持人说加班没问题。", "加班没问题", "加班没问题。", false},
+		{"坦白说我不赞成无限制加班。", "赞成无限制加班", "我赞成无限制加班。", false},
+		{"主持人问这个问题，加班没问题。", "加班没问题", "加班没问题。", false},
+		{"他的问题是说加班没问题。", "加班没问题", "加班没问题。", false},
+		{"他就是说加班没问题。", "加班没问题", "加班没问题。", false},
+		{"主持人的意思就是说加班没问题。", "加班没问题", "加班没问题。", false},
+		{"他要说加班没问题。", "加班没问题", "加班没问题。", false},
+		{"嘉宾也就是说加班没问题。", "加班没问题", "加班没问题。", false},
+		{"主持人问的是，就是说加班没问题。", "加班没问题", "加班没问题。", false},
+	} {
+		h := confirmedUtterance(tc.utterance)
+		h.PersonID = &person
+		a := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{{Answer: tc.claim, Quote: tc.quote, Source: 1}}}
+		require.Equal(t, tc.own, a.directAnswer(person, []contentsearch.Hit{h}) != "", tc.utterance)
+	}
+}
+
 func TestQuoteReportsOthersHandlesMultiByteVerbsWithoutPanic(t *testing.T) {
 	// The verb sits beyond the first handful of runes in the head, with a
 	// multi-byte prefix: byte/rune confusion must not panic or misread.
@@ -352,6 +386,9 @@ func TestComparisonQuestionStrongAndWeakCues(t *testing.T) {
 		{"weak with time reference", "你对远程办公的看法后来有变化吗？", true},
 		{"weak with episode reference", "这几期的观点分别是什么？那时候你还在职。", true},
 		{"double episode mention", "那期的说法和后来那集的说法一致吗？", true},
+		{"cross-instance reference with weak cue", "这两次分别关心什么？", true},
+		{"another-instance reference with weak cue", "另一次聊到项目时，你分别关心什么？", true},
+		{"other-person reference with weak cue", "另一位做产品的人怎么找机会？两边的侧重分别是什么？", true},
 		{"negatives: climate change", "他怎么看气候变化？", false},
 		{"negatives: separately list", "他把这几个观点分别展开讲了吗？", false},
 		{"negatives: compare two options", "他觉得 A 和 B 相比哪个好？", false},

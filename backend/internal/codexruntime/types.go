@@ -60,7 +60,10 @@ type ExecutionRequest struct {
 	ToolRestriction      *ToolRestriction
 	// ModelProfile optionally pins a trusted model configuration by stable
 	// catalog ID. Empty keeps the runtime default configuration.
-	ModelProfile ModelProfileID
+	ModelProfile     ModelProfileID
+	AnalysisProgress func(string, bool) `json:"-"`
+	OutputProgress   func()             `json:"-"`
+	Selection        *Selection         `json:"-"`
 }
 
 type ExecutionStatus string

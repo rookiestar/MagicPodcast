@@ -2388,6 +2388,21 @@
   color: #726e68;
 }
 
+.copilotFast {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 44px;
+  padding-inline: 6px;
+  cursor: pointer;
+  color: var(--editorial-ink, #28231e);
+  font: 500 13px/1.4 var(--font-sans);
+}
+
+.copilotFast input { width: 17px; height: 17px; accent-color: #ad4314; }
+.copilotFast span { color: #686259; font-weight: 400; }
+
 .copilotComposerControls {
   display: flex;
   align-items: center;

@@ -76,3 +76,38 @@ func ModelProfiles() []ModelProfile {
 	}
 	return profiles
 }
+
+// Selection is supplied only by the opt-in server router. The legacy catalog
+// stays active for callers that have not migrated. Never decode this from JSON.
+type Selection struct {
+	ID   ModelProfileID
+	Fast bool
+}
+
+const (
+	IdentityProfile  ModelProfileID = "identity"
+	SynthesisProfile ModelProfileID = "synthesis"
+)
+
+func (s Selection) Resolve() (ModelProfile, bool) {
+	p := ModelProfile{ID: s.ID, ServiceTierName: "Standard"}
+	switch s.ID {
+	case "quick", IdentityProfile:
+		p.Model, p.Effort = "gpt-6.1-terra", "medium"
+	case "balanced":
+		p.Model, p.Effort = "gpt-6.2-astra", "low"
+	case "deep":
+		p.Model, p.Effort = "gpt-6.3-astra", "medium"
+	case SynthesisProfile:
+		p.Model, p.Effort = "gpt-6.1-terra", "high"
+	default:
+		return ModelProfile{}, false
+	}
+	if s.Fast {
+		if s.ID == IdentityProfile || s.ID == SynthesisProfile {
+			return ModelProfile{}, false
+		}
+		p.ServiceTier, p.ServiceTierName = "priority", "Fast"
+	}
+	return p, true
+}

@@ -31,7 +31,7 @@ func newUploadContractRouter(t *testing.T, streaming bool) (*gin.Engine, *gorm.D
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.ImportTask{}))
+	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.ImportTask{}, &models.PodcastHistorySyncTask{}))
 	service, err := syncsvc.NewService(db, "")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })

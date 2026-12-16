@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion = 42
+const CurrentSchemaVersion = 43
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -426,6 +426,20 @@ func migrationRegistry() []Migration {
 		},
 		{
 			Version:     42,
+			Name:        "openai-usage-ledger",
+			Description: "Keep grant periods, reservations and reconciliation separate from subscription usage (#634).",
+			Apply:       applyAIUsageLedger,
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeCreateTable, Table: "ai_grants"},
+				{Operation: SchemaChangeCreateTable, Table: "ai_grant_snapshots"},
+				{Operation: SchemaChangeCreateTable, Table: "ai_attempts"},
+				{Operation: SchemaChangeCreateTable, Table: "ai_adjustments"},
+				{Operation: SchemaChangeCreateTable, Table: "ai_routes"},
+				{Operation: SchemaChangeCreateTable, Table: "ai_pauses"},
+			}},
+		},
+		{
+			Version:     43,
 			Name:        "sync-batch-tasks",
 			Description: "Persistent subscription-sync batch tasks for resumable/cancellable background sync (#603).",
 			Apply: func(db *gorm.DB) error {

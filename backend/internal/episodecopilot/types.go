@@ -32,6 +32,7 @@ type PreviousTurn struct {
 }
 
 type QuestionRequest struct {
+	Fast               bool
 	EpisodeID          uint
 	Question           string
 	Selection          string
@@ -50,6 +51,7 @@ type QuestionRequest struct {
 // ProfileDescriptor exposes the technical meaning of one runtime profile. The
 // mapping itself stays inside the runtime module; callers only render it.
 type ProfileDescriptor struct {
+	FastAvailable   bool   `json:"fast_available,omitempty"`
 	ID              string `json:"id"`
 	Model           string `json:"model"`
 	Effort          string `json:"effort"`
@@ -127,6 +129,8 @@ type StreamEvent struct {
 	Evidence            []contentsearch.Hit `json:"evidence,omitempty"`
 	SemanticFailure     string              `json:"semantic_failure,omitempty"`
 	SemanticStatus      string              `json:"semantic_status,omitempty"`
+	CandidatesExamined  int                 `json:"candidates_examined,omitempty"`
+	CandidatesSelected  int                 `json:"candidates_selected,omitempty"`
 	verifyEvidence      func(context.Context) bool
 	Type                EventType     `json:"type"`
 	Stage               string        `json:"stage,omitempty"`

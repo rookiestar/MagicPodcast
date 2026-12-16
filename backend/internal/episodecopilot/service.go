@@ -2,6 +2,7 @@ package episodecopilot
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"magicpodcast/internal/airouting"
 	"magicpodcast/internal/codexruntime"
 	"magicpodcast/internal/contentsearch"
 	"magicpodcast/internal/personidentity"
@@ -62,7 +64,19 @@ func WithClock(now func() time.Time) ServiceOption {
 	}
 }
 
+type routedQuestion struct {
+	task      airouting.Task
+	selection codexruntime.Selection
+	persona   bool
+}
+type questionKey struct{}
+
+func routed(ctx context.Context) bool { return ctx.Value(questionKey{}) != nil }
+
+func WithTrial(v *airouting.Live) ServiceOption { return func(s *Service) { s.trial = v } }
+
 type Service struct {
+	trial           *airouting.Live
 	comparisonDraft chan struct{}
 	retrievalMode   contentsearch.RetrievalMode
 	loader          ContextLoader
@@ -115,11 +129,23 @@ func (s *Service) ContextScope(
 	if episodeID == 0 {
 		return ContextScope{}, ErrInvalidQuestion
 	}
+	ctx = s.trial.Bind(ctx, "scope")
 	scope, err := s.loader.Describe(ctx, episodeID)
 	if err != nil {
 		return ContextScope{}, err
 	}
 	scope.Profiles = profileDescriptors()
+	if task, ok := airouting.FromContext(ctx); ok && task.Available != nil {
+		for i, old := range scope.Profiles {
+			sel := codexruntime.Selection{ID: codexruntime.ModelProfileID(old.ID)}
+			if !task.Available(sel) {
+				continue
+			}
+			profile, _ := sel.Resolve()
+			sel.Fast = true
+			scope.Profiles[i] = ProfileDescriptor{ID: old.ID, Default: old.Default, Model: profile.Model, Effort: profile.Effort, ServiceTierName: profile.ServiceTierName, FastAvailable: task.Available(sel)}
+		}
+	}
 	scope.DefaultProfileID = string(codexruntime.DefaultModelProfileID)
 	if err := s.attachPeople(ctx, &scope); err != nil {
 		return ContextScope{}, err
@@ -150,9 +176,20 @@ func (s *Service) Ask(
 	ctx context.Context,
 	request QuestionRequest,
 ) (<-chan StreamEvent, error) {
+	ctx = s.trial.Bind(ctx, "question/"+rand.Text())
 	normalized, err := normalizeQuestionRequest(request)
 	if err != nil {
 		return nil, err
+	}
+	sel := codexruntime.Selection{ID: codexruntime.ModelProfileID(normalized.ProfileID)}
+	if task, ok := airouting.FromContext(ctx); ok && task.Available != nil && task.Available(sel) {
+		sel.Fast = normalized.Fast
+		if sel.Fast && !task.Available(sel) {
+			return nil, ErrUnsupportedProfile
+		}
+		ctx = context.WithValue(ctx, questionKey{}, routedQuestion{task, sel, normalized.TargetPersonID != 0})
+	} else if normalized.Fast {
+		return nil, ErrUnsupportedProfile
 	}
 	episodeContext, err := s.loader.Load(
 		ctx,
@@ -255,6 +292,8 @@ func (s *Service) run(
 			// may select different episodes while this evidence is on screen.
 			event := withEvent(baseEvent, EventTypeEvidence, StageLibrarySearch, "")
 			event.SemanticStatus = coverage.Semantic
+			event.CandidatesExamined = coverage.CandidatesExamined
+			event.CandidatesSelected = coverage.CandidatesSelected
 			event.SemanticFailure = coverage.SemanticFailure
 			event.RerankingStatus = coverage.Reranking
 			event.Evidence = hits
@@ -339,7 +378,7 @@ func (s *Service) run(
 	const libraryOnlyLimitation = "库内证据已覆盖问题，未额外搜索网页。"
 	plainComparison := request.TargetPersonID != 0 && request.ProfileID == "balanced" && library.Coverage.Complete && request.Selection == "" && !request.IncludePrivateNote &&
 		(library.Coverage.Comparison == "refined" || library.Coverage.Comparison == "verified")
-	eligibleDraft := plainComparison && librarySufficient && librarySearchError == nil && library.Coverage.Comparison == "refined"
+	eligibleDraft := !routed(ctx) && plainComparison && librarySufficient && librarySearchError == nil && library.Coverage.Comparison == "refined"
 	answerRequest := func(evidence researchResult, sufficient bool) codexruntime.ExecutionRequest {
 		prompt := buildQuestionAnswerPrompt(request, episodeContext, personaPerson, library, evidence, sufficient)
 		if plainComparison && sufficient {
@@ -370,11 +409,23 @@ func (s *Service) run(
 	}
 	defer discardDraft()
 	var preparedAnswer string
+	compositionAnnounced := false
 	comparisonVerified := library.Coverage.Comparison == "verified" && library.Coverage.Complete && request.Selection == "" && !request.IncludePrivateNote
 	if comparisonVerified && librarySufficient && librarySearchError == nil {
 		preparedAnswer = comparisonAnswer
 	}
 	if request.TargetPersonID != 0 && librarySufficient && !comparisonVerified {
+		// When the coverage judgment also writes the answer, that model call
+		// is the reader's longest silent stretch, so it is shown as the
+		// composition stage. If the judgment finds the library insufficient
+		// the run moves back to research, and the page returns this stage to
+		// pending when the earlier stage starts.
+		if coverageComposesAnswer(request) {
+			if !activities.announce(ctx, events, baseEvent, s.now().UTC(), StageComposeAnswer, "started", "正在核对库内发言并组织回答…") {
+				return
+			}
+			compositionAnnounced = true
+		}
 		sufficient, answer, err := s.assessLibrary(ctx, request, personaPerson, library, workDir)
 		if err != nil {
 			code, message, retryable := classifyRuntimeError(err)
@@ -383,6 +434,17 @@ func (s *Service) run(
 		}
 		librarySufficient = sufficient
 		preparedAnswer = answer
+		if compositionAnnounced && answer == "" {
+			// Keep the activity log honest about where the run goes next.
+			next := "库内发言不足以直接回答，先补充检索公开资料…"
+			if sufficient {
+				next = "改由回答 Runtime 组织回答…"
+			}
+			if !activities.announce(ctx, events, baseEvent, s.now().UTC(), StageComposeAnswer, "updated", next) {
+				return
+			}
+			compositionAnnounced = false
+		}
 	}
 	skipResearch := request.TargetPersonID != 0 && librarySufficient && librarySearchError == nil
 	research := researchResult{}
@@ -618,13 +680,16 @@ func (s *Service) run(
 	answerReadyAt := time.Time{}
 	answerStart := s.now().UTC()
 	if preparedAnswer != "" {
+		if compositionAnnounced && !activities.announce(ctx, events, baseEvent, s.now().UTC(), StageComposeAnswer, "completed", "回答已组织完成") {
+			return
+		}
 		if !writeModelDelta(preparedAnswer) {
 			return
 		}
 	} else {
 		execution := pending
 		var err error
-		if execution == "" {
+		if execution == "" && !routed(ctx) {
 			var started codexruntime.ExecutionSnapshot
 			started, err = s.runtime.CreateExecution(ctx, answerRequest(research, librarySufficient))
 			execution = started.ID
@@ -635,39 +700,42 @@ func (s *Service) run(
 			return
 		}
 		pending = "" // consumeExecution now owns cancellation and cleanup.
-		final, deltas, err := s.consumeExecution(
-			ctx, execution,
-			writeModelDelta,
-			func(event codexruntime.Event) bool {
-				switch event.Type {
-				case codexruntime.EventStarted:
-					if answerReadyAt.IsZero() {
-						answerReadyAt = s.now().UTC()
-						return activities.announce(
-							ctx,
-							events,
-							baseEvent,
-							answerReadyAt,
-							StageAnswerRuntime,
-							"completed",
-							"回答 Runtime 已就绪",
-						)
-					}
-					return true
-				case codexruntime.EventProgress:
-					return activities.forward(
+		onAnswerEvent := func(event codexruntime.Event) bool {
+			switch event.Type {
+			case codexruntime.EventStarted:
+				if answerReadyAt.IsZero() {
+					answerReadyAt = s.now().UTC()
+					return activities.announce(
 						ctx,
 						events,
 						baseEvent,
-						StageComposeAnswer,
-						activityIDPrefixAnswer,
-						event,
+						answerReadyAt,
+						StageAnswerRuntime,
+						"completed",
+						"回答 Runtime 已就绪",
 					)
-				default:
-					return true
 				}
-			},
-		)
+				return true
+			case codexruntime.EventProgress:
+				return activities.forward(
+					ctx,
+					events,
+					baseEvent,
+					StageComposeAnswer,
+					activityIDPrefixAnswer,
+					event,
+				)
+			default:
+				return true
+			}
+		}
+		var final codexruntime.ExecutionSnapshot
+		var deltas int
+		if routed(ctx) {
+			final, deltas, err = s.execute(ctx, "answer", answerRequest(research, librarySufficient), writeModelDelta, onAnswerEvent)
+		} else {
+			final, deltas, err = s.consumeExecution(ctx, execution, writeModelDelta, onAnswerEvent)
+		}
 
 		if err != nil {
 			if ctx.Err() == nil {
@@ -857,8 +925,18 @@ func (s *Service) research(
 		ctx, cancel = context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
 	}
+	if routed(ctx) {
+		// Public research needs the question and public identity, never the
+		// transcript, private selection or a prior conversation.
+		episodeContext.Transcript = ""
+		episodeContext.ShowNotes = ""
+		episodeContext.PrivateNotes = ""
+		request.Selection = ""
+		request.SelectionSource = ""
+		request.PreviousTurn = nil
+	}
 	snapshot, _, err := s.execute(
-		ctx,
+		ctx, "research",
 		codexruntime.ExecutionRequest{
 			Kind:             codexruntime.ExecutionKindAssistant,
 			WorkingDirectory: workDir,
@@ -906,11 +984,33 @@ func (s *Service) research(
 }
 
 func (s *Service) execute(
-	ctx context.Context,
+	ctx context.Context, name string,
 	request codexruntime.ExecutionRequest,
 	onDelta func(string) bool,
 	onEvent func(codexruntime.Event) bool,
 ) (codexruntime.ExecutionSnapshot, int, error) {
+	if q, ok := ctx.Value(questionKey{}).(routedQuestion); ok {
+		deltas := 0
+		var delta func(string) error
+		if onDelta != nil {
+			delta = func(text string) error {
+				if !onDelta(text) {
+					return context.Canceled
+				}
+				deltas++
+				return nil
+			}
+		}
+		limit := int64(6144)
+		switch q.selection.ID {
+		case "quick":
+			limit = 2048
+		case "deep":
+			limit = 12288
+		}
+		raw, err := q.task.Execute(ctx, name, request, q.selection, q.persona, limit, delta)
+		return codexruntime.ExecutionSnapshot{Result: raw}, deltas, err
+	}
 	snapshot, err := s.runtime.CreateExecution(ctx, request)
 	if err != nil {
 		return codexruntime.ExecutionSnapshot{}, 0, err
@@ -1330,6 +1430,11 @@ func assistantText(result json.RawMessage) (string, error) {
 }
 
 func classifyRuntimeError(err error) (string, string, bool) {
+	for _, e := range []error{airouting.ErrFast, airouting.ErrPending, airouting.ErrPaused, airouting.ErrRevoked} {
+		if errors.Is(err, e) {
+			return "channel_unavailable", e.Error(), false
+		}
+	}
 	var runtimeErr *codexruntime.RuntimeError
 	if errors.As(err, &runtimeErr) {
 		switch runtimeErr.Code {

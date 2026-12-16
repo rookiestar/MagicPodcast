@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"magicpodcast/internal/airouting"
 	"magicpodcast/internal/codexruntime"
 	"magicpodcast/internal/contentsearch"
 	"magicpodcast/internal/personidentity"
@@ -71,12 +72,17 @@ func TestServicePersonaAskUsesLibraryFirstAndKeepsNoAtPath(t *testing.T) {
 	})
 	require.NoError(t, err)
 	var answer strings.Builder
+	var composeStates []string
 	for event := range events {
 		if event.Type == EventTypeAnswerDelta {
 			answer.WriteString(event.Message)
 		}
+		if event.Type == EventTypeStatus && event.Stage == StageComposeAnswer && event.Activity != nil && event.Activity.Category == activityCategoryStage {
+			composeStates = append(composeStates, event.Activity.State)
+		}
 		require.NotEqual(t, EventTypeError, event.Type)
 	}
+	require.Empty(t, composeStates, "a coverage call that writes no answer is not the composition stage")
 	require.Len(t, runtime.Requests(), 2)
 	require.Empty(t, runtime.Requests()[0].ToolRestriction.Allowed)
 	require.NotContains(t, runtime.Requests()[0].Prompt, "不要发送到网页搜索")
@@ -85,6 +91,28 @@ func TestServicePersonaAskUsesLibraryFirstAndKeepsNoAtPath(t *testing.T) {
 	require.NotNil(t, search.last.Filter.PersonID)
 	require.Equal(t, uint(9), *search.last.Filter.PersonID)
 	require.Equal(t, []uint{81, 82}, search.last.Scope.EpisodeIDs, "inspect library history even when the current episode has a topic hit")
+	t.Run("routed direct evidence skips web and drafting", func(t *testing.T) {
+		var stages []string
+		task := airouting.Task{ID: "turn", Authorized: func() bool { return true }, Available: func(codexruntime.Selection) bool { return true }, Dispatch: func(ctx context.Context, step airouting.Step) (o airouting.Outcome, e error) {
+			stages = append(stages, step.ID)
+			if !step.Persona || !step.Input.Selection.Fast {
+				t.Error("lost persona or fast selection")
+			}
+			o.Data = []byte(`{"sufficient":true,"gaps":[],"paragraphs":[{"answer":"我不赞成无限制加班。","source":1,"quote":"我不赞成无限制加班"}]}`)
+			return o, nil
+		}}
+		events, e := service.Ask(airouting.WithTask(context.Background(), task), QuestionRequest{EpisodeID: 81, TargetPersonID: 9, Question: "他对加班怎么看？", Fast: true})
+		require.NoError(t, e)
+		var body strings.Builder
+		for ev := range events {
+			require.NotEqual(t, EventTypeError, ev.Type)
+			if ev.Type == EventTypeAnswerDelta {
+				body.WriteString(ev.Message)
+			}
+		}
+		require.Equal(t, []string{"turn/coverage"}, stages)
+		require.Contains(t, body.String(), "[库内 S1]")
+	})
 	t.Run("answers simple questions in the coverage call", func(t *testing.T) {
 		rt := newFakeRuntime()
 		rt.coverageResult = json.RawMessage(`{"sufficient":true,"gaps":[],"paragraphs":[{"answer":"我不赞成无限制加班。","source":1,"quote":"我不赞成无限制加班"}]}`)
@@ -94,9 +122,28 @@ func TestServicePersonaAskUsesLibraryFirstAndKeepsNoAtPath(t *testing.T) {
 		require.NoError(t, err)
 		var body strings.Builder
 		complete := false
+		sawEvidence := false
+		var composeStart, composeDone *StreamEvent
+		var firstDeltaBeforeCompose bool
 		for ev := range events {
 			require.NotEqual(t, EventTypeError, ev.Type)
+			if ev.Type == EventTypeEvidence {
+				sawEvidence = true
+			}
+			if ev.Type == EventTypeStatus && ev.Stage == StageComposeAnswer && composeStart == nil {
+				cp := ev
+				composeStart = &cp
+				if firstDeltaBeforeCompose {
+					t.Errorf("compose status arrived after the answer text started")
+				}
+			} else if ev.Type == EventTypeStatus && ev.Stage == StageComposeAnswer && composeStart != nil && composeDone == nil {
+				cp := ev
+				composeDone = &cp
+			}
 			if ev.Type == EventTypeAnswerDelta {
+				if composeStart == nil {
+					firstDeltaBeforeCompose = true
+				}
 				body.WriteString(ev.Message)
 			}
 			if ev.Type == EventTypeComplete {
@@ -104,6 +151,10 @@ func TestServicePersonaAskUsesLibraryFirstAndKeepsNoAtPath(t *testing.T) {
 			}
 		}
 		require.True(t, complete)
+		require.True(t, sawEvidence, "evidence must be published before composition")
+		require.NotNil(t, composeStart, "the silent composition call must be announced to the reader")
+		require.Contains(t, composeStart.Message, "组织回答")
+		require.NotNil(t, composeDone, "the composition stage must close before the answer writes")
 		require.Len(t, rt.Requests(), 1)
 		require.Contains(t, body.String(), "我不赞成无限制加班。 [库内 S1]")
 		require.Contains(t, body.String(), "## 库内来源")
@@ -377,9 +428,20 @@ func TestPersonaTopicOverlapDoesNotOverrideCoverageAssessment(t *testing.T) {
 	require.NoError(t, err)
 	stream, err := service.Ask(context.Background(), QuestionRequest{EpisodeID: 81, TargetPersonID: 9, Question: "你对加班以及员工期权回购怎么看？"})
 	require.NoError(t, err)
+	// The coverage call may compose the answer, so it starts the composition
+	// stage. When it finds a gap the run returns to research; the page resets
+	// the composition stage to pending when the earlier stage starts.
+	var stages []string
 	for event := range stream {
 		require.NotEqual(t, EventTypeError, event.Type, event.Message)
+		if event.Type == EventTypeStatus && event.Activity != nil && event.Activity.Category == activityCategoryStage &&
+			(event.Stage == StageComposeAnswer || event.Stage == StageResearchRuntime) {
+			stages = append(stages, event.Stage+":"+event.Activity.State)
+		}
 	}
+	require.GreaterOrEqual(t, len(stages), 3)
+	require.Equal(t, []string{StageComposeAnswer + ":started", StageComposeAnswer + ":updated", StageResearchRuntime + ":started"}, stages[:3])
+	require.NotContains(t, stages, StageComposeAnswer+":completed", "no prepared answer was written")
 	requests := rt.Requests()
 	require.Len(t, requests, 3)
 	require.Contains(t, string(requests[0].OutputSchema), "sufficient")

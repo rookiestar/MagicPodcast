@@ -2,6 +2,7 @@ package personidentity
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"magicpodcast/internal/airouting"
 	"magicpodcast/internal/codexruntime"
 	"magicpodcast/internal/utils"
 )
@@ -25,6 +27,7 @@ const (
 // RuntimeSuggester uses the existing restricted Runtime. Evidence remains source data,
 // and only verbatim, located evidence is eligible for automatic identity binding.
 type RuntimeSuggester struct {
+	Trial        *airouting.Live
 	runtime      codexruntime.Runtime
 	workRoot     string
 	stallTimeout time.Duration
@@ -35,6 +38,7 @@ func NewRuntimeSuggester(runtime codexruntime.Runtime, workRoot string) *Runtime
 }
 
 func (s *RuntimeSuggester) Suggest(ctx context.Context, sources EpisodeSources) (Suggestions, error) {
+	ctx = s.Trial.Bind(ctx, fmt.Sprintf("identity/%d/%s/%s", sources.EpisodeID, sources.SourceVersion, rand.Text()))
 	sources.ShowNotes = utils.HTMLToMarkdown(sources.ShowNotes)
 	// One effective deadline: the caller's budget wins when it is tighter;
 	// the 150-second ceiling also applies to callers with a longer budget. This
@@ -114,6 +118,37 @@ func (s *RuntimeSuggester) execute(ctx context.Context, dir, prompt string, sche
 		OutputSchema:     schema,
 		ModelProfile:     identityModelProfile,
 		ToolRestriction:  &codexruntime.ToolRestriction{Allowed: []codexruntime.ToolCapability{}},
+	}
+	if task, ok := airouting.FromContext(ctx); ok {
+		observation.startRuntimeAttempt(codexruntime.IdentityProfile)
+		if observation != nil {
+			observation.runtimeProfile, _ = (codexruntime.Selection{ID: codexruntime.IdentityProfile}).Resolve()
+		}
+		defer observation.recordStreamEnd()
+		work, cancel := context.WithCancel(ctx)
+		defer cancel()
+		timeout := s.stallTimeout
+		if timeout <= 0 {
+			timeout = runtimeStallTimeout
+		}
+		timer := time.AfterFunc(timeout, cancel)
+		defer timer.Stop()
+		// Router callbacks run serially. Keep the outer deadline during
+		// reasoning, where the model may emit no text for a long interval.
+		active := map[string]bool{}
+		request.AnalysisProgress = func(id string, started bool) {
+			if started {
+				active[id] = true
+				timer.Stop()
+				return
+			}
+			delete(active, id)
+			if len(active) == 0 {
+				timer.Reset(timeout)
+			}
+		}
+		request.OutputProgress = func() { clear(active); timer.Reset(timeout) }
+		return task.Execute(work, "identity", request, codexruntime.Selection{ID: codexruntime.IdentityProfile}, false, 8192, nil)
 	}
 	result, err := s.executeAttempt(ctx, request)
 	var stall *runtimeStallError

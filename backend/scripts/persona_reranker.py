@@ -5,6 +5,8 @@ import re
 import threading
 
 UNSCORED_FACET = -1000.0
+# Characters of the reader's selection shown to either ranking model.
+CONTEXT_MAX_CHARS = 120
 WEIGHTS = "ced967c45fd1902eb92716c9ceeca7c95a936770ea9db611f5a841b926e33fbd"
 
 
@@ -102,9 +104,11 @@ class PassageReranker:
 
     def rank(self, request, check, preview=None):
         query = request["query"]
+        context = request.get("query_context", "")
         docs = request["passages"]
         if (
             not isinstance(query, str)
+            or not isinstance(context, str)
             or not isinstance(docs, list)
             or len(docs) > (192 if request.get("compare") else 96)
             or not all(isinstance(d, str) for d in docs)
@@ -123,7 +127,11 @@ class PassageReranker:
                 ]
                 return text + (" " + "、".join(terms[:8]) if terms else "")
 
-            scores = self.scores(enriched(query), docs, check)
+            # The selection says what "这里/这个" refers to. Only its head joins
+            # the question, so a long selection cannot crowd the passage out of
+            # the pair input. Facets stay derived from the question alone.
+            topic = query + ("\n" + context[:CONTEXT_MAX_CHARS] if context else "")
+            scores = self.scores(enriched(topic), docs, check)
             facets = comparison_facets(query) if request.get("compare") else []
             hints = request.get("facet_indices") or []
             full = sorted(range(len(docs)), key=scores.__getitem__, reverse=True)
@@ -150,7 +158,8 @@ class PassageReranker:
                 and "semantic_indices" in request
             ):
                 result["refined_order"] = self.shortlist.order(
-                    query, docs, full, request["semantic_indices"] or [], check, preview
+                    query, docs, full, request["semantic_indices"] or [], check,
+                    preview, context,
                 )
                 if self.device == "mps":
                     self.peak_driver_bytes = max(

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"magicpodcast/internal/airouting"
 	"net"
 	"net/http"
 	"os"
@@ -177,6 +178,8 @@ func main() {
 			logger.Fatalf("Failed to initialize Codex Runtime Host: %v", err)
 		}
 		processingRuntime = runtimeHost
+		trial := airouting.NewLive(db, runtimeHost, cfg.Processing.Runtime.WorkRoot, cfg.Processing.Runtime.HTTPSProxy)
+		routerOptions = append(routerOptions, router.WithTrial(trial))
 		runtimeAdapter, err := processing.NewLocalRuntimeAdapter(
 			runtimeHost,
 			cfg.Processing.Runtime.WorkRoot,
@@ -199,6 +202,7 @@ func main() {
 			logger.Fatalf("Failed to initialize Feishu Minutes adapter: %v", err)
 		}
 		minutesAdapter.SetSynthesis(runtimeAdapter)
+		minutesAdapter.Trial = trial
 		minutesAdapter.SetAudioPlanner(audioStore.PlanAudioParts)
 		audioRecovery, err := processing.NewFeishuDriveAudioRecovery(
 			db,
@@ -220,7 +224,9 @@ func main() {
 		if err != nil {
 			logger.Fatalf("Failed to initialize content search: %v", err)
 		}
-		personIdentity, err := personidentity.NewService(db, personidentity.NewRuntimeSuggester(runtimeHost, cfg.Processing.Runtime.WorkRoot), librarySearch)
+		suggester := personidentity.NewRuntimeSuggester(runtimeHost, cfg.Processing.Runtime.WorkRoot)
+		suggester.Trial = trial
+		personIdentity, err := personidentity.NewService(db, suggester, librarySearch)
 		if err != nil {
 			logger.Fatalf("Failed to initialize person identity: %v", err)
 		}
@@ -274,7 +280,7 @@ func main() {
 			copilotContextLoader,
 			runtimeHost,
 			cfg.Processing.Runtime.WorkRoot,
-			episodecopilot.WithLibrary(personIdentity, librarySearch),
+			episodecopilot.WithTrial(trial), episodecopilot.WithLibrary(personIdentity, librarySearch),
 		)
 		if err != nil {
 			logger.Fatalf("Failed to initialize episode Copilot: %v", err)

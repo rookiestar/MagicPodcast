@@ -353,6 +353,39 @@ describe("late citation checks keep independent rounds intact", () => {
     expect(screen.queryByRole("button", { name: /重试/ })).not.toBeInTheDocument();
   });
 
+  it("does not show a candidate-count notice even when the search was truncated", async () => {
+    copilotMocks.getPeople.mockResolvedValue(factsFor(202, "artifact-4", [fact(202, "artifact-4", 7)]));
+    const hitExtra = { ...hit201, fragment_order: 5, text: "另一条候选原话。" };
+    render(
+      <StrictMode>
+        <EpisodeCopilotPanel item={item} />
+      </StrictMode>,
+    );
+    const input = await screen.findByRole("textbox", { name: "向单集助手提问" });
+    fireEvent.change(input, { target: { value: "问：怎么复盘？" } });
+    fireEvent.click(screen.getByRole("button", { name: "提问" }));
+    await waitFor(() => expect(emitEvent).not.toBeNull());
+    const onEvent = emitEvent!;
+    const base = { transcript_used: true, private_note_included: false };
+    await act(async () => {
+      onEvent({
+        ...base,
+        type: "library_evidence",
+        semantic_status: "ready",
+        candidates_examined: 64,
+        candidates_selected: 10,
+        evidence: [hit201, hitExtra],
+      });
+    });
+    // The evidence itself still renders; only the count notice is gone.
+    expect(await screen.findByText(/另一条候选原话/)).toBeInTheDocument();
+    expect(screen.queryByText(/候选中选取/)).not.toBeInTheDocument();
+    await act(async () => {
+      onEvent({ ...base, type: "complete", message: "" });
+      releaseAsk!();
+    });
+  });
+
   it("reports a late network error without clearing or blocking the new round", async () => {
     let rejectFirstCheck: ((reason: unknown) => void) | undefined;
     copilotMocks.getPeople.mockImplementationOnce(

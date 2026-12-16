@@ -180,8 +180,24 @@ async function measure(context, trial, question, result) {
       { waitUntil: "domcontentloaded" },
     );
     const box = page.getByRole("textbox", { name: "向单集助手提问" });
-    await box.fill("@");
-    await page.locator("#copilot-person-option-" + question.person_id).click();
+    if (trial.profile) {
+      const label = {quick:"快速", balanced:"均衡", deep:"深度"}[trial.profile];
+      if (!label) throw Error("invalid profile");
+      await page.getByRole("button", {name:/回答档位：/}).click();
+      await page.getByRole("menuitemradio", {name:new RegExp(label)}).click();
+      await page.getByRole("button", {name:"回答档位："+label}).waitFor();
+    }
+    if (question.person_id) {
+      await box.fill("@");
+      await page.locator("#copilot-person-option-" + question.person_id).click();
+    } else if (!trial.profile) throw Error("missing target person");
+    if (question.history) {
+      await page.route("**/copilot/questions", route => {
+        const body = route.request().postDataJSON();
+        const [questionText, answer] = question.history;
+        return route.continue({postData: JSON.stringify({...body, previous_turn:{question:questionText,answer}})});
+      });
+    }
     if (question.selection) {
       const type = question.selection_source || "transcript";
       if (type === "transcript") {
@@ -676,7 +692,15 @@ try {
           ? devices["Pixel 7"]
           : { viewport: { width: 1440, height: 900 } },
       );
-      if (warm) warmContexts.set(key, context);
+      if (warm && trial.pair) {
+        // Resuming an interrupted pair: rewarm the page, never replay a model request.
+        const initial = await context.newPage();
+        await initial.goto(new URL("/episodes/" + question.episode_id + "?assistant=1", trial.origin).href);
+        await initial.getByRole("textbox", { name: "向单集助手提问" }).waitFor();
+        await initial.close();
+        trial.rewarmed = true;
+      }
+      if (warm || trial.pair) warmContexts.set(key, context);
     }
     const result = { ...trial, started_at: new Date().toISOString() };
     try {
@@ -688,7 +712,10 @@ try {
     } finally {
       if (trial.model_socket)
         result.model_after = await modelObservation(trial.model_socket);
-      if (!warm && browser.isConnected()) await context.close();
+      if ((trial.pair ? warm : !warm) && browser.isConnected()) {
+        await context.close();
+        if (trial.pair) warmContexts.delete(key);
+      }
     }
     appendFileSync(values.output, JSON.stringify(result) + "\n", {
       mode: 0o600,

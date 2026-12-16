@@ -30,6 +30,7 @@ func NewEpisodeCopilotHandler(
 }
 
 type episodeCopilotQuestionBody struct {
+	Fast               bool                           `json:"fast"`
 	Question           string                         `json:"question"`
 	Selection          string                         `json:"selection"`
 	SelectionSource    episodecopilot.SelectionSource `json:"selection_source"`
@@ -89,9 +90,9 @@ func (h *EpisodeCopilotHandler) Ask(c *gin.Context) {
 			Selection:          body.Selection,
 			SelectionSource:    body.SelectionSource,
 			IncludePrivateNote: body.IncludePrivateNote,
-			ProfileID:          body.ProfileID,
-			TargetPersonID:     body.TargetPersonID,
-			PreviousTurn:       body.PreviousTurn,
+			ProfileID:          body.ProfileID, Fast: body.Fast,
+			TargetPersonID: body.TargetPersonID,
+			PreviousTurn:   body.PreviousTurn,
 		},
 	)
 	if err != nil {

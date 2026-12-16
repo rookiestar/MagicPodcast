@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
+import ManagementNav from "@/components/layout/ManagementNav";
 import PageLayout from "@/components/layout/PageLayout";
 import ImportOpmlPanel from "@/components/import/ImportOpmlPanel";
 import ImportPageTabs, { type ImportTab } from "@/components/import/ImportPageTabs";
@@ -218,10 +219,11 @@ export default function ImportPageClient({ initialTab = "import" }: { initialTab
       rootClassName="editorial-page-shell rhythm-page-shell"
       className="import-page"
       toolbar={{
-        title: "导入/同步",
+        title: "管理",
         className: "editorial-page-toolbar",
       }}
     >
+      <ManagementNav current="/import" />
       <ImportPageContent initialTab={initialTab} />
     </PageLayout>
   );

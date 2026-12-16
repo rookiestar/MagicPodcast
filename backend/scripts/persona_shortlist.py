@@ -2,6 +2,8 @@
 
 import hashlib
 
+from persona_reranker import CONTEXT_MAX_CHARS
+
 WEIGHTS = "27cd75a405b9c1b46b59abfd88aaa209e6fed2a1972cde9b70e7659537c5e65b"
 INSTRUCTION = (
     "Retrieve a podcast quotation that directly answers the question about its speaker. "
@@ -44,6 +46,49 @@ class ShortlistReranker:
             add_special_tokens=False,
         )
 
+    # The reader's selection is kept in its own labelled segment with its own
+    # budget so a long selection cannot crowd the candidate passage out of
+    # the model input. The head carries what "这里/这个" refers to.
+    CONTEXT_MAX_CHARS = CONTEXT_MAX_CHARS
+    MAX_TOKENS = 384
+    # Tokens reserved for the candidate passage whatever the question and
+    # selection length (or the longest passage, if shorter); a long question
+    # must not truncate every passage to the same prefix and make different
+    # candidates score identically.
+    PASSAGE_MIN_TOKENS = 160
+    CONTEXT_MAX_TOKENS = 64
+    # Below this many selection tokens the background is dropped rather than
+    # shown as a bare label.
+    CONTEXT_MIN_TOKENS = 8
+
+    def encode_prompts(self, instruction, query, context, passages):
+        """Token ids per passage, each segment truncated within its own budget.
+
+        The instruction, question, selection and passage are encoded
+        separately. Every passage keeps PASSAGE_MIN_TOKENS (or all of the
+        longest passage, if shorter). The question comes next, and the
+        selection only takes what the question leaves: it explains what the
+        question refers to and must not cut the question itself. All
+        passages share the same question and selection, so their scores stay
+        comparable.
+        """
+        encode = lambda text: self.tokenizer(text, add_special_tokens=False)["input_ids"]
+        budget = self.MAX_TOKENS - len(self.prefix) - len(self.suffix)
+        head = encode(f"<Instruct>: {instruction}\n<Query>: ")
+        marker = encode("\n<Document>: ")
+        documents = [encode(passage) for passage in passages]
+        reserve = min(self.PASSAGE_MIN_TOKENS, max(map(len, documents), default=0))
+        room = budget - len(head) - len(marker) - reserve
+        question = encode(query)[: max(0, room)]
+        background = []
+        if context:
+            label = encode("\n<Context>: ")
+            space = min(self.CONTEXT_MAX_TOKENS, room - len(question)) - len(label)
+            if space >= self.CONTEXT_MIN_TOKENS:
+                background = label + encode(context[: self.CONTEXT_MAX_CHARS])[:space]
+        fixed = head + question + background + marker
+        return [fixed + document[: budget - len(fixed)] for document in documents]
+
     def order(
         self,
         query,
@@ -52,6 +97,7 @@ class ShortlistReranker:
         semantic_indices,
         connected,
         preview=None,
+        context="",
     ):
         if not isinstance(semantic_indices, list) or not all(
             type(i) is int and 0 <= i < len(passages) for i in semantic_indices
@@ -75,21 +121,14 @@ class ShortlistReranker:
                 + semantic_indices[:6]
             )
         )
-        return self.score_candidates(query, passages, selected, first_choices, connected, preview)
+        return self.score_candidates(query, passages, selected, first_choices, connected, preview, context)
 
-    def score_candidates(self, query, passages, selected, first_choices, connected, preview=None):
+    def score_candidates(self, query, passages, selected, first_choices, connected, preview=None, context=""):
         if not selected:
             return []
-        prompts = [
-            f"<Instruct>: {INSTRUCTION}\n<Query>: {query}\n<Document>: {passages[i]}"
-            for i in selected
-        ]
-        tokens = self.tokenizer(
-            prompts,
-            truncation=True,
-            max_length=384 - len(self.prefix) - len(self.suffix),
-            add_special_tokens=False,
-        )["input_ids"]
+        tokens = self.encode_prompts(
+            INSTRUCTION, query, context, [passages[i] for i in selected]
+        )
         sequences = [self.prefix + t + self.suffix for t in tokens]
         first = [selected.index(i) for i in first_choices if i in selected][:6]
         remaining = sorted(

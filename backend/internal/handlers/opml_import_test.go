@@ -33,7 +33,7 @@ func TestOPMLUploadRetainsUnavailableSubscription(t *testing.T) {
 			require.NoError(t, err)
 			sqlDB.SetMaxOpenConns(1)
 			defer sqlDB.Close()
-			require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.ImportTask{}))
+			require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.ImportTask{}, &models.PodcastHistorySyncTask{}))
 			service, err := syncsvc.NewService(db, "")
 			require.NoError(t, err)
 			defer service.Close()

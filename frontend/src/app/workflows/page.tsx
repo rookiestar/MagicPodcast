@@ -12,6 +12,7 @@ import { useWorkflows } from "@/hooks/useWorkflowSWR";
 import type { Workflow, WorkflowSortByType } from "@/types";
 import WorkflowActionMenu from "@/components/workflows/WorkflowActionMenu";
 import EditorialSortControls from "@/components/layout/EditorialSortControls";
+import ManagementNav from "@/components/layout/ManagementNav";
 import PageLayout from "@/components/layout/PageLayout";
 import PrefetchLink from "@/components/common/PrefetchLink";
 import { WorkflowStatusBadge } from "@/components/ui/StatusBadge";
@@ -158,7 +159,7 @@ export default function WorkflowsPage() {
       rootClassName="editorial-page-shell rhythm-page-shell"
       className="workflow-page wf-editorial"
       toolbar={{
-        title: "工作流管理",
+        title: "管理",
         description: workflows.length > 0 ? `${workflows.length} 个工作流` : undefined,
         rightContent: (
           <div className="flex items-center gap-3">
@@ -182,6 +183,7 @@ export default function WorkflowsPage() {
         className: "editorial-page-toolbar",
       }}
     >
+      <ManagementNav current="/workflows" />
       <div className="workflow-content py-6">
         {/* Error State */}
         {error && (
