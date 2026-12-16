@@ -30,7 +30,7 @@ test("Management manual calibration → Go → project ledger", async (t) => {
     args: ["--proxy-server=http://127.0.0.1:1"],
   });
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage({ hasTouch: true });
   page.setDefaultTimeout(10000);
   const posts = [];
   const port = process.env.MP_ADMIN_TEST_PORT || "3000";
@@ -101,8 +101,13 @@ test("Management manual calibration → Go → project ledger", async (t) => {
         await page
           .getByRole("menuitemradio", { name: new RegExp("^" + label + "：") })
           .click();
-        await fast.focus();
-        await page.keyboard.press("Space");
+        if (width === 1280) {
+          await fast.focus();
+          await page.keyboard.press("Space");
+        } else {
+          await fast.tap();
+        }
+        assert.match(await fast.ariaSnapshot(), /Fast 加速.*checked/);
         assert.equal(await fast.isChecked(), true);
         if (process.env.MP_ADMIN_SHOTS)
           await page.screenshot({
@@ -210,10 +215,20 @@ test("Management manual calibration → Go → project ledger", async (t) => {
   const enable = page.getByRole("button", { name: "启用 $3 试点" });
   assert.ok(await enable.isDisabled());
   const checks = page.getByRole("checkbox");
-  assert.equal(await checks.count(), 5);
-  for (const check of await checks.all()) await check.check();
+  assert.equal(await checks.count(), 13);
+  for (const check of (await checks.all()).slice(0, 5)) await check.check();
+  assert.ok(await enable.isDisabled());
+  const fastProfile = page.getByLabel("快速 Fast");
+  assert.ok(await fastProfile.isDisabled());
+  await page.getByLabel("快速 标准").check();
+  await fastProfile.check();
+  await page.getByLabel("快速 标准").uncheck();
+  assert.ok(!(await fastProfile.isChecked()));
+  assert.ok(await enable.isDisabled());
+  await page.getByLabel("人物识别 标准").check();
   await enable.click();
   await waitFor("已启用本期试点");
+  await page.getByText("本期已选组合 · 人物识别 标准").waitFor();
   await page.getByText("API 优先 · 订阅兜底").waitFor();
   await page.getByText("各入口累计用量与限制").click();
   await page.getByRole("button", { name: "单集助手限制为仅订阅" }).click();
@@ -268,9 +283,50 @@ test("Management manual calibration → Go → project ledger", async (t) => {
       PilotUsed: 2500000,
       Warning: true,
     };
-    state = { json: { snapshot: snap } };
+    state = {
+      json: {
+        snapshot: snap,
+        entries: [
+          {
+            Entry: "episode",
+            API: 1,
+            Subscription: 1,
+            Cost: 280000,
+            Switched: 0,
+            Pending: 0,
+          },
+        ],
+        speeds: [
+          {
+            Entry: "episode",
+            Profile: "balanced",
+            Channel: "API",
+            Fast: true,
+            Actual: "Standard",
+            Attempts: 1,
+          },
+          {
+            Entry: "episode",
+            Profile: "balanced",
+            Channel: "subscription",
+            Fast: true,
+            Actual: "unknown",
+            Attempts: 1,
+          },
+        ],
+      },
+    };
     await read.click();
     await page.getByText(/预算占用已达/).waitFor();
+    if (
+      !(await page
+        .locator("details")
+        .first()
+        .evaluate((el) => el.open))
+    )
+      await page.getByText("各入口累计用量与限制").click();
+    await page.getByText(/均衡 · API · 请求 Fast · 实际标准/).waitFor();
+    await page.getByText(/均衡 · 订阅 · 请求 Fast · 实际未知/).waitFor();
     await page.getByText(/待核账费用继续/).waitFor();
     await page.getByText("$0.50", { exact: true }).waitFor();
     state = {

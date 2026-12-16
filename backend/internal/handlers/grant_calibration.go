@@ -117,6 +117,7 @@ func (a *grantAdmin) handle(c *gin.Context) {
 		defer cancel()
 		if strings.HasSuffix(c.FullPath(), "/grant/approve") {
 			var in struct {
+				Profiles                                        []string
 				Observed                                        int64
 				Exclusive, NoPaid, Limits, PlanOnly, AcceptRisk bool
 			}
@@ -126,7 +127,7 @@ func (a *grantAdmin) handle(c *gin.Context) {
 				fail(400, "confirmation")
 				return
 			}
-			if a.ledger.Approve(ctx, in.Observed) != nil {
+			if a.ledger.Approve(ctx, in.Observed, in.Profiles...) != nil {
 				fail(409, "not_ready")
 				return
 			}
@@ -168,6 +169,16 @@ func (a *grantAdmin) handle(c *gin.Context) {
 		fail(503, "ledger")
 		return
 	}
+	speeds, err := a.ledger.Speeds(ctx)
+	if err != nil {
+		fail(503, "ledger")
+		return
+	}
+	profiles, err := a.ledger.ApprovedProfiles(ctx, g)
+	if err != nil {
+		fail(503, "ledger")
+		return
+	}
 	ready := a.ledger.TrialKey != ""
-	c.JSON(200, gin.H{"snapshot": snapshot, "configured": ready, "pilot": ready && g.TrialKey == a.ledger.TrialKey, "stops": stops, "entries": entries})
+	c.JSON(200, gin.H{"snapshot": snapshot, "configured": ready, "speeds": speeds, "profiles": profiles, "pilot": ready && len(profiles) > 0, "stops": stops, "entries": entries})
 }
