@@ -2,6 +2,7 @@
 
 import { IconInbox, IconSearch } from "@tabler/icons-react";
 import Link from "next/link";
+import { isManagementPath } from "./ManagementNav";
 import { usePathname } from "next/navigation";
 import type { MouseEventHandler } from "react";
 import useSWR from "swr";
@@ -12,8 +13,7 @@ const navItems = [
   { label: "首页", href: "/" },
   { label: "播客", href: "/podcasts" },
   { label: "标签", href: "/tags" },
-  { label: "工作流", href: "/workflows" },
-  { label: "导入", href: "/import" },
+  { label: "管理", href: "/admin" },
 ];
 
 interface AppNavbarProps {
@@ -25,6 +25,7 @@ interface AppNavbarProps {
 }
 
 function isCurrentPath(pathname: string, href: string) {
+  if (href === "/admin") return isManagementPath(pathname);
   if (href === "/") {
     return pathname === "/" || pathname.startsWith("/discovery");
   }

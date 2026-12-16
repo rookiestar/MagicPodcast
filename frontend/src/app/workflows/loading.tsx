@@ -5,7 +5,7 @@ export default function WorkflowsLoading() {
   return (
     <LoadingLayout
       tone="editorial"
-      title="自动化工作流"
+      title="管理"
       description="加载中..."
       rightContent={
         <div className="editorial-loading-block h-10 w-28 animate-pulse" />

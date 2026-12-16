@@ -182,6 +182,14 @@ func TestExportAndRefreshSanitizesAndDoesNotSwitchActiveProfile(t *testing.T) {
 			CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 		)`)
 	require.NoError(t, err)
+	_, err = sourceDB.Exec(`
+ INSERT INTO ai_grants VALUES ('g','org-private','proj_private',1,100,100,50,0,'TOP-SECRET-APPROVAL',0);
+ INSERT INTO ai_grant_snapshots VALUES (1,'g',1000,100,0,0);
+ INSERT INTO ai_attempts(id,grant_id,step,model,fast,pilot,price_version,reserved,created,state) VALUES ('a','g','s','m',0,1,'p',2,1,'sent');
+ INSERT INTO ai_routes(step,org,project,entry,profile,fast,created) VALUES ('s','org-private','proj_private','episode','quick',0,1);
+ INSERT INTO ai_adjustments VALUES('adj','g',1,'private','private',1);
+ INSERT INTO ai_pauses(scope,reason) VALUES ('operator','private');`)
+	require.NoError(t, err)
 	require.NoError(t, sourceDB.Close())
 	sourceHashBefore, err := SHA256File(sourcePath)
 	require.NoError(t, err)
@@ -198,6 +206,10 @@ func TestExportAndRefreshSanitizesAndDoesNotSwitchActiveProfile(t *testing.T) {
 	exportDB, err := sql.Open("sqlite3", "file:"+exported.DatabasePath+"?mode=ro")
 	require.NoError(t, err)
 	var sensitiveRows int
+	for _, table := range []string{"ai_routes", "ai_attempts", "ai_adjustments", "ai_grant_snapshots", "ai_grants", "ai_pauses"} {
+		require.NoError(t, exportDB.QueryRow("SELECT COUNT(*) FROM "+table).Scan(&sensitiveRows))
+		require.Zero(t, sensitiveRows, table)
+	}
 	require.NoError(t, exportDB.QueryRow("SELECT COUNT(*) FROM sync_configs").Scan(&sensitiveRows))
 	require.Zero(t, sensitiveRows)
 	var approvedBy string

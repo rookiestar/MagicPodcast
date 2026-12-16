@@ -263,6 +263,11 @@ export default function EpisodeCopilotPanel({
   const requestedProfile = routeState?.profile;
   const routeProfile = requestedProfile === "quick" || requestedProfile === "balanced" || requestedProfile === "deep" ? requestedProfile : null;
   const selectedProfileID = routeProfile ?? controlledProfileID ?? localSelectedProfileID;
+  const currentTier = selectedProfileID ?? scope?.default_profile_id;
+  const fastAvailable = scope?.profiles?.some(p => p.id === currentTier && p.fast_available);
+  const [fastTier, setFastTier] = useState<EpisodeCopilotProfileID | null>(null);
+  const fast = !!fastAvailable && fastTier === currentTier;
+  useEffect(() => { setFastTier(null); }, [currentTier, item.episode_id]);
   const invalidRouteProfile = Boolean(requestedProfile && scope && !(scope.profiles ?? []).some((profile) => profile.id === requestedProfile));
   const scopeGeneration = useRef(0);
   useUnsavedNavigation(question.trim().length > 0, (href) => episodeIDFromHref(href) === item.episode_id);
@@ -279,6 +284,7 @@ export default function EpisodeCopilotPanel({
     controlledRejectedProfileIDs ?? localRejectedProfileIDs;
 
   const selectProfile = (profileID: EpisodeCopilotProfileID) => {
+    if (profileID !== currentTier) setFastTier(null);
     setLocalSelectedProfileID(profileID);
     onSelectedProfileIDChange?.(profileID);
     if (routeState) updateQuery({ profile: profileID });
@@ -621,6 +627,7 @@ export default function EpisodeCopilotPanel({
       include_private_note:
         includePrivateNote && scope.private_note_available,
       profile_id: requestProfileID,
+      ...(fastAvailable ? { fast } : {}),
       ...(previousTurn ? { previous_turn: previousTurn } : {}),
       ...(targetPerson ? { target_person_id: targetPerson.id } : {}),
     };
@@ -1360,6 +1367,14 @@ export default function EpisodeCopilotPanel({
                   ))}
                 </ul>
               ) : null}
+              {fastAvailable && (
+                <label className={styles.copilotFast}>
+                  <input type="checkbox" aria-label="Fast 加速" disabled={isActive}
+                    checked={fast} onChange={event => setFastTier(event.target.checked && currentTier ? currentTier : null)} />
+                  Fast 加速
+                  <span>用量更高，切换档位后关闭</span>
+                </label>
+              )}
               <div className={styles.copilotComposerControls}>
                 <button
                   ref={contextMenu.triggerRef}

@@ -1,0 +1,147 @@
+.panel {
+  max-width: 680px;
+  margin: clamp(20px, 6vh, 64px) auto 48px;
+  color: var(--editorial-ink, #28231e);
+}
+.panel header,
+.row,
+.panel dl div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.panel header {
+  padding-bottom: 16px;
+  border-bottom: 2px solid;
+}
+.panel h2 {
+  font-size: 24px;
+}
+.panel header span,
+.panel p,
+.panel dt {
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--editorial-muted, #6f6559);
+}
+.row {
+  padding: 24px 0 18px;
+}
+.row strong {
+  display: block;
+  font-size: clamp(28px, 4vw, 40px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.row button {
+  min-height: 44px;
+}
+.panel dl div {
+  border-top: 1px solid var(--editorial-rule, #d8cfc0);
+  padding: 14px 0;
+}
+.panel dl {
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--editorial-rule, #d8cfc0);
+}
+.panel dd {
+  font-size: 15px;
+}
+
+.panel .alert:not(:empty) {
+  margin: 0 0 14px;
+  color: #923610;
+}
+.controls {
+  padding-top: 20px;
+  font-size: 14px;
+}
+.controls > div {
+  display: flex;
+  gap: 10px;
+  margin-top: 6px;
+}
+.controls input {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid #968676;
+  border-radius: 4px;
+  background: #fffaf2;
+  padding: 8px;
+  font-size: 16px;
+}
+.controls button {
+  min-height: 44px;
+  white-space: nowrap;
+}
+.details {
+  padding-block: 16px;
+  border-top: 1px solid var(--editorial-rule, #d8cfc0);
+}
+.details summary {
+  cursor: pointer;
+  padding: 10px 0;
+}
+.details .entry {
+  font-size: 16px;
+}
+.details p {
+  overflow-wrap: anywhere;
+}
+.manual {
+  display: grid;
+  gap: 16px;
+  padding: 16px 0;
+  border-top: 1px solid var(--editorial-rule, #d8cfc0);
+}
+.manual label {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+  min-width: 0;
+}
+.manual input {
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #968676;
+  background: #fffaf2;
+  border-radius: 4px;
+  font-size: 16px;
+  box-sizing: border-box;
+}
+.manual button {
+  justify-self: start;
+  min-height: 44px;
+}
+.manual a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.approval {
+  display: grid;
+  gap: 0.85rem;
+  margin-block: 1rem;
+  font-size: 0.94rem;
+  line-height: 1.55;
+}
+.approval label {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  cursor: pointer;
+}
+.approval input[type="checkbox"] {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.2rem;
+  appearance: auto;
+}
+.approval button {
+  justify-self: start;
+}

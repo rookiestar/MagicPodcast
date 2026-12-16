@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"magicpodcast/internal/airouting"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -50,6 +51,7 @@ type ReadyAudioLookup func(
 ) (path string, sha256 string, err error)
 
 type FeishuMinutesAdapter struct {
+	Trial      *airouting.Live
 	synthesis  RuntimeAdapter
 	planParts  func(context.Context, string) ([]audioPart, error)
 	renderPart func(context.Context, string, string, audioPart) error

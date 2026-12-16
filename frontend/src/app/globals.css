@@ -4499,6 +4499,38 @@ textarea.editorial-field {
   border-bottom: 2px solid #171717;
 }
 
+.management-nav {
+  justify-content: center;
+  border-bottom: 1px solid var(--editorial-rule);
+  margin-top: 6px;
+}
+
+.management-nav .editorial-tab:not(.is-active):not(:hover) {
+  color: #514a42;
+}
+
+.management-nav .editorial-tab {
+  margin-bottom: -1px;
+  font-size: 15px;
+  min-width: 72px;
+  justify-content: center;
+  padding-inline: clamp(10px, 3vw, 24px);
+}
+
+@media (max-width: 767px) {
+  .workflow-page .page-toolbar-mobile-main {
+    flex-basis: 64px;
+  }
+
+  .workflow-page .page-toolbar-mobile .editorial-btn--primary {
+    padding-inline: 10px;
+  }
+
+  .editorial-page-shell :is(.import-page, .workflow-page) > .editorial-page-toolbar {
+    top: 0;
+  }
+}
+
 .editorial-tab {
   min-height: 44px;
   display: inline-flex;

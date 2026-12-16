@@ -1,0 +1,67 @@
+package airouting
+
+import (
+	"github.com/stretchr/testify/require"
+	"magicpodcast/internal/aibudget"
+	"testing"
+	"time"
+)
+
+func TestControlledTrial(t *testing.T) {
+	r, s := setup(t)
+	now := time.Unix(20000, 0)
+	r.Now = func() time.Time { return now }
+	r.Ledger.Now = r.Now
+	r.Ledger.TrialKey = "test-scope"
+	live := newLive(r, t.TempDir())
+	l := r.Ledger
+	o := aibudget.Observation{Org: l.Org, Manual: true, Batch: "manual-400000", Observed: now.UnixMilli(), Expires: 400000000, Remaining: 29e6}
+	require.NoError(t, l.Calibrate(ctx, o, now, 0))
+	_, ok := FromContext(live.Bind(ctx, "first"))
+	require.False(t, ok)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed-1), aibudget.ErrDenied)
+	require.NoError(t, l.Approve(ctx, o.Observed))
+	task, ok := FromContext(live.Bind(ctx, "first"))
+	require.True(t, ok)
+	require.True(t, task.Available(*s.Input.Selection))
+	s.Grant = o.Batch
+	now = now.Add(13 * time.Hour)
+	out, e := r.Run(ctx, s)
+	require.NoError(t, e)
+	require.Equal(t, "api", out.Channel)
+	snap, e := l.Latest(ctx)
+	require.NoError(t, e)
+	require.False(t, snap.Stale)
+	require.Positive(t, snap.PilotUsed)
+	require.Equal(t, snap.Settled, snap.PilotUsed)
+	req := aibudget.Request{ID: "hold", Step: "hold", Grant: o.Batch, Model: "gpt-6.1-terra", InputLimit: 10, OutputLimit: 100}
+	require.ErrorIs(t, l.Reserve(ctx, req), aibudget.ErrDenied)
+	req.Pilot = true
+	require.NoError(t, l.Reserve(ctx, req))
+	now = time.Unix(400000-aibudget.TrialGuard, 0)
+	require.Error(t, l.Sent(ctx, req.ID))
+	require.NoError(t, l.ReleaseUnsent(ctx, req.ID))
+	s.ID = "cutoff"
+	out, e = r.Run(ctx, s)
+	require.NoError(t, e)
+	require.Equal(t, "subscription", out.Channel)
+	now = time.Unix(100000, 0)
+	s.ID = "too-large"
+	s.InputLimit = 190000
+	s.OutputLimit = 128000
+	out, e = r.Run(ctx, s)
+	require.NoError(t, e)
+	require.Equal(t, "subscription", out.Channel)
+	require.Equal(t, "budget", out.Reason)
+	require.NoError(t, l.PauseAPI(ctx, true))
+	require.ErrorIs(t, l.Approve(ctx, o.Observed), aibudget.ErrDenied)
+	s.ID = "stopped"
+	s.InputLimit = 1000
+	s.OutputLimit = 1000
+	out, e = r.Run(ctx, s)
+	require.NoError(t, e)
+	require.Equal(t, "subscription", out.Channel)
+	r.Ledger.TrialKey = "rotated"
+	_, ok = FromContext(live.Bind(ctx, "rotated"))
+	require.False(t, ok)
+}

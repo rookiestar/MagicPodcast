@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"magicpodcast/internal/airouting"
 	"magicpodcast/internal/codexruntime"
 	"magicpodcast/internal/contentsearch"
 	"magicpodcast/internal/personidentity"
@@ -90,6 +91,28 @@ func TestServicePersonaAskUsesLibraryFirstAndKeepsNoAtPath(t *testing.T) {
 	require.NotNil(t, search.last.Filter.PersonID)
 	require.Equal(t, uint(9), *search.last.Filter.PersonID)
 	require.Equal(t, []uint{81, 82}, search.last.Scope.EpisodeIDs, "inspect library history even when the current episode has a topic hit")
+	t.Run("routed direct evidence skips web and drafting", func(t *testing.T) {
+		var stages []string
+		task := airouting.Task{ID: "turn", Authorized: func() bool { return true }, Available: func(codexruntime.Selection) bool { return true }, Dispatch: func(ctx context.Context, step airouting.Step) (o airouting.Outcome, e error) {
+			stages = append(stages, step.ID)
+			if !step.Persona || !step.Input.Selection.Fast {
+				t.Error("lost persona or fast selection")
+			}
+			o.Data = []byte(`{"sufficient":true,"gaps":[],"paragraphs":[{"answer":"我不赞成无限制加班。","source":1,"quote":"我不赞成无限制加班"}]}`)
+			return o, nil
+		}}
+		events, e := service.Ask(airouting.WithTask(context.Background(), task), QuestionRequest{EpisodeID: 81, TargetPersonID: 9, Question: "他对加班怎么看？", Fast: true})
+		require.NoError(t, e)
+		var body strings.Builder
+		for ev := range events {
+			require.NotEqual(t, EventTypeError, ev.Type)
+			if ev.Type == EventTypeAnswerDelta {
+				body.WriteString(ev.Message)
+			}
+		}
+		require.Equal(t, []string{"turn/coverage"}, stages)
+		require.Contains(t, body.String(), "[库内 S1]")
+	})
 	t.Run("answers simple questions in the coverage call", func(t *testing.T) {
 		rt := newFakeRuntime()
 		rt.coverageResult = json.RawMessage(`{"sufficient":true,"gaps":[],"paragraphs":[{"answer":"我不赞成无限制加班。","source":1,"quote":"我不赞成无限制加班"}]}`)

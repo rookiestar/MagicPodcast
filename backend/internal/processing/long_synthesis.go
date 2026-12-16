@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"magicpodcast/internal/airouting"
+	"magicpodcast/internal/codexruntime"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,7 +43,8 @@ summary 用连贯的纯文本概括从开始到结尾的核心问题、证据、
 `
 
 func (a *FeishuMinutesAdapter) synthesize(ctx context.Context, request TranscriptionRequest, out *TranscriptionProgress) error {
-	if a.synthesis == nil {
+	ctx = a.Trial.Bind(ctx, fmt.Sprintf("synthesis/%d/%d", request.EpisodeID, request.RunID))
+	if _, routed := airouting.FromContext(ctx); !routed && a.synthesis == nil {
 		return NewAdapterError("episode_synthesis_unavailable", "整集提炼服务尚未配置，请在恢复后重新汇总", true)
 	}
 	// Manual retries have a new execution ID but share the original plan.
@@ -115,26 +118,57 @@ func (a *FeishuMinutesAdapter) synthesize(ctx context.Context, request Transcrip
 		fmt.Fprintf(&md, "\n## %s · %s\n\n%s\n", t.Title, episodeClock(ms), t.Body)
 	}
 	out.MinutesSummary = md.String()
-	out.SkillVersions["episode-synthesis"] = synthesisVersion
+	out.SkillVersions["episode-synthesis"] = synthesisRevision(ctx)
 	return ctx.Err()
+}
+
+func synthesisRevision(ctx context.Context) string {
+	if _, ok := airouting.FromContext(ctx); ok {
+		return synthesisVersion + "-terra61-high-standard"
+	}
+	return synthesisVersion
 }
 
 func (a *FeishuMinutesAdapter) synthesisCall(ctx context.Context, req TranscriptionRequest, dir, prompt string, refs map[int]bool) (synthesisResult, error) {
 	if err := ctx.Err(); err != nil {
 		return synthesisResult{}, err
 	}
-	key := digestBytes([]byte(synthesisVersion + "\n" + req.AudioDigest + "\n" + prompt))
+	task, routed := airouting.FromContext(ctx)
+	if routed && (task.Authorized == nil || !task.Authorized()) {
+		return synthesisResult{}, airouting.ErrRevoked
+	}
+	key := digestBytes([]byte(synthesisRevision(ctx) + "\n" + req.AudioDigest + "\n" + prompt))
 	path := filepath.Join(dir, "synthesis-"+key+".json")
 	if raw, err := readBoundedRegularFile(path, maxArtifactTextBytes); err == nil {
 		if result, ok := decodeSynthesis(raw, refs); ok {
 			return result, nil
 		}
 	}
-	res, err := a.synthesis.Execute(ctx, RuntimeRequest{RunID: req.RunID, EpisodeID: req.EpisodeID, PipelineVersion: req.PipelineVersion, Transcript: prompt, synthesisPrompt: prompt})
+	var res RuntimeResult
+	var err error
+	if routed {
+		root := dir
+		if a.Trial != nil {
+			root = a.Trial.WorkRoot
+		}
+		work, e := os.MkdirTemp(root, "synthesis-work-")
+		if e != nil {
+			return synthesisResult{}, e
+		}
+		defer os.RemoveAll(work)
+		var data json.RawMessage
+		data, err = task.Execute(ctx, "synthesis/"+key, codexruntime.ExecutionRequest{Kind: codexruntime.ExecutionKindEpisodeNotes, WorkingDirectory: work, Prompt: prompt, OutputSchema: synthesisOutputSchema, ToolRestriction: &codexruntime.ToolRestriction{}}, codexruntime.Selection{ID: codexruntime.SynthesisProfile}, false, 8192, nil)
+		res.EpisodeNotes = string(data)
+	} else {
+		res, err = a.synthesis.Execute(ctx, RuntimeRequest{RunID: req.RunID, EpisodeID: req.EpisodeID, PipelineVersion: req.PipelineVersion, Transcript: prompt, synthesisPrompt: prompt})
+	}
 	if ctx.Err() != nil {
 		return synthesisResult{}, ctx.Err()
 	}
 	if err != nil {
+		if routed {
+			return synthesisResult{}, NewAdapterError("episode_synthesis_paused", "整集提炼已暂停，保留已核实批次，请核账后再继续", false)
+		}
 		return synthesisResult{}, NewAdapterError("episode_synthesis_failed", "整集提炼暂未完成，请重试汇总，无需重新转写", true)
 	}
 	result, ok := decodeSynthesis([]byte(res.EpisodeNotes), refs)

@@ -274,7 +274,7 @@ func (s *Service) refineComparison(ctx context.Context, req QuestionRequest, sco
 		schema, prompt = pairedProofSchema, pairedProofPrompt
 	}
 	// Independent of the complete-answer verdict. Never delay that verdict for an excerpt.
-	if proofMode && show != nil {
+	if !routed(ctx) && proofMode && show != nil {
 		next := s.startComparisonFinding(work, req, proof)
 		if next != nil {
 			finish := watchComparisonFinding(work, cancel, next, initial, show)
@@ -291,7 +291,7 @@ func (s *Service) refineComparison(ctx context.Context, req QuestionRequest, sco
 			}()
 		}
 	}
-	result, _, err := s.execute(work, codexruntime.ExecutionRequest{Kind: codexruntime.ExecutionKindAssistant, WorkingDirectory: dir, ModelProfile: codexruntime.ModelProfileID(req.ProfileID), ToolRestriction: &codexruntime.ToolRestriction{Allowed: []codexruntime.ToolCapability{}}, OutputSchema: schema, Prompt: fmt.Sprintf(prompt, question, formatLibraryEvidence(proof), data)}, nil, nil)
+	result, _, err := s.execute(work, "comparison", codexruntime.ExecutionRequest{Kind: codexruntime.ExecutionKindAssistant, WorkingDirectory: dir, ModelProfile: codexruntime.ModelProfileID(req.ProfileID), ToolRestriction: &codexruntime.ToolRestriction{Allowed: []codexruntime.ToolCapability{}}, OutputSchema: schema, Prompt: fmt.Sprintf(prompt, question, formatLibraryEvidence(proof), data)}, nil, nil)
 	if err != nil {
 		return comparisonRefinement{hits: initial, status: "unavailable"}, ctx.Err()
 	}

@@ -4,7 +4,7 @@ export default function ImportLoading() {
   return (
     <LoadingLayout
       tone="editorial"
-      title="导入/同步"
+      title="管理"
       description="加载中..."
     >
       <div className="py-8">

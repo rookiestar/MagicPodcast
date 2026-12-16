@@ -89,7 +89,7 @@ func (s *Service) startComparisonFinding(parent context.Context, req QuestionReq
 			return
 		}
 		defer os.RemoveAll(dir)
-		response, _, err := s.execute(ctx, codexruntime.ExecutionRequest{
+		response, _, err := s.execute(ctx, "finding", codexruntime.ExecutionRequest{
 			Kind:             codexruntime.ExecutionKindAssistant,
 			WorkingDirectory: dir,
 			ModelProfile:     codexruntime.ModelProfileID(req.ProfileID),
