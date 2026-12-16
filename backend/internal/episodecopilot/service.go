@@ -574,6 +574,22 @@ func (s *Service) run(
 			s.now().UTC(),
 		)
 		verified := len(research.Resources)
+		// The web researcher cannot see local materials. Its free-text
+		// caveats cannot establish whether the episode has a transcript.
+		// Keep verified sources, and scope caveats to public evidence.
+		if routed(ctx) && request.TargetPersonID == 0 {
+			if verified == 0 {
+				research.Conflicts = nil
+				research.Limitations = []string{"公开检索未能独立核实本次问题，请以单集内部资料为准。"}
+			} else {
+				if len(research.Conflicts) > 0 {
+					research.Conflicts = []string{"公开资料可能存在分歧，请对照已列出的来源。"}
+				}
+				if len(research.Limitations) > 0 {
+					research.Limitations = []string{"公开资料仅供交叉核对，节目中的具体表述请以单集原文为准。"}
+				}
+			}
+		}
 		conflicts := len(research.Conflicts)
 		var sourceMessage string
 		sourceState := "completed"
@@ -935,12 +951,16 @@ func (s *Service) research(
 		request.SelectionSource = ""
 		request.PreviousTurn = nil
 	}
+	prompt := s.researchPrompt(request, episodeContext)
+	if routed(ctx) && request.TargetPersonID == 0 {
+		prompt += "\n本步骤只核查公开来源，单集内部资料由回答步骤单独读取。仅说明公开资料的限制，不推断单集是否有逐字稿、节目说明或选区。"
+	}
 	snapshot, _, err := s.execute(
 		ctx, "research",
 		codexruntime.ExecutionRequest{
 			Kind:             codexruntime.ExecutionKindAssistant,
 			WorkingDirectory: workDir,
-			Prompt:           s.researchPrompt(request, episodeContext),
+			Prompt:           prompt,
 			OutputSchema:     researchSchemaFor(request.TargetPersonID != 0),
 			ModelProfile:     codexruntime.ModelProfileID(request.ProfileID),
 			ToolRestriction: &codexruntime.ToolRestriction{

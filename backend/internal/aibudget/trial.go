@@ -51,14 +51,31 @@ func (l Ledger) Approve(ctx context.Context, observed int64, profiles ...string)
 			return ErrDenied
 		}
 	}
+	return l.approve(ctx, observed, profiles)
+}
+
+// ApproveProbes binds a new manual observation to the isolated pilot router.
+// No business selection is qualified. Never replace an active approval.
+func (l Ledger) ApproveProbes(ctx context.Context, observed int64) (Ledger, error) {
+	if l.TrialKey == "" {
+		return Ledger{}, ErrDenied
+	}
+	l.TrialKey = "probe/" + l.TrialKey
+	if err := l.approve(ctx, observed, nil); err != nil {
+		return Ledger{}, err
+	}
+	return l, nil
+}
+
+func (l Ledger) approve(ctx context.Context, observed int64, profiles []string) error {
 	if l.TrialKey == "" || observed <= 0 {
 		return ErrDenied
 	}
 	return l.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		q := tx.Exec(`UPDATE ai_grants SET trial_key=? WHERE trial_key<>? AND org=? AND project=? AND verified=0 AND frozen=0 AND expires>?
+		q := tx.Exec(`UPDATE ai_grants SET trial_key=? WHERE trial_key<>? AND (? OR trial_key='') AND org=? AND project=? AND verified=0 AND frozen=0 AND expires>?
  AND id=(SELECT grant_id FROM ai_grant_snapshots ORDER BY seq DESC LIMIT 1)
  AND ?=(SELECT observed FROM ai_grant_snapshots ORDER BY seq DESC LIMIT 1)
- AND NOT EXISTS(SELECT 1 FROM ai_pauses WHERE scope IN ('operator','calibration'))`, l.TrialKey, l.TrialKey, l.Org, l.Project, l.now()+TrialGuard, observed)
+ AND NOT EXISTS(SELECT 1 FROM ai_pauses WHERE scope IN ('operator','calibration'))`, l.TrialKey, l.TrialKey, len(profiles) > 0, l.Org, l.Project, l.now()+TrialGuard, observed)
 		if q.Error != nil {
 			return q.Error
 		}

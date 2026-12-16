@@ -56,3 +56,23 @@ func TestSubscriptionSelectionSDK(t *testing.T) {
 		}
 	}
 }
+
+func TestSubscriptionDeepTransientCatalog(t *testing.T) {
+	host, root := newFakeSDKHostForProfiles(t, map[string]string{"FAKE_CODEX_PARTIAL_FIRST": "1", "FAKE_CODEX_MODEL_CATALOG": `[{"model":"gpt-6.3-astra","efforts":["medium"],"tiers":["priority"]}]`})
+	for _, fast := range []bool{false, true} {
+		dir := newExecutionDir(t, root, "deep-recheck-")
+		ctx := context.Background()
+		snap, err := host.CreateExecution(ctx, ExecutionRequest{Kind: ExecutionKindAssistant, WorkingDirectory: dir, Prompt: "Check public evidence.", Selection: &Selection{ID: "deep", Fast: fast}, ToolRestriction: &ToolRestriction{Allowed: []ToolCapability{ToolWebSearch}}})
+		require.NoError(t, err)
+		events, err := host.SubscribeExecution(ctx, snap.ID)
+		require.NoError(t, err)
+		_ = collectEvents(events)
+		final, err := host.GetExecution(ctx, snap.ID)
+		require.NoError(t, err)
+		require.Equal(t, StatusCompleted, final.Status)
+		got := observedTurnParameters(t, dir)
+		require.Equal(t, "gpt-6.3-astra", got.Model)
+		require.Equal(t, "medium", got.Effort)
+		require.Equal(t, map[bool]string{true: "priority", false: ""}[fast], got.ServiceTier)
+	}
+}
