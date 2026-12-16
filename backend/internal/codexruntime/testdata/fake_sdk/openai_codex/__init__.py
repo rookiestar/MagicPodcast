@@ -103,6 +103,8 @@ class AsyncCodex:
 
     async def models(self, *, include_hidden=False):
         assert include_hidden is False
+        if os.environ.pop("FAKE_CODEX_PARTIAL_FIRST", ""):
+            return SimpleNamespace(data=[])
         return _fake_model_catalog()
 
     async def thread_start(
