@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-const SanitizerVersion = "v12"
+const SanitizerVersion = "v13"
 
 // Persona tables contain manual identity corrections and copies of transcripts.
 // Database-only snapshots remove them together with the processing artifact graph.
@@ -32,7 +32,7 @@ const SanitizerVersion = "v12"
 // 避免恢复开发数据时携带待执行的发现和补缺任务。
 // v39 snapshots discard processing events with their parent runs.
 // v40 adds a derived integer recency key from retained episode timestamps.
-const sanitizerSchemaFingerprint = "0c0d06b437566184fd6c2dfdc1516a55c6b02669467acc085f96d7019dfd9ac7"
+const sanitizerSchemaFingerprint = "42ffebb3120672ebb038a56d018db0ea3445419c3e7c1c1ff7dc3486e4f79be4"
 
 // v38 adds the reviewed partial ordering index for recent updates. It
 // indexes existing episode timestamps. v39 adds the event lookup index and
@@ -102,6 +102,9 @@ func SanitizeSnapshot(db *sql.DB) error {
 		`UPDATE podcast_alternative_feeds
 		 SET main_feed_url = '',
 		     alternative_feed_url = ''`,
+		// Schema 42 contains operational approvals, account identifiers and spending history.
+		"DELETE FROM ai_routes", "DELETE FROM ai_attempts", "DELETE FROM ai_adjustments",
+		"DELETE FROM ai_grant_snapshots", "DELETE FROM ai_pauses", "DELETE FROM ai_grants",
 		"DELETE FROM podcast_feed_reviews",
 		"DELETE FROM feed_snapshots",
 		// Processing rows and their schedule history reference local artifact
