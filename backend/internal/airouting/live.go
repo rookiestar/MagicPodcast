@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gorm.io/gorm"
@@ -50,7 +51,7 @@ func NewLive(db *gorm.DB, runtime codexruntime.Runtime, root, proxy string) *Liv
 	if !strings.HasPrefix(key, "sk-proj-") || len(key) < 30 || strings.ContainsAny(key, " \r\n\t") {
 		return nil
 	}
-	l.TrialKey = fmt.Sprintf("%x", sha256.Sum256([]byte("trial-v1\x00"+l.Org+"\x00"+l.Project+"\x00"+key)))
+	l.TrialKey = fmt.Sprintf("%x", sha256.Sum256([]byte("trial-v2\x00"+l.Org+"\x00"+l.Project+"\x00"+key)))
 	client, err := openairesponses.NewScoped(key, l.Org, l.Project, proxy)
 	if err != nil || l.Recover(context.Background()) != nil {
 		return nil
@@ -66,6 +67,14 @@ func newLive(r *Router, root string) *Live {
 			return Policy{}
 		}
 		sel := *s.Input.Selection
+		allowed, e := l.ApprovedProfiles(context.Background(), g)
+		key := string(sel.ID)
+		if sel.Fast {
+			key += "-fast"
+		}
+		if e != nil || !slices.Contains(allowed, key) {
+			return Policy{}
+		}
 		return Policy{Mode: "enabled", Grant: g, ProjectLimit: aibudget.TrialLimit, KeyLimit: aibudget.TrialLimit, Dedicated: true, HardLimitsEnforced: true, RechargeOff: true, NoPurchasedBalance: true, SharedSpendBounded: true, PlanOnly: true, Verified: map[Capability]bool{{"api", sel}: true, {"subscription", sel}: true}}
 	}
 	return &Live{router: r, WorkRoot: root}
@@ -78,6 +87,15 @@ func (v *Live) Bind(ctx context.Context, id string) context.Context {
 	g, err := v.router.Ledger.Trial(ctx)
 	if err != nil || g.TrialKey == "" || g.TrialKey != v.router.Ledger.TrialKey {
 		return ctx
+	}
+	allowed, e := v.router.Ledger.ApprovedProfiles(ctx, g)
+	if e != nil || len(allowed) == 0 {
+		return ctx
+	}
+	for _, background := range []string{"identity", "synthesis"} {
+		if strings.HasPrefix(id, background+"/") && !slices.Contains(allowed, background) {
+			return ctx
+		}
 	}
 	return v.router.Bind(ctx, id, g.ID, func() bool { return ctx.Err() == nil }, func(req codexruntime.ExecutionRequest) int64 {
 		// Byte fallback bounds text tokens. Include escaped schema and framing.

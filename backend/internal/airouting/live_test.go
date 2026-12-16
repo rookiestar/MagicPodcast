@@ -3,6 +3,7 @@ package airouting
 import (
 	"github.com/stretchr/testify/require"
 	"magicpodcast/internal/aibudget"
+	"magicpodcast/internal/codexruntime"
 	"testing"
 	"time"
 )
@@ -19,11 +20,21 @@ func TestControlledTrial(t *testing.T) {
 	require.NoError(t, l.Calibrate(ctx, o, now, 0))
 	_, ok := FromContext(live.Bind(ctx, "first"))
 	require.False(t, ok)
-	require.ErrorIs(t, l.Approve(ctx, o.Observed-1), aibudget.ErrDenied)
-	require.NoError(t, l.Approve(ctx, o.Observed))
+	require.ErrorIs(t, l.Approve(ctx, o.Observed), aibudget.ErrDenied)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed, "quick-fast"), aibudget.ErrDenied)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed, "ultrafast"), aibudget.ErrDenied)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed, "quick", "quick"), aibudget.ErrDenied)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed-1, "balanced"), aibudget.ErrDenied)
+	require.NoError(t, l.Approve(ctx, o.Observed, "balanced", "balanced-fast", "quick"))
 	task, ok := FromContext(live.Bind(ctx, "first"))
 	require.True(t, ok)
 	require.True(t, task.Available(*s.Input.Selection))
+	require.False(t, task.Available(codexruntime.Selection{ID: "quick", Fast: true}))
+	require.True(t, task.Available(codexruntime.Selection{ID: "quick"}))
+	require.False(t, task.Available(codexruntime.Selection{ID: "deep"}))
+	_, bound := FromContext(live.Bind(ctx, "identity/one"))
+	require.False(t, bound)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed, "deep"), aibudget.ErrDenied)
 	s.Grant = o.Batch
 	now = now.Add(13 * time.Hour)
 	out, e := r.Run(ctx, s)
@@ -54,13 +65,24 @@ func TestControlledTrial(t *testing.T) {
 	require.Equal(t, "subscription", out.Channel)
 	require.Equal(t, "budget", out.Reason)
 	require.NoError(t, l.PauseAPI(ctx, true))
-	require.ErrorIs(t, l.Approve(ctx, o.Observed), aibudget.ErrDenied)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed, "balanced"), aibudget.ErrDenied)
 	s.ID = "stopped"
 	s.InputLimit = 1000
 	s.OutputLimit = 1000
 	out, e = r.Run(ctx, s)
 	require.NoError(t, e)
 	require.Equal(t, "subscription", out.Channel)
+	speeds, e := l.Speeds(ctx)
+	require.NoError(t, e)
+	require.ElementsMatch(t, []aibudget.SpeedSummary{
+		{Entry: "episode", Profile: "balanced", Fast: true, Channel: "API", Actual: "Standard", Attempts: 1},
+		{Entry: "episode", Profile: "balanced", Fast: true, Channel: "subscription", Actual: "unknown", Attempts: 3},
+	}, speeds)
+	other := l
+	other.Project = "not-bound"
+	rows, e := other.Speeds(ctx)
+	require.NoError(t, e)
+	require.Empty(t, rows)
 	r.Ledger.TrialKey = "rotated"
 	_, ok = FromContext(live.Bind(ctx, "rotated"))
 	require.False(t, ok)

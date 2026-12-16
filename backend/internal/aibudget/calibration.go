@@ -164,3 +164,22 @@ func (l Ledger) Entries(ctx context.Context) ([]EntrySummary, error) {
  LEFT JOIN ai_attempts a ON a.id=r.step GROUP BY n.entry ORDER BY n.entry`, entryNames[0], entryNames[1], entryNames[2], entryNames[3], l.Org, l.Project).Scan(&entries).Error
 	return entries, err
 }
+
+// SpeedSummary reports only aggregated attempts. A subscription execution
+// has no speed receipt, even when Fast was requested.
+type SpeedSummary struct {
+	Entry, Profile, Channel, Actual string
+	Fast                            bool
+	Attempts                        int64
+}
+
+func (l Ledger) Speeds(ctx context.Context) ([]SpeedSummary, error) {
+	var rows []SpeedSummary
+	err := l.DB.WithContext(ctx).Raw(`WITH scoped AS (
+ SELECT entry,profile,fast,api,subscription,actual_tier FROM ai_routes WHERE org=? AND project=?
+ ), attempts AS (
+ SELECT entry,profile,fast,'API' channel,CASE actual_tier WHEN 'default' THEN 'Standard' WHEN 'fast' THEN 'Fast' WHEN 'priority' THEN 'Fast' ELSE 'unknown' END actual FROM scoped WHERE api!='skipped'
+ UNION ALL SELECT entry,profile,fast,'subscription','unknown' FROM scoped WHERE subscription!='skipped'
+ ) SELECT entry,profile,fast,channel,actual,COUNT(*) attempts FROM attempts GROUP BY entry,profile,fast,channel,actual ORDER BY entry,profile,fast,channel,actual`, l.Org, l.Project).Scan(&rows).Error
+	return rows, err
+}

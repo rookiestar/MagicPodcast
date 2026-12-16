@@ -98,7 +98,7 @@ func (r *Router) admit(grant, model, entry string) (string, error) {
 		Reason, Scope string
 		UntilUnix     int64
 	}
-	db := r.Ledger.DB.Raw(`SELECT * FROM ai_pauses WHERE (scope NOT LIKE 'entry/%' OR scope=?) AND (scope NOT LIKE 'grant/%' OR scope=?)
+	db := r.Ledger.DB.Raw(`SELECT * FROM ai_pauses WHERE scope NOT LIKE 'qualification/%' AND (scope NOT LIKE 'entry/%' OR scope=?) AND (scope NOT LIKE 'grant/%' OR scope=?)
  AND (scope NOT LIKE 'model/%' OR scope=?) AND (scope!='rate' OR until_unix>?)
  ORDER BY until_unix LIMIT 1`, "entry/"+entry, "grant/"+grant, "model/"+model, r.now().Unix()).Scan(&p)
 	if db.Error != nil {

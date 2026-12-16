@@ -11,6 +11,27 @@ const names = {
   episode: "单集助手",
   persona: "跨集人物问答",
 };
+const profiles: Record<string, string> = {
+  quick: "快速",
+  balanced: "均衡",
+  deep: "深度",
+  identity: "人物识别",
+  synthesis: "长节目提炼",
+};
+const options = Object.keys(profiles).flatMap((id) =>
+  ["identity", "synthesis"].includes(id) ? [id] : [id, id + "-fast"],
+);
+const optionName = (id: string) =>
+  profiles[id.replace(/-fast$/, "")] +
+  (id.endsWith("-fast") ? " Fast" : " 标准");
+type Speed = {
+  Entry: keyof typeof names;
+  Profile: string;
+  Channel: string;
+  Fast: boolean;
+  Actual: string;
+  Attempts: number;
+};
 type Entry = {
   Entry: keyof typeof names;
   Restricted: boolean;
@@ -70,6 +91,8 @@ export default function AdminPage() {
   const [editing, setEditing] = useState(false);
   const [amount, setAmount] = useState("");
   const [expiry, setExpiry] = useState("");
+  const [speeds, setSpeeds] = useState<Speed[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [grant, setGrant] = useState<Snapshot | null>(null);
   const [status, setStatus] = useState("");
@@ -165,7 +188,11 @@ export default function AdminPage() {
       });
     }
     if (approve)
-      body = JSON.stringify({ ...confirmed, Observed: grant?.Observed });
+      body = JSON.stringify({
+        ...confirmed,
+        Profiles: selected,
+        Observed: grant?.Observed,
+      });
     const controller = new AbortController();
     active.current = controller;
     setBusy(approve ? "approve" : calibrate ? "calibrate" : "read");
@@ -199,6 +226,9 @@ export default function AdminPage() {
         if (calibrate) setUnverified(true);
         if (result.status === 403) {
           setGrant(null);
+          setEntries([]);
+          setSelected([]);
+          setSpeeds([]);
           setLoaded(false);
         }
         setStatus(errors[data.error] ?? "未能确认结果，请查看项目账本。");
@@ -210,6 +240,8 @@ export default function AdminPage() {
       if (data.stops?.Operator) setStopped(true);
       setUnverified(!!data.stops?.Calibration);
       setEntries(data.entries ?? []);
+      setSelected(data.profiles ?? []);
+      setSpeeds(data.speeds ?? []);
       setEditing(false);
       setAmount("");
       setExpiry("");
@@ -274,6 +306,8 @@ export default function AdminPage() {
                 setExpiry("");
                 setLoaded(false);
                 setEntries([]);
+                setSelected([]);
+                setSpeeds([]);
                 setConfirmed({});
                 setPilot(false);
                 setStopped(false);
@@ -488,7 +522,8 @@ export default function AdminPage() {
             <div className={styles.approval}>
               <h3>启用本期试点</h3>
               <p>
-                请逐项确认。系统无法自动核实官方账户设置。启用后，后台任务也可立即使用赠额。
+                请逐项确认。系统无法自动核实官方账户设置。仅勾选已经通过 API
+                和订阅实测的组合。未勾选的档位保留旧方案。
               </p>
               {Object.entries(checks).map(([id, label]) => (
                 <label key={id}>
@@ -503,10 +538,39 @@ export default function AdminPage() {
                   {label}
                 </label>
               ))}
+              <h4>已通过双通道验证的档位</h4>
+              <p>
+                先选标准，再选 Fast。后台任务仅用标准速度。启用后本期不可追加。
+              </p>
+              {options.map((id) => (
+                <label key={id}>
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(id)}
+                    disabled={
+                      !!busy ||
+                      stopping ||
+                      (id.endsWith("-fast") &&
+                        !selected.includes(id.slice(0, -5)))
+                    }
+                    onChange={(e) =>
+                      setSelected(
+                        e.target.checked
+                          ? [...selected, id]
+                          : selected.filter(
+                              (v) => v !== id && v !== id + "-fast",
+                            ),
+                      )
+                    }
+                  />
+                  {optionName(id)}
+                </label>
+              ))}
               <button
                 className="editorial-btn"
                 type="button"
                 disabled={
+                  !selected.length ||
                   !!busy ||
                   stopping ||
                   editing ||
@@ -522,6 +586,9 @@ export default function AdminPage() {
               </button>
             </div>
           )}
+        {loaded && pilot && (
+          <p>本期已选组合 · {selected.map(optionName).join("、")}</p>
+        )}
         {stopped && (
           <p className={styles.alert}>
             已禁止新 API 请求。在途费用仍会结算，校准不会解除停用。
@@ -536,7 +603,8 @@ export default function AdminPage() {
           <details className={styles.details}>
             <summary>各入口累计用量与限制</summary>
             <p>
-              仅统计新通道。限制为仅订阅后，订阅不可用时停止处理。此页无法解除限制。
+              仅统计新通道。研究用订阅，回答可用
+              API。订阅未返回实际速度。限制为仅订阅后，订阅不可用时停止处理。此页无法解除限制。
             </p>
             {entries.map((row) => (
               <div key={row.Entry} className={styles.row}>
@@ -549,6 +617,23 @@ export default function AdminPage() {
                   <p>
                     已结算 {usd(row.Cost)} · 待核账 {usd(row.Pending)}
                   </p>
+                  {speeds
+                    .filter((s) => s.Entry === row.Entry)
+                    .map((s) => (
+                      <p
+                        key={[s.Profile, s.Channel, s.Fast, s.Actual].join("-")}
+                      >
+                        {profiles[s.Profile] ?? "未知档位"} ·{" "}
+                        {s.Channel === "API" ? "API" : "订阅"} · 请求{" "}
+                        {s.Fast ? "Fast" : "标准"} · 实际
+                        {s.Actual === "Standard"
+                          ? "标准"
+                          : s.Actual === "Fast"
+                            ? " Fast"
+                            : "未知"}{" "}
+                        · {s.Attempts} 次
+                      </p>
+                    ))}
                 </div>
                 <button
                   type="button"
