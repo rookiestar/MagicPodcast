@@ -171,12 +171,17 @@ func (c *Client) Run(ctx context.Context, r Input, limit int64, delta func(strin
 		}
 		var ev struct {
 			Type, Delta, Code string
+			Item              struct{ Type, ID string }
 			Response          response
 		}
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			return out, ErrIncomplete
 		}
 		switch ev.Type {
+		case "response.output_item.added", "response.output_item.done":
+			if ev.Item.Type == "reasoning" && r.AnalysisProgress != nil {
+				r.AnalysisProgress(ev.Item.ID, ev.Type == "response.output_item.added")
+			}
 		case "response.output_text.delta":
 			if ev.Delta != "" && r.OutputProgress != nil {
 				r.OutputProgress()

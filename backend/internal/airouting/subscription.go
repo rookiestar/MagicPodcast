@@ -53,6 +53,14 @@ func (s Subscription) Run(ctx context.Context, req codexruntime.ExecutionRequest
 				out.Data = snap.Result
 				return out, nil
 			}
+			if p := ev.Progress; p != nil && req.AnalysisProgress != nil && (p.Category == codexruntime.CategoryReasoning || p.Category == codexruntime.CategoryPlan) {
+				switch p.State {
+				case codexruntime.ProgressStarted:
+					req.AnalysisProgress(p.ActivityID, true)
+				case codexruntime.ProgressCompleted, codexruntime.ProgressFailed:
+					req.AnalysisProgress(p.ActivityID, false)
+				}
+			}
 			if ev.Type == codexruntime.EventOutputDelta && ev.Text != "" && req.OutputProgress != nil {
 				req.OutputProgress()
 			}

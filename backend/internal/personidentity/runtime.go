@@ -2,6 +2,7 @@ package personidentity
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,7 +38,7 @@ func NewRuntimeSuggester(runtime codexruntime.Runtime, workRoot string) *Runtime
 }
 
 func (s *RuntimeSuggester) Suggest(ctx context.Context, sources EpisodeSources) (Suggestions, error) {
-	ctx = s.Trial.Bind(ctx, fmt.Sprintf("identity/%d/%s", sources.EpisodeID, sources.SourceVersion))
+	ctx = s.Trial.Bind(ctx, fmt.Sprintf("identity/%d/%s/%s", sources.EpisodeID, sources.SourceVersion, rand.Text()))
 	sources.ShowNotes = utils.HTMLToMarkdown(sources.ShowNotes)
 	// One effective deadline: the caller's budget wins when it is tighter;
 	// the 150-second ceiling also applies to callers with a longer budget. This
@@ -132,7 +133,21 @@ func (s *RuntimeSuggester) execute(ctx context.Context, dir, prompt string, sche
 		}
 		timer := time.AfterFunc(timeout, cancel)
 		defer timer.Stop()
-		request.OutputProgress = func() { timer.Reset(timeout) }
+		// Router callbacks run serially. Keep the outer deadline during
+		// reasoning, where the model may emit no text for a long interval.
+		active := map[string]bool{}
+		request.AnalysisProgress = func(id string, started bool) {
+			if started {
+				active[id] = true
+				timer.Stop()
+				return
+			}
+			delete(active, id)
+			if len(active) == 0 {
+				timer.Reset(timeout)
+			}
+		}
+		request.OutputProgress = func() { clear(active); timer.Reset(timeout) }
 		return task.Execute(work, "identity", request, codexruntime.Selection{ID: codexruntime.IdentityProfile}, false, 8192, nil)
 	}
 	result, err := s.executeAttempt(ctx, request)
