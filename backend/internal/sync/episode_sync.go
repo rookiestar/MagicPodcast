@@ -19,6 +19,33 @@ import (
 
 const episodeGUIDLookupBatchSize = 500
 
+// maxEpisodeSyncWindows 单次调用内的续批防御上限（#603 T5）：1,201 集乱序
+// 来源 2 窗即可完成；40 窗（约 4 万条）只会在来源异常改写时触发。
+const maxEpisodeSyncWindows = 40
+
+// #602 T4 写让步节拍：SQLite 单连接运行时，不间断的逐行写入会让同一连接上
+// 排队的前台读饿死（T1 基线：持续写入期首页冷开 P95 超预算 +650ms）。
+// 每写 syncWriteYieldInterval 行让出连接 syncWriteYieldDuration，前台读的
+// 额外等待上界 ≈ interval×写耗时 + 让步时长（约百余毫秒），吞吐代价约 1-2%。
+const (
+	syncWriteYieldInterval = 16
+	syncWriteYieldDuration = 8 * time.Millisecond
+)
+
+// yieldAfterWrite 在累计写入达到节拍时短暂休眠，把连接让给前台读；
+// 让步窗口内顺带做 PASSIVE checkpoint，把 WAL 收尾工作从「写满 1000 页的
+// 隐式停顿」摊到我们自己选的空隙里（T1 历史档尖刺 533/1804ms 的来源）。
+func (s *Service) yieldAfterWrite(db *gorm.DB, writes *int) {
+	*writes++
+	if *writes >= syncWriteYieldInterval {
+		*writes = 0
+		if err := db.Exec("PRAGMA wal_checkpoint(PASSIVE)").Error; err != nil {
+			logger.Debugf("   写让步 checkpoint 跳过: %v", err)
+		}
+		time.Sleep(syncWriteYieldDuration)
+	}
+}
+
 // FullSyncEpoch 是全量同步使用的基准时间
 // 2000-01-01 之前RSS/播客格式还不普及,足够早覆盖所有现有节目
 var FullSyncEpoch = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -68,18 +95,20 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		lastFetchTime = FullSyncEpoch
 
 	case SyncModeSmart:
-		// 智能模式：从未成功同步过单集时必须全量，即使导入刚推进过
-		// 资料检查时间；7 天内有单集同步进度才走增量。
+		// 智能模式（#605 T7）：日常同步永不退回全量。以任务开始为上界，
+		// 初始最多回看 7 天；有单集同步进度则取「进度前 24 小时」与
+		// 「7 天边界」的较晚者（24 小时重叠保证窗口边界的修订不遗漏，
+		// 单集身份使重叠重处理安全）。无进度、进度过旧或异常同样保持
+		// 7 天有界——更早的缺口由补录入口（历史同步任务）显式覆盖。
+		dailyWindowStart := time.Now().AddDate(0, 0, -7)
 		if podcast.LastEpisodeSyncAt != nil {
-			daysSinceLastSync := time.Since(*podcast.LastEpisodeSyncAt).Hours() / 24
-			if daysSinceLastSync <= 7 {
-				useIncremental = true
-				lastFetchTime = *podcast.LastEpisodeSyncAt
+			withOverlap := podcast.LastEpisodeSyncAt.Add(-24 * time.Hour)
+			if withOverlap.After(dailyWindowStart) {
+				dailyWindowStart = withOverlap
 			}
 		}
-		if !useIncremental {
-			lastFetchTime = FullSyncEpoch
-		}
+		useIncremental = true
+		lastFetchTime = dailyWindowStart
 	}
 
 	// A primary failure may use a public recent list or a verified alternative.
@@ -233,6 +262,31 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 		PodcastTitle: podcast.Title,
 	}
 
+	// #605 T7：智能模式在写入前按窗口筛选条目——元数据同步路径直接传入
+	// 全量解析结果，没有外层增量视图；这里统一执行 7 天有界过滤，保证
+	// 日常入口（批量任务/普通/SSE）的窗口外条目不会被写入。历史补录
+	// （HistorySyncManager，Full 模式）不经过此筛选。
+	if config.Mode == SyncModeSmart {
+		dailyWindowStart := time.Now().AddDate(0, 0, -7)
+		if podcast.LastEpisodeSyncAt != nil {
+			withOverlap := podcast.LastEpisodeSyncAt.Add(-24 * time.Hour)
+			if withOverlap.After(dailyWindowStart) {
+				dailyWindowStart = withOverlap
+			}
+		}
+		filtered := make([]*gofeed.Item, 0, len(items))
+		for _, item := range items {
+			if item.PublishedParsed == nil || item.PublishedParsed.After(dailyWindowStart) {
+				filtered = append(filtered, item)
+			}
+		}
+		if len(filtered) < len(items) {
+			logger.Infof("   [%s] 日常同步窗口筛选: %d/%d 条在 7 天窗口内",
+				podcast.Title, len(filtered), len(items))
+		}
+		items = filtered
+	}
+
 	var cursor *time.Time
 	if !config.preservePrimaryCursor {
 		syncStartedAt := time.Now()
@@ -287,21 +341,25 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 			result.Incomplete = true
 			break
 		}
-		if truncated && (result.Created > 0 || result.Updated > 0) {
-			// 本批仍有未处理条目且窗口产生了写入：游标不得越过未处理范围。
-			result.Incomplete = true
-			result.RemainingItems = len(items) - end
-			logger.Infof("   ⚠️  超过单次同步上限，本批处理 %d/%d 个，剩余 %d 个待下次同步",
-				end, len(items), result.RemainingItems)
-			break
-		}
 		if !truncated {
 			// 全部条目成功提交：以本次同步开始时间为游标推进点。
+			result.RemainingItems = 0
 			if err := s.refreshPodcastEpisodeSyncFieldsWithCursor(podcast, result, updateLastFetchedAt, cursor); err != nil {
 				result.Incomplete = true
 				return result, err
 			}
 			return result, nil
+		}
+		// #603 T5：窗口有写入也继续续批（乱序 1,201 集等超窗来源在同一
+		// 调用内自动完成，不再要求手动再同步一次）。窗口数受
+		// maxEpisodeSyncWindows 防御上限约束；写入让步（#602）保证续批
+		// 期间前台读不受饿。游标仍只在全部条目成功提交后推进。
+		result.RemainingItems = len(items) - end
+		if offset+windowSize >= maxEpisodeSyncWindows*windowSize {
+			logger.Infof("   ⚠️  续批达到防御上限 %d 窗，本批处理至 %d/%d，剩余 %d 个待下次同步",
+				maxEpisodeSyncWindows, end, len(items), result.RemainingItems)
+			result.Incomplete = true
+			break
 		}
 	}
 
@@ -352,6 +410,28 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		result.Errors += len(episodes)
 		return fmt.Errorf("查询已有单集身份失败: %w", err)
 	}
+	// #600 T2：预解析每条的稳定链接（不带既有值），供「guid 与音频地址同时
+	// 变化且缺少期数」时的安全复用核对；只在本窗口出现的链接上批量查询。
+	incomingLinks := make([]string, len(items))
+	linksForLookup := make([]string, 0, len(items))
+	for index, item := range items {
+		linkDecision := originallink.Resolve(originallink.Input{
+			Feed:    originallink.FeedIdentity{FeedURL: podcast.FeedURL},
+			RSSLink: item.Link,
+			GUID:    item.GUID,
+			Content: item.Content + "\n" + item.Description,
+		})
+		incomingLinks[index] = linkDecision.URL
+		if linkDecision.URL != "" {
+			linksForLookup = append(linksForLookup, linkDecision.URL)
+		}
+	}
+	existingByLink, err := s.loadExistingEpisodesByLink(podcast.ID, linksForLookup)
+	if err != nil {
+		logger.Infof("   ❌ 查询已有单集链接失败: %v", err)
+		result.Errors += len(episodes)
+		return fmt.Errorf("查询已有单集链接失败: %w", err)
+	}
 	var priorBackfills map[string]*models.Episode
 	if showID != "" && config.UsePublicEpisodeList {
 		priorBackfills, err = s.previousXiaoyuzhouBackfills(ctx, podcast.ID, items, episodes, existingByGUID)
@@ -361,6 +441,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		}
 	}
 	var firstWriteErr error
+	writesSinceYield := 0
 	videoCandidates := make([]videoProbeCandidate, 0)
 
 	for index, episode := range episodes {
@@ -420,6 +501,24 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				matchedByExternalRef = true
 			}
 		}
+		matchedByLinkFallback := false
+		if !exists {
+			// #600 T2 安全复用：无期数、guid 与音频地址同时变化的同一集，
+			// 仅当同节目内稳定链接唯一命中且标题/发布时间/时长一致时复用原 ID。
+			verdict := safeLinkReuse(podcast, episode, incomingLinks[index], existingByLink)
+			if verdict.reuse {
+				existing = *verdict.existing
+				exists = true
+				matchedByLinkFallback = true
+				logger.Infof("   🔗 稳定链接复用既有单集 %d: %s（%s）", existing.ID, item.Title, verdict.reason)
+			} else if len(existingByLink[incomingLinks[index]]) > 1 {
+				// 有歧义（复用链接）时显式记录可查原因，本条不新增不覆盖。
+				logger.Infof("   ⚠️ 跳过episode: %s - %s", item.Title, verdict.reason)
+				result.AmbiguousLinkConflicts++
+				result.Conflicts++
+				continue
+			}
+		}
 
 		if exists && existing.PodcastID != podcast.ID {
 			logger.Infof("   ❌ 跳过episode: %s - GUID已属于其他播客", item.Title)
@@ -475,9 +574,13 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			} else {
 				logger.Infof("   ✅ 新增episode: %s", item.Title)
 				result.Created++
+				s.yieldAfterWrite(s.db, &writesSinceYield)
 				existingByGUID[episode.GUID] = *episode
 				if identityKey, ok := episodeIdentityKey(episode); ok {
 					existingByIdentity[identityKey] = *episode
+				}
+				if episode.Link != "" {
+					existingByLink[episode.Link] = append(existingByLink[episode.Link], *episode)
 				}
 				videoCandidates = enqueueVideoProbe(videoCandidates, *episode, true, true)
 			}
@@ -500,7 +603,8 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			if config.UpdateExisting {
 				contentChanged := episodeNeedsUpdate(&existing, episode)
 				if !contentChanged {
-					result.Skipped++
+					// #600/#601：内容未变化单独计数，与守卫跳过区分开。
+					result.Unchanged++
 					videoCandidates = enqueueVideoProbe(videoCandidates, existing, false, false)
 					continue
 				}
@@ -520,11 +624,21 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 						firstWriteErr = fmt.Errorf("更新单集 %q 失败: %w", item.Title, err)
 					}
 				} else {
-					logger.Infof("   🔄 更新episode: %s", item.Title)
+					if matchedByLinkFallback {
+						logger.Infof("   🔗 更新episode（稳定链接复用原单集 %d）: %s", existing.ID, item.Title)
+					} else {
+						logger.Infof("   🔄 更新episode: %s", item.Title)
+					}
 					result.Updated++
+					s.yieldAfterWrite(s.db, &writesSinceYield)
 					existingByGUID[episode.GUID] = *episode
 					if identityKey, ok := episodeIdentityKey(episode); ok {
 						existingByIdentity[identityKey] = *episode
+					}
+					// 链接索引跟随最新行内容，后续批内条目按最新链接核对。
+					removeEpisodeFromLinkIndex(existingByLink, existing.Link, existing.ID)
+					if episode.Link != "" {
+						existingByLink[episode.Link] = append(existingByLink[episode.Link], *episode)
 					}
 					videoCandidates = enqueueVideoProbe(videoCandidates, *episode, false, contentChanged)
 				}
@@ -682,6 +796,37 @@ func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*mod
 		}
 	}
 	return existingByIdentity, nil
+}
+
+func (s *Service) loadExistingEpisodesByLink(podcastID uint, links []string) (map[string][]models.Episode, error) {
+	existingByLink := make(map[string][]models.Episode)
+	uniqueLinks := make([]string, 0, len(links))
+	seen := make(map[string]struct{}, len(links))
+	for _, link := range links {
+		if link == "" {
+			continue
+		}
+		if _, exists := seen[link]; exists {
+			continue
+		}
+		seen[link] = struct{}{}
+		uniqueLinks = append(uniqueLinks, link)
+	}
+	for start := 0; start < len(uniqueLinks); start += episodeGUIDLookupBatchSize {
+		end := start + episodeGUIDLookupBatchSize
+		if end > len(uniqueLinks) {
+			end = len(uniqueLinks)
+		}
+		var existingEpisodes []models.Episode
+		if err := s.db.Where("podcast_id = ? AND deleted_at IS NULL AND link IN ?", podcastID, uniqueLinks[start:end]).
+			Find(&existingEpisodes).Error; err != nil {
+			return nil, err
+		}
+		for _, episode := range existingEpisodes {
+			existingByLink[episode.Link] = append(existingByLink[episode.Link], episode)
+		}
+	}
+	return existingByLink, nil
 }
 
 func (s *Service) refreshPodcastEpisodeSyncFields(podcast *models.Podcast, result *EpisodeSyncResult) error {

@@ -1,0 +1,115 @@
+import { api } from "./client";
+
+// #603 T5：持久同步批量任务的客户端。启动入口（POST /sync/subscriptions）
+// 快速返回任务标识；这里负责查询最近批次、逐档进度与取消/重试。
+
+export type SyncBatchTaskStatus =
+  | "queued"
+  | "running"
+  | "cancelling"
+  | "cancelled"
+  | "partial"
+  | "failed"
+  | "completed";
+
+export interface SyncBatchPodcastProgress {
+  id: number;
+  title: string;
+  status: "pending" | "running" | "done" | "no_update" | "failed" | "skipped" | "restricted";
+  created?: number;
+  updated?: number;
+  errors?: number;
+  detail?: string;
+}
+
+export interface SyncBatchTask {
+  id: number;
+  kind: string;
+  status: SyncBatchTaskStatus;
+  trigger: string;
+  business_status?: string;
+  total_podcasts: number;
+  success_podcasts: number;
+  failed_podcasts: number;
+  skipped_podcasts: number;
+  no_update_podcasts: number;
+  pending_podcasts: number;
+  created_episodes: number;
+  updated_episodes: number;
+  unchanged_episodes?: number;
+  conflict_episodes?: number;
+  episode_errors?: number;
+  podcast_progress: SyncBatchPodcastProgress[];
+  error_message?: string;
+  cancel_requested?: boolean;
+  created_at?: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
+function unwrapTask(payload: unknown): SyncBatchTask {
+  const body = payload as { data?: { task?: SyncBatchTask }; task?: SyncBatchTask };
+  const task = body?.data?.task ?? body?.task;
+  if (!task) throw new Error("同步批量任务响应缺少任务数据");
+  return { ...task, podcast_progress: task.podcast_progress ?? [] };
+}
+
+export const syncBatchApi = {
+  latest: async (): Promise<SyncBatchTask | null> => {
+    try {
+      const response = await api.get("/api/v1/sync/batch/latest");
+      return unwrapTask(response.data);
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+  },
+
+  get: async (taskId: number): Promise<SyncBatchTask> => {
+    const response = await api.get(`/api/v1/sync/batch/${taskId}`);
+    return unwrapTask(response.data);
+  },
+
+  cancel: async (taskId: number): Promise<SyncBatchTask> => {
+    const response = await api.post(
+      `/api/v1/sync/batch/${taskId}/cancel`,
+      { confirmation_text: "CANCEL SYNC" },
+      { headers: { "X-MagicPodcast-Confirmation": "CANCEL SYNC" } },
+    );
+    return unwrapTask(response.data);
+  },
+
+  retry: async (taskId: number): Promise<SyncBatchTask> => {
+    const response = await api.post(
+      `/api/v1/sync/batch/${taskId}/retry`,
+      { confirmation_text: "RETRY SYNC" },
+      { headers: { "X-MagicPodcast-Confirmation": "RETRY SYNC" } },
+    );
+    return unwrapTask(response.data);
+  },
+};
+
+function isNotFound(error: unknown): boolean {
+  const status = (error as { response?: { status?: number } })?.response?.status;
+  return status === 404;
+}
+
+// #605 T7：补录候选预览（只读）。claimed=来源声明集数，actual=库内活跃单集。
+export interface BackfillPreviewEntry {
+  id: number;
+  title: string;
+  claimed: number;
+  actual: number;
+  estimated_new: number;
+  bucket: "missing" | "partial" | "complete" | "unknown";
+  feed_url_valid: boolean;
+  fetch_error_count: number;
+}
+
+export const backfillApi = {
+  preview: async (): Promise<BackfillPreviewEntry[]> => {
+    const response = await api.get("/api/v1/sync/backfill/preview");
+    const body = response.data as { data?: { entries?: BackfillPreviewEntry[] } };
+    return body?.data?.entries ?? [];
+  },
+};

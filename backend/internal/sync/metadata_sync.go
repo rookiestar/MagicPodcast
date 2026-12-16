@@ -25,6 +25,23 @@ type metadataSyncResult struct {
 // SyncPodcastsMetadataSSE 同步所有播客的元数据（SSE流式进度报告）
 // 这个函数会在线抓取每个播客的RSS feed，更新元数据字段（episode_count, newest_episode_date等）
 func (s *Service) SyncPodcastsMetadataSSE(reporter ProgressReporter) error {
+	return s.SyncPodcastsMetadataSSEWithControl(reporter, nil)
+}
+
+// MetadataBatchControl 给持久批量任务（#603 T5）提供恢复/进度/取消钩子。
+// nil 等价于无控制的普通同步。
+type MetadataBatchControl struct {
+	// SkipPodcast 命中的节目本轮不派发（恢复时跳过已完成档），
+	// 计入 pendingPodcasts 保留在未完成口径。
+	SkipPodcast func(podcast models.Podcast) bool
+	// OnPodcastDone 每档处理完（含失败/跳过）回调，供进度落库。
+	OnPodcastDone func(podcast models.Podcast, result metadataSyncResult)
+	// ShouldStopDispatch 返回 true 时停止派发剩余节目（取消语义），
+	// 已进入通道的节目安全跑完。
+	ShouldStopDispatch func() bool
+}
+
+func (s *Service) SyncPodcastsMetadataSSEWithControl(reporter ProgressReporter, control *MetadataBatchControl) error {
 	startTime := time.Now()
 	logger.Info("🚀 开始同步所有播客的元数据...")
 	reporter.Report("开始同步所有播客的元数据...")
@@ -68,8 +85,18 @@ func (s *Service) SyncPodcastsMetadataSSE(reporter ProgressReporter) error {
 		}(i)
 	}
 
-	// 分发任务
+	// 分发任务：恢复跳过 + 取消停派发（#603）。剩余未派发的节目
+	// 以 ReportSkip 记录并由批量任务计入 pendingPodcasts。
+	pendingUndispatched := 0
 	for i := range podcasts {
+		if control != nil && control.SkipPodcast != nil && control.SkipPodcast(podcasts[i]) {
+			pendingUndispatched++
+			continue
+		}
+		if control != nil && control.ShouldStopDispatch != nil && control.ShouldStopDispatch() {
+			pendingUndispatched += len(podcasts) - i
+			break
+		}
 		taskChan <- &podcasts[i]
 	}
 	close(taskChan)
@@ -88,6 +115,9 @@ func (s *Service) SyncPodcastsMetadataSSE(reporter ProgressReporter) error {
 	for result := range resultChan {
 		current++
 		stats.record(result, current, total, reporter)
+		if control != nil && control.OnPodcastDone != nil {
+			control.OnPodcastDone(*result.podcast, result)
+		}
 
 		// 每50个播客报告一次进度（从10改为50）
 		if current%50 == 0 || current == total {

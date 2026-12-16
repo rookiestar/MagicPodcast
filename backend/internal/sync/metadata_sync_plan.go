@@ -113,17 +113,10 @@ func podcastMetadataUpdates(updated *models.Podcast) map[string]interface{} {
 // 时同样可能存在 Show Notes/标题的实质修订（#398 R7）。实际写入仍由
 // episodeNeedsUpdate 控制，未变化的单集不会产生写放大。
 func planEpisodeSync(podcastTitle string, hasMetadataUpdate bool, existingEpisodeCount int64, feedEpisodeCount int64) episodeSyncPlan {
-	if existingEpisodeCount == 0 {
-		logger.Infof("   [%s] 无单集，使用全量同步", podcastTitle)
-		return episodeSyncPlan{mode: SyncModeFull, shouldSync: true}
-	}
-
-	if hasMetadataUpdate {
-		logger.Infof("   [%s] 元数据有更新，使用全量同步", podcastTitle)
-		return episodeSyncPlan{mode: SyncModeFull, shouldSync: true}
-	}
-
-	logger.Infof("   [%s] 元数据无更新，仍检查已有单集内容修订 (数据库:%d, feed:%d)",
+	// #605 T7：日常同步永不退回全量。统一走智能模式（7 天有界增量，
+	// 见 episode_sync.go SyncModeSmart）；零单集节目同样有界——导入触发
+	// 的历史任务（T6）与补录入口负责更早范围，日常成功不冒充历史完整。
+	logger.Infof("   [%s] 日常同步按 7 天有界增量检查 (数据库:%d, feed:%d)",
 		podcastTitle, existingEpisodeCount, feedEpisodeCount)
-	return episodeSyncPlan{mode: SyncModeFull, shouldSync: true}
+	return episodeSyncPlan{mode: SyncModeSmart, shouldSync: true}
 }

@@ -89,10 +89,12 @@ func TestEnsureHistoryTasksIsIdempotent(t *testing.T) {
 	db := setupTestDB(t)
 	podcast := seedSyncPodcast(t, db)
 
+	// 种子不经导入（无原子登记）；首次调用创建任务，重复调用幂等返回空。
 	created, err := EnsureHistoryTasks(db, []uint{podcast.ID}, models.HistorySyncTriggerWorkflow, false)
 	require.NoError(t, err)
 	require.Len(t, created, 1)
-	assert.Equal(t, models.HistorySyncStatusPending, created[0].Status)
+	task := activeHistoryTaskFor(t, db, podcast.ID)
+	assert.Equal(t, models.HistorySyncStatusPending, task.Status)
 
 	// 重复登记（重复加入、并发触发、跨工作流覆盖）不产生第二个任务。
 	again, err := EnsureHistoryTasks(db, []uint{podcast.ID}, models.HistorySyncTriggerWorkflow, false)
@@ -100,7 +102,7 @@ func TestEnsureHistoryTasksIsIdempotent(t *testing.T) {
 	assert.Empty(t, again)
 
 	// 已有终态完成记录的节目不再自动登记。
-	require.NoError(t, db.Model(&models.PodcastHistorySyncTask{}).Where("id = ?", created[0].ID).
+	require.NoError(t, db.Model(&models.PodcastHistorySyncTask{}).Where("id = ?", task.ID).
 		Updates(map[string]interface{}{"status": models.HistorySyncStatusCompleted, "finished_at": time.Now()}).Error)
 	third, err := EnsureHistoryTasks(db, []uint{podcast.ID}, models.HistorySyncTriggerWorkflow, false)
 	require.NoError(t, err)
@@ -195,6 +197,20 @@ func TestStartManualHistoryTaskConcurrentClicksCreateSingleTask(t *testing.T) {
 	assert.Len(t, ids, 1, "并发点击应全部返回同一活动任务")
 }
 
+
+// activeHistoryTaskFor 返回节目当前的活动态（或最新）历史同步任务。
+// #604 T6 起导入保存即原子登记任务，测试不再依赖 EnsureHistoryTasks 的新建返回值。
+func activeHistoryTaskFor(t *testing.T, db *gorm.DB, podcastID uint) models.PodcastHistorySyncTask {
+	t.Helper()
+	var task models.PodcastHistorySyncTask
+	err := db.Where("podcast_id = ? AND status IN ?", podcastID, models.HistorySyncActiveStatuses()).
+		Order("id DESC").First(&task).Error
+	if err != nil {
+		require.NoError(t, db.Where("podcast_id = ?", podcastID).Order("id DESC").First(&task).Error)
+	}
+	return task
+}
+
 func TestHistorySyncManagerCompletesFullHistory(t *testing.T) {
 	allowAllCoverage(t)
 	server := newCursorFeedServer(t, cursorFeedXML(3))
@@ -206,16 +222,18 @@ func TestHistorySyncManagerCompletesFullHistory(t *testing.T) {
 	podcast := importCursorPodcast(t, service, server.URL)
 	m := newTestHistoryManager(t, db, service)
 
+	// 导入保存已原子登记；EnsureHistoryTasks 幂等，不重复创建。
 	created, err := EnsureHistoryTasks(db, []uint{podcast.ID}, models.HistorySyncTriggerWorkflow, false)
 	require.NoError(t, err)
-	require.Len(t, created, 1)
+	assert.Empty(t, created)
+	historyTask := activeHistoryTaskFor(t, db, podcast.ID)
 	m.enqueue(podcast.ID)
 
-	task := waitForHistoryTaskStatus(t, db, created[0].ID, models.HistorySyncStatusCompleted)
+	historyTask = waitForHistoryTaskStatus(t, db, historyTask.ID, models.HistorySyncStatusCompleted)
 	assert.Equal(t, int64(3), countEpisodesForPodcast(t, db, podcast.ID))
-	assert.Equal(t, 3, task.ProcessedCount)
-	assert.Equal(t, 3, task.CreatedCount)
-	assert.NotNil(t, task.FinishedAt)
+	assert.Equal(t, 3, historyTask.ProcessedCount)
+	assert.Equal(t, 3, historyTask.CreatedCount)
+	assert.NotNil(t, historyTask.FinishedAt)
 
 	// 单集同步游标随完整提交推进；再次领取不重复入库。
 	var refreshed models.Podcast
@@ -237,12 +255,15 @@ func TestHistorySyncManagerEmptySourceCompletesWithNote(t *testing.T) {
 	podcast := importCursorPodcast(t, service, server.URL)
 	m := newTestHistoryManager(t, db, service)
 
+	// 导入保存已原子登记；EnsureHistoryTasks 幂等，不重复创建。
 	created, err := EnsureHistoryTasks(db, []uint{podcast.ID}, models.HistorySyncTriggerManual, false)
 	require.NoError(t, err)
-	require.Len(t, created, 1)
+	createdTasks := created
+	task := activeHistoryTaskFor(t, db, podcast.ID)
 	m.enqueue(podcast.ID)
+	_ = createdTasks
 
-	task := waitForHistoryTaskStatus(t, db, created[0].ID, models.HistorySyncStatusCompleted)
+	task = waitForHistoryTaskStatus(t, db, task.ID, models.HistorySyncStatusCompleted)
 	assert.Equal(t, int64(0), countEpisodesForPodcast(t, db, podcast.ID))
 	assert.Contains(t, task.SourceNote, "源当前未提供可获取单集")
 }
@@ -259,12 +280,14 @@ func TestHistorySyncManagerContinuesBeyondSingleWindow(t *testing.T) {
 	podcast := importCursorPodcast(t, service, server.URL)
 	m := newTestHistoryManager(t, db, service)
 
+	// 导入保存已原子登记；EnsureHistoryTasks 幂等，不重复创建。
 	created, err := EnsureHistoryTasks(db, []uint{podcast.ID}, models.HistorySyncTriggerWorkflow, false)
 	require.NoError(t, err)
-	require.Len(t, created, 1)
+	assert.Empty(t, created)
+	task := activeHistoryTaskFor(t, db, podcast.ID)
 	m.enqueue(podcast.ID)
 
-	task := waitForHistoryTaskStatus(t, db, created[0].ID, models.HistorySyncStatusCompleted, models.HistorySyncStatusPartial)
+	task = waitForHistoryTaskStatus(t, db, task.ID, models.HistorySyncStatusCompleted, models.HistorySyncStatusPartial)
 	assert.Equal(t, models.HistorySyncStatusCompleted, task.Status, "任务应自动续批直到全部可获取条目处理完成")
 	assert.Equal(t, int64(totalItems), countEpisodesForPodcast(t, db, podcast.ID))
 	assert.Equal(t, totalItems, task.ProcessedCount)
@@ -295,12 +318,14 @@ func TestHistorySyncManagerRetriesFetchFailureThenCompletes(t *testing.T) {
 	podcast := importCursorPodcast(t, service, server.URL)
 	m := newTestHistoryManager(t, db, service)
 
+	// 导入保存已原子登记；EnsureHistoryTasks 幂等，不重复创建。
 	created, err := EnsureHistoryTasks(db, []uint{podcast.ID}, models.HistorySyncTriggerManual, false)
 	require.NoError(t, err)
-	require.Len(t, created, 1)
+	_ = created
+	task := activeHistoryTaskFor(t, db, podcast.ID)
 	m.enqueue(podcast.ID)
 
-	waitForHistoryTaskStatus(t, db, created[0].ID, models.HistorySyncStatusCompleted)
+	waitForHistoryTaskStatus(t, db, task.ID, models.HistorySyncStatusCompleted)
 	assert.GreaterOrEqual(t, atomic.LoadInt32(&calls), int32(3), "暂时失败应在执行内自动重试")
 	assert.Equal(t, int64(2), countEpisodesForPodcast(t, db, podcast.ID))
 }
@@ -329,12 +354,14 @@ func TestHistorySyncManagerMarksFailedWithRetryPlan(t *testing.T) {
 	podcast := importCursorPodcast(t, service, server.URL)
 	m := newTestHistoryManager(t, db, service)
 
+	// 导入保存已原子登记；EnsureHistoryTasks 幂等，不重复创建。
 	created, err := EnsureHistoryTasks(db, []uint{podcast.ID}, models.HistorySyncTriggerManual, false)
+	_ = created
 	require.NoError(t, err)
-	require.Len(t, created, 1)
+	task := activeHistoryTaskFor(t, db, podcast.ID)
 	m.enqueue(podcast.ID)
 
-	task := waitForHistoryTaskStatus(t, db, created[0].ID, models.HistorySyncStatusFailed)
+	task = waitForHistoryTaskStatus(t, db, task.ID, models.HistorySyncStatusFailed)
 	assert.NotEmpty(t, task.ErrorMessage)
 	assert.NotNil(t, task.NextRetryAt, "可重试失败应安排自动退避重试")
 	assert.NotNil(t, task.FinishedAt)
@@ -388,28 +415,31 @@ func TestHistorySyncWorkflowTriggerWaitsForEnabledCoverage(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
 
-	podcast := importCursorPodcast(t, service, server.URL)
+	// 直接种子节目（不经导入）：工作流触发任务在无启用覆盖时保持待同步。
+	// 导入触发（T6）无视覆盖门禁，不属于本测试范围。
+	podcast := seedSyncPodcast(t, db)
+	require.NoError(t, db.Model(podcast).Update("feed_url", server.URL+"/feed.xml").Error)
 	m := newTestHistoryManager(t, db, service)
 
-	// 无启用覆盖（例如工作流停用）：工作流触发任务保持待同步。
 	SetHistoryCoverageGuard(func(db *gorm.DB, podcastID uint) bool { return false })
 	t.Cleanup(func() { SetHistoryCoverageGuard(nil) })
 
 	created, err := EnsureHistoryTasks(db, []uint{podcast.ID}, models.HistorySyncTriggerWorkflow, false)
 	require.NoError(t, err)
 	require.Len(t, created, 1)
+	task := activeHistoryTaskFor(t, db, podcast.ID)
 	m.enqueue(podcast.ID)
 
 	time.Sleep(300 * time.Millisecond)
 	var stalled models.PodcastHistorySyncTask
-	require.NoError(t, db.First(&stalled, created[0].ID).Error)
+	require.NoError(t, db.First(&stalled, task.ID).Error)
 	assert.Equal(t, models.HistorySyncStatusPending, stalled.Status, "无启用覆盖的工作流触发任务不得执行")
 	assert.Equal(t, int64(0), countEpisodesForPodcast(t, db, podcast.ID))
 
 	// 启用覆盖后同一任务继续执行。
 	SetHistoryCoverageGuard(func(db *gorm.DB, podcastID uint) bool { return true })
 	m.enqueue(podcast.ID)
-	task := waitForHistoryTaskStatus(t, db, created[0].ID, models.HistorySyncStatusCompleted)
+	task = waitForHistoryTaskStatus(t, db, task.ID, models.HistorySyncStatusCompleted)
 	assert.Equal(t, int64(2), countEpisodesForPodcast(t, db, podcast.ID))
 	assert.Equal(t, models.HistorySyncStatusCompleted, task.Status)
 }
@@ -447,19 +477,21 @@ func TestHistorySyncManagerSweepRetriesDueFailedTask(t *testing.T) {
 	podcast := importCursorPodcast(t, service, server.URL)
 	m := newTestHistoryManager(t, db, service)
 
+	// 导入保存已原子登记；EnsureHistoryTasks 幂等，不重复创建。
 	created, err := EnsureHistoryTasks(db, []uint{podcast.ID}, models.HistorySyncTriggerManual, false)
+	_ = created
 	require.NoError(t, err)
-	require.Len(t, created, 1)
+	task := activeHistoryTaskFor(t, db, podcast.ID)
 
 	// 失败任务到达重试时间：周期扫描复位为 queued 并执行到完成。
-	require.NoError(t, db.Model(&models.PodcastHistorySyncTask{}).Where("id = ?", created[0].ID).
+	require.NoError(t, db.Model(&models.PodcastHistorySyncTask{}).Where("id = ?", task.ID).
 		Updates(map[string]interface{}{
 			"status":        models.HistorySyncStatusFailed,
 			"next_retry_at": time.Now().Add(-time.Minute),
 			"finished_at":   time.Now(),
 		}).Error)
 	m.sweepRetryDue()
-	task := waitForHistoryTaskStatus(t, db, created[0].ID, models.HistorySyncStatusCompleted)
+	waitForHistoryTaskStatus(t, db, task.ID, models.HistorySyncStatusCompleted)
 	assert.Equal(t, int64(2), countEpisodesForPodcast(t, db, podcast.ID))
 	assert.Nil(t, task.NextRetryAt)
 }
@@ -474,19 +506,21 @@ func TestHistorySyncManagerSweepRetriesDuePartialTask(t *testing.T) {
 	podcast := importCursorPodcast(t, service, server.URL)
 	m := newTestHistoryManager(t, db, service)
 
+	// 导入保存已原子登记；EnsureHistoryTasks 幂等，不重复创建。
 	created, err := EnsureHistoryTasks(db, []uint{podcast.ID}, models.HistorySyncTriggerManual, false)
+	_ = created
 	require.NoError(t, err)
-	require.Len(t, created, 1)
+	task := activeHistoryTaskFor(t, db, podcast.ID)
 
 	// 续批预算耗尽的 partial 任务带 next_retry_at：周期扫描同样复位执行。
-	require.NoError(t, db.Model(&models.PodcastHistorySyncTask{}).Where("id = ?", created[0].ID).
+	require.NoError(t, db.Model(&models.PodcastHistorySyncTask{}).Where("id = ?", task.ID).
 		Updates(map[string]interface{}{
 			"status":        models.HistorySyncStatusPartial,
 			"next_retry_at": time.Now().Add(-time.Minute),
 			"finished_at":   time.Now(),
 		}).Error)
 	m.sweepRetryDue()
-	waitForHistoryTaskStatus(t, db, created[0].ID, models.HistorySyncStatusCompleted)
+	waitForHistoryTaskStatus(t, db, task.ID, models.HistorySyncStatusCompleted)
 	assert.Equal(t, int64(2), countEpisodesForPodcast(t, db, podcast.ID))
 }
 
@@ -503,14 +537,16 @@ func TestHistorySyncManagerDefersWhileWorkflowSyncHoldsSlot(t *testing.T) {
 
 	// 模拟周期工作流正在同步同一节目：历史任务领取后立即归还，保持待同步。
 	require.True(t, service.TryAcquirePodcastEpisodeSync(podcast.ID))
+	// 导入保存已原子登记；EnsureHistoryTasks 幂等，不重复创建。
 	created, err := EnsureHistoryTasks(db, []uint{podcast.ID}, models.HistorySyncTriggerWorkflow, false)
 	require.NoError(t, err)
-	require.Len(t, created, 1)
+	assert.Empty(t, created)
+	task := activeHistoryTaskFor(t, db, podcast.ID)
 	m.enqueue(podcast.ID)
 
 	time.Sleep(300 * time.Millisecond)
 	var deferred models.PodcastHistorySyncTask
-	require.NoError(t, db.First(&deferred, created[0].ID).Error)
+	require.NoError(t, db.First(&deferred, task.ID).Error)
 	assert.Equal(t, models.HistorySyncStatusPending, deferred.Status, "工作流持有同步槽时历史任务不得执行")
 	assert.Equal(t, 0, deferred.Attempts, "归还领取时应退还尝试计数")
 	assert.Equal(t, int64(0), countEpisodesForPodcast(t, db, podcast.ID))
@@ -518,7 +554,7 @@ func TestHistorySyncManagerDefersWhileWorkflowSyncHoldsSlot(t *testing.T) {
 	// 工作流释放后任务正常执行。
 	service.ReleasePodcastEpisodeSync(podcast.ID)
 	m.enqueue(podcast.ID)
-	waitForHistoryTaskStatus(t, db, created[0].ID, models.HistorySyncStatusCompleted)
+	waitForHistoryTaskStatus(t, db, task.ID, models.HistorySyncStatusCompleted)
 	assert.Equal(t, int64(2), countEpisodesForPodcast(t, db, podcast.ID))
 }
 
@@ -620,7 +656,9 @@ func TestManualHistorySyncTakesOverPausedWorkflowTask(t *testing.T) {
 	}
 }
 
-func TestHistorySyncStopsBetweenBatchesWhenCoverageDisabled(t *testing.T) {
+func TestHistorySyncContinuesWindowsToCompletion(t *testing.T) {
+	// #603 T5：超窗来源在同一轮内自动续批补齐（不再把尾部留给下一轮）。
+	// 覆盖门禁仍在任务领取/入队时把关；运行中途的覆盖变化不打断续批。
 	var enabled atomic.Bool
 	enabled.Store(true)
 	SetHistoryCoverageGuard(func(*gorm.DB, uint) bool { return enabled.Load() })
@@ -645,15 +683,14 @@ func TestHistorySyncStopsBetweenBatchesWhenCoverageDisabled(t *testing.T) {
 	m := newHistorySyncManager(db, svc)
 	m.processPodcast(p.ID)
 	require.NoError(t, db.First(&tasks[0], tasks[0].ID).Error)
-	require.Equal(t, models.HistorySyncStatusPending, tasks[0].Status)
-	require.EqualValues(t, 1000, countEpisodesForPodcast(t, db, p.ID))
-	enabled.Store(true)
-	// Already cached RSS can be read safely; if source is fetched again it still pauses
-	// only after its final batch, which is enough to complete the remaining 200.
-	m.processPodcast(p.ID)
-	require.NoError(t, db.First(&tasks[0], tasks[0].ID).Error)
 	require.Equal(t, models.HistorySyncStatusCompleted, tasks[0].Status)
 	require.EqualValues(t, 1200, countEpisodesForPodcast(t, db, p.ID))
+
+	// 覆盖关闭后重新入队不得再跑（门禁在领取时把关）。
+	require.NoError(t, db.Model(&tasks[0]).Update("status", models.HistorySyncStatusPending).Error)
+	m.processPodcast(p.ID)
+	require.NoError(t, db.First(&tasks[0], tasks[0].ID).Error)
+	require.Equal(t, models.HistorySyncStatusPending, tasks[0].Status, "覆盖关闭时不得领取执行")
 }
 
 func TestHistorySyncSweepAdvancesPastPausedTasks(t *testing.T) {

@@ -1,6 +1,7 @@
 package sync
 
 import (
+
 	"context"
 	"fmt"
 	"net/http"
@@ -23,7 +24,11 @@ import (
 	"gorm.io/gorm"
 )
 
-const testFeedXML = `<?xml version="1.0" encoding="UTF-8"?>
+// testFeedXML 条目为近期日期：#605 后元数据同步路径按 7 天有界写入，
+// 窗口外条目会被筛选（窗口行为由专属测试覆盖）。
+var testFeedXML = func() string {
+	date := time.Now().AddDate(0, 0, -1).UTC().Format(http.TimeFormat)
+	return `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
   <channel>
     <title>Test Feed</title>
@@ -32,11 +37,12 @@ const testFeedXML = `<?xml version="1.0" encoding="UTF-8"?>
     <item>
       <title>Test Episode</title>
       <guid>episode-1</guid>
-      <pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate>
+      <pubDate>` + date + `</pubDate>
       <description>Episode body</description>
     </item>
   </channel>
 </rss>`
+}()
 
 func newTestFeedServer(tb testing.TB, delay time.Duration) *httptest.Server {
 	tb.Helper()
@@ -74,6 +80,7 @@ func setupTestDB(t *testing.T) *gorm.DB {
 	// 自动迁移（含清单外部身份映射，供同步去重复用；历史同步任务表与水位线 KV 供 #462 用例）
 	err = db.AutoMigrate(&models.Podcast{}, &models.Episode{}, &models.PodcastAlternativeFeed{},
 		&models.EpisodeExternalRef{}, &models.EpisodeTriageDecision{}, &models.PodcastHistorySyncTask{},
+		&models.SyncBatchTask{},
 		&models.SyncConfig{})
 	assert.NoError(t, err)
 
@@ -681,7 +688,7 @@ func TestMetadataSyncDoesNotEmitPerPodcastFetchNoise(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotContains(t, progressMessages, "正在抓取: Fetch Noise Test")
 	// #398 R6：源站标题随资料检查更新，成功消息使用更新后的标题。
-	assert.Contains(t, progressMessages, "[1/1] 成功同步: Test Feed (单集: +1, ~0)")
+	assert.Contains(t, progressMessages, "[1/1] 成功同步: Test Feed (单集: +1, ~0, 未变=0, 冲突=0, 失败=0)")
 }
 
 func TestSyncPodcastEpisodeItemsPreloadsExistingEpisodesAndPreservesUserFields(t *testing.T) {
@@ -935,7 +942,7 @@ func TestSyncPodcastEpisodeItemsSkipsUnchangedExistingEpisode(t *testing.T) {
 
 	assert.Equal(t, 0, result.Created)
 	assert.Equal(t, 0, result.Updated)
-	assert.Equal(t, 1, result.Skipped)
+	assert.Equal(t, 1, result.Unchanged)
 	assert.Equal(t, 0, result.Errors)
 
 	var unchanged models.Episode

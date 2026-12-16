@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"magicpodcast/internal/feed"
+	"magicpodcast/internal/logger"
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/opml"
 	"magicpodcast/internal/podcastindex"
@@ -53,6 +54,13 @@ func (s *Service) saveImportPodcast(podcast *models.Podcast, resolved resolvedPo
 						return err
 					}
 				}
+			}
+			// #604 T6：订阅保存与历史补录意图原子登记——同一事务内写入
+			// 导入触发的历史同步任务，网络抓取随后异步执行。stub（源暂不可
+			// 访问）同样登记，来源恢复后由任务重试继续。
+			if _, err := EnsureHistoryTasks(tx, []uint{podcast.ID},
+				models.HistorySyncTriggerImport, false); err != nil {
+				return err
 			}
 			return nil
 		})
@@ -123,6 +131,7 @@ func (s *Service) saveImportPodcast(podcast *models.Podcast, resolved resolvedPo
 		if restore {
 			updates["deleted_at"] = nil
 		}
+		converted := !existing.IsSubscribed // 非订阅 → 订阅：转为完整订阅（#604）
 		changed := !existing.IsSubscribed || existing.FeedURLValid || bindChanged || restore
 		err := s.db.Unscoped().Model(&models.Podcast{}).Where("id = ?", existing.ID).Updates(updates).Error
 		if err == nil {
@@ -132,6 +141,15 @@ func (s *Service) saveImportPodcast(podcast *models.Podcast, resolved resolvedPo
 			}
 			if s.feedReviewsEnabled {
 				s.ensureFeedReview(existing.ID)
+			}
+			if converted {
+				// 仅收录单集/未订阅节目经导入确认转为完整订阅：登记补录意图。
+				if _, regErr := EnsureHistoryTasks(s.db, []uint{existing.ID},
+					models.HistorySyncTriggerImport, false); regErr != nil {
+					logger.Warnf("导入转换节目登记补录意图失败: %d %v", existing.ID, regErr)
+				} else {
+					NotifyHistoryTasksEnqueued([]uint{existing.ID})
+				}
 			}
 		}
 		return changed, err
@@ -156,6 +174,16 @@ func (s *Service) saveImportPodcast(podcast *models.Podcast, resolved resolvedPo
 	cache.InvalidatePodcastDetail(podcast.ID)
 	if s.feedReviewsEnabled {
 		s.ensureFeedReview(podcast.ID)
+	}
+	// #604 T6：既有非订阅（含仅收录单集）节目经导入转为完整订阅——
+	// 登记补录意图；已是订阅的资料刷新不触发（旧订阅重导不暗中回填）。
+	if !existing.IsSubscribed {
+		if _, regErr := EnsureHistoryTasks(s.db, []uint{existing.ID},
+			models.HistorySyncTriggerImport, false); regErr != nil {
+			logger.Warnf("导入转换节目登记补录意图失败: %d %v", existing.ID, regErr)
+		} else {
+			NotifyHistoryTasksEnqueued([]uint{existing.ID})
+		}
 	}
 	return changed, nil
 }

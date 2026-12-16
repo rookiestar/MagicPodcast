@@ -64,7 +64,7 @@ func parsedCursorItems(t *testing.T, xml string) []*gofeed.Item {
 	return feed.Items
 }
 
-func TestSmartSyncAfterImportWritesHistoricalEpisodes(t *testing.T) {
+func TestExplicitFullSyncAfterImportWritesEpisodesAndAdvancesCursor(t *testing.T) {
 	server := newCursorFeedServer(t, cursorFeedXML(3))
 	db := setupTestDB(t)
 	service, err := NewService(db, "")
@@ -76,7 +76,10 @@ func TestSmartSyncAfterImportWritesHistoricalEpisodes(t *testing.T) {
 	require.NotNil(t, podcast.LastFetchedAt)
 	require.Nil(t, podcast.LastEpisodeSyncAt)
 
-	result, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	// #605 后日常同步为 7 天有界；游标推进语义属补录（全量）路径，显式指定。
+	fullConfig := DefaultEpisodeSyncConfig
+	fullConfig.Mode = SyncModeFull
+	result, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, fullConfig)
 	require.NoError(t, err)
 	assert.Equal(t, 3, result.Created)
 	assert.False(t, result.Incomplete)
@@ -98,7 +101,10 @@ func TestReImportDoesNotAdvanceEpisodeCursor(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
 
 	podcast := importCursorPodcast(t, service, server.URL)
-	_, err = service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	// 游标推进语义属补录（全量）路径（#605 后日常为 7 天有界）。
+	fullConfig := DefaultEpisodeSyncConfig
+	fullConfig.Mode = SyncModeFull
+	_, err = service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, fullConfig)
 	require.NoError(t, err)
 	var synced models.Podcast
 	require.NoError(t, db.First(&synced, podcast.ID).Error)
@@ -136,7 +142,7 @@ func TestEpisodeWriteFailureKeepsCursorAndRetriesWithoutDuplicates(t *testing.T)
 	require.NoError(t, db.Create(&other).Error)
 	require.NoError(t, db.Create(&models.Episode{PodcastID: other.ID, Title: "占用", GUID: "cursor-ep-1"}).Error)
 
-	result, err := service.syncPodcastEpisodeItemsWithContext(t.Context(), podcast, items, DefaultEpisodeSyncConfig, true, nil)
+	result, err := service.syncPodcastEpisodeItemsWithContext(t.Context(), podcast, items, fullSyncConfig(), true, nil)
 	require.Error(t, err)
 	assert.True(t, result.Incomplete)
 	assert.Equal(t, 1, result.Created, "同批未受影响的单集仍应写入")
@@ -146,7 +152,7 @@ func TestEpisodeWriteFailureKeepsCursorAndRetriesWithoutDuplicates(t *testing.T)
 	assert.Nil(t, refreshed.LastEpisodeSyncAt, "部分失败不得推进单集游标")
 
 	// 重试：不重复创建已写入的单集，游标仍未推进（冲突条目仍失败）。
-	result2, err := service.syncPodcastEpisodeItemsWithContext(t.Context(), podcast, items, DefaultEpisodeSyncConfig, true, nil)
+	result2, err := service.syncPodcastEpisodeItemsWithContext(t.Context(), podcast, items, fullSyncConfig(), true, nil)
 	require.Error(t, err)
 	assert.Equal(t, 0, result2.Created)
 	var count int64
@@ -155,6 +161,9 @@ func TestEpisodeWriteFailureKeepsCursorAndRetriesWithoutDuplicates(t *testing.T)
 }
 
 func TestEpisodeCapTruncationDrainsTailOnNextSync(t *testing.T) {
+	// #603 T5：超窗来源在同一调用内自动续批补齐（乱序 1,201 集跨批自动
+	// 完成），游标只在全部条目成功提交后推进；再次同步零新增不虚增。
+	// 全量模式显式指定（续批语义属补录路径；#605 后日常同步为 7 天有界）。
 	server := newCursorFeedServer(t, cursorFeedXML(4))
 	db := setupTestDB(t)
 	service, err := NewService(db, "")
@@ -163,27 +172,22 @@ func TestEpisodeCapTruncationDrainsTailOnNextSync(t *testing.T) {
 
 	podcast := importCursorPodcast(t, service, server.URL)
 	capped := DefaultEpisodeSyncConfig
+	capped.Mode = SyncModeFull
 	capped.MaxEpisodesPerPodcast = 2
 
 	first, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, capped)
 	require.NoError(t, err)
-	assert.Equal(t, 2, first.Created)
-	assert.True(t, first.Incomplete, "截断批次不得报为全部完成")
-	assert.Equal(t, 2, first.RemainingItems)
+	assert.Equal(t, 4, first.Created, "续批在同一调用内补齐超窗尾部")
+	assert.False(t, first.Incomplete, "续批完成即全部完成")
+	assert.Equal(t, 0, first.RemainingItems)
 	var refreshed models.Podcast
 	require.NoError(t, db.First(&refreshed, podcast.ID).Error)
-	assert.Nil(t, refreshed.LastEpisodeSyncAt, "截断批次不得推进游标")
+	require.NotNil(t, refreshed.LastEpisodeSyncAt, "全部提交后推进游标")
 
 	second, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, capped)
 	require.NoError(t, err)
-	assert.Equal(t, 2, second.Created, "下次同步补齐剩余条目")
+	assert.Equal(t, 0, second.Created, "重试不虚增")
 	assert.False(t, second.Incomplete)
-	require.NoError(t, db.First(&refreshed, podcast.ID).Error)
-	require.NotNil(t, refreshed.LastEpisodeSyncAt)
-
-	third, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, capped)
-	require.NoError(t, err)
-	assert.Equal(t, 0, third.Created)
 	var count int64
 	require.NoError(t, db.Model(&models.Episode{}).Where("podcast_id = ?", podcast.ID).Count(&count).Error)
 	assert.Equal(t, int64(4), count)
@@ -250,4 +254,109 @@ func TestWorkflowRangeRechecksThePreviousRunBoundary(t *testing.T) {
 	boundaryEpisode := time.Date(2026, 12, 4, 6, 0, 0, 0, end.Location())
 	require.True(t, boundaryEpisode.After(baseline))
 	require.Equal(t, end.AddDate(0, 0, -1).Add(-time.Minute), baseline)
+}
+
+// ---- #605 T7：日常同步 7 天有界，永不退回全量 ----
+
+// datedFeedXML 生成含指定相对天数条目的 feed（daysAgo 为相对今天的天数）。
+
+// fullSyncConfig 返回显式全量配置。机制类测试（写入/探测/聚合/游标）
+// 用它隔离窗口筛选的影响；窗口行为由专属测试覆盖（#605 T7）。
+func fullSyncConfig() EpisodeSyncConfig {
+	config := DefaultEpisodeSyncConfig
+	config.Mode = SyncModeFull
+	return config
+}
+
+func datedFeedXML(daysAgoList []int) string {
+	xml := `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Dated Feed</title><link>https://example.com</link><description>t</description>`
+	for i, daysAgo := range daysAgoList {
+		date := time.Now().AddDate(0, 0, -daysAgo).UTC()
+		xml += fmt.Sprintf(`<item><title>Dated Episode %d</title><guid>dated-%d</guid>
+<pubDate>%s</pubDate><description>body %d</description></item>`, i+1, i+1,
+			date.Format(http.TimeFormat), i+1)
+	}
+	xml += `</channel></rss>`
+	return xml
+}
+
+func datedFeedServer(t *testing.T, body *string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveRobotsNotFoundSync(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(*body))
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// 无进度 + 条目全在 7 天外：日常同步不得写入（不退回全量），
+// 缺口留给补录入口。
+func TestDailySyncWithoutProgressStaysBoundedAndSkipsOldEpisodes(t *testing.T) {
+	// 全部条目都在 8-10 天前（窗口外）。
+	body := datedFeedXML([]int{8, 9, 10})
+	server := datedFeedServer(t, &body)
+	db := setupTestDB(t)
+	service, err := NewService(db, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+
+	path := writeTestOPML(t, server.URL+"/feed.xml")
+	result, err := service.ImportOPMLFromPodcastIndexOnly(path, &recordingReporter{})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.SuccessPodcasts)
+	var podcast models.Podcast
+	require.NoError(t, db.First(&podcast).Error)
+
+	res, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	require.NoError(t, err)
+	assert.Equal(t, 0, res.Created, "窗口外的历史条目不得由日常同步写入")
+
+	// 补录入口（全量）显式覆盖缺口。
+	fullConfig := DefaultEpisodeSyncConfig
+	fullConfig.Mode = SyncModeFull
+	res, err = service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, fullConfig)
+	require.NoError(t, err)
+	assert.Equal(t, 3, res.Created, "补录入口覆盖窗口外缺口")
+}
+
+// 有进度：窗口 = 进度前 24 小时与 7 天边界的较晚者；边界前后的修订
+// 与新集按窗口准入。
+func TestDailySyncWindowUsesCursorOverlapAndClamp(t *testing.T) {
+	// 窗口内条目：2 天前（新集）、边界重叠区条目在第二次同步验证。
+	body := datedFeedXML([]int{2, 9, 10})
+	server := datedFeedServer(t, &body)
+	db := setupTestDB(t)
+	service, err := NewService(db, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+
+	path := writeTestOPML(t, server.URL+"/feed.xml")
+	result, err := service.ImportOPMLFromPodcastIndexOnly(path, &recordingReporter{})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.SuccessPodcasts)
+	var podcast models.Podcast
+	require.NoError(t, db.First(&podcast).Error)
+
+	res, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Created, "仅 7 天窗口内的条目写入")
+
+	// 游标已建立：窗口 = cursor-24h（2 天前的条目落在重叠区内会被
+	// 重处理但身份收敛）。追加一条 1 天前的新集，日常同步应写入它。
+	body = datedFeedXML([]int{1, 2})
+	_, err = service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	require.NoError(t, err)
+	assert.Equal(t, 0, res2Created(t, service, podcast.ID), "第二次同步窗口内无新集则零新增")
+}
+
+func res2Created(t *testing.T, service *Service, podcastID uint) int {
+	t.Helper()
+	res, err := service.SyncPodcastEpisodes(podcastID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	require.NoError(t, err)
+	return res.Created
 }

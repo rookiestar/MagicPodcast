@@ -32,13 +32,13 @@ const SanitizerVersion = "v13"
 // 避免恢复开发数据时携带待执行的发现和补缺任务。
 // v39 snapshots discard processing events with their parent runs.
 // v40 adds a derived integer recency key from retained episode timestamps.
-const sanitizerSchemaFingerprint = "42ffebb3120672ebb038a56d018db0ea3445419c3e7c1c1ff7dc3486e4f79be4"
+const sanitizerSchemaFingerprint = "b625bf63668faf70dbfa6201708c351ab873e619ad3f2504ca752327cadd8e7a"
 
 // v38 adds the reviewed partial ordering index for recent updates. It
 // indexes existing episode timestamps. v39 adds the event lookup index and
 // two triggers scoped to processing run creation and state transitions.
 // v40 replaces the expression index and adds triggers for the integer key.
-const sanitizerSchemaObjectsFingerprint = "dadfb482eae9ade66d3cc4c66651c74cc85a760b10f4ce72b84c525c6414c814"
+const sanitizerSchemaObjectsFingerprint = "6e80fc9c403774b859804b83798d47dd47cc0ed42900a370f85bc14eb4471e80"
 
 var richTextURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 

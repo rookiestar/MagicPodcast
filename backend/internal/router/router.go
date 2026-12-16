@@ -359,7 +359,12 @@ func SetupRouter(options ...Option) *gin.Engine {
 			sync.POST("/import/preview", middleware.RequestBodyLimit(middleware.DefaultUploadRequestLimitBytes), syncHandler.PreviewOPMLImport)        // 导入预览（只读，不写库）
 			sync.POST("/import", middleware.RequestBodyLimit(middleware.DefaultUploadRequestLimitBytes), syncOperation, syncHandler.ImportOPML)        // 导入OPML文件
 			sync.POST("/import-sse", middleware.RequestBodyLimit(middleware.DefaultUploadRequestLimitBytes), syncOperation, syncHandler.ImportOPMLSSE) // 导入OPML文件（SSE流式）
-			sync.POST("/subscriptions", syncOperation, syncHandler.SyncSubscriptions)                                                                  // 同步所有订阅
+			sync.POST("/subscriptions", syncOperation, syncHandler.SyncSubscriptions)                                                                  // 同步所有订阅（启动持久批量任务，#603）
+			sync.GET("/batch/latest", syncHandler.GetLatestSyncBatchTask)                                                                              // 最近一个同步批量任务
+			sync.GET("/backfill/preview", syncHandler.GetBackfillPreview)                                                                              // 补录候选预览（只读，#605）
+			sync.GET("/batch/:id", syncHandler.GetSyncBatchTask)                                                                                        // 批量任务详情与逐档进度
+			sync.POST("/batch/:id/cancel", syncOperation, syncHandler.CancelSyncBatchTask)                                                              // 取消批量任务（保留已提交内容）
+			sync.POST("/batch/:id/retry", syncOperation, syncHandler.RetrySyncBatchTask)                                                                // 重试只补未完成档
 			sync.POST("/import/tasks/:id/retry", syncOperation, syncHandler.RetryImportTask)                                                           // 仅重试失败/待同步条目
 			sync.GET("/import/tasks/latest", syncHandler.GetLatestImportTask)                                                                          // 最近一次导入任务（页面恢复）
 			sync.GET("/import/tasks/:id", syncHandler.GetImportTaskStatus)                                                                             // 导入任务状态与逐条结果
@@ -509,30 +514,34 @@ func SetupRouter(options ...Option) *gin.Engine {
 
 		// 托管 Fixture/Snapshot 只用于离线开发与验收，禁止后台调度、
 		// missed-run 补偿和任何由启动触发的站外动作。
+		// #603 T5 / #604 T6：批量任务 runner 与历史同步管理器都只由显式
+		// 任务/登记驱动（导入登记、手动同步、批量任务），与定时调度无关，
+		// 调度器禁用（隔离/离线环境）时同样必须可用。
+		syncHandler.StartSyncBatchManager()
+
+		if syncService != nil {
+			syncsvc.SetHistoryCoverageGuard(func(gdb *gorm.DB, podcastID uint) bool {
+				enabled, err := workflow.EnabledCoverageForPodcasts(gdb, []uint{podcastID})
+				return err == nil && enabled[podcastID]
+			})
+		}
+		// 历史同步管理器同样只由显式任务驱动：调度器禁用时保持可用。
+		if syncService != nil {
+			syncsvc.StartHistorySyncManager(db, syncService)
+			syncService.StartFeedReviews()
+		}
+		workflowScheduler := globalScheduler
+		schedulerStart := func() error {
+			return workflowScheduler.Start()
+		}
 		if os.Getenv("MAGICPODCAST_DISABLE_SCHEDULER") == "1" {
-			logger.Info("ℹ️  工作流调度器已由托管数据 Profile 禁用")
+			logger.Info("ℹ️  工作流调度器已由托管数据 Profile 禁用；历史同步管理器保持可用")
 		} else {
-			// 历史同步管理器（#462）：注入启用覆盖守卫后启动，恢复中断任务
-			// 并以有界并发执行。守卫复用 workflow 包的共享覆盖解析。
-			if syncService != nil {
-				syncsvc.SetHistoryCoverageGuard(func(gdb *gorm.DB, podcastID uint) bool {
-					enabled, err := workflow.EnabledCoverageForPodcasts(gdb, []uint{podcastID})
-					return err == nil && enabled[podcastID]
-				})
-			}
-			workflowScheduler := globalScheduler
-			start := func() error {
-				if syncService != nil {
-					syncsvc.StartHistorySyncManager(db, syncService)
-					syncService.StartFeedReviews()
-				}
-				return workflowScheduler.Start()
-			}
 			if dependencies.startBackground != nil {
-				dependencies.startBackground(start)
+				dependencies.startBackground(schedulerStart)
 			} else {
 				go func() {
-					if err := start(); err != nil {
+					if err := schedulerStart(); err != nil {
 						logger.Infof("❌ 启动调度器失败: %v", err)
 					}
 				}()

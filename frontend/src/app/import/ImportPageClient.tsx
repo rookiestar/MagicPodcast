@@ -7,6 +7,8 @@ import PageLayout from "@/components/layout/PageLayout";
 import ImportOpmlPanel from "@/components/import/ImportOpmlPanel";
 import ImportPageTabs, { type ImportTab } from "@/components/import/ImportPageTabs";
 import SyncLogPanel from "@/components/import/SyncLogPanel";
+import BackfillPanel from "@/components/import/BackfillPanel";
+import SyncBatchTaskPanel from "@/components/import/SyncBatchTaskPanel";
 import SyncMetadataPanel from "@/components/import/SyncMetadataPanel";
 import ImportRetryConfirmationDialog from "@/components/import/ImportRetryConfirmationDialog";
 import type { ImportEntryResult } from "@/lib/api/importTasks";
@@ -158,11 +160,15 @@ function ImportPageContent({ initialTab }: { initialTab: ImportTab }) {
             )}
 
             {activeTab === "sync" && (
-              <SyncMetadataPanel
-                disabled={operationRunning}
-                syncing={syncing}
-                onSync={handleSync}
-              />
+              <>
+                <SyncMetadataPanel
+                  disabled={operationRunning}
+                  syncing={syncing}
+                  onSync={handleSync}
+                />
+                <SyncBatchTaskPanel />
+                <BackfillPanel />
+              </>
             )}
           </div>
         </section>

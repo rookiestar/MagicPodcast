@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"magicpodcast/internal/logger"
+	"magicpodcast/internal/models"
 	"net/http"
 	"sync"
 	"time"
@@ -470,18 +471,73 @@ func (h *SyncHandler) SyncPodcastsMetadataSSE(c *gin.Context) {
 
 	logger.Infof("[SSE] 开始同步所有播客元数据")
 
-	// 执行同步元数据任务
-	err := h.syncService.SyncPodcastsMetadataSSE(reporter)
-	if err != nil {
-		logger.Warnf("[SSE] 同步元数据失败: %v", err)
-		reporter.ReportError("同步元数据失败: " + err.Error())
+	// #603 T5：SSE 入口与普通入口共享同一持久批量任务。启动（或复用）
+	// 后按任务行轮询并流式播报进度；推送中断不影响任务执行，重连或
+	// 刷新可经 GET /api/v1/sync/batch 查询同一任务。
+	if h.batchManager == nil {
+		reporter.ReportError("同步批量任务管理器不可用")
 		return
 	}
+	task, reused, err := h.batchManager.StartBatchTask(models.SyncBatchTriggerSSE)
+	if err != nil {
+		logger.Warnf("[SSE] 启动批量同步失败: %v", err)
+		reporter.ReportError("启动同步任务失败: " + err.Error())
+		return
+	}
+	if reused {
+		reporter.Report("已有进行中的同步任务，已接入同一任务")
+	}
 
-	logger.Infof("[SSE] 同步元数据成功")
+	// 轮询任务行播报进度：逐档增量 → progress 事件；终态 → summary/done。
+	lastSerialized := ""
+	deadline := time.Now().Add(30 * time.Minute)
+	for {
+		task, err := h.batchManager.GetBatchTask(task.ID)
+		if err != nil {
+			reporter.ReportError("查询同步任务失败: " + err.Error())
+			return
+		}
+		serialized := fmt.Sprintf("%d|%d|%d|%d|%d|%s", task.SuccessPodcasts, task.FailedPodcasts,
+			task.SkippedPodcasts, task.NoUpdatePodcasts, task.PendingPodcasts, task.Status)
+		if serialized != lastSerialized {
+			lastSerialized = serialized
+			reporter.Report(fmt.Sprintf("进度: 成功 %d / 失败 %d / 跳过 %d / 无更新 %d / 待处理 %d（状态 %s）",
+				task.SuccessPodcasts, task.FailedPodcasts, task.SkippedPodcasts,
+				task.NoUpdatePodcasts, task.PendingPodcasts, task.Status))
+		}
+		if task.FinishedAt != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			reporter.ReportError("同步任务超过 30 分钟仍未结束，请稍后经任务查询接口查看结果")
+			return
+		}
+		select {
+		case <-c.Request.Context().Done():
+			logger.Infof("[SSE] 客户端断开；批量任务 %d 继续在后台执行", task.ID)
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
 
-	// 发送结束标记
+	// 终态汇总
+	reporter.ReportSummary(&syncpkg.SyncSummary{
+		Operation:        "sync",
+		TotalPodcasts:    task.TotalPodcasts,
+		SuccessPodcasts:  task.SuccessPodcasts,
+		FailedPodcasts:   task.FailedPodcasts,
+		SkippedPodcasts:  task.SkippedPodcasts,
+		NoUpdatePodcasts: task.NoUpdatePodcasts,
+		NewEpisodes:      task.CreatedEpisodes,
+		UpdatedEpisodes:  task.UpdatedEpisodes,
+	})
+	message := "同步完成"
+	switch task.Status {
+	case models.SyncBatchStatusPartial, models.SyncBatchStatusCancelled:
+		message = fmt.Sprintf("同步%s：%d 个节目未完成，已提交内容保留", task.Status, task.PendingPodcasts+task.FailedPodcasts)
+	}
+	reporter.Report(message)
 	reporter.ReportDone()
 
-	logger.Debugf("[SSE] 已完成元数据同步")
+	logger.Infof("[SSE] 批量同步任务 %d 结束（status=%s）", task.ID, task.Status)
 }

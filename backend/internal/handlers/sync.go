@@ -15,16 +15,17 @@ import (
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/opml"
 	"magicpodcast/internal/sync"
-	"magicpodcast/internal/workflow"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"os"
 )
 
 // SyncHandler 同步处理器
 type SyncHandler struct {
-	syncService *sync.Service
-	db          *gorm.DB
+	syncService  *sync.Service
+	db           *gorm.DB
+	batchManager *sync.SyncBatchManager
 }
 
 // NewSyncHandler 创建同步处理器
@@ -41,10 +42,22 @@ func NewSyncHandler() (*SyncHandler, error) {
 		return nil, fmt.Errorf("failed to create sync service: %w", err)
 	}
 
+	// #603 T5：持久批量任务管理器（进程单例，随后台启动）。
+	instanceID := fmt.Sprintf("boot-%d-%s", os.Getpid(), time.Now().Format("0102150405"))
+	batchManager := sync.NewSyncBatchManager(db, syncService, instanceID)
+
 	return &SyncHandler{
-		syncService: syncService,
-		db:          db,
+		syncService:  syncService,
+		db:           db,
+		batchManager: batchManager,
 	}, nil
+}
+
+// StartSyncBatchManager 启动批量任务 runner（router 装配后台时调用一次）。
+func (h *SyncHandler) StartSyncBatchManager() {
+	if h.batchManager != nil {
+		h.batchManager.Start()
+	}
 }
 
 // ImportOPMLRequest OPML导入请求
@@ -243,45 +256,9 @@ func (h *SyncHandler) runImport(outlines []opml.Outline, reporter sync.ProgressR
 	if runErr == nil {
 		sync.PublishImportSummary(reporter)
 	}
-	h.registerHistorySyncForImportedPodcasts(task.ID)
+	// #604 T6：补录意图已在订阅保存事务内原子登记（导入触发，无视工作流
+	// 覆盖），此处不再需要导入后的覆盖筛选登记。
 	return result, runErr
-}
-
-// registerHistorySyncForImportedPodcasts 导入入口（#462）：本次导入新建的
-// 节目若已被任一「启用的」工作流覆盖，登记并立即入队历史同步；未被启用
-// 覆盖的节目不自动全量抓取。发现候选与清单收录不经过此路径。
-func (h *SyncHandler) registerHistorySyncForImportedPodcasts(taskID uint) {
-	if h.db == nil || taskID == 0 {
-		return
-	}
-	ids, err := sync.CollectImportBatchCreatedPodcastIDs(h.db, taskID)
-	if err != nil {
-		logger.Warnf("汇总导入新建节目失败 [task=%d]: %v", taskID, err)
-		return
-	}
-	if len(ids) == 0 {
-		return
-	}
-	enabled, err := workflow.EnabledCoverageForPodcasts(h.db, ids)
-	if err != nil {
-		logger.Warnf("核对导入节目的启用覆盖失败 [task=%d]: %v", taskID, err)
-		return
-	}
-	covered := make([]uint, 0, len(ids))
-	for _, id := range ids {
-		if enabled[id] {
-			covered = append(covered, id)
-		}
-	}
-	if len(covered) == 0 {
-		return
-	}
-	if _, err := sync.EnsureHistoryTasks(h.db, covered, models.HistorySyncTriggerWorkflow, false); err != nil {
-		logger.Warnf("登记导入节目历史同步任务失败 [task=%d]: %v", taskID, err)
-		return
-	}
-	sync.NotifyHistoryTasksEnqueued(covered)
-	logger.Infof("导入节目登记历史同步任务 %d 个 [task=%d]", len(covered), taskID)
 }
 
 // runImportInBackground executes a persisted import task after the HTTP
@@ -379,23 +356,34 @@ func (h *SyncHandler) SyncSubscriptions(c *gin.Context) {
 
 	logger.Info("开始同步所有订阅...")
 
-	result, err := h.syncService.SyncAllPodcasts()
-	if err != nil {
-		logger.Infof("同步失败: %v", err)
-		middleware.InternalErrorResponseWithCode(c, "SYNC_ERROR", fmt.Sprintf("同步失败: %v", err))
+	// #603 T5：同步已关注节目 = 持久批量任务。快速返回任务标识、范围与
+	// 是否复用；确认头（SYNC SUBSCRIPTIONS）与限流保持不变；结果经
+	// GET /api/v1/sync/batch 查询，SSE/普通入口共享同一任务。
+	if h.batchManager == nil {
+		middleware.InternalErrorResponseWithCode(c, "SYNC_BATCH_UNAVAILABLE", "同步批量任务管理器不可用")
 		return
 	}
+	task, reused, err := h.batchManager.StartBatchTask(models.SyncBatchTriggerManual)
+	if err != nil {
+		logger.Errorf("启动同步批量任务失败: %v", err)
+		middleware.InternalErrorResponseWithCode(c, "SYNC_BATCH_START_ERROR", fmt.Sprintf("启动同步任务失败: %v", err))
+		return
+	}
+	message := "同步任务已排队，可关闭页面，结果稍后可查询"
+	if reused {
+		message = "已有进行中的同步任务，已复用"
+	}
+	logger.Infof("%s (task=%d total=%d)", message, task.ID, task.TotalPodcasts)
 
-	logger.Infof("同步完成: %d 个新单集", result.NewEpisodes)
-
-	c.JSON(200, gin.H{
-		"success":        true,
-		"message":        fmt.Sprintf("同步完成，获取 %d 个新单集", result.NewEpisodes),
-		"total_podcasts": result.TotalPodcasts,
-		"success_count":  result.SuccessPodcasts,
-		"failed_count":   result.FailedPodcasts,
-		"new_episodes":   result.NewEpisodes,
-		"errors":         result.Errors,
+	c.JSON(http.StatusOK, gin.H{
+		"success":         true,
+		"reused":          reused,
+		"task_id":         task.ID,
+		"status":          task.Status,
+		"total_podcasts":  task.TotalPodcasts,
+		"business_status": task.BusinessStatus,
+		"message":         message,
+		"data":            gin.H{"task_id": task.ID, "status": task.Status},
 	})
 }
 

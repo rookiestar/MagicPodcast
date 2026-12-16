@@ -109,6 +109,15 @@ type SyncResult struct {
 	StubPodcasts    int `json:"stub_podcasts"`
 	SkippedPodcasts int `json:"skipped_podcasts"`
 	NewEpisodes     int `json:"new_episodes"`
+	// #601：完整的互斥细分与业务结论。BusinessStatus 区分 HTTP 完成与
+	// 业务结果：success=全部完成，partial=有节目未完成（单集写入照实保留）。
+	NoUpdatePodcasts         int    `json:"no_update_podcasts,omitempty"`
+	AccessRestrictedPodcasts int    `json:"access_restricted_podcasts,omitempty"`
+	UpdatedEpisodes          int    `json:"updated_episodes,omitempty"`
+	UnchangedEpisodes        int    `json:"unchanged_episodes,omitempty"`
+	ConflictEpisodes         int    `json:"conflict_episodes,omitempty"`
+	EpisodeErrors            int    `json:"episode_errors,omitempty"`
+	BusinessStatus           string `json:"business_status,omitempty"`
 	// 导入专用统计：合并/冲突/未变化与逐条结果，用于结果对账（#398 R12）。
 	MergedPodcasts    int                 `json:"merged_podcasts,omitempty"`
 	ConflictPodcasts  int                 `json:"conflict_podcasts,omitempty"`
@@ -168,15 +177,20 @@ type EpisodeSyncResult struct {
 	PodcastTitle string `json:"podcast_title"`
 	Created      int    `json:"created"` // 新增数量
 	Updated      int    `json:"updated"` // 更新数量
-	Skipped      int    `json:"skipped"` // 跳过数量
+	Unchanged    int    `json:"unchanged,omitempty"` // 内容未变（与守卫跳过区分，#601）
+	Conflicts    int    `json:"conflicts,omitempty"` // 身份/复用歧义冲突（不新增不覆盖，#601）
+	Skipped      int    `json:"skipped"` // 跳过数量（软删除、跨源保留等守卫跳过）
 	Deleted      int    `json:"deleted"` // 删除数量
 	Errors       int    `json:"errors"`  // 错误数量
 	// Incomplete 表示本次没有覆盖所选范围内的全部条目（写入失败、取消或
 	// 分批上限截断）。此时单集同步游标不推进，不得把部分完成报为全部完成。
 	Incomplete bool `json:"incomplete,omitempty"`
 	// RemainingItems 是因单批上限截断后尚未处理的条目数。
-	RemainingItems int                 `json:"remaining_items,omitempty"`
-	FeedAccess     *feed.AccessOutcome `json:"feed_access,omitempty"`
+	RemainingItems int `json:"remaining_items,omitempty"`
+	// AmbiguousLinkConflicts 记录「稳定链接命中多行」的复用歧义跳过数（#600）。
+	// 该类条目不新增、不覆盖，原因写入同步日志供核对。
+	AmbiguousLinkConflicts int                 `json:"ambiguous_link_conflicts,omitempty"`
+	FeedAccess             *feed.AccessOutcome `json:"feed_access,omitempty"`
 }
 
 // NewService 创建同步服务
@@ -340,9 +354,10 @@ func (s *Service) scheduleAlternativePrewarm(podcast *models.Podcast) {
 	}
 }
 
-// SyncAllPodcasts 同步所有订阅的播客（非SSE版本，用于REST API）
+// SyncAllPodcasts 同步所有订阅的播客（非SSE版本，用于REST API）。
+// #601：本轮的业务结果（含部分失败时的实际提交量）以 Summary 为准随结果返回；
+// error 只表示「存在未完成的节目」，调用方据此区分 HTTP 完成与业务部分完成。
 func (s *Service) SyncAllPodcasts() (*SyncResult, error) {
-	// 创建一个简单的进度报告器来收集结果
 	result := &SyncResult{}
 
 	reporter := &progressReporter{
@@ -352,21 +367,40 @@ func (s *Service) SyncAllPodcasts() (*SyncResult, error) {
 		onError: func(msg string) {
 			result.Errors = append(result.Errors, msg)
 		},
+		onSummary: func(summary *SyncSummary) {
+			applySyncSummary(result, summary)
+		},
 	}
 
 	// 调用SSE版本的同步方法
 	err := s.SyncPodcastsMetadataSSE(reporter)
-	if err != nil {
-		return result, err
+	if err == nil {
+		applySyncSummary(result, reporter.summary)
 	}
+	return result, err
+}
 
-	// 统计结果
-	result.TotalPodcasts = reporter.totalPodcasts
-	result.SuccessPodcasts = reporter.successPodcasts
-	result.FailedPodcasts = reporter.failedPodcasts
-	result.NewEpisodes = reporter.newEpisodes
-
-	return result, nil
+// applySyncSummary 把互斥细分写回结果（HTTP 层据此表达业务结论）。
+func applySyncSummary(result *SyncResult, summary *SyncSummary) {
+	if summary == nil {
+		return
+	}
+	result.TotalPodcasts = summary.TotalPodcasts
+	result.SuccessPodcasts = summary.SuccessPodcasts
+	result.FailedPodcasts = summary.FailedPodcasts
+	result.SkippedPodcasts = summary.SkippedPodcasts
+	result.NoUpdatePodcasts = summary.NoUpdatePodcasts
+	result.AccessRestrictedPodcasts = summary.AccessRestrictedPodcasts
+	result.NewEpisodes = summary.NewEpisodes
+	result.UpdatedEpisodes = summary.UpdatedEpisodes
+	result.UnchangedEpisodes = summary.UnchangedEpisodes
+	result.ConflictEpisodes = summary.ConflictEpisodes
+	result.EpisodeErrors = summary.EpisodeErrors
+	if summary.FailedPodcasts > 0 || summary.EpisodeErrors > 0 {
+		result.BusinessStatus = "partial"
+	} else {
+		result.BusinessStatus = "success"
+	}
 }
 
 // progressReporter 简单的进度报告器实现（用于REST API）
@@ -379,8 +413,10 @@ type progressReporter struct {
 	newEpisodes      int
 	updatedEpisodes  int
 	totalEpisodes    int
+	summary          *SyncSummary
 	onProgress       func(msg string)
 	onError          func(msg string)
+	onSummary        func(summary *SyncSummary)
 }
 
 func (r *progressReporter) Report(msg string) {
@@ -424,6 +460,10 @@ func (r *progressReporter) ReportSummary(summary *SyncSummary) {
 	r.totalEpisodes = summary.TotalEpisodes
 	r.newEpisodes = summary.NewEpisodes
 	r.updatedEpisodes = summary.UpdatedEpisodes
+	r.summary = summary
+	if r.onSummary != nil {
+		r.onSummary(summary)
+	}
 }
 
 func (r *progressReporter) Close() {
