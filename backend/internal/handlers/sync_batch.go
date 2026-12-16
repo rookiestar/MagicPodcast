@@ -220,3 +220,67 @@ func (h *SyncHandler) RetrySyncBatchTask(c *gin.Context) {
 	}
 	h.batchHandler().RetrySyncBatchTask(c)
 }
+
+// BackfillPreviewEntry 补录候选的逐档预览（#605 T7）。
+type BackfillPreviewEntry struct {
+	ID            int    `json:"id"`
+	Title         string `json:"title"`
+	Claimed       int64  `json:"claimed"`
+	Actual        int64  `json:"actual"`
+	EstimatedNew  int64  `json:"estimated_new"`
+	Bucket        string `json:"bucket"` // missing/partial/complete/unknown
+	FeedURLValid  bool   `json:"feed_url_valid"`
+	FetchErrCount int64  `json:"fetch_error_count"`
+}
+
+// GetBackfillPreview 补录历史入口的预览：只读查询，不写库、不抓取。
+// 估算口径：estimated_new = max(0, 来源声明集数 - 库内活跃单集数)；
+// 来源声明为 0 时为 unknown（来源未提供可核对数量）。
+// GET /api/v1/sync/backfill/preview
+func (h *SyncHandler) GetBackfillPreview(c *gin.Context) {
+	db := h.db
+	rows, err := db.Raw(`
+		SELECT p.id, p.title, COALESCE(p.episode_count, 0) AS claimed,
+		       p.feed_url_valid, COALESCE(p.fetch_error_count, 0) AS fetch_error_count,
+		       (SELECT count(*) FROM episodes e WHERE e.podcast_id = p.id AND e.deleted_at IS NULL) AS actual
+		FROM podcasts p
+		WHERE p.is_subscribed = 1 AND p.deleted_at IS NULL
+		ORDER BY (SELECT count(*) FROM episodes e WHERE e.podcast_id = p.id AND e.deleted_at IS NULL) ASC, p.id ASC`,
+	).Rows()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false,
+			"error": gin.H{"code": "BACKFILL_PREVIEW_ERROR", "message": fmt.Sprintf("查询补录候选失败: %v", err)}})
+		return
+	}
+	defer rows.Close()
+
+	entries := []BackfillPreviewEntry{}
+	for rows.Next() {
+		var entry BackfillPreviewEntry
+		var feedURLValid bool
+		if err := rows.Scan(&entry.ID, &entry.Title, &entry.Claimed, &feedURLValid,
+			&entry.FetchErrCount, &entry.Actual); err != nil {
+			continue
+		}
+		entry.FeedURLValid = feedURLValid
+		if entry.Actual < entry.Claimed {
+			entry.EstimatedNew = entry.Claimed - entry.Actual
+		}
+		switch {
+		case entry.Claimed == 0:
+			entry.Bucket = "unknown"
+		case entry.Actual == 0:
+			entry.Bucket = "missing"
+		case entry.Actual < entry.Claimed:
+			entry.Bucket = "partial"
+		default:
+			entry.Bucket = "complete"
+		}
+		entries = append(entries, entry)
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
+		"entries":     entries,
+		"total":       len(entries),
+		"note":        "预计新增按来源声明集数与库内活跃单集数之差估算；来源声明缺失时为未知，导入后以实际核对为准。",
+	}})
+}

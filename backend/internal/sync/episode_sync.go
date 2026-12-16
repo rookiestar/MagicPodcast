@@ -95,18 +95,20 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		lastFetchTime = FullSyncEpoch
 
 	case SyncModeSmart:
-		// 智能模式：从未成功同步过单集时必须全量，即使导入刚推进过
-		// 资料检查时间；7 天内有单集同步进度才走增量。
+		// 智能模式（#605 T7）：日常同步永不退回全量。以任务开始为上界，
+		// 初始最多回看 7 天；有单集同步进度则取「进度前 24 小时」与
+		// 「7 天边界」的较晚者（24 小时重叠保证窗口边界的修订不遗漏，
+		// 单集身份使重叠重处理安全）。无进度、进度过旧或异常同样保持
+		// 7 天有界——更早的缺口由补录入口（历史同步任务）显式覆盖。
+		dailyWindowStart := time.Now().AddDate(0, 0, -7)
 		if podcast.LastEpisodeSyncAt != nil {
-			daysSinceLastSync := time.Since(*podcast.LastEpisodeSyncAt).Hours() / 24
-			if daysSinceLastSync <= 7 {
-				useIncremental = true
-				lastFetchTime = *podcast.LastEpisodeSyncAt
+			withOverlap := podcast.LastEpisodeSyncAt.Add(-24 * time.Hour)
+			if withOverlap.After(dailyWindowStart) {
+				dailyWindowStart = withOverlap
 			}
 		}
-		if !useIncremental {
-			lastFetchTime = FullSyncEpoch
-		}
+		useIncremental = true
+		lastFetchTime = dailyWindowStart
 	}
 
 	// A primary failure may use a public recent list or a verified alternative.

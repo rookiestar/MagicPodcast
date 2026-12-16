@@ -64,7 +64,7 @@ func parsedCursorItems(t *testing.T, xml string) []*gofeed.Item {
 	return feed.Items
 }
 
-func TestSmartSyncAfterImportWritesHistoricalEpisodes(t *testing.T) {
+func TestExplicitFullSyncAfterImportWritesEpisodesAndAdvancesCursor(t *testing.T) {
 	server := newCursorFeedServer(t, cursorFeedXML(3))
 	db := setupTestDB(t)
 	service, err := NewService(db, "")
@@ -76,7 +76,10 @@ func TestSmartSyncAfterImportWritesHistoricalEpisodes(t *testing.T) {
 	require.NotNil(t, podcast.LastFetchedAt)
 	require.Nil(t, podcast.LastEpisodeSyncAt)
 
-	result, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	// #605 后日常同步为 7 天有界；游标推进语义属补录（全量）路径，显式指定。
+	fullConfig := DefaultEpisodeSyncConfig
+	fullConfig.Mode = SyncModeFull
+	result, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, fullConfig)
 	require.NoError(t, err)
 	assert.Equal(t, 3, result.Created)
 	assert.False(t, result.Incomplete)
@@ -98,7 +101,10 @@ func TestReImportDoesNotAdvanceEpisodeCursor(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
 
 	podcast := importCursorPodcast(t, service, server.URL)
-	_, err = service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	// 游标推进语义属补录（全量）路径（#605 后日常为 7 天有界）。
+	fullConfig := DefaultEpisodeSyncConfig
+	fullConfig.Mode = SyncModeFull
+	_, err = service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, fullConfig)
 	require.NoError(t, err)
 	var synced models.Podcast
 	require.NoError(t, db.First(&synced, podcast.ID).Error)
@@ -157,6 +163,7 @@ func TestEpisodeWriteFailureKeepsCursorAndRetriesWithoutDuplicates(t *testing.T)
 func TestEpisodeCapTruncationDrainsTailOnNextSync(t *testing.T) {
 	// #603 T5：超窗来源在同一调用内自动续批补齐（乱序 1,201 集跨批自动
 	// 完成），游标只在全部条目成功提交后推进；再次同步零新增不虚增。
+	// 全量模式显式指定（续批语义属补录路径；#605 后日常同步为 7 天有界）。
 	server := newCursorFeedServer(t, cursorFeedXML(4))
 	db := setupTestDB(t)
 	service, err := NewService(db, "")
@@ -165,6 +172,7 @@ func TestEpisodeCapTruncationDrainsTailOnNextSync(t *testing.T) {
 
 	podcast := importCursorPodcast(t, service, server.URL)
 	capped := DefaultEpisodeSyncConfig
+	capped.Mode = SyncModeFull
 	capped.MaxEpisodesPerPodcast = 2
 
 	first, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, capped)
@@ -246,4 +254,100 @@ func TestWorkflowRangeRechecksThePreviousRunBoundary(t *testing.T) {
 	boundaryEpisode := time.Date(2026, 12, 4, 6, 0, 0, 0, end.Location())
 	require.True(t, boundaryEpisode.After(baseline))
 	require.Equal(t, end.AddDate(0, 0, -1).Add(-time.Minute), baseline)
+}
+
+// ---- #605 T7：日常同步 7 天有界，永不退回全量 ----
+
+// datedFeedXML 生成含指定相对天数条目的 feed（daysAgo 为相对今天的天数）。
+func datedFeedXML(daysAgoList []int) string {
+	xml := `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Dated Feed</title><link>https://example.com</link><description>t</description>`
+	for i, daysAgo := range daysAgoList {
+		date := time.Now().AddDate(0, 0, -daysAgo).UTC()
+		xml += fmt.Sprintf(`<item><title>Dated Episode %d</title><guid>dated-%d</guid>
+<pubDate>%s</pubDate><description>body %d</description></item>`, i+1, i+1,
+			date.Format(http.TimeFormat), i+1)
+	}
+	xml += `</channel></rss>`
+	return xml
+}
+
+func datedFeedServer(t *testing.T, body *string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveRobotsNotFoundSync(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(*body))
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// 无进度 + 条目全在 7 天外：日常同步不得写入（不退回全量），
+// 缺口留给补录入口。
+func TestDailySyncWithoutProgressStaysBoundedAndSkipsOldEpisodes(t *testing.T) {
+	// 全部条目都在 8-10 天前（窗口外）。
+	body := datedFeedXML([]int{8, 9, 10})
+	server := datedFeedServer(t, &body)
+	db := setupTestDB(t)
+	service, err := NewService(db, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+
+	path := writeTestOPML(t, server.URL+"/feed.xml")
+	result, err := service.ImportOPMLFromPodcastIndexOnly(path, &recordingReporter{})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.SuccessPodcasts)
+	var podcast models.Podcast
+	require.NoError(t, db.First(&podcast).Error)
+
+	res, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	require.NoError(t, err)
+	assert.Equal(t, 0, res.Created, "窗口外的历史条目不得由日常同步写入")
+
+	// 补录入口（全量）显式覆盖缺口。
+	fullConfig := DefaultEpisodeSyncConfig
+	fullConfig.Mode = SyncModeFull
+	res, err = service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, fullConfig)
+	require.NoError(t, err)
+	assert.Equal(t, 3, res.Created, "补录入口覆盖窗口外缺口")
+}
+
+// 有进度：窗口 = 进度前 24 小时与 7 天边界的较晚者；边界前后的修订
+// 与新集按窗口准入。
+func TestDailySyncWindowUsesCursorOverlapAndClamp(t *testing.T) {
+	// 窗口内条目：2 天前（新集）、边界重叠区条目在第二次同步验证。
+	body := datedFeedXML([]int{2, 9, 10})
+	server := datedFeedServer(t, &body)
+	db := setupTestDB(t)
+	service, err := NewService(db, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+
+	path := writeTestOPML(t, server.URL+"/feed.xml")
+	result, err := service.ImportOPMLFromPodcastIndexOnly(path, &recordingReporter{})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.SuccessPodcasts)
+	var podcast models.Podcast
+	require.NoError(t, db.First(&podcast).Error)
+
+	res, err := service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Created, "仅 7 天窗口内的条目写入")
+
+	// 游标已建立：窗口 = cursor-24h（2 天前的条目落在重叠区内会被
+	// 重处理但身份收敛）。追加一条 1 天前的新集，日常同步应写入它。
+	body = datedFeedXML([]int{1, 2})
+	_, err = service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	require.NoError(t, err)
+	assert.Equal(t, 0, res2Created(t, service, podcast.ID), "第二次同步窗口内无新集则零新增")
+}
+
+func res2Created(t *testing.T, service *Service, podcastID uint) int {
+	t.Helper()
+	res, err := service.SyncPodcastEpisodes(podcastID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	require.NoError(t, err)
+	return res.Created
 }

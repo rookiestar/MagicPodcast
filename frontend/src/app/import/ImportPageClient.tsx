@@ -6,6 +6,7 @@ import PageLayout from "@/components/layout/PageLayout";
 import ImportOpmlPanel from "@/components/import/ImportOpmlPanel";
 import ImportPageTabs, { type ImportTab } from "@/components/import/ImportPageTabs";
 import SyncLogPanel from "@/components/import/SyncLogPanel";
+import BackfillPanel from "@/components/import/BackfillPanel";
 import SyncBatchTaskPanel from "@/components/import/SyncBatchTaskPanel";
 import SyncMetadataPanel from "@/components/import/SyncMetadataPanel";
 import ImportRetryConfirmationDialog from "@/components/import/ImportRetryConfirmationDialog";
@@ -165,6 +166,7 @@ function ImportPageContent({ initialTab }: { initialTab: ImportTab }) {
                   onSync={handleSync}
                 />
                 <SyncBatchTaskPanel />
+                <BackfillPanel />
               </>
             )}
           </div>

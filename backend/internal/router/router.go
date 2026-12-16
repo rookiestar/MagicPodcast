@@ -357,6 +357,7 @@ func SetupRouter(options ...Option) *gin.Engine {
 			sync.POST("/import-sse", middleware.RequestBodyLimit(middleware.DefaultUploadRequestLimitBytes), syncOperation, syncHandler.ImportOPMLSSE) // 导入OPML文件（SSE流式）
 			sync.POST("/subscriptions", syncOperation, syncHandler.SyncSubscriptions)                                                                  // 同步所有订阅（启动持久批量任务，#603）
 			sync.GET("/batch/latest", syncHandler.GetLatestSyncBatchTask)                                                                              // 最近一个同步批量任务
+			sync.GET("/backfill/preview", syncHandler.GetBackfillPreview)                                                                              // 补录候选预览（只读，#605）
 			sync.GET("/batch/:id", syncHandler.GetSyncBatchTask)                                                                                        // 批量任务详情与逐档进度
 			sync.POST("/batch/:id/cancel", syncOperation, syncHandler.CancelSyncBatchTask)                                                              // 取消批量任务（保留已提交内容）
 			sync.POST("/batch/:id/retry", syncOperation, syncHandler.RetrySyncBatchTask)                                                                // 重试只补未完成档

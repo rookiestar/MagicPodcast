@@ -21,7 +21,8 @@ export default function SyncMetadataPanel({
         </EditorialTitle>
         <p className="import-guidance-copy">
           检查全部已关注节目的 RSS：更新节目资料（单集数量、发布时间与描述），
-          并按各节目的同步范围新增或更新单集。耗时取决于已关注节目数量和网络状况。
+          每次仅覆盖最近 7 天的内容（以任务开始时间为上界）。
+          更早的历史缺口请使用下方「补录历史单集」。
         </p>
       </div>
 

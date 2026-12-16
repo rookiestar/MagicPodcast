@@ -93,3 +93,23 @@ function isNotFound(error: unknown): boolean {
   const status = (error as { response?: { status?: number } })?.response?.status;
   return status === 404;
 }
+
+// #605 T7：补录候选预览（只读）。claimed=来源声明集数，actual=库内活跃单集。
+export interface BackfillPreviewEntry {
+  id: number;
+  title: string;
+  claimed: number;
+  actual: number;
+  estimated_new: number;
+  bucket: "missing" | "partial" | "complete" | "unknown";
+  feed_url_valid: boolean;
+  fetch_error_count: number;
+}
+
+export const backfillApi = {
+  preview: async (): Promise<BackfillPreviewEntry[]> => {
+    const response = await api.get("/api/v1/sync/backfill/preview");
+    const body = response.data as { data?: { entries?: BackfillPreviewEntry[] } };
+    return body?.data?.entries ?? [];
+  },
+};

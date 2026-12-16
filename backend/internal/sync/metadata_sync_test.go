@@ -65,25 +65,27 @@ func TestDetectPodcastMetadataUpdate(t *testing.T) {
 }
 
 func TestPlanEpisodeSync(t *testing.T) {
+	// #605 T7：日常同步永不退回全量——所有分支统一 7 天有界增量（Smart）。
+	// 历史范围由导入登记的历史任务（T6）与补录入口负责，不混入日常口径。
 	t.Run("syncs when no local episodes exist", func(t *testing.T) {
 		plan := planEpisodeSync("Podcast", false, 0, 10)
 
 		assert.True(t, plan.shouldSync)
-		assert.Equal(t, SyncModeFull, plan.mode)
+		assert.Equal(t, SyncModeSmart, plan.mode)
 	})
 
 	t.Run("syncs when metadata changed", func(t *testing.T) {
 		plan := planEpisodeSync("Podcast", true, 10, 10)
 
 		assert.True(t, plan.shouldSync)
-		assert.Equal(t, SyncModeFull, plan.mode)
+		assert.Equal(t, SyncModeSmart, plan.mode)
 	})
 
 	t.Run("syncs when episode counts differ", func(t *testing.T) {
 		plan := planEpisodeSync("Podcast", false, 9, 10)
 
 		assert.True(t, plan.shouldSync)
-		assert.Equal(t, SyncModeFull, plan.mode)
+		assert.Equal(t, SyncModeSmart, plan.mode)
 	})
 
 	t.Run("still syncs when counts match to catch show-notes revisions", func(t *testing.T) {
@@ -91,7 +93,7 @@ func TestPlanEpisodeSync(t *testing.T) {
 		plan := planEpisodeSync("Podcast", false, 10, 10)
 
 		assert.True(t, plan.shouldSync)
-		assert.Equal(t, SyncModeFull, plan.mode)
+		assert.Equal(t, SyncModeSmart, plan.mode)
 	})
 }
 
