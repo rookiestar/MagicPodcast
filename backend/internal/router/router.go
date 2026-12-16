@@ -508,34 +508,34 @@ func SetupRouter(options ...Option) *gin.Engine {
 
 		// 托管 Fixture/Snapshot 只用于离线开发与验收，禁止后台调度、
 		// missed-run 补偿和任何由启动触发的站外动作。
-		// #603 T5：持久批量任务 runner 只由显式任务驱动，与定时调度无关，
+		// #603 T5 / #604 T6：批量任务 runner 与历史同步管理器都只由显式
+		// 任务/登记驱动（导入登记、手动同步、批量任务），与定时调度无关，
 		// 调度器禁用（隔离/离线环境）时同样必须可用。
 		syncHandler.StartSyncBatchManager()
 
+		if syncService != nil {
+			syncsvc.SetHistoryCoverageGuard(func(gdb *gorm.DB, podcastID uint) bool {
+				enabled, err := workflow.EnabledCoverageForPodcasts(gdb, []uint{podcastID})
+				return err == nil && enabled[podcastID]
+			})
+		}
+		// 历史同步管理器同样只由显式任务驱动：调度器禁用时保持可用。
+		if syncService != nil {
+			syncsvc.StartHistorySyncManager(db, syncService)
+			syncService.StartFeedReviews()
+		}
+		workflowScheduler := globalScheduler
+		schedulerStart := func() error {
+			return workflowScheduler.Start()
+		}
 		if os.Getenv("MAGICPODCAST_DISABLE_SCHEDULER") == "1" {
-			logger.Info("ℹ️  工作流调度器已由托管数据 Profile 禁用")
+			logger.Info("ℹ️  工作流调度器已由托管数据 Profile 禁用；历史同步管理器保持可用")
 		} else {
-			// 历史同步管理器（#462）：注入启用覆盖守卫后启动，恢复中断任务
-			// 并以有界并发执行。守卫复用 workflow 包的共享覆盖解析。
-			if syncService != nil {
-				syncsvc.SetHistoryCoverageGuard(func(gdb *gorm.DB, podcastID uint) bool {
-					enabled, err := workflow.EnabledCoverageForPodcasts(gdb, []uint{podcastID})
-					return err == nil && enabled[podcastID]
-				})
-			}
-			workflowScheduler := globalScheduler
-			start := func() error {
-				if syncService != nil {
-					syncsvc.StartHistorySyncManager(db, syncService)
-					syncService.StartFeedReviews()
-				}
-				return workflowScheduler.Start()
-			}
 			if dependencies.startBackground != nil {
-				dependencies.startBackground(start)
+				dependencies.startBackground(schedulerStart)
 			} else {
 				go func() {
-					if err := start(); err != nil {
+					if err := schedulerStart(); err != nil {
 						logger.Infof("❌ 启动调度器失败: %v", err)
 					}
 				}()

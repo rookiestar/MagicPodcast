@@ -15,7 +15,6 @@ import (
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/opml"
 	"magicpodcast/internal/sync"
-	"magicpodcast/internal/workflow"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -257,45 +256,9 @@ func (h *SyncHandler) runImport(outlines []opml.Outline, reporter sync.ProgressR
 	if runErr == nil {
 		sync.PublishImportSummary(reporter)
 	}
-	h.registerHistorySyncForImportedPodcasts(task.ID)
+	// #604 T6：补录意图已在订阅保存事务内原子登记（导入触发，无视工作流
+	// 覆盖），此处不再需要导入后的覆盖筛选登记。
 	return result, runErr
-}
-
-// registerHistorySyncForImportedPodcasts 导入入口（#462）：本次导入新建的
-// 节目若已被任一「启用的」工作流覆盖，登记并立即入队历史同步；未被启用
-// 覆盖的节目不自动全量抓取。发现候选与清单收录不经过此路径。
-func (h *SyncHandler) registerHistorySyncForImportedPodcasts(taskID uint) {
-	if h.db == nil || taskID == 0 {
-		return
-	}
-	ids, err := sync.CollectImportBatchCreatedPodcastIDs(h.db, taskID)
-	if err != nil {
-		logger.Warnf("汇总导入新建节目失败 [task=%d]: %v", taskID, err)
-		return
-	}
-	if len(ids) == 0 {
-		return
-	}
-	enabled, err := workflow.EnabledCoverageForPodcasts(h.db, ids)
-	if err != nil {
-		logger.Warnf("核对导入节目的启用覆盖失败 [task=%d]: %v", taskID, err)
-		return
-	}
-	covered := make([]uint, 0, len(ids))
-	for _, id := range ids {
-		if enabled[id] {
-			covered = append(covered, id)
-		}
-	}
-	if len(covered) == 0 {
-		return
-	}
-	if _, err := sync.EnsureHistoryTasks(h.db, covered, models.HistorySyncTriggerWorkflow, false); err != nil {
-		logger.Warnf("登记导入节目历史同步任务失败 [task=%d]: %v", taskID, err)
-		return
-	}
-	sync.NotifyHistoryTasksEnqueued(covered)
-	logger.Infof("导入节目登记历史同步任务 %d 个 [task=%d]", len(covered), taskID)
 }
 
 // runImportInBackground executes a persisted import task after the HTTP

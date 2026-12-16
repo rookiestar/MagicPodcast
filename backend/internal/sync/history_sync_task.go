@@ -50,7 +50,9 @@ func SetHistoryCoverageGuard(guard func(db *gorm.DB, podcastID uint) bool) {
 }
 
 func coverageAllowsHistorySync(db *gorm.DB, podcastID uint, trigger string) bool {
-	if trigger == models.HistorySyncTriggerManual {
+	// #604：manual 与 import 均无视工作流覆盖——导入保存即自动补录是
+	// #598 的产品决定，取代 #462/#464「仅导入不自动同步」的旧规则。
+	if trigger == models.HistorySyncTriggerManual || trigger == models.HistorySyncTriggerImport {
 		return true
 	}
 	historyGuardMu.RLock()
@@ -514,6 +516,21 @@ func (m *HistorySyncManager) claimHistoryTask(task *models.PodcastHistorySyncTas
 	}
 	if !coverageAllowsHistorySync(m.db, task.PodcastID, task.Trigger) {
 		m.revertClaim(task)
+		return false
+	}
+	// #604：取消关注或删除的节目，停止未开始的导入补录工作（标记取消、
+	// 不复活已删除记录、不重跑）。
+	var podcast models.Podcast
+	if err := m.db.Unscoped().First(&podcast, task.PodcastID).Error; err != nil ||
+		podcast.DeletedAt.Valid || !podcast.IsSubscribed {
+		m.revertClaim(task)
+		m.db.Model(&models.PodcastHistorySyncTask{}).Where("id = ?", task.ID).
+			Updates(map[string]interface{}{
+				"status":        models.HistorySyncStatusCancelled,
+				"error_message": "节目已取消关注或删除，停止未开始的补录",
+				"finished_at":   time.Now(),
+				"updated_at":    time.Now(),
+			})
 		return false
 	}
 	task.Status = models.HistorySyncStatusRunning

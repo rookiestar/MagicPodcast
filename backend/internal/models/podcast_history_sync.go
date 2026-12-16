@@ -13,12 +13,14 @@ const (
 	HistorySyncStatusCompleted = "completed"
 	HistorySyncStatusPartial   = "partial"
 	HistorySyncStatusFailed    = "failed"
+	HistorySyncStatusCancelled = "cancelled" // 节目取消关注/删除后停止未开始的工作（#604）
 )
 
 // 节目历史同步任务触发来源。
 const (
-	HistorySyncTriggerWorkflow = "workflow" // 工作流覆盖入口（追加/新建/编辑/启用/导入/周期补偿/自定义源落地）
+	HistorySyncTriggerWorkflow = "workflow" // 工作流覆盖入口（追加/新建/编辑/启用/周期补偿/自定义源落地）
 	HistorySyncTriggerManual   = "manual"   // 用户手动同步/重试
+	HistorySyncTriggerImport   = "import"   // #603/#604：导入保存订阅时原子登记，无视工作流覆盖
 )
 
 // HistorySyncActiveStatuses 返回活动态任务状态集合。
