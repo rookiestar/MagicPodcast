@@ -444,7 +444,40 @@ func migrationRegistry() []Migration {
 			Description: "Persistent subscription-sync batch tasks for resumable/cancellable background sync (#603).",
 			Apply: func(db *gorm.DB) error {
 				// 新表无历史数据：旧库升级不回填（#603 AC2）。
-				return db.AutoMigrate(&models.SyncBatchTask{})
+				// 显式 DDL 保证迁移重放与契约完全匹配（#605 T9）。
+				if err := db.Exec(`CREATE TABLE IF NOT EXISTS "sync_batch_tasks" (
+	"id" integer PRIMARY KEY AUTOINCREMENT,
+	"kind" text,
+	"status" text,
+	"trigger" text,
+	"total_podcasts" integer,
+	"success_podcasts" integer,
+	"failed_podcasts" integer,
+	"skipped_podcasts" integer,
+	"no_update_podcasts" integer,
+	"pending_podcasts" integer,
+	"created_episodes" integer,
+	"updated_episodes" integer,
+	"unchanged_episodes" integer,
+	"conflict_episodes" integer,
+	"skipped_episodes" integer,
+	"episode_errors" integer,
+	"podcast_progress" text,
+	"instance_id" text,
+	"cancel_requested" numeric,
+	"business_status" text,
+	"error_message" text,
+	"created_at" datetime,
+	"updated_at" datetime,
+	"started_at" datetime,
+	"finished_at" datetime
+)`).Error; err != nil {
+					return err
+				}
+				if err := db.Exec(`CREATE INDEX IF NOT EXISTS "idx_sync_batch_kind_status" ON "sync_batch_tasks"("kind","status")`).Error; err != nil {
+					return err
+				}
+				return db.Exec(`CREATE INDEX IF NOT EXISTS "idx_sync_batch_tasks_instance_id" ON "sync_batch_tasks"("instance_id")`).Error
 			},
 			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
 				{Operation: SchemaChangeCreateTable, Table: "sync_batch_tasks"},
