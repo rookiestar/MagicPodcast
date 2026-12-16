@@ -292,6 +292,8 @@ func (s *Service) run(
 			// may select different episodes while this evidence is on screen.
 			event := withEvent(baseEvent, EventTypeEvidence, StageLibrarySearch, "")
 			event.SemanticStatus = coverage.Semantic
+			event.CandidatesExamined = coverage.CandidatesExamined
+			event.CandidatesSelected = coverage.CandidatesSelected
 			event.SemanticFailure = coverage.SemanticFailure
 			event.RerankingStatus = coverage.Reranking
 			event.Evidence = hits
@@ -407,11 +409,23 @@ func (s *Service) run(
 	}
 	defer discardDraft()
 	var preparedAnswer string
+	compositionAnnounced := false
 	comparisonVerified := library.Coverage.Comparison == "verified" && library.Coverage.Complete && request.Selection == "" && !request.IncludePrivateNote
 	if comparisonVerified && librarySufficient && librarySearchError == nil {
 		preparedAnswer = comparisonAnswer
 	}
 	if request.TargetPersonID != 0 && librarySufficient && !comparisonVerified {
+		// When the coverage judgment also writes the answer, that model call
+		// is the reader's longest silent stretch, so it is shown as the
+		// composition stage. If the judgment finds the library insufficient
+		// the run moves back to research, and the page returns this stage to
+		// pending when the earlier stage starts.
+		if coverageComposesAnswer(request) {
+			if !activities.announce(ctx, events, baseEvent, s.now().UTC(), StageComposeAnswer, "started", "正在核对库内发言并组织回答…") {
+				return
+			}
+			compositionAnnounced = true
+		}
 		sufficient, answer, err := s.assessLibrary(ctx, request, personaPerson, library, workDir)
 		if err != nil {
 			code, message, retryable := classifyRuntimeError(err)
@@ -420,6 +434,17 @@ func (s *Service) run(
 		}
 		librarySufficient = sufficient
 		preparedAnswer = answer
+		if compositionAnnounced && answer == "" {
+			// Keep the activity log honest about where the run goes next.
+			next := "库内发言不足以直接回答，先补充检索公开资料…"
+			if sufficient {
+				next = "改由回答 Runtime 组织回答…"
+			}
+			if !activities.announce(ctx, events, baseEvent, s.now().UTC(), StageComposeAnswer, "updated", next) {
+				return
+			}
+			compositionAnnounced = false
+		}
 	}
 	skipResearch := request.TargetPersonID != 0 && librarySufficient && librarySearchError == nil
 	research := researchResult{}
@@ -655,6 +680,9 @@ func (s *Service) run(
 	answerReadyAt := time.Time{}
 	answerStart := s.now().UTC()
 	if preparedAnswer != "" {
+		if compositionAnnounced && !activities.announce(ctx, events, baseEvent, s.now().UTC(), StageComposeAnswer, "completed", "回答已组织完成") {
+			return
+		}
 		if !writeModelDelta(preparedAnswer) {
 			return
 		}

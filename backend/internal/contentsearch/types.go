@@ -50,9 +50,14 @@ type Request struct {
 	CompareEpisodes bool
 	AnchorEpisodeID uint
 	Query           string
-	Scope           Scope
-	Filter          Filter
-	Limit           int
+	// QueryContext carries the reader's selected span separately from the
+	// question: retrieval may merge them, but ranking and any model prompt
+	// must keep each in its own space so a long selection cannot crowd out
+	// candidate passages.
+	QueryContext string
+	Scope        Scope
+	Filter       Filter
+	Limit        int
 }
 
 type Hit struct {
@@ -81,6 +86,8 @@ type Coverage struct {
 	Semantic            string `json:"semantic,omitempty"`
 	Complete            bool   `json:"complete"`
 	Truncated           bool   `json:"truncated"`
+	CandidatesExamined  int    `json:"candidates_examined,omitempty"`
+	CandidatesSelected  int    `json:"candidates_selected,omitempty"`
 	Reason              string `json:"reason"`
 	MissingEpisodes     []uint `json:"missing_episodes,omitempty"`
 }

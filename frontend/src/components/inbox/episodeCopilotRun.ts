@@ -133,6 +133,12 @@ function withStageStarted(
       // that was still marked running.
       return { ...stage, status: "done" as const, endedAt: now };
     }
+    if (position > index && stage.status === "running") {
+      // A persona coverage call may start composing, then find a gap and
+      // return the run to research. The later stage has not finished, so it
+      // waits again instead of staying "running" ahead of the current one.
+      return { ...stage, status: "pending" as const, startedAt: null };
+    }
     if (position !== index || stage.status !== "pending") return stage;
     return { ...stage, status: "running" as const, startedAt: now };
   });
