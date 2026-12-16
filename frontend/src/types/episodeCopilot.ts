@@ -8,6 +8,7 @@ export interface EpisodeCopilotProfile {
   service_tier?: string;
   /** Stable human speed tier name, e.g. Fast or Standard. */
   service_tier_name: string;
+  fast_available?: boolean;
   is_default: boolean;
 }
 
@@ -47,6 +48,7 @@ export interface EpisodeCopilotQuestion {
   selection_source: EpisodeCopilotSelectionSource | "";
   include_private_note: boolean;
   profile_id: EpisodeCopilotProfileID;
+  fast?: boolean;
   target_person_id?: number;
   previous_turn?: { question: string; answer: string };
 }

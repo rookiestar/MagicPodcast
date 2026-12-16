@@ -307,7 +307,7 @@ func (h *ProcessHost) CreateExecution(
 	if err := h.preflightCapabilities(request.RequiredCapabilities); err != nil {
 		return ExecutionSnapshot{}, err
 	}
-	modelProfile, err := resolveProtocolProfile(request.ModelProfile)
+	modelProfile, err := resolveProtocolProfile(request.ModelProfile, request.Selection)
 	if err != nil {
 		return ExecutionSnapshot{}, err
 	}
@@ -769,11 +769,18 @@ func (h *ProcessHost) Diagnostics() ProcessDiagnostics {
 // resolveProtocolProfile resolves a requested profile ID against the single
 // catalog. An empty ID keeps the runtime default configuration; an unknown ID
 // is rejected instead of being substituted with any other profile.
-func resolveProtocolProfile(id ModelProfileID) (*protocolModelProfile, error) {
-	if id == "" {
+func resolveProtocolProfile(id ModelProfileID, selected *Selection) (*protocolModelProfile, error) {
+	if id == "" && selected == nil {
 		return nil, nil
 	}
 	profile, exists := ResolveModelProfile(id)
+	if selected != nil {
+		if id != "" && id != selected.ID {
+			return nil, newRuntimeError(ErrorInvalidRequest, "conflicting profile", false)
+		}
+		profile, exists = selected.Resolve()
+		id = selected.ID
+	}
 	if !exists {
 		return nil, newRuntimeError(
 			ErrorInvalidRequest,

@@ -522,7 +522,7 @@ func (s *Service) assessLibrary(ctx context.Context, request QuestionRequest, pe
 		prompt = groundedCoverageInstruction + "\n" + prompt
 	}
 	check := func(checkCtx context.Context, dir string) coverageDecision {
-		result, _, err := s.execute(checkCtx, codexruntime.ExecutionRequest{
+		result, _, err := s.execute(checkCtx, "coverage", codexruntime.ExecutionRequest{
 			Kind:             codexruntime.ExecutionKindAssistant,
 			WorkingDirectory: dir,
 			ModelProfile:     codexruntime.ModelProfileID(request.ProfileID),
@@ -545,7 +545,7 @@ func (s *Service) assessLibrary(ctx context.Context, request QuestionRequest, pe
 	}
 
 	var decision coverageDecision
-	if simple && library.Coverage.Complete && request.PreviousTurn == nil && request.ProfileID == string(codexruntime.DefaultModelProfileID) {
+	if !routed(ctx) && simple && library.Coverage.Complete && request.PreviousTurn == nil && request.ProfileID == string(codexruntime.DefaultModelProfileID) {
 		decision = s.coverageWithRetry(ctx, workDir, 12*time.Second, check)
 	} else {
 		decision = check(ctx, workDir)

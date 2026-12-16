@@ -1017,3 +1017,16 @@ func TestBusyTimeoutAndSingleConnectionAreObservable(t *testing.T) {
 	require.GreaterOrEqual(t, duration, 100*time.Millisecond)
 	require.NoError(t, lock.Rollback().Error)
 }
+
+func TestUsageLedgerExplicitUpgrade(t *testing.T) {
+	db := openMigrationTestDB(t, defaultSQLiteBusyTimeoutMS)
+	require.NoError(t, applyMigrationSet(db, migrationRegistry()[:41]))
+	require.ErrorIs(t, RequireSchemaReady(db), ErrSchemaNotReady)
+	require.False(t, db.Migrator().HasTable("ai_attempts"))
+	require.NoError(t, ApplyMigrations(db))
+	require.NoError(t, RequireSchemaReady(db))
+	for _, table := range []string{"ai_grants", "ai_grant_snapshots", "ai_attempts", "ai_adjustments", "ai_routes", "ai_pauses"} {
+		require.True(t, db.Migrator().HasTable(table))
+	}
+	require.NoError(t, ApplyMigrations(db))
+}

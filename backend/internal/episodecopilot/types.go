@@ -32,6 +32,7 @@ type PreviousTurn struct {
 }
 
 type QuestionRequest struct {
+	Fast               bool
 	EpisodeID          uint
 	Question           string
 	Selection          string
@@ -50,6 +51,7 @@ type QuestionRequest struct {
 // ProfileDescriptor exposes the technical meaning of one runtime profile. The
 // mapping itself stays inside the runtime module; callers only render it.
 type ProfileDescriptor struct {
+	FastAvailable   bool   `json:"fast_available,omitempty"`
 	ID              string `json:"id"`
 	Model           string `json:"model"`
 	Effort          string `json:"effort"`

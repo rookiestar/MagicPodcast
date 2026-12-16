@@ -188,6 +188,34 @@ describe("EpisodeCopilotPanel", () => {
     );
   });
 
+  it.each([
+    ["快速", "均衡", "balanced"], ["快速", "深度", "deep"],
+    ["均衡", "快速", "quick"], ["均衡", "深度", "deep"],
+    ["深度", "快速", "quick"], ["深度", "均衡", "balanced"],
+  ])("clears Fast from %s to %s before submission", async (from, to, id) => {
+    vi.mocked(episodeCopilotApi.getContext).mockResolvedValue({
+      ...scopeBase, profiles: scopeBase.profiles.map(p => ({...p, fast_available:true})),
+    });
+    render(<EpisodeCopilotPanel item={item} />);
+    const checkbox = await screen.findByRole("checkbox", {name:"Fast 加速"});
+    expect(checkbox).not.toBeChecked();
+    await chooseProfile(new RegExp("^"+from+"："));
+    fireEvent.click(checkbox);
+    await chooseProfile(new RegExp("^"+from+"："));
+    expect(checkbox).toBeChecked();
+    await chooseProfile(new RegExp("^"+to+"："));
+    expect(checkbox).not.toBeChecked();
+    fireEvent.change(screen.getByRole("textbox",{name:"向单集助手提问"}),{target:{value:"档位测试"}});
+    fireEvent.click(screen.getByRole("button",{name:"提问"}));
+    await waitFor(()=>expect(vi.mocked(episodeCopilotApi.ask).mock.calls[0]?.[1]).toMatchObject({profile_id:id, fast:false}));
+    await chooseProfile(new RegExp("^"+from+"："));
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    fireEvent.change(screen.getByRole("textbox",{name:"向单集助手提问"}),{target:{value:"同档追问"}});
+    fireEvent.click(screen.getByRole("button",{name:"提问"}));
+    await waitFor(()=>expect(vi.mocked(episodeCopilotApi.ask).mock.calls[1]?.[1].fast).toBe(true));
+  });
+
   it("restores a valid profile and person without asking automatically", async () => {
     window.history.replaceState({},"","/episodes/201?assistant=1&profile=deep&target_person=9");
     copilotMocks.getContext.mockResolvedValue({...scopeBase, people:[{id:9,display_name:"林老师",aliases:[],identity_note:"",role:"host",status:"confirmed",status_reason:""}]});

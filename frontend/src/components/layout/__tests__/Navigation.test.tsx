@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import AppNavbar from "../AppNavbar";
 import MobileBottomNav from "../MobileBottomNav";
+import ManagementNav, { isManagementPath } from "../ManagementNav";
 import PageToolbar from "../PageToolbar";
 
 vi.mock("next/navigation", () => ({
@@ -29,10 +30,12 @@ describe("global navigation", () => {
       </>,
     );
 
-    for (const label of ["首页", "播客", "标签", "工作流"]) {
+    for (const label of ["首页", "播客", "标签", "管理"]) {
       expect(screen.getAllByRole("link", { name: label })).toHaveLength(2);
     }
-    expect(screen.getByRole("link", { name: "导入" })).toBeInTheDocument();
+    for (const label of ["导入", "工作流"]) {
+      expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument();
+    }
     expect(screen.getAllByRole("link", { name: "Inbox" })).toHaveLength(2);
     expect(screen.getAllByRole("button", { name: "搜索" })).toHaveLength(2);
     expect(await screen.findByTitle("0 项待处理")).toHaveTextContent("0");
@@ -59,7 +62,7 @@ describe("global navigation", () => {
       "首页",
       "播客",
       "标签",
-      "工作流",
+      "管理",
       "搜索",
       "Inbox",
     ]);
@@ -70,6 +73,16 @@ describe("global navigation", () => {
     for (const emoji of forbiddenEmoji) {
       expect(container).not.toHaveTextContent(emoji);
     }
+  });
+
+  it("groups imports, workflow details and grant calibration under management", () => {
+    const { container } = render(<ManagementNav current="/import" />);
+    expect(screen.getByRole("link", { name: "导入" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "工作流" })).toHaveAttribute("href", "/workflows");
+    expect(screen.getByRole("link", { name: "OpenAI 赠额" })).toHaveAttribute("href", "/admin");
+    expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
+    expect(isManagementPath("/workflows/42/reports/123")).toBe(true);
+    expect(isManagementPath("/imported")).toBe(false);
   });
 
   it("gives editorial page headers a shared alignment contract", () => {

@@ -108,9 +108,12 @@ func TestPersonaRealBrowser(t *testing.T) {
 	}
 	require.NoError(t, db.Where(models.ConsumptionQueueOrder{QueueState: models.QueueStateFocus}).Assign(models.ConsumptionQueueOrder{Revision: 1, UpdatedAt: now}).FirstOrCreate(&models.ConsumptionQueueOrder{}).Error)
 	python := filepath.Join(os.Getenv("HOME"), ".codex", "venv-openai-codex-0.172.0", "bin", "python")
+	if configured := os.Getenv("PERSONA_RUNTIME_PYTHON"); configured != "" {
+		python = configured
+	}
 	workRoot := filepath.Join(root, "runtime")
 	require.NoError(t, os.MkdirAll(workRoot, 0700))
-	host, err := codexruntime.NewProcessHost(codexruntime.ProcessHostConfig{Command: []string{python, filepath.Join(filepath.Dir(here), "..", "codexruntime", "runtime_host.py")}, WorkRoot: workRoot, Profiles: codexruntime.DefaultProfiles(), Environment: map[string]string{"PATH": filepath.Dir(python) + string(os.PathListSeparator) + os.Getenv("PATH")}})
+	host, err := codexruntime.NewProcessHost(codexruntime.ProcessHostConfig{HTTPSProxy: os.Getenv("MAGICPODCAST_PROCESSING_RUNTIME_HTTPS_PROXY"), Command: []string{python, filepath.Join(filepath.Dir(here), "..", "codexruntime", "runtime_host.py")}, WorkRoot: workRoot, Profiles: codexruntime.DefaultProfiles(), Environment: map[string]string{"PATH": filepath.Dir(python) + string(os.PathListSeparator) + os.Getenv("PATH")}})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = host.Close(context.Background()) })
 	search, err := contentsearch.NewService(db)
