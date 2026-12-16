@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"magicpodcast/internal/models"
 
@@ -23,12 +24,14 @@ func revisionFeedXML(channelDescription, ep1Notes, ep2Notes string, includeChann
 		// 仅缺 author：description 保留，用于缺字段不清空场景。
 		channelMeta = `<description>` + channelDescription + `</description>`
 	}
+	recentD1 := time.Now().Add(-3 * time.Hour).UTC().Format(http.TimeFormat)
+	recentD2 := time.Now().Add(-6 * time.Hour).UTC().Format(http.TimeFormat)
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" version="2.0"><channel>
 <title>Revision Feed</title>` + channelMeta + `
-<item><title>EP1</title><guid>rev-1</guid><pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate>
+<item><title>EP1</title><guid>rev-1</guid><pubDate>` + recentD1 + `</pubDate>
 <description>` + ep1Notes + `</description><enclosure url="https://cdn.example/ep1.mp3" type="audio/mpeg" length="100"/></item>
-<item><title>EP2</title><guid>rev-2</guid><pubDate>Tue, 02 Jan 2024 00:00:00 GMT</pubDate>
+<item><title>EP2</title><guid>rev-2</guid><pubDate>` + recentD2 + `</pubDate>
 <description>` + ep2Notes + `</description><enclosure url="https://cdn.example/ep2.mp3" type="audio/mpeg" length="200"/></item>
 </channel></rss>`
 }

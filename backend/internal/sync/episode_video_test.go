@@ -1,6 +1,7 @@
 package sync
 
 import (
+
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -58,7 +59,7 @@ func TestSyncPodcastEpisodeItemsProbesVideoTriStateWithoutPersistingHLS(t *testi
 	result, err := service.syncPodcastEpisodeItems(podcast, []*gofeed.Item{
 		xyzItem("视频集", "video-guid", "6a734c29ab3a91c24a1067fa", published),
 		xyzItem("音频集", "audio-guid", "6a8cf80a1352af56ff3b7e2d", published.Add(time.Hour)),
-	}, DefaultEpisodeSyncConfig)
+	}, fullSyncConfig())
 	require.NoError(t, err)
 	require.Equal(t, 2, result.Created)
 	require.Equal(t, int32(2), hits.Load())
@@ -125,7 +126,7 @@ func TestSyncPodcastEpisodeItemsSkipsTerminalUnchangedAndCapsProbes(t *testing.T
 		items = append(items, xyzItem("未知集", "unknown-"+string(rune('a'+i)), eid, time.Date(2026, 8, 2+i, 0, 0, 0, 0, time.UTC)))
 	}
 
-	result, err := service.syncPodcastEpisodeItems(podcast, items, DefaultEpisodeSyncConfig)
+	result, err := service.syncPodcastEpisodeItems(podcast, items, fullSyncConfig())
 	require.NoError(t, err)
 	require.Equal(t, 8, result.Created)
 	require.Equal(t, 1, result.Unchanged)
@@ -156,7 +157,7 @@ func TestSyncPodcastEpisodeItemsLeavesUnknownOn403(t *testing.T) {
 
 	_, err = service.syncPodcastEpisodeItems(podcast, []*gofeed.Item{
 		xyzItem("待判定", "unknown-guid", "6a734c29ab3a91c24a1067fa", time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)),
-	}, DefaultEpisodeSyncConfig)
+	}, fullSyncConfig())
 	require.NoError(t, err)
 
 	var stored models.Episode
@@ -206,7 +207,7 @@ func TestSyncPodcastEpisodeItemsRechecksChangedTerminalStates(t *testing.T) {
 	result, err := service.syncPodcastEpisodeItems(podcast, []*gofeed.Item{
 		xyzItem("新标题", "changed-missing-guid", "changed-missing", published),
 		xyzItem("新标题", "changed-denied-guid", "changed-denied", published.Add(time.Hour)),
-	}, DefaultEpisodeSyncConfig)
+	}, fullSyncConfig())
 	require.NoError(t, err)
 	require.Equal(t, 2, result.Updated)
 
@@ -245,7 +246,7 @@ func TestSyncPodcastEpisodeItemsBoundsVideoProbeBatch(t *testing.T) {
 	result, err := service.syncPodcastEpisodeItems(podcast, []*gofeed.Item{
 		xyzItem("第一集", "timeout-a", "timeout-a", published),
 		xyzItem("第二集", "timeout-b", "timeout-b", published.Add(time.Hour)),
-	}, DefaultEpisodeSyncConfig)
+	}, fullSyncConfig())
 	require.NoError(t, err)
 	require.Equal(t, 2, result.Created)
 	require.Less(t, time.Since(started), 150*time.Millisecond)

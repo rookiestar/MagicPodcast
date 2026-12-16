@@ -142,7 +142,7 @@ func TestEpisodeWriteFailureKeepsCursorAndRetriesWithoutDuplicates(t *testing.T)
 	require.NoError(t, db.Create(&other).Error)
 	require.NoError(t, db.Create(&models.Episode{PodcastID: other.ID, Title: "占用", GUID: "cursor-ep-1"}).Error)
 
-	result, err := service.syncPodcastEpisodeItemsWithContext(t.Context(), podcast, items, DefaultEpisodeSyncConfig, true, nil)
+	result, err := service.syncPodcastEpisodeItemsWithContext(t.Context(), podcast, items, fullSyncConfig(), true, nil)
 	require.Error(t, err)
 	assert.True(t, result.Incomplete)
 	assert.Equal(t, 1, result.Created, "同批未受影响的单集仍应写入")
@@ -152,7 +152,7 @@ func TestEpisodeWriteFailureKeepsCursorAndRetriesWithoutDuplicates(t *testing.T)
 	assert.Nil(t, refreshed.LastEpisodeSyncAt, "部分失败不得推进单集游标")
 
 	// 重试：不重复创建已写入的单集，游标仍未推进（冲突条目仍失败）。
-	result2, err := service.syncPodcastEpisodeItemsWithContext(t.Context(), podcast, items, DefaultEpisodeSyncConfig, true, nil)
+	result2, err := service.syncPodcastEpisodeItemsWithContext(t.Context(), podcast, items, fullSyncConfig(), true, nil)
 	require.Error(t, err)
 	assert.Equal(t, 0, result2.Created)
 	var count int64
@@ -259,6 +259,15 @@ func TestWorkflowRangeRechecksThePreviousRunBoundary(t *testing.T) {
 // ---- #605 T7：日常同步 7 天有界，永不退回全量 ----
 
 // datedFeedXML 生成含指定相对天数条目的 feed（daysAgo 为相对今天的天数）。
+
+// fullSyncConfig 返回显式全量配置。机制类测试（写入/探测/聚合/游标）
+// 用它隔离窗口筛选的影响；窗口行为由专属测试覆盖（#605 T7）。
+func fullSyncConfig() EpisodeSyncConfig {
+	config := DefaultEpisodeSyncConfig
+	config.Mode = SyncModeFull
+	return config
+}
+
 func datedFeedXML(daysAgoList []int) string {
 	xml := `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel><title>Dated Feed</title><link>https://example.com</link><description>t</description>`

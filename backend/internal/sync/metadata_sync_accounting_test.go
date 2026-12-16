@@ -29,9 +29,10 @@ func accountingFeedXML(items []string) string {
 }
 
 func accountingItem(index int, guid string) string {
+	date := time.Now().AddDate(0, 0, -1).UTC().Format(http.TimeFormat)
 	return fmt.Sprintf(`<item><title> Accounting Episode %d</title><guid>%s</guid>
-<pubDate>Mon, %02d Jan 2024 00:00:00 GMT</pubDate><description>body %d</description></item>`,
-		index, guid, index, index)
+<pubDate>%s</pubDate><description>body %d</description></item>`,
+		index, guid, date, index)
 }
 
 func accountingFeedServer(tb testing.TB, body *string, status int) *httptest.Server {
@@ -104,13 +105,16 @@ func TestSyncOutcomeCountsEpisodeWritesWhenMetadataUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
 
-	published := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	// 甲/乙均为近期日期；既有集甲的发布时刻与 feed EP1 精确一致 → 未变分支。
+	published := time.Now().AddDate(0, 0, -1).UTC().Truncate(time.Second)
+	recentA := published.Format(http.TimeFormat)
+	recentB := time.Now().UTC().Format(http.TimeFormat)
 	// 标题不含可解析期号，保证「既有集」逐字段一致走未变分支。
 	body := accountingFeedXML([]string{
 		`<item><title>对账之甲</title><guid>meta-keep-1</guid>
-<pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate><description>body-keep</description></item>`,
+<pubDate>` + recentA + `</pubDate><description>body-keep</description></item>`,
 		`<item><title>对账之乙</title><guid>meta-new-2</guid>
-<pubDate>Tue, 02 Jan 2024 00:00:00 GMT</pubDate><description>body-new</description></item>`,
+<pubDate>` + recentB + `</pubDate><description>body-new</description></item>`,
 	})
 	server := accountingFeedServer(t, &body, 0)
 

@@ -2,6 +2,7 @@ package sync
 
 import (
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -53,7 +54,7 @@ func TestSyncBatchCancelKeepsCommittedContent(t *testing.T) {
 			fmt.Sprintf("https://audio.example.com/batch-%02d.mp3", i))
 		variant.title = fmt.Sprintf("批量单集 %02d 号", i)
 		variant.link = fmt.Sprintf("https://show.example.com/episodes/batch-%02d", i)
-		variant.pubDate = fmt.Sprintf("Mon, %02d Jan 2024 00:00:00 GMT", ((i-1)%28)+1)
+		variant.pubDate = time.Now().AddDate(0, 0, -1).UTC().Format(http.TimeFormat)
 		variants = append(variants, linkReuseItem(variant))
 	}
 	body := linkReuseFeed(variants)
@@ -120,8 +121,10 @@ func TestSyncBatchResumeSkipsCompletedPodcasts(t *testing.T) {
 		title string
 	slug  string
 	}{{"批量甲", "resume-a"}, {"批量乙", "resume-b"}} {
-		body := linkReuseFeed([]string{linkReuseItem(linkReuseBaseVariant(
-			"resume-"+spec.slug, "https://audio.example.com/"+spec.slug+".mp3"))})
+		variant := linkReuseBaseVariant(
+			"resume-"+spec.slug, "https://audio.example.com/"+spec.slug+".mp3")
+		variant.pubDate = time.Now().AddDate(0, 0, -1).UTC().Format(http.TimeFormat)
+		body := linkReuseFeed([]string{linkReuseItem(variant)})
 		feeds[spec.slug] = &body
 		servers[spec.slug] = newMutableLinkReuseServer(t, &body)
 	}

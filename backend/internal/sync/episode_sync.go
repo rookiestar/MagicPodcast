@@ -262,6 +262,31 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 		PodcastTitle: podcast.Title,
 	}
 
+	// #605 T7：智能模式在写入前按窗口筛选条目——元数据同步路径直接传入
+	// 全量解析结果，没有外层增量视图；这里统一执行 7 天有界过滤，保证
+	// 日常入口（批量任务/普通/SSE）的窗口外条目不会被写入。历史补录
+	// （HistorySyncManager，Full 模式）不经过此筛选。
+	if config.Mode == SyncModeSmart {
+		dailyWindowStart := time.Now().AddDate(0, 0, -7)
+		if podcast.LastEpisodeSyncAt != nil {
+			withOverlap := podcast.LastEpisodeSyncAt.Add(-24 * time.Hour)
+			if withOverlap.After(dailyWindowStart) {
+				dailyWindowStart = withOverlap
+			}
+		}
+		filtered := make([]*gofeed.Item, 0, len(items))
+		for _, item := range items {
+			if item.PublishedParsed == nil || item.PublishedParsed.After(dailyWindowStart) {
+				filtered = append(filtered, item)
+			}
+		}
+		if len(filtered) < len(items) {
+			logger.Infof("   [%s] 日常同步窗口筛选: %d/%d 条在 7 天窗口内",
+				podcast.Title, len(filtered), len(items))
+		}
+		items = filtered
+	}
+
 	var cursor *time.Time
 	if !config.preservePrimaryCursor {
 		syncStartedAt := time.Now()

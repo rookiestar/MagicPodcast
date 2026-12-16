@@ -1,6 +1,7 @@
 package sync
 
 import (
+
 	"context"
 	"fmt"
 	"net/http"
@@ -23,7 +24,11 @@ import (
 	"gorm.io/gorm"
 )
 
-const testFeedXML = `<?xml version="1.0" encoding="UTF-8"?>
+// testFeedXML 条目为近期日期：#605 后元数据同步路径按 7 天有界写入，
+// 窗口外条目会被筛选（窗口行为由专属测试覆盖）。
+var testFeedXML = func() string {
+	date := time.Now().AddDate(0, 0, -1).UTC().Format(http.TimeFormat)
+	return `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
   <channel>
     <title>Test Feed</title>
@@ -32,11 +37,12 @@ const testFeedXML = `<?xml version="1.0" encoding="UTF-8"?>
     <item>
       <title>Test Episode</title>
       <guid>episode-1</guid>
-      <pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate>
+      <pubDate>` + date + `</pubDate>
       <description>Episode body</description>
     </item>
   </channel>
 </rss>`
+}()
 
 func newTestFeedServer(tb testing.TB, delay time.Duration) *httptest.Server {
 	tb.Helper()
