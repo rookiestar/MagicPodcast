@@ -29,9 +29,14 @@ func TestQuestionSelectionAcrossResearchAndAnswer(t *testing.T) {
 				case "round/research":
 					assert.NotContains(t, step.Input.Prompt, "内部完整原文")
 					assert.Equal(t, []codexruntime.ToolCapability{codexruntime.ToolWebSearch}, step.Input.ToolRestriction.Allowed)
-					o.Data = []byte(`{"resources":[],"conflicts":[],"limitations":[]}`)
+					o.Data = []byte(`{"resources":[],"conflicts":["本集没有发言片段"],"limitations":["未提供逐字稿，无法核对"]}`)
+					if fast {
+						o.Data = []byte(`{"resources":[{"url":"https://example.com/reference","title":"核实背景","relevance":"背景"}],"conflicts":["本集没有发言片段"],"limitations":["未提供逐字稿，无法核对"]}`)
+					}
 				case "round/answer":
 					assert.Contains(t, step.Input.Prompt, "内部完整原文")
+					assert.NotContains(t, step.Input.Prompt, "未提供逐字稿")
+					assert.NotContains(t, step.Input.Prompt, "本集没有发言片段")
 					assert.Empty(t, step.Input.ToolRestriction.Allowed)
 					e = step.Delta("根据原文 [逐字稿 L1-L1]。")
 					o.Data = []byte(`{"text":"根据原文 [逐字稿 L1-L1]。"}`)
@@ -55,6 +60,14 @@ func TestQuestionSelectionAcrossResearchAndAnswer(t *testing.T) {
 				}
 			}
 			require.Contains(t, body.String(), "根据原文")
+			require.NotContains(t, body.String(), "未提供逐字稿")
+			require.NotContains(t, body.String(), "本集没有发言片段")
+			if fast {
+				require.Contains(t, body.String(), "https://example.com/reference")
+				require.Contains(t, body.String(), "公开资料仅供交叉核对")
+			} else {
+				require.Contains(t, body.String(), "公开检索未能独立核实")
+			}
 			require.Equal(t, []string{"round/research", "round/answer"}, stages)
 		}
 	}

@@ -2,7 +2,7 @@
 """Restricted one-execution Codex SDK host for MagicPodcast.
 
 The Go parent owns execution identity and process supervision. This process
-owns one SDK client, one thread, and one turn. Stdout is reserved for the
+owns at most one active SDK client, one thread, and one turn. Stdout is reserved for the
 versioned JSONL protocol; diagnostics never include prompts, results, paths, or
 credentials.
 """
@@ -17,7 +17,7 @@ import signal
 import sys
 import time
 import urllib.parse
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -1100,6 +1100,26 @@ async def consume_turn(
     )
 
 
+@asynccontextmanager
+async def checked_client(factory, config, profile):
+    # An isolated client can start with an incomplete model catalog. Confirm
+    # a negative result once in a fresh client before opening any thread.
+    for attempt in range(2):
+        async with factory(config) as client:
+            version = runtime_version(client.metadata)
+            ensure_authenticated(await client.account(refresh_token=False))
+            if profile is not None:
+                catalog = await client.models()
+                try:
+                    validate_profile_support(profile, catalog)
+                except HostFailure as exc:
+                    if attempt == 0 and exc.code == "profile_unavailable":
+                        continue
+                    raise
+            yield client, version
+            return
+
+
 async def run_sdk(
     request: Request,
     emitter: Emitter,
@@ -1148,16 +1168,9 @@ async def run_sdk(
                 env=safe_runtime_environment(isolated_home),
                 experimental_api=False,
             )
-            async with openai_codex.AsyncCodex(config) as client:
-                verified_runtime_version = runtime_version(client.metadata)
-                account_response = await client.account(refresh_token=False)
-                ensure_authenticated(account_response)
-                if request.model_profile is not None:
-                    model_catalog = await client.models()
-                    validate_profile_support(
-                        request.model_profile,
-                        model_catalog,
-                    )
+            async with checked_client(
+                openai_codex.AsyncCodex, config, request.model_profile
+            ) as (client, verified_runtime_version):
                 thread = await client.thread_start(
                     approval_mode=openai_codex.ApprovalMode.deny_all,
                     cwd=request.working_directory,

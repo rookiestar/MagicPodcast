@@ -76,3 +76,14 @@ python3 baseline.py --candidate --export /tmp/mp633-new.json
 完整候选排程若每题只生成一次，按输出 2,000 至上限，120 次约 $31.92 至 $61.63008。另计 8 次身份和 15 次长节目调用，若每次输入 30,000、输出 3,000 至 8,192，则增加 $1.2075 至 $1.80458。合计约 $33.13 至 $63.43。补查、重试、工具和更长输入额外计费，以上是场景估算，不是硬上限。仅回答已超过 $27，不能自动扩大预算或跳过样本。
 
 [赠额说明](https://developers.openai.com/api/docs/guides/chatgpt-api-credits) 指向组织的 Credit grants。[Costs](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs) 只能用于费用对账。尚未验证授权页面能否稳定提供组织、赠额来源、批次、可用余额、币种及带时区的有效期。不得从组织总余额、月初或一次调用成功推定新赠额到账。#643 保持待验证。
+
+### 小规模订阅复测
+
+仅在已授权的串行评测中使用。将 `MP_PLAN_RUN` 指向权限为 0700 的独立目录，
+在其中私存开跑前核对的 `reference.json`，包含 `plan`（套餐）、`reset`（周窗口
+重置的 Unix 秒）和 `balance`（点数余额字符串）。不要提交或上传该目录。
+每次模型调用前运行 `python3 scripts/ai-baseline/plan_guard.py`，只有退出码
+为零才可继续。读取不完整时最多再读一次账户信息，不重发模型请求。
+周用量达到 25%、套餐或窗口变化、点数变化或仍无法核实时停止整轮。
+在 `checks.jsonl` 复核原因，保留 `stop` 标记。它不能保证单次调用不跨线，
+也不能代替服务商端的扣费保护。
