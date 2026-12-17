@@ -155,7 +155,7 @@ class Encoder:
             return vectors
         return [vectors[owners.numpy() == i].tobytes() for i in range(len(texts))]
 
-    def _encode_query(self, text, compare=False):
+    def _encode_query(self, text, compare=False, facet_text=None):
         self.waiting.set()
         try:
             # Treat distinct parts of a multi-clause question as additional search
@@ -166,7 +166,10 @@ class Encoder:
                 if len(s.strip()) >= 6
             ]
             if compare:
-                clauses = comparison_facets(text) or clauses
+                # Comparison facets come from the question alone (#587): a
+                # reader's selection merged into the recall text must not
+                # replace the two sides being compared.
+                clauses = comparison_facets(facet_text or text) or clauses
             views = [text] + [s for s in dict.fromkeys(clauses) if s != text][:4]
             return self.encode(views, query=True)
         finally:
@@ -728,7 +731,10 @@ class TranscriptIndex:
             raise ValueError("invalid candidate keys")
         self.rank_requests += 1
         compare = bool(request.get("compare"))
-        query = self.encoder.query(request["query"], compare)
+        facet_query = request.get("facet_query") or request["query"]
+        if not isinstance(facet_query, str):
+            raise ValueError("invalid request")
+        query = self.encoder.query(request["query"], compare, facet_query)
         scores = {}
         facets = [{} for _ in range(len(query) - 1)] if compare else []
         with index(self.path) as db:
@@ -745,7 +751,7 @@ class TranscriptIndex:
             "generation": self.generation,
             "scores": scores,
             "facet_keys": [sorted(f, key=f.get, reverse=True)[:160] for f in facets],
-            "facets": comparison_facets(request["query"]) if compare else [],
+            "facets": comparison_facets(facet_query) if compare else [],
             "glosses": self.lexicon.lookup(request["query"]) if self.lexicon else {},
             "reranker": self.reranker is not None,
             "shortlist_reranker": bool(self.reranker and self.reranker.shortlist),
