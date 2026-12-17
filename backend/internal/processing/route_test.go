@@ -70,3 +70,26 @@ func TestRepeatedQuoteKeepsDistinctiveAdjacentSpeech(t *testing.T) {
 		require.Equal(t, want, topic.Order)
 	}
 }
+
+func TestTopicOpeningPrecedesNumberedQuote(t *testing.T) {
+	const opening = "林澜主持开场，约定匿名。"
+	const detail = "这是访谈整理第2条现场记录，正在逐项核对材料。"
+	for _, tc := range []struct {
+		name, speaker, body, extra string
+		want                       int
+	}{
+		{"opening", "A", "林澜主持开场并约定匿名。随后逐项核对材料。", "", 1},
+		{"different speaker", "B", "林澜主持开场并约定匿名。", "", 2},
+		{"ambiguous", "A", "林澜主持开场并约定匿名。", opening, 2},
+		{"later mention", "A", "逐项核对材料，另提及林澜主持开场。", "", 2},
+		{"same opening", "A", "林澜主持开场并约定匿名。", "林澜主持开场。", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := []TranscriptSegment{{Order: 1, Speaker: tc.speaker, Text: opening}, {Order: 2, Speaker: "A", Text: detail}, {Order: 3, Speaker: "A", Text: tc.extra}}
+			topic := synthesisTopic{Order: 2, Quote: detail, Body: tc.body}
+			alignRepeatedQuote(&topic, lines)
+			require.Equal(t, tc.want, topic.Order)
+			require.Equal(t, lines[tc.want-1].Text, topic.Quote)
+		})
+	}
+}
