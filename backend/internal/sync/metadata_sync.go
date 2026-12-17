@@ -85,7 +85,12 @@ func (s *Service) SyncPodcastsMetadataSSEWithControl(reporter ProgressReporter, 
 					continue
 				}
 				logger.Infof("[Worker %d] 处理: %s", workerID, podcast.Title)
-				resultChan <- s.syncPodcastMetadataWithSlot(podcast, workerID)
+				result, started := s.syncPodcastMetadataWithSlot(podcast, workerID, control)
+				if !started {
+					// 等槽期间收到取消：该档尚未开始同步，不产生结果，保留为未完成。
+					continue
+				}
+				resultChan <- result
 			}
 		}(i)
 	}
@@ -134,16 +139,56 @@ func (s *Service) SyncPodcastsMetadataSSEWithControl(reporter ProgressReporter, 
 	return nil
 }
 
+// slotCancelPollInterval 是等待节目同步槽时轮询批量取消的间隔。取消检查本身
+// 按秒节流并在命中后锁存，轮询不会放大查库次数。
+const slotCancelPollInterval = 200 * time.Millisecond
+
 // syncPodcastMetadataWithSlot 在节目级单集同步槽内执行一档元数据同步：
 // 日常同步与历史补录、工作流共享同一并发边界（#462/#598），同节目串行
 // 写入，避免并发写单集在 GUID 唯一索引上互相造成虚假失败。
-func (s *Service) syncPodcastMetadataWithSlot(podcast *models.Podcast, workerID int) metadataSyncResult {
-	release, err := s.AcquirePodcastEpisodeSync(context.Background(), podcast.ID)
+//
+// 等槽可能很长（历史补录会跨多个批次持有槽），所以等待期间轮询批量取消，
+// 取得槽后、开始同步前再核对一次。取消时返回 started=false，该档不抓取、
+// 不写入，由批量任务保留为未完成。
+func (s *Service) syncPodcastMetadataWithSlot(podcast *models.Podcast, workerID int, control *MetadataBatchControl) (metadataSyncResult, bool) {
+	stopRequested := func() bool {
+		return control != nil && control.ShouldStopDispatch != nil && control.ShouldStopDispatch()
+	}
+
+	ctx, cancelWait := context.WithCancel(context.Background())
+	defer cancelWait()
+	if control != nil && control.ShouldStopDispatch != nil {
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			ticker := time.NewTicker(slotCancelPollInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-done:
+					return
+				case <-ticker.C:
+					if control.ShouldStopDispatch() {
+						cancelWait()
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	release, err := s.AcquirePodcastEpisodeSync(ctx, podcast.ID)
 	if err != nil {
-		return metadataSyncResult{podcast: podcast, err: fmt.Errorf("等待节目同步槽失败: %w", err)}
+		if stopRequested() {
+			return metadataSyncResult{}, false
+		}
+		return metadataSyncResult{podcast: podcast, err: fmt.Errorf("等待节目同步槽失败: %w", err)}, true
 	}
 	defer release()
-	return s.syncPodcastMetadataWithRetry(podcast, workerID)
+	if stopRequested() {
+		return metadataSyncResult{}, false
+	}
+	return s.syncPodcastMetadataWithRetry(podcast, workerID), true
 }
 
 // syncPodcastMetadataWithUpdateCheck 同步单个播客的元数据，并检测是否有更新

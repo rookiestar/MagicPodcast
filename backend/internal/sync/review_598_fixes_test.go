@@ -1,9 +1,12 @@
 package sync
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -317,4 +320,95 @@ func newBlockingFeedServer(t *testing.T, started chan<- struct{}, release <-chan
 		server.Close()
 	})
 	return server
+}
+
+// 批量 worker 等待被历史补录/工作流占用的节目同步槽时，批量取消必须能
+// 打断等待：任务不得被槽的持有者拖住，也不得在槽释放后继续抓取该节目
+// （Codex 评审 P2）。
+func TestSyncBatchCancelInterruptsSlotWait(t *testing.T) {
+	db := setupTestDB(t)
+	service, err := NewService(db, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+
+	var fetched sync.Map
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveRobotsNotFoundSync(w, r) {
+			return
+		}
+		fetched.Store(r.URL.Path, true)
+		w.Header().Set("Content-Type", "application/rss+xml")
+		fmt.Fprint(w, `<?xml version="1.0"?><rss version="2.0"><channel><title>t</title></channel></rss>`)
+	}))
+	t.Cleanup(server.Close)
+
+	held := models.Podcast{Title: "被占用", XYZID: "held", FeedURL: server.URL + "/held.xml", IsSubscribed: true, FeedURLValid: true}
+	require.NoError(t, db.Create(&held).Error)
+
+	// 模拟历史补录持有该节目的同步槽。
+	releaseSlot, err := service.AcquirePodcastEpisodeSync(context.Background(), held.ID)
+	require.NoError(t, err)
+	slotReleased := false
+	t.Cleanup(func() {
+		if !slotReleased {
+			releaseSlot()
+		}
+	})
+
+	manager := NewSyncBatchManager(db, service, "inst-slot-wait")
+	manager.Start()
+	t.Cleanup(manager.Stop)
+	task, _, err := manager.StartBatchTask(models.SyncBatchTriggerManual)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		current, err := manager.GetBatchTask(task.ID)
+		return err == nil && current.Status == models.SyncBatchStatusRunning
+	}, 5*time.Second, 20*time.Millisecond)
+	time.Sleep(300 * time.Millisecond) // worker 已进入等槽
+
+	require.NoError(t, manager.CancelBatchTask(task.ID))
+	// 槽仍被占用：批量任务必须自行收尾，而不是等槽释放。
+	final := waitBatchFinished(t, manager, task.ID)
+	assert.Contains(t, []string{models.SyncBatchStatusCancelled, models.SyncBatchStatusPartial}, final.Status)
+	assert.Equal(t, 1, final.PendingPodcasts, "未开始同步的节目保留为未完成")
+
+	releaseSlot()
+	slotReleased = true
+	time.Sleep(500 * time.Millisecond)
+	_, wasFetched := fetched.Load("/held.xml")
+	assert.False(t, wasFetched, "取消后释放槽也不得再抓取该节目")
+}
+
+// 取得槽后、开始同步前再核对一次取消：取消恰在取槽之后到达时，该档不抓取。
+func TestSlotWaitRechecksCancelAfterAcquire(t *testing.T) {
+	db := setupTestDB(t)
+	service, err := NewService(db, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+
+	var fetches atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveRobotsNotFoundSync(w, r) {
+			return
+		}
+		fetches.Add(1)
+	}))
+	t.Cleanup(server.Close)
+	podcast := models.Podcast{Title: "取槽后取消", XYZID: "after-acquire", FeedURL: server.URL + "/a.xml", IsSubscribed: true, FeedURLValid: true}
+	require.NoError(t, db.Create(&podcast).Error)
+
+	var calls atomic.Int32
+	control := &MetadataBatchControl{ShouldStopDispatch: func() bool {
+		// 第一次（取槽后的核对）即报告取消。
+		return calls.Add(1) >= 1
+	}}
+	result, started := service.syncPodcastMetadataWithSlot(&podcast, 0, control)
+	assert.False(t, started)
+	assert.Nil(t, result.podcast)
+	assert.Zero(t, fetches.Load(), "取消后不得抓取")
+
+	// 槽已随返回释放：可以立即再次取得。
+	release, err := service.AcquirePodcastEpisodeSync(context.Background(), podcast.ID)
+	require.NoError(t, err)
+	release()
 }
