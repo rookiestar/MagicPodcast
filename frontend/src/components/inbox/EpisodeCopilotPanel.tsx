@@ -506,7 +506,7 @@ export default function EpisodeCopilotPanel({
     const element = conversationRef.current;
     if (!element) return;
     const answerBlock = currentAnswerRef.current;
-    if (answerBlock && retryRequest.current?.target_person_id) {
+    if (answerBlock) {
       // Keep the response readable when its citation list arrives in one frame.
       // Once the reader scrolls, let them choose their place for the rest of this turn.
       if (answerScrollPosition.current === "reader" ||

@@ -233,6 +233,26 @@ describe("EpisodeCopilotPanel", () => {
     expect(copilotMocks.ask).not.toHaveBeenCalled();
   });
 
+  it("keeps ordinary answer text in view when the sources arrive", async () => {
+    const { container } = render(<EpisodeCopilotPanel item={item} />);
+    const submit = await screen.findByRole("button", { name: "用三句话总结这期节目" });
+    const conversation = container.querySelector<HTMLElement>('[class*="copilotConversation"]')!;
+    Object.defineProperty(conversation, "scrollHeight", { get: () => 1200 });
+    Object.defineProperty(conversation, "clientHeight", { get: () => 400 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        const top = this.className.toString().includes("copilotAnswer")
+          ? 180 - conversation.scrollTop
+          : 0;
+        return new DOMRect(0, top, 320, 80);
+      },
+    );
+
+    fireEvent.click(submit);
+    await screen.findByText("权限应按次收窄。");
+    expect(conversation.scrollTop).toBe(168);
+  });
+
   it("welcomes with quick questions and submits one exactly once as an ordinary question", async () => {
     render(<EpisodeCopilotPanel item={item} />);
 
