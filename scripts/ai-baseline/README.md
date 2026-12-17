@@ -21,7 +21,7 @@ python3 baseline.py --candidate --export /tmp/mp633-new.json
 `python3 baseline.py --screen` 保留 36 题冷开、6 道同题跨档对照各一次和每档 3 次回访，共 51 次。快速 Q04/Q01/Q08，均衡 B02/B04/B09，深度 D03/D02/D09。少跑 33 次，不能推算为等比例减少 token。初筛与完整验收指纹不同，分别汇总。相同版本、负载与上下文的实测才可复用。初筛并发时延不等同空闲单路的正式门槛。
 
 1. 在隔离目录运行 `python3 browser_plan.py <目录>` 得到匿名化的 inputs.json，用作 TestPersonaRealBrowser 的 PERSONA_REAL_CORPUS。PERSONA_BROWSER_DIR 指向全新目录，显式设置 PERSONA_RUNTIME_PYTHON 与本机代理。运行前禁用调度器，核对订阅和授权。调用各集准备入口，记录原始建议后再确认合成题集的身份，用官方入口核实索引可用。
-2. 固定合成人物标识到隔离环境实际编号的映射文件。用 `python3 browser_plan.py <目录> --people <映射文件> --screen` 生成 questions.json 和 plan.json。与正式构建的前端、同源测试后端和现有 persona-browser-benchmark.mjs 配合使用。受控追问注入固定上一轮，免去一次额外模型执行。不得用题集答案或真实私人资料初始化对话。
+2. 固定合成人物标识到隔离环境实际编号的映射文件。用 `python3 browser_plan.py <目录> --people <映射文件> --screen` 生成 questions.json 和 plan.json。默认只读核对目录内的 run/browser.db，其他隔离路径用 `--fixture-db` 指定。确认的发言、出场与索引编号不一致时停止排程，避免把测试资料的错配算作召回失败。与正式构建的前端、同源测试后端和现有 persona-browser-benchmark.mjs 配合使用。受控追问注入固定上一轮，免去一次额外模型执行。不得用题集答案或真实私人资料初始化对话。
 3. 长节目只读标准排程的 old.json，从其合成部分提炼。显式提供 MP633_SYNTHETIC_RUN 为隔离目录，用 TestSubscriptionSynthesisBaseline 执行，不调用飞书。保留已校验批次与结果，命中缓存的重放不计新速度。
 
 ## 记录和盲核

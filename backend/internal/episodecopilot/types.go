@@ -124,6 +124,7 @@ type LibraryFinding struct {
 }
 
 type StreamEvent struct {
+	RouteDetails        []string            `json:"route_details,omitempty"`
 	Finding             *LibraryFinding     `json:"finding,omitempty"`
 	RerankingStatus     string              `json:"reranking_status,omitempty"`
 	Evidence            []contentsearch.Hit `json:"evidence,omitempty"`

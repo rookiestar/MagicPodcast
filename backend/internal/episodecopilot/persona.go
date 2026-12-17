@@ -258,13 +258,15 @@ func formatLibraryEvidence(hits []contentsearch.Hit) string {
 		return "无已确认库内发言。"
 	}
 	var output strings.Builder
+	// The database key is a locator, not a published episode number.
+	output.WriteString("仅用标题和发布日期区分单集。S 编号和片段号只用于引用，不得推断期数或集数。\n")
 	for index, hit := range hits {
 		fmt.Fprintf(
 			&output,
-			"[S%d] %s · %s / %s（单集 %d，%s，片段 %d）\n上下文前（非目标人物证据）：%s\n原文：%s\n上下文后（非目标人物证据）：%s\n",
+			"[S%d] %s · %s / %s（%s，片段 %d）\n上下文前（非目标人物证据）：%s\n原文：%s\n上下文后（非目标人物证据）：%s\n",
 			index+1,
 			hit.PublishedAt,
-			cleanPromptText(hit.PodcastTitle, 160), cleanPromptText(hit.EpisodeTitle, 320), hit.EpisodeID,
+			cleanPromptText(hit.PodcastTitle, 160), cleanPromptText(hit.EpisodeTitle, 320),
 			hit.SourceKind,
 			hit.FragmentOrder,
 			emptyAsNone(hit.ContextBefore),

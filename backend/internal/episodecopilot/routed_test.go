@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"magicpodcast/internal/aibudget"
 	"magicpodcast/internal/airouting"
 	"magicpodcast/internal/codexruntime"
 	"strings"
@@ -27,6 +28,7 @@ func TestQuestionSelectionAcrossResearchAndAnswer(t *testing.T) {
 				assert.NotContains(t, step.Input.Prompt, "私人资料")
 				switch step.ID {
 				case "round/research":
+					o.Channel = "subscription"
 					assert.NotContains(t, step.Input.Prompt, "内部完整原文")
 					assert.Equal(t, []codexruntime.ToolCapability{codexruntime.ToolWebSearch}, step.Input.ToolRestriction.Allowed)
 					o.Data = []byte(`{"resources":[],"conflicts":["本集没有发言片段"],"limitations":["未提供逐字稿，无法核对"]}`)
@@ -34,6 +36,9 @@ func TestQuestionSelectionAcrossResearchAndAnswer(t *testing.T) {
 						o.Data = []byte(`{"resources":[{"url":"https://example.com/reference","title":"核实背景","relevance":"背景"}],"conflicts":["本集没有发言片段"],"limitations":["未提供逐字稿，无法核对"]}`)
 					}
 				case "round/answer":
+					o.Channel = "api"
+					o.Tier = "default"
+					o.Usage = &aibudget.Usage{Input: 100, Output: 10}
 					assert.Contains(t, step.Input.Prompt, "内部完整原文")
 					assert.NotContains(t, step.Input.Prompt, "未提供逐字稿")
 					assert.NotContains(t, step.Input.Prompt, "本集没有发言片段")
@@ -53,12 +58,20 @@ func TestQuestionSelectionAcrossResearchAndAnswer(t *testing.T) {
 			events, e := service.Ask(ctx, QuestionRequest{EpisodeID: 41, Question: "节目在讨论什么？", ProfileID: id, Fast: fast})
 			require.NoError(t, e)
 			var body strings.Builder
+			var details []string
 			for ev := range events {
 				require.NotEqual(t, EventTypeError, ev.Type, ev.Message)
+				if ev.Type == EventTypeComplete {
+					details = ev.RouteDetails
+				}
 				if ev.Type == EventTypeAnswerDelta {
 					body.WriteString(ev.Message)
 				}
 			}
+			require.Len(t, details, 2)
+			require.Contains(t, details[0], "公开研究 · 订阅")
+			require.Contains(t, details[1], "生成回答 · API")
+			require.Contains(t, details[1], "标准 · $0.")
 			require.Contains(t, body.String(), "根据原文")
 			require.NotContains(t, body.String(), "未提供逐字稿")
 			require.NotContains(t, body.String(), "本集没有发言片段")

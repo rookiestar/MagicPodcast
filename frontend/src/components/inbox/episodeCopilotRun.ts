@@ -58,6 +58,7 @@ export type RunOutcome = "running" | "completed" | "failed" | "cancelled";
 
 export interface RunFinish {
   outcome: Exclude<RunOutcome, "running">;
+  routeDetails?: string[];
   firstContentMs?: number;
   totalMs?: number;
   stageTimings?: EpisodeCopilotStageTimings;
@@ -237,6 +238,7 @@ export function applyStreamEvent(
       state,
       {
         outcome: "completed",
+        routeDetails: event.route_details,
         firstContentMs: event.first_content_ms,
         totalMs: event.total_ms,
         stageTimings: event.stage_timings,

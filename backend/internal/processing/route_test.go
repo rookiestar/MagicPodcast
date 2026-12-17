@@ -35,7 +35,7 @@ func TestSynthesisRouteCheckpoints(t *testing.T) {
 			if order > 2 {
 				order = 1
 			}
-			o.Data = []byte(fmt.Sprintf(`{"summary":"观点发生变化","topics":[{"title":"观点","body":"核对证据","order":%d}]}`, order))
+			o.Data = []byte(fmt.Sprintf(`{"summary":"观点发生变化","topics":[{"title":"观点","body":"核对证据%d","quote":"xxxxxxxx","order":%d}]}`, order, order))
 			return o, nil
 		}}
 		ctx := airouting.WithTask(context.Background(), task)
@@ -47,5 +47,26 @@ func TestSynthesisRouteCheckpoints(t *testing.T) {
 		require.Equal(t, 4, calls)
 		require.Len(t, out.MinutesEnrichment.Topics, 2)
 		require.NotEqual(t, synthesisVersion, out.SkillVersions["episode-synthesis"])
+	}
+}
+
+func TestSynthesisAnchor(t *testing.T) {
+	refs := map[int][]string{1: {"开场"}, 2: {"重复"}, 3: {"重复"}, 4: {"最后仅批准周六延长一小时。"}}
+	for _, q := range []string{"", "重复", "不存在", "一小时", "仅批准周六延长一小时"} {
+		raw := []byte(fmt.Sprintf(`{"summary":"投票","topics":[{"title":"结果","body":"最终决定","quote":"%s","order":1}]}`, q))
+		got, ok := decodeSynthesis(raw, refs, true)
+		require.Equal(t, q == "仅批准周六延长一小时", ok)
+		if ok {
+			require.Equal(t, 4, got.Topics[0].Order)
+		}
+	}
+}
+
+func TestRepeatedQuoteKeepsDistinctiveAdjacentSpeech(t *testing.T) {
+	lines := []TranscriptSegment{{Order: 1, Text: "议案尚未表决"}, {Order: 2, Text: "再次宣读"}, {Order: 3, Text: "其后撤销议案"}, {Order: 4, Text: "再次宣读"}}
+	for body, want := range map[string]int{"现场尚未表决": 1, "随后撤销议案": 3, "尚未表决就撤销议案": 2, "没有对应原文": 2} {
+		topic := synthesisTopic{Order: 2, Quote: "再次宣读", Body: body}
+		alignRepeatedQuote(&topic, lines)
+		require.Equal(t, want, topic.Order)
 	}
 }
