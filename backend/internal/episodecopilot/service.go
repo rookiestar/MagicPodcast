@@ -340,6 +340,8 @@ func (s *Service) run(
 			}
 		} else if len(library.Hits) > 0 {
 			libraryMessage = fmt.Sprintf("已检索到 %d 条已确认发言。", len(library.Hits))
+		} else if libraryDegradation(library.Coverage) != "" {
+			libraryMessage = "关键词检索未命中已确认发言；语义检索本次未完整参与，不能据此判断本人没有谈过。"
 		}
 		switch library.Coverage.Comparison {
 		case "oversized":
@@ -509,6 +511,7 @@ func (s *Service) run(
 		)
 	}
 	researchDoneAt := s.now().UTC()
+	researchFailed := err != nil
 	if err != nil {
 		if ctx.Err() != nil {
 			return
@@ -851,7 +854,7 @@ func (s *Service) run(
 			library,
 			research,
 			librarySufficient,
-			librarySearchError != nil,
+			researchFailed,
 		)
 	}
 	if !emitAnswerDelta(appendix) {
