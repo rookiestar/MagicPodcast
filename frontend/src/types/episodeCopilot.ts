@@ -177,6 +177,7 @@ export interface EpisodeCopilotStreamEvent {
   transcript_used: boolean;
   private_note_included: boolean;
   profile_id?: EpisodeCopilotProfileID;
+  route_details?: string[];
   first_content_ms?: number;
   total_ms?: number;
   activity?: EpisodeCopilotActivity;

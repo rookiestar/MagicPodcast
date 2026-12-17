@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"magicpodcast/internal/aibudget"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -231,6 +233,44 @@ func (s *Service) run(
 	events chan<- StreamEvent,
 ) {
 	defer close(events)
+	// Capture only this question's completed steps, never another reader's ledger.
+	var mu sync.Mutex
+	var receipts []string
+	if q, ok := ctx.Value(questionKey{}).(routedQuestion); ok && q.task.Dispatch != nil {
+		dispatch := q.task.Dispatch
+		q.task.Dispatch = func(work context.Context, step airouting.Step) (airouting.Outcome, error) {
+			out, err := dispatch(work, step)
+			if err == nil && (out.Channel == "api" || out.Channel == "subscription") {
+				name := strings.TrimPrefix(step.ID, q.task.ID+"/")
+				label := map[string]string{"answer": "生成回答", "research": "公开研究", "coverage": "判断证据", "finding": "补查证据", "comparison": "比较证据"}[name]
+				if label == "" {
+					label = "核对证据"
+				}
+				profile, _ := q.selection.Resolve()
+				channel := "订阅"
+				if out.Channel == "api" {
+					channel = "API"
+				} else if name != "research" && out.Reason != "" && out.Reason != "disabled" {
+					channel = "订阅接手"
+				}
+				tier := map[string]string{"fast": "Fast", "priority": "Fast", "default": "标准"}[out.Tier]
+				if tier == "" {
+					tier = "实际速度未知"
+				}
+				line := fmt.Sprintf("%s · %s · %s %s · %s", label, channel, profile.Model, profile.Effort, tier)
+				if out.Channel == "api" && out.Usage != nil {
+					if cost, e := aibudget.Cost(aibudget.Version, profile.Model, *out.Usage); e == nil {
+						line += fmt.Sprintf(" · $%.6f", float64(cost)/float64(aibudget.Dollar))
+					}
+				}
+				mu.Lock()
+				receipts = append(receipts, line)
+				mu.Unlock()
+			}
+			return out, err
+		}
+		ctx = context.WithValue(ctx, questionKey{}, q)
+	}
 	startedAt := s.now().UTC()
 	transcriptUsed := strings.TrimSpace(episodeContext.Transcript) != ""
 	privateNoteIncluded := request.IncludePrivateNote &&
@@ -870,6 +910,9 @@ func (s *Service) run(
 	}
 	completedAt := s.now().UTC()
 	complete := withEvent(baseEvent, EventTypeComplete, "complete", "回答完成")
+	mu.Lock()
+	complete.RouteDetails = append([]string(nil), receipts...)
+	mu.Unlock()
 	complete.FirstContentMS = maxMilliseconds(firstContentAt.Sub(startedAt))
 	complete.TotalMS = maxMilliseconds(completedAt.Sub(startedAt))
 	complete.StageTimings = &StageTimings{

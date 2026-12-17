@@ -263,7 +263,10 @@ describe("EpisodeCopilotActivityCard (driven through the panel SSE flow)", () =>
               "引用核验完成",
             ),
           ),
-          completeEvent(900, 4200),
+          completeEvent(900, 4200).replace(
+            '"type":"complete"',
+            '"type":"complete","route_details":["公开研究 · 订阅","生成回答 · API · 标准 · $0.000548"]',
+          ),
         ]),
         { status: 200 },
       ),
@@ -286,7 +289,10 @@ describe("EpisodeCopilotActivityCard (driven through the panel SSE flow)", () =>
       name: "展开执行详情",
     });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(card).queryByText(/生成回答 · API/)).not.toBeInTheDocument();
     fireEvent.click(toggle);
+    expect(within(card).getByText("公开研究 · 订阅")).toBeInTheDocument();
+    expect(within(card).getByText("生成回答 · API · 标准 · $0.000548")).toBeInTheDocument();
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     const list = within(card).getByTestId("copilot-activities");
     const sameActivity = within(list).getAllByText("runtime contract 主题");

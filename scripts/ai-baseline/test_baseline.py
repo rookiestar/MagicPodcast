@@ -1,7 +1,8 @@
 import json
 import unittest
+import sqlite3
 
-from browser_plan import browser, inputs
+from browser_plan import browser, inputs, verify_attributions
 from baseline import identity_inputs, background, corpus, fingerprint, schedule, score, TIMEOUT
 
 
@@ -10,6 +11,25 @@ class BaselineTest(unittest.TestCase):
         self.data = corpus()
         self.runs = schedule(self.data)
         self.payload = dict(fingerprint=fingerprint(self.data, self.runs), attempts=[])
+
+    def test_attribution_preflight(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE speech_attributions(episode_id,appearance_id,person_id,source_kind,source_version,fragment_order,status);
+            CREATE TABLE episode_appearances(id,episode_id,person_id,source_version);
+            CREATE TABLE content_search_fragments(episode_id,person_id,source_kind,source_version,fragment_order,attribution_status);
+            INSERT INTO speech_attributions VALUES(2,3,3,'transcript','v1',1,'confirmed');
+            INSERT INTO episode_appearances VALUES(3,2,1,'v1');
+            INSERT INTO content_search_fragments VALUES(2,1,'transcript','v1',1,'confirmed');
+        """)
+        with self.assertRaises(ValueError):
+            verify_attributions(db)
+        db.execute("UPDATE speech_attributions SET person_id=1")
+        verify_attributions(db)
+        db.execute("DELETE FROM content_search_fragments")
+        with self.assertRaises(ValueError):
+            verify_attributions(db)
 
     def test_frozen(self):
         self.assertEqual(self.payload['fingerprint'],
