@@ -337,6 +337,9 @@ func buildPersonaAnswerPrompt(
 	if !librarySufficient {
 		gap = "库内证据不足以覆盖问题；可使用已验证公开资源，不得编造。"
 		gapGuidance = "有相关背景但缺少关键依据时，第一段用一两句直接回应读者问的具体事实或承诺。明确说出当前能核实什么、无法核实什么，并在同段紧接标出能核对背景的原话出处。把其他相关讨论放在后文。"
+		if len(library.Hits) > 0 {
+			gapGuidance += "如果已确认的库内原话主题与问题无关，先说明现有证据不能回答所问，再用一句话概括原话实际谈及的主题并附库内引用。不要把主题差异解释成否认或从未谈过，也不要推测立场。"
+		}
 	}
 	if !library.Coverage.Complete {
 		gap += " 库内索引尚未准备完整，不能把这种情况说成无资料。"
