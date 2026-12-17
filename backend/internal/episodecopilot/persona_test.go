@@ -846,3 +846,28 @@ func TestVerifiedComparisonReusesOnlyAnUnqualifiedCompleteRequest(t *testing.T) 
 		})
 	}
 }
+
+func TestLibraryEvidenceSeparatesCitationFromEpisodeNumber(t *testing.T) {
+	evidence := formatLibraryEvidence([]contentsearch.Hit{
+		{EpisodeID: 987654, EpisodeTitle: "第42期 交接", FragmentOrder: 321, Text: "我负责交接。"},
+		{EpisodeID: 123456, EpisodeTitle: "新计划", FragmentOrder: 33, Text: "我负责计划。"},
+	})
+	require.NotContains(t, evidence, "987654")
+	require.NotContains(t, evidence, "123456")
+	require.Contains(t, evidence, "第42期 交接")
+	require.Contains(t, evidence, "[S1]")
+	require.Contains(t, evidence, "[S2]")
+	require.Contains(t, evidence, "片段 321")
+	require.Contains(t, evidence, "不得推断期数")
+}
+
+func TestPersonaGapDistinguishesOffTopicFromMissingSources(t *testing.T) {
+	const guidance = "主题与问题无关"
+	hits := []contentsearch.Hit{{SourceKind: "transcript", Text: "只讨论如何核对原话。"}}
+	prompt := func(h []contentsearch.Hit, sufficient bool) string {
+		return buildPersonaAnswerPrompt(QuestionRequest{}, EpisodeContext{}, personidentity.PersonView{}, contentsearch.Result{Hits: h}, researchResult{}, sufficient)
+	}
+	require.Contains(t, prompt(hits, false), guidance)
+	require.NotContains(t, prompt(nil, false), guidance)
+	require.NotContains(t, prompt(hits, true), guidance)
+}

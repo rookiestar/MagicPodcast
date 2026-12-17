@@ -311,6 +311,9 @@ export default function EpisodeCopilotActivityCard({
           {summaryParts.join(" · ")}
         </p>
       ) : null}
+      {expanded && run.finish?.routeDetails?.map((detail, index) => (
+        <p key={index} className={styles.summaryLine}>{detail}</p>
+      ))}
       {outcome === "failed" && run.finish?.errorMessage ? (
         <p className={styles.failureLine}>
           最后完成阶段：
