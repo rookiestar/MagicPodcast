@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"magicpodcast/internal/logger"
+	"magicpodcast/internal/middleware"
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/sync"
 
@@ -39,19 +40,19 @@ func serializeSyncBatchTask(task models.SyncBatchTask) gin.H {
 		_ = json.Unmarshal([]byte(task.PodcastProgress), &progress)
 	}
 	return gin.H{
-		"id":                task.ID,
-		"kind":              task.Kind,
-		"status":            task.Status,
-		"trigger":           task.Trigger,
-		"business_status":   task.BusinessStatus,
-		"total_podcasts":    task.TotalPodcasts,
-		"success_podcasts":  task.SuccessPodcasts,
-		"failed_podcasts":   task.FailedPodcasts,
-		"skipped_podcasts":  task.SkippedPodcasts,
+		"id":                 task.ID,
+		"kind":               task.Kind,
+		"status":             task.Status,
+		"trigger":            task.Trigger,
+		"business_status":    task.BusinessStatus,
+		"total_podcasts":     task.TotalPodcasts,
+		"success_podcasts":   task.SuccessPodcasts,
+		"failed_podcasts":    task.FailedPodcasts,
+		"skipped_podcasts":   task.SkippedPodcasts,
 		"no_update_podcasts": task.NoUpdatePodcasts,
-		"pending_podcasts":  task.PendingPodcasts,
-		"created_episodes":  task.CreatedEpisodes,
-		"updated_episodes":  task.UpdatedEpisodes,
+		"pending_podcasts":   task.PendingPodcasts,
+		"created_episodes":   task.CreatedEpisodes,
+		"updated_episodes":   task.UpdatedEpisodes,
 		"unchanged_episodes": task.UnchangedEpisodes,
 		"conflict_episodes":  task.ConflictEpisodes,
 		"skipped_episodes":   task.SkippedEpisodes,
@@ -90,7 +91,7 @@ func (h *SyncBatchHandler) StartSyncSubscriptions(c *gin.Context) {
 		"status":         task.Status,
 		"total_podcasts": task.TotalPodcasts,
 		"message":        message,
-		"data": gin.H{"task": serializeSyncBatchTask(task)},
+		"data":           gin.H{"task": serializeSyncBatchTask(task)},
 	})
 }
 
@@ -231,21 +232,27 @@ type BackfillPreviewEntry struct {
 	Bucket        string `json:"bucket"` // missing/partial/complete/unknown
 	FeedURLValid  bool   `json:"feed_url_valid"`
 	FetchErrCount int64  `json:"fetch_error_count"`
+	// HistoryStatus 为该节目最新历史同步任务状态（无任务时为空）。
+	HistoryStatus string `json:"history_status,omitempty"`
 }
 
 // GetBackfillPreview 补录历史入口的预览：只读查询，不写库、不抓取。
-// 估算口径：estimated_new = max(0, 来源声明集数 - 库内活跃单集数)；
-// 来源声明为 0 时为 unknown（来源未提供可核对数量）。
+// 来源声明集数只取源站报告的 external_episode_count：podcasts.episode_count
+// 在每次同步后会被改写为本地实际集数，不能当作来源声明（否则缺历史的节目
+// 恒被判为「已完整」）。来源未报告总数时为 unknown，不把未知写成零。
 // GET /api/v1/sync/backfill/preview
 func (h *SyncHandler) GetBackfillPreview(c *gin.Context) {
 	db := h.db
 	rows, err := db.Raw(`
-		SELECT p.id, p.title, COALESCE(p.episode_count, 0) AS claimed,
+		SELECT p.id, p.title, COALESCE(p.external_episode_count, 0) AS claimed,
 		       p.feed_url_valid, COALESCE(p.fetch_error_count, 0) AS fetch_error_count,
-		       (SELECT count(*) FROM episodes e WHERE e.podcast_id = p.id AND e.deleted_at IS NULL) AS actual
+		       (SELECT count(*) FROM episodes e WHERE e.podcast_id = p.id AND e.deleted_at IS NULL) AS actual,
+		       COALESCE((SELECT t.status FROM podcast_history_sync_tasks t
+		                 WHERE t.podcast_id = p.id AND t.deleted_at IS NULL
+		                 ORDER BY t.id DESC LIMIT 1), '') AS history_status
 		FROM podcasts p
 		WHERE p.is_subscribed = 1 AND p.deleted_at IS NULL
-		ORDER BY (SELECT count(*) FROM episodes e WHERE e.podcast_id = p.id AND e.deleted_at IS NULL) ASC, p.id ASC`,
+		ORDER BY actual ASC, p.id ASC`,
 	).Rows()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false,
@@ -259,28 +266,140 @@ func (h *SyncHandler) GetBackfillPreview(c *gin.Context) {
 		var entry BackfillPreviewEntry
 		var feedURLValid bool
 		if err := rows.Scan(&entry.ID, &entry.Title, &entry.Claimed, &feedURLValid,
-			&entry.FetchErrCount, &entry.Actual); err != nil {
-			continue
+			&entry.FetchErrCount, &entry.Actual, &entry.HistoryStatus); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false,
+				"error": gin.H{"code": "BACKFILL_PREVIEW_ERROR", "message": fmt.Sprintf("读取补录候选失败: %v", err)}})
+			return
 		}
 		entry.FeedURLValid = feedURLValid
-		if entry.Actual < entry.Claimed {
+		entry.Bucket = backfillBucket(entry)
+		if entry.Bucket != "unknown" && entry.Actual < entry.Claimed {
 			entry.EstimatedNew = entry.Claimed - entry.Actual
-		}
-		switch {
-		case entry.Claimed == 0:
-			entry.Bucket = "unknown"
-		case entry.Actual == 0:
-			entry.Bucket = "missing"
-		case entry.Actual < entry.Claimed:
-			entry.Bucket = "partial"
-		default:
-			entry.Bucket = "complete"
 		}
 		entries = append(entries, entry)
 	}
+	if err := rows.Err(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false,
+			"error": gin.H{"code": "BACKFILL_PREVIEW_ERROR", "message": fmt.Sprintf("读取补录候选失败: %v", err)}})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
-		"entries":     entries,
-		"total":       len(entries),
-		"note":        "预计新增按来源声明集数与库内活跃单集数之差估算；来源声明缺失时为未知，导入后以实际核对为准。",
+		"entries": entries,
+		"total":   len(entries),
+		"note":    "预计新增按源站报告集数与库内活跃单集数之差估算；源站未报告总数时为未知，补录后以实际入库为准。",
 	}})
+}
+
+// backfillBucket 分桶：零单集为未同步；源站报告了总数时按差额判定部分/完整；
+// 历史补录已完成且源站无总数时为完整；其余未知。
+func backfillBucket(entry BackfillPreviewEntry) string {
+	switch {
+	case entry.Actual == 0:
+		return "missing"
+	case entry.Claimed > 0 && entry.Actual < entry.Claimed:
+		return "partial"
+	case entry.Claimed > 0:
+		return "complete"
+	case entry.HistoryStatus == models.HistorySyncStatusCompleted:
+		return "complete"
+	default:
+		return "unknown"
+	}
+}
+
+// StartBackfillRequest 补录历史入口的批量启动请求（#605 T7）。
+type StartBackfillRequest struct {
+	PodcastIDs []uint `json:"podcast_ids"`
+}
+
+// maxBackfillBatch 单次补录请求的节目上限：与订阅规模同量级，防止误传全库外的 ID 列表。
+const maxBackfillBatch = 1000
+
+// StartBackfill 按所选节目批量启动（或复用）持久历史同步任务。一次请求
+// 覆盖全部所选节目：逐档调用单节目入口会被 sync 操作组限流（每分钟 2 次）
+// 拒绝，导致多选时其余节目静默未启动。
+// POST /api/v1/sync/backfill
+func (h *SyncHandler) StartBackfill(c *gin.Context) {
+	if !middleware.RequireConfirmationText(
+		c,
+		middleware.ConfirmationTextFromHeaderOrForm(c),
+		"BACKFILL HISTORY",
+		"为所选节目补录来源当前提供的历史单集（只写资料，不下载音频或加工）",
+	) {
+		return
+	}
+	var req StartBackfillRequest
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.PodcastIDs) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false,
+			"error": gin.H{"code": "INVALID_BACKFILL_SELECTION", "message": "请至少选择一档节目"}})
+		return
+	}
+	if len(req.PodcastIDs) > maxBackfillBatch {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false,
+			"error": gin.H{"code": "INVALID_BACKFILL_SELECTION", "message": fmt.Sprintf("单次最多补录 %d 档节目", maxBackfillBatch)}})
+		return
+	}
+	seen := make(map[uint]struct{}, len(req.PodcastIDs))
+	ids := make([]uint, 0, len(req.PodcastIDs))
+	for _, id := range req.PodcastIDs {
+		if id == 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	var subscribed []uint
+	if err := h.db.Model(&models.Podcast{}).Where("id IN ? AND is_subscribed = ?", ids, true).
+		Pluck("id", &subscribed).Error; err != nil {
+		middleware.InternalErrorResponseWithCode(c, "BACKFILL_START_ERROR", "核对所选节目失败")
+		return
+	}
+	allowed := make(map[uint]bool, len(subscribed))
+	for _, id := range subscribed {
+		allowed[id] = true
+	}
+
+	type backfillResult struct {
+		PodcastID uint   `json:"podcast_id"`
+		Outcome   string `json:"outcome"` // created/reused/not_found/error
+		TaskID    uint   `json:"task_id,omitempty"`
+	}
+	results := make([]backfillResult, 0, len(ids))
+	started := make([]uint, 0, len(ids))
+	created, reused, rejected := 0, 0, 0
+	for _, id := range ids {
+		if !allowed[id] {
+			results = append(results, backfillResult{PodcastID: id, Outcome: "not_found"})
+			rejected++
+			continue
+		}
+		task, isNew, err := sync.StartManualHistoryTask(h.db, id)
+		if err != nil {
+			logger.Warnf("补录历史启动失败 [podcast=%d]: %v", id, err)
+			results = append(results, backfillResult{PodcastID: id, Outcome: "error"})
+			rejected++
+			continue
+		}
+		outcome := "reused"
+		if isNew {
+			outcome = "created"
+			created++
+		} else {
+			reused++
+		}
+		started = append(started, id)
+		results = append(results, backfillResult{PodcastID: id, Outcome: outcome, TaskID: task.ID})
+	}
+	sync.NotifyHistoryTasksEnqueued(started)
+	c.JSON(http.StatusOK, gin.H{"success": true,
+		"message": fmt.Sprintf("已启动 %d 档、复用 %d 档、未启动 %d 档", created, reused, rejected),
+		"data": gin.H{
+			"created":  created,
+			"reused":   reused,
+			"rejected": rejected,
+			"results":  results,
+		}})
 }

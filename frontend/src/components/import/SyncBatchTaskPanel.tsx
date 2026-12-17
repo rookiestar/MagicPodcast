@@ -31,7 +31,15 @@ const PODCAST_STATUS_LABEL: Record<string, string> = {
   restricted: "来源受限",
 };
 
-export default function SyncBatchTaskPanel() {
+// 可重试档：未处理、失败或被跳过/受限（来源可能已恢复），与后端
+// retryableBatchStatus 口径一致。
+function countRetryable(task: SyncBatchTask): number {
+  return task.podcast_progress.filter((row) => row.status !== "done" && row.status !== "no_update").length;
+}
+
+// refreshKey 变化（如「同步已关注节目」开始或结束）时立即重新查询，
+// 让新建或复用的任务出现在面板里，运行中的取消入口可见。
+export default function SyncBatchTaskPanel({ refreshKey = 0 }: { refreshKey?: number }) {
   const [task, setTask] = useState<SyncBatchTask | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -50,7 +58,7 @@ export default function SyncBatchTaskPanel() {
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, refreshKey]);
 
   // 运行中每 3 秒轮询；结束后停止。
   useEffect(() => {
@@ -145,7 +153,7 @@ export default function SyncBatchTaskPanel() {
       )}
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        {task.status === "running" && (
+        {(task.status === "running" || task.status === "queued") && (
           <button
             type="button"
             onClick={() => void onCancel()}
@@ -156,7 +164,7 @@ export default function SyncBatchTaskPanel() {
             取消同步
           </button>
         )}
-        {!active && task.pending_podcasts > 0 && (
+        {!active && countRetryable(task) > 0 && (
           <button
             type="button"
             onClick={() => void onRetry()}

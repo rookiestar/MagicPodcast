@@ -53,9 +53,30 @@ func episodeNoFromTitle(title string) string {
 
 // linkReuseVerdict 是稳定链接复用核对（#600 T2）的结论。
 type linkReuseVerdict struct {
-	reuse    bool
-	reason   string
-	existing *models.Episode
+	reuse bool
+	// ambiguous 表示链接为多集共用且来条与其中至少一条在标题/发布时间/时长上
+	// 一致：无法确认是哪一集，不新增也不覆盖。共用链接但与所有候选都不一致
+	// 的条目是另一集，按新单集处理（ambiguous=false）。
+	ambiguous bool
+	reason    string
+	existing  *models.Episode
+}
+
+// linkReuseMismatch 返回候选与来条在强证据上的第一处不一致；一致时返回空串。
+func linkReuseMismatch(candidate *models.Episode, incoming *models.Episode) string {
+	if candidate.PodcastID != incoming.PodcastID {
+		return "命中单集归属其他播客"
+	}
+	if candidate.Title != incoming.Title {
+		return "标题不一致"
+	}
+	if !candidate.PublishedDate.Equal(incoming.PublishedDate) {
+		return "发布时间不一致"
+	}
+	if candidate.Duration != incoming.Duration {
+		return "时长不一致"
+	}
+	return ""
 }
 
 // safeLinkReuse 判定「无期数、guid 与音频地址同时变化」的条目能否复用既有单集。
@@ -75,20 +96,18 @@ func safeLinkReuse(podcast *models.Podcast, incoming *models.Episode, incomingLi
 		return linkReuseVerdict{reason: "无既有单集命中该链接"}
 	}
 	if len(candidates) > 1 {
-		return linkReuseVerdict{reason: fmt.Sprintf("链接命中 %d 条既有单集，疑似复用链接，不自动合并", len(candidates))}
+		// 复用链接不能作为身份证据。只有来条与某个候选强证据一致时才是
+		// 「可能是同一集但无法确认」的歧义；否则它是共用链接的另一集。
+		for i := range candidates {
+			if linkReuseMismatch(&candidates[i], incoming) == "" {
+				return linkReuseVerdict{ambiguous: true,
+					reason: fmt.Sprintf("链接命中 %d 条既有单集，疑似复用链接，不自动合并", len(candidates))}
+			}
+		}
+		return linkReuseVerdict{reason: fmt.Sprintf("链接为 %d 条既有单集共用，且与其均不一致，按新单集处理", len(candidates))}
 	}
-	candidate := candidates[0]
-	if candidate.PodcastID != incoming.PodcastID {
-		return linkReuseVerdict{reason: "命中单集归属其他播客"}
-	}
-	if candidate.Title != incoming.Title {
-		return linkReuseVerdict{reason: "标题不一致"}
-	}
-	if !candidate.PublishedDate.Equal(incoming.PublishedDate) {
-		return linkReuseVerdict{reason: "发布时间不一致"}
-	}
-	if candidate.Duration != incoming.Duration {
-		return linkReuseVerdict{reason: "时长不一致"}
+	if mismatch := linkReuseMismatch(&candidates[0], incoming); mismatch != "" {
+		return linkReuseVerdict{reason: mismatch}
 	}
 	return linkReuseVerdict{reuse: true, reason: "稳定链接、标题、发布时间与时长一致，复用原单集", existing: &candidates[0]}
 }

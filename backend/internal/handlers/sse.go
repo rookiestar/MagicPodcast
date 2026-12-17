@@ -492,7 +492,8 @@ func (h *SyncHandler) SyncPodcastsMetadataSSE(c *gin.Context) {
 	lastSerialized := ""
 	deadline := time.Now().Add(30 * time.Minute)
 	for {
-		task, err := h.batchManager.GetBatchTask(task.ID)
+		// 赋值给外层 task（不得 := 遮蔽）：循环结束后的终态汇总依赖最新行。
+		task, err = h.batchManager.GetBatchTask(task.ID)
 		if err != nil {
 			reporter.ReportError("查询同步任务失败: " + err.Error())
 			return
@@ -522,19 +523,28 @@ func (h *SyncHandler) SyncPodcastsMetadataSSE(c *gin.Context) {
 
 	// 终态汇总
 	reporter.ReportSummary(&syncpkg.SyncSummary{
-		Operation:        "sync",
-		TotalPodcasts:    task.TotalPodcasts,
-		SuccessPodcasts:  task.SuccessPodcasts,
-		FailedPodcasts:   task.FailedPodcasts,
-		SkippedPodcasts:  task.SkippedPodcasts,
-		NoUpdatePodcasts: task.NoUpdatePodcasts,
-		NewEpisodes:      task.CreatedEpisodes,
-		UpdatedEpisodes:  task.UpdatedEpisodes,
+		Operation:         "sync",
+		TotalPodcasts:     task.TotalPodcasts,
+		SuccessPodcasts:   task.SuccessPodcasts,
+		FailedPodcasts:    task.FailedPodcasts,
+		SkippedPodcasts:   task.SkippedPodcasts,
+		NoUpdatePodcasts:  task.NoUpdatePodcasts,
+		TotalEpisodes:     task.CreatedEpisodes + task.UpdatedEpisodes + task.UnchangedEpisodes + task.ConflictEpisodes + task.SkippedEpisodes + task.EpisodeErrors,
+		NewEpisodes:       task.CreatedEpisodes,
+		UpdatedEpisodes:   task.UpdatedEpisodes,
+		UnchangedEpisodes: task.UnchangedEpisodes,
+		ConflictEpisodes:  task.ConflictEpisodes,
+		EpisodeErrors:     task.EpisodeErrors,
 	})
 	message := "同步完成"
 	switch task.Status {
-	case models.SyncBatchStatusPartial, models.SyncBatchStatusCancelled:
-		message = fmt.Sprintf("同步%s：%d 个节目未完成，已提交内容保留", task.Status, task.PendingPodcasts+task.FailedPodcasts)
+	case models.SyncBatchStatusPartial, models.SyncBatchStatusCancelled, models.SyncBatchStatusFailed:
+		label := map[string]string{
+			models.SyncBatchStatusPartial:   "部分完成",
+			models.SyncBatchStatusCancelled: "已取消",
+			models.SyncBatchStatusFailed:    "失败",
+		}[task.Status]
+		message = fmt.Sprintf("同步%s：%d 个节目未完成，已提交内容保留", label, task.PendingPodcasts+task.FailedPodcasts)
 	}
 	reporter.Report(message)
 	reporter.ReportDone()

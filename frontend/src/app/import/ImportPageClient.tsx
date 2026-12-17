@@ -166,7 +166,7 @@ function ImportPageContent({ initialTab }: { initialTab: ImportTab }) {
                   syncing={syncing}
                   onSync={handleSync}
                 />
-                <SyncBatchTaskPanel />
+                <SyncBatchTaskPanel refreshKey={syncing ? 1 : 0} />
                 <BackfillPanel />
               </>
             )}

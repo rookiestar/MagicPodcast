@@ -62,13 +62,15 @@ func TestSyncBatchCancelKeepsCommittedContent(t *testing.T) {
 	podcast := importLinkReusePodcast(t, service, server.URL)
 
 	manager := NewSyncBatchManager(db, service, "inst-cancel")
-	manager.Start()
 	task, reused, err := manager.StartBatchTask(models.SyncBatchTriggerManual)
 	require.NoError(t, err)
 	assert.False(t, reused)
 
-	// 取消（排队或刚领取都受理）：停止派发、保留已提交、不自动复活。
+	// 在排队状态取消，随后才启动执行器：取消与领取不再竞争。执行器若先领取
+	// 并跑完，任务会以全部完成收尾，没有未完成档可重试，断言随之不成立。
+	// 运行中取消另由 TestSyncBatchCancelStopsUnstartedPodcasts 覆盖。
 	require.NoError(t, manager.CancelBatchTask(task.ID))
+	manager.Start()
 
 	// 等取消落定（cancelled/partial 且已结束）。
 	var settled models.SyncBatchTask
