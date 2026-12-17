@@ -3,6 +3,7 @@ package sync
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -27,13 +28,16 @@ var (
 
 // batchPodcastProgress 逐档进度条目。
 type batchPodcastProgress struct {
-	ID      uint   `json:"id"`
-	Title   string `json:"title"`
-	Status  string `json:"status"` // pending/running/done/no_update/failed/skipped/restricted
-	Created int    `json:"created,omitempty"`
-	Updated int    `json:"updated,omitempty"`
-	Errors  int    `json:"errors,omitempty"`
-	Detail  string `json:"detail,omitempty"`
+	ID        uint   `json:"id"`
+	Title     string `json:"title"`
+	Status    string `json:"status"` // pending/done/no_update/failed/skipped/restricted
+	Created   int    `json:"created,omitempty"`
+	Updated   int    `json:"updated,omitempty"`
+	Unchanged int    `json:"unchanged,omitempty"`
+	Conflicts int    `json:"conflicts,omitempty"`
+	Skipped   int    `json:"skipped,omitempty"`
+	Errors    int    `json:"errors,omitempty"`
+	Detail    string `json:"detail,omitempty"`
 }
 
 func decodeBatchProgress(raw string) []batchPodcastProgress {
@@ -223,33 +227,57 @@ func (m *SyncBatchManager) StartBatchTask(trigger string) (models.SyncBatchTask,
 
 // CancelBatchTask 请求取消：排队任务直接取消；执行中置 cancelling，
 // runner 停止派发后落为 cancelled/partial。已提交内容保留，不自动复活。
+// 每次状态迁移都带状态守卫：读取后任务可能已被领取或已收尾，无守卫的
+// 写入会把终态任务改回 cancelling 并永久阻塞后续批次（复用活动任务）。
 func (m *SyncBatchManager) CancelBatchTask(id uint) error {
-	var task models.SyncBatchTask
-	if err := m.db.First(&task, id).Error; err != nil {
-		return ErrSyncBatchTaskNotFound
+	for attempt := 0; attempt < 3; attempt++ {
+		var task models.SyncBatchTask
+		if err := m.db.First(&task, id).Error; err != nil {
+			return ErrSyncBatchTaskNotFound
+		}
+		var result *gorm.DB
+		switch task.Status {
+		case models.SyncBatchStatusQueued:
+			now := time.Now()
+			result = m.db.Model(&models.SyncBatchTask{}).
+				Where("id = ? AND status = ?", id, models.SyncBatchStatusQueued).
+				Updates(map[string]interface{}{
+					"status":           models.SyncBatchStatusCancelled,
+					"business_status":  "cancelled",
+					"cancel_requested": true,
+					"finished_at":      &now,
+					"error_message":    "排队阶段取消",
+				})
+		case models.SyncBatchStatusRunning:
+			result = m.db.Model(&models.SyncBatchTask{}).
+				Where("id = ? AND status = ?", id, models.SyncBatchStatusRunning).
+				Updates(map[string]interface{}{
+					"status":           models.SyncBatchStatusCancelling,
+					"cancel_requested": true,
+				})
+		case models.SyncBatchStatusCancelling:
+			return nil
+		default:
+			return ErrSyncBatchNotActive
+		}
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected > 0 {
+			return nil
+		}
+		// 状态在读取后已变化（被领取或已收尾）：按最新状态重新判定。
 	}
-	switch task.Status {
-	case models.SyncBatchStatusQueued:
-		now := time.Now()
-		return m.db.Model(&task).Updates(map[string]interface{}{
-			"status":           models.SyncBatchStatusCancelled,
-			"cancel_requested": true,
-			"finished_at":      &now,
-			"error_message":    "排队阶段取消",
-		}).Error
-	case models.SyncBatchStatusRunning:
-		return m.db.Model(&task).Updates(map[string]interface{}{
-			"status":           models.SyncBatchStatusCancelling,
-			"cancel_requested": true,
-		}).Error
-	case models.SyncBatchStatusCancelling:
-		return nil
-	default:
-		return ErrSyncBatchNotActive
-	}
+	return ErrSyncBatchNotActive
 }
 
-// RetryBatchTask 手动重试：只重置未完成档（已完成档保留），任务回到队列。
+// retryableBatchStatus 表示该档在重试时需要重新处理：未派发、执行失败或
+// 被跳过/受限（来源可能已恢复）。done 与 no_update 都是本轮已成功核对。
+func retryableBatchStatus(status string) bool {
+	return status != "done" && status != "no_update"
+}
+
+// RetryBatchTask 手动重试：只重置未完成档（成功档保留），任务回到队列。
 func (m *SyncBatchManager) RetryBatchTask(id uint) error {
 	var task models.SyncBatchTask
 	if err := m.db.First(&task, id).Error; err != nil {
@@ -260,19 +288,31 @@ func (m *SyncBatchManager) RetryBatchTask(id uint) error {
 		return ErrSyncBatchNotActive // 进行中无需重试
 	}
 	entries := decodeBatchProgress(task.PodcastProgress)
+	pending := 0
 	for i := range entries {
-		if entries[i].Status != "done" {
-			entries[i].Status = "pending"
+		if retryableBatchStatus(entries[i].Status) {
+			entries[i] = batchPodcastProgress{ID: entries[i].ID, Title: entries[i].Title, Status: "pending"}
+			pending++
 		}
 	}
-	if err := m.db.Model(&task).Updates(map[string]interface{}{
-		"status":           models.SyncBatchStatusQueued,
-		"error_message":    "",
-		"finished_at":      nil,
-		"cancel_requested": false, // 清零取消残留，否则重试轮会立即自我取消（#603）
-		"podcast_progress": encodeBatchProgress(entries),
-	}).Error; err != nil {
-		return err
+	if pending == 0 {
+		return ErrSyncBatchNotActive // 无未完成档
+	}
+	result := m.db.Model(&models.SyncBatchTask{}).
+		Where("id = ? AND status = ?", id, task.Status).
+		Updates(map[string]interface{}{
+			"status":           models.SyncBatchStatusQueued,
+			"business_status":  "",
+			"error_message":    "",
+			"finished_at":      nil,
+			"cancel_requested": false, // 清零取消残留，否则重试轮会立即自我取消（#603）
+			"podcast_progress": encodeBatchProgress(entries),
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrSyncBatchNotActive // 并发重试已抢先入队
 	}
 	m.notify() // runner 可能已在队列空转等待，重试入队后需要唤醒
 	return nil
@@ -285,13 +325,16 @@ func (m *SyncBatchManager) execute(task *models.SyncBatchTask) {
 	index := map[uint]int{}
 	for i := range entries {
 		index[entries[i].ID] = i
-		if entries[i].Status == "pending" {
-			entries[i].Status = "pending" // 保持
+		if entries[i].Status == "running" {
+			// 旧执行者中断时正在处理的档：结果未落盘，重新处理。
+			entries[i] = batchPodcastProgress{ID: entries[i].ID, Title: entries[i].Title, Status: "pending"}
 		}
 	}
-	// 计数器以进度表为权威（重试/恢复后据此续算）。
+	// 计数器以进度表为权威（重试/恢复后据此续算）：每档结果只记录在其
+	// 进度条目里，汇总始终由全部条目重算，重复处理同一档不会累加。
 	resetBatchCounters(task, entries)
 	saveTask := func() {
+		resetBatchCounters(task, entries)
 		task.PodcastProgress = encodeBatchProgress(entries)
 		if err := m.db.Model(task).Updates(map[string]interface{}{
 			"podcast_progress":   task.PodcastProgress,
@@ -314,33 +357,49 @@ func (m *SyncBatchManager) execute(task *models.SyncBatchTask) {
 
 	var progressMu sync.Mutex
 	lastSave := time.Now().Add(-syncBatchProgressSaveInterval)
+	// 取消检查按秒节流：worker 在开始每档前都会询问，避免每档一次查库。
+	var cancelMu sync.Mutex
+	var cancelChecked time.Time
+	cancelSeen := false
 	control := &MetadataBatchControl{
 		SkipPodcast: func(podcast models.Podcast) bool {
 			progressMu.Lock()
 			defer progressMu.Unlock()
 			i, ok := index[podcast.ID]
-			if !ok || entries[i].Status != "done" {
-				return false
-			}
-			return true // 已完成档：恢复时跳过（重试只补未完成项）
+			// 任务范围在创建时固定：不在进度表内的节目（创建后才关注）不派发；
+			// 本轮已有结果的档（恢复前已处理）不重跑，重试另走 RetryBatchTask。
+			return !ok || entries[i].Status != "pending"
 		},
 		ShouldStopDispatch: func() bool {
+			cancelMu.Lock()
+			defer cancelMu.Unlock()
+			if cancelSeen {
+				return true
+			}
+			if time.Since(cancelChecked) < time.Second {
+				return false
+			}
+			cancelChecked = time.Now()
 			var cancelRequested bool
 			_ = m.db.Model(&models.SyncBatchTask{}).Select("cancel_requested").
 				Where("id = ?", task.ID).Row().Scan(&cancelRequested)
 			if cancelRequested {
-				_ = m.db.Model(task).Update("status", models.SyncBatchStatusCancelling).Error
+				cancelSeen = true
+				_ = m.db.Model(&models.SyncBatchTask{}).
+					Where("id = ? AND status = ?", task.ID, models.SyncBatchStatusRunning).
+					Update("status", models.SyncBatchStatusCancelling).Error
 			}
 			return cancelRequested
 		},
 		OnPodcastDone: func(podcast models.Podcast, result metadataSyncResult) {
 			progressMu.Lock()
+			defer progressMu.Unlock()
 			i, ok := index[podcast.ID]
 			if !ok {
-				progressMu.Unlock()
 				return
 			}
 			entry := &entries[i]
+			*entry = batchPodcastProgress{ID: entry.ID, Title: entry.Title}
 			switch {
 			case result.err != nil:
 				if shouldSkip, reasonStr, _ := feed.GetSkipReasonFromError(result.err); shouldSkip {
@@ -349,34 +408,23 @@ func (m *SyncBatchManager) execute(task *models.SyncBatchTask) {
 					} else {
 						entry.Status = "skipped"
 					}
-					entry.Detail = result.err.Error()
-					task.SkippedPodcasts++
 				} else {
 					entry.Status = "failed"
-					entry.Detail = result.err.Error()
-					task.FailedPodcasts++
 				}
+				entry.Detail = result.err.Error()
 			case result.noUpdate && !episodeResultWrote(result.episodeResult):
 				entry.Status = "no_update"
-				task.NoUpdatePodcasts++
 			default:
 				entry.Status = "done"
-				task.SuccessPodcasts++
 			}
 			if result.episodeResult != nil {
 				entry.Created = result.episodeResult.Created
 				entry.Updated = result.episodeResult.Updated
+				entry.Unchanged = result.episodeResult.Unchanged
+				entry.Conflicts = result.episodeResult.Conflicts
+				entry.Skipped = result.episodeResult.Skipped
 				entry.Errors = result.episodeResult.Errors
-				task.CreatedEpisodes += result.episodeResult.Created
-				task.UpdatedEpisodes += result.episodeResult.Updated
-				task.UnchangedEpisodes += result.episodeResult.Unchanged
-				task.ConflictEpisodes += result.episodeResult.Conflicts
-				task.SkippedEpisodes += result.episodeResult.Skipped
-				task.EpisodeErrors += result.episodeResult.Errors
 			}
-			task.PendingPodcasts = task.TotalPodcasts - task.SuccessPodcasts - task.FailedPodcasts -
-				task.SkippedPodcasts - task.NoUpdatePodcasts
-			progressMu.Unlock()
 			// 进度落库节流：至多每秒一次；最后一次在收尾统一落盘。
 			if time.Since(lastSave) >= syncBatchProgressSaveInterval {
 				lastSave = time.Now()
@@ -394,7 +442,8 @@ func (m *SyncBatchManager) execute(task *models.SyncBatchTask) {
 
 	now := time.Now()
 	updates := map[string]interface{}{"finished_at": &now}
-	// 取消判定：cancel_requested 或仍有 pending（停派发遗留）。
+	pending := pendingProgressCount(entries)
+	committed := task.SuccessPodcasts > 0 || task.CreatedEpisodes > 0 || task.UpdatedEpisodes > 0
 	var cancelRequested bool
 	_ = m.db.Model(&models.SyncBatchTask{}).Select("cancel_requested").
 		Where("id = ?", task.ID).Row().Scan(&cancelRequested)
@@ -402,18 +451,23 @@ func (m *SyncBatchManager) execute(task *models.SyncBatchTask) {
 	case cancelRequested:
 		status := models.SyncBatchStatusCancelled
 		business := "cancelled"
-		if task.SuccessPodcasts > 0 || task.CreatedEpisodes > 0 || task.UpdatedEpisodes > 0 {
+		if committed {
 			status = models.SyncBatchStatusPartial
 			business = "partial"
 		}
 		updates["status"] = status
 		updates["business_status"] = business
 		updates["error_message"] = "已取消；已提交内容保留"
-	case runErr != nil:
+	case runErr != nil || task.FailedPodcasts > 0 || pending > 0:
+		// 有失败档或仍有未派发档都不是完整完成：保留已提交内容并允许重试。
 		updates["status"] = models.SyncBatchStatusPartial
 		updates["business_status"] = "partial"
-		updates["error_message"] = runErr.Error()
-		if task.SuccessPodcasts == 0 && task.CreatedEpisodes == 0 && task.UpdatedEpisodes == 0 {
+		if runErr != nil {
+			updates["error_message"] = runErr.Error()
+		} else {
+			updates["error_message"] = fmt.Sprintf("%d 档失败、%d 档未处理；已提交内容保留", task.FailedPodcasts, pending)
+		}
+		if !committed && task.NoUpdatePodcasts == 0 {
 			updates["status"] = models.SyncBatchStatusFailed
 			updates["business_status"] = "failed"
 		}
@@ -421,8 +475,12 @@ func (m *SyncBatchManager) execute(task *models.SyncBatchTask) {
 		updates["status"] = models.SyncBatchStatusCompleted
 		updates["business_status"] = "success"
 	}
-	updates["pending_podcasts"] = pendingProgressCount(entries)
-	if err := m.db.Model(task).Updates(updates).Error; err != nil {
+	updates["pending_podcasts"] = pending
+	// 收尾只覆盖本执行者仍持有的行（running/cancelling），不改写他处已落定的终态。
+	if err := m.db.Model(&models.SyncBatchTask{}).
+		Where("id = ? AND status IN ?", task.ID,
+			[]string{models.SyncBatchStatusRunning, models.SyncBatchStatusCancelling}).
+		Updates(updates).Error; err != nil {
 		logger.Errorf("sync-batch: 收尾落库失败: %v", err)
 	}
 	logger.Infof("sync-batch: 批量任务 %d 结束（status=%v business=%v）", task.ID, updates["status"], updates["business_status"])
@@ -460,6 +518,9 @@ func resetBatchCounters(task *models.SyncBatchTask, entries []batchPodcastProgre
 		}
 		task.CreatedEpisodes += entry.Created
 		task.UpdatedEpisodes += entry.Updated
+		task.UnchangedEpisodes += entry.Unchanged
+		task.ConflictEpisodes += entry.Conflicts
+		task.SkippedEpisodes += entry.Skipped
 		task.EpisodeErrors += entry.Errors
 	}
 }

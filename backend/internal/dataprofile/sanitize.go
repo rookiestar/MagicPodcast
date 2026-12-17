@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-const SanitizerVersion = "v13"
+const SanitizerVersion = "v14"
 
 // Persona tables contain manual identity corrections and copies of transcripts.
 // Database-only snapshots remove them together with the processing artifact graph.
@@ -134,6 +134,9 @@ func SanitizeSnapshot(db *sql.DB) error {
 		// 历史同步任务的错误信息可能携带私有 Feed 主机与路径，与
 		// job_executions.error_message 同等脱敏（#462）。
 		"UPDATE podcast_history_sync_tasks SET error_message = ''",
+		// 订阅同步批量任务（#603）的逐档进度与错误携带抓取错误原文（可能含
+		// 私有 Feed 主机与路径），且是后台任务状态：快照移除整表行。
+		"DELETE FROM sync_batch_tasks",
 	} {
 		if _, err := transaction.Exec(statement); err != nil {
 			return fmt.Errorf("apply snapshot redaction: %w", err)
@@ -227,6 +230,7 @@ func VerifySanitizedSnapshot(db *sql.DB) error {
 		{"SELECT COUNT(*) FROM episode_processing_runs", "processing run metadata"},
 		{"SELECT COUNT(*) FROM processing_schedule_runs", "processing schedule trigger history"},
 		{"SELECT COUNT(*) FROM podcast_history_sync_tasks WHERE error_message <> ''", "history sync task errors"},
+		{"SELECT COUNT(*) FROM sync_batch_tasks", "subscription sync batch tasks"},
 	} {
 		if err := db.QueryRow(check.query).Scan(&count); err != nil {
 			return fmt.Errorf("verify %s redaction: %w", check.label, err)

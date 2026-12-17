@@ -304,11 +304,17 @@ export function useImportSyncOperations({
 
     await runExclusiveOperation(async () => {
       const confirmedCount = Object.values(confirmedUrls).filter(Boolean).length;
+      // #604：新关注的节目保存后会在后台自动补录来源当前提供的历史单集
+      // （只写资料，不下载音频或加工），确认前说明范围。
+      const newCount = preview.new_count + confirmedCount;
       const confirmationText = requestTypedConfirmation({
         action: `导入文件“${file.name}”`,
         impact:
           `会写入播客订阅数据，文件大小 ${(file.size / 1024).toFixed(1)} KB。` +
-          (confirmedCount > 0 ? ` 将关联确认的 ${confirmedCount} 条待确认条目。` : ""),
+          (confirmedCount > 0 ? ` 将关联确认的 ${confirmedCount} 条待确认条目。` : "") +
+          (newCount > 0
+            ? ` 最多 ${newCount} 档新关注的节目会在后台自动补录历史单集（只写资料，不下载音频），历史集数以来源实际提供为准；已关注节目不会补录。`
+            : ""),
         phrase: "IMPORT OPML",
       });
       if (!confirmationText) return;
@@ -437,7 +443,7 @@ export function useImportSyncOperations({
       const confirmationText = requestTypedConfirmation({
         action: "同步已关注节目",
         impact:
-          "会检查全部已关注节目的 RSS，更新节目资料，并按各节目的同步范围新增或更新单集，可能耗时较长。",
+          "会检查全部已关注节目的 RSS，更新节目资料，并新增或更新最近 7 天内的单集；更早的历史请使用「补录历史单集」。任务在后台执行，可关闭页面。",
         phrase: "SYNC ALL",
       });
       if (!confirmationText) return;

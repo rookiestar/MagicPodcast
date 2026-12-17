@@ -72,30 +72,28 @@ func (s *Service) SyncPodcastsMetadataSSEWithControl(reporter ProgressReporter, 
 	taskChan := make(chan *models.Podcast, total)
 	resultChan := make(chan metadataSyncResult, total)
 
-	// 启动worker
+	// 启动worker。取消（#603）在 worker 开始每一档前检查：派发通道有完整
+	// 缓冲，若只在入队时检查，派发瞬间完成，运行中的取消将永远不起作用。
+	// 被取消跳过的档不产生结果，保留在批量任务的未完成口径。
 	var wg sync.WaitGroup
 	for i := 0; i < concurrency; i++ {
 		wg.Add(1)
 		go func(workerID int) {
 			defer wg.Done()
 			for podcast := range taskChan {
+				if control != nil && control.ShouldStopDispatch != nil && control.ShouldStopDispatch() {
+					continue
+				}
 				logger.Infof("[Worker %d] 处理: %s", workerID, podcast.Title)
-				resultChan <- s.syncPodcastMetadataWithRetry(podcast, workerID)
+				resultChan <- s.syncPodcastMetadataWithSlot(podcast, workerID)
 			}
 		}(i)
 	}
 
-	// 分发任务：恢复跳过 + 取消停派发（#603）。剩余未派发的节目
-	// 以 ReportSkip 记录并由批量任务计入 pendingPodcasts。
-	pendingUndispatched := 0
+	// 分发任务：恢复跳过（#603）。被跳过的节目由批量任务保留为未完成。
 	for i := range podcasts {
 		if control != nil && control.SkipPodcast != nil && control.SkipPodcast(podcasts[i]) {
-			pendingUndispatched++
 			continue
-		}
-		if control != nil && control.ShouldStopDispatch != nil && control.ShouldStopDispatch() {
-			pendingUndispatched += len(podcasts) - i
-			break
 		}
 		taskChan <- &podcasts[i]
 	}
@@ -134,6 +132,18 @@ func (s *Service) SyncPodcastsMetadataSSEWithControl(reporter ProgressReporter, 
 		return fmt.Errorf("元数据同步失败: %d/%d 个播客未完成同步", stats.failedCount, total)
 	}
 	return nil
+}
+
+// syncPodcastMetadataWithSlot 在节目级单集同步槽内执行一档元数据同步：
+// 日常同步与历史补录、工作流共享同一并发边界（#462/#598），同节目串行
+// 写入，避免并发写单集在 GUID 唯一索引上互相造成虚假失败。
+func (s *Service) syncPodcastMetadataWithSlot(podcast *models.Podcast, workerID int) metadataSyncResult {
+	release, err := s.AcquirePodcastEpisodeSync(context.Background(), podcast.ID)
+	if err != nil {
+		return metadataSyncResult{podcast: podcast, err: fmt.Errorf("等待节目同步槽失败: %w", err)}
+	}
+	defer release()
+	return s.syncPodcastMetadataWithRetry(podcast, workerID)
 }
 
 // syncPodcastMetadataWithUpdateCheck 同步单个播客的元数据，并检测是否有更新

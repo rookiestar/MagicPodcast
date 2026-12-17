@@ -154,6 +154,13 @@ func SetupRouter(options ...Option) *gin.Engine {
 		MaxRequests:   2,
 		Window:        time.Minute,
 	})
+	// 批量任务的取消/重试只改任务行状态，不执行同步：单独限流组，避免被
+	// 长时间占用 sync 并发名额的 SSE 同步连接挡住（运行中的取消必须可达）。
+	syncControlOperation := resourceLimiter.Middleware("sync-control", middleware.OperationPolicy{
+		MaxConcurrent: 1,
+		MaxRequests:   10,
+		Window:        time.Minute,
+	})
 	workflowOperation := resourceLimiter.Middleware("workflow", middleware.OperationPolicy{
 		MaxConcurrent: 1,
 		MaxRequests:   3,
@@ -362,9 +369,10 @@ func SetupRouter(options ...Option) *gin.Engine {
 			sync.POST("/subscriptions", syncOperation, syncHandler.SyncSubscriptions)                                                                  // 同步所有订阅（启动持久批量任务，#603）
 			sync.GET("/batch/latest", syncHandler.GetLatestSyncBatchTask)                                                                              // 最近一个同步批量任务
 			sync.GET("/backfill/preview", syncHandler.GetBackfillPreview)                                                                              // 补录候选预览（只读，#605）
-			sync.GET("/batch/:id", syncHandler.GetSyncBatchTask)                                                                                        // 批量任务详情与逐档进度
-			sync.POST("/batch/:id/cancel", syncOperation, syncHandler.CancelSyncBatchTask)                                                              // 取消批量任务（保留已提交内容）
-			sync.POST("/batch/:id/retry", syncOperation, syncHandler.RetrySyncBatchTask)                                                                // 重试只补未完成档
+			sync.POST("/backfill", syncOperation, syncHandler.StartBackfill)                                                                           // 按所选节目批量启动历史补录（一次请求，#605）
+			sync.GET("/batch/:id", syncHandler.GetSyncBatchTask)                                                                                       // 批量任务详情与逐档进度
+			sync.POST("/batch/:id/cancel", syncControlOperation, syncHandler.CancelSyncBatchTask)                                                      // 取消批量任务（保留已提交内容）
+			sync.POST("/batch/:id/retry", syncControlOperation, syncHandler.RetrySyncBatchTask)                                                        // 重试只补未完成档
 			sync.POST("/import/tasks/:id/retry", syncOperation, syncHandler.RetryImportTask)                                                           // 仅重试失败/待同步条目
 			sync.GET("/import/tasks/latest", syncHandler.GetLatestImportTask)                                                                          // 最近一次导入任务（页面恢复）
 			sync.GET("/import/tasks/:id", syncHandler.GetImportTaskStatus)                                                                             // 导入任务状态与逐条结果
@@ -528,10 +536,14 @@ func SetupRouter(options ...Option) *gin.Engine {
 		// 历史同步管理器同样只由显式任务驱动：调度器禁用时保持可用。
 		if syncService != nil {
 			syncsvc.StartHistorySyncManager(db, syncService)
-			syncService.StartFeedReviews()
 		}
 		workflowScheduler := globalScheduler
 		schedulerStart := func() error {
+			// Feed 复查是每 15 秒一次的周期性站外动作（PodcastIndex 发现与
+			// 单集恢复），仍受调度器门禁约束，托管 Profile 下不启动。
+			if syncService != nil {
+				syncService.StartFeedReviews()
+			}
 			return workflowScheduler.Start()
 		}
 		if os.Getenv("MAGICPODCAST_DISABLE_SCHEDULER") == "1" {
