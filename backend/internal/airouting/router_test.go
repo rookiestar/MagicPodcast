@@ -430,3 +430,51 @@ func TestSynthesisReservationExample(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 240000, amount)
 }
+
+func TestUnsentFallbackAndOutstandingCharge(t *testing.T) {
+	r, s := setup(t)
+	r.API = reply(api.ErrTransport)
+	_, err := r.Run(ctx, s)
+	require.ErrorIs(t, err, ErrPending)
+	_, err = r.Run(ctx, s)
+	require.ErrorIs(t, err, aibudget.ErrConflict)
+	before, err := r.Ledger.Balance(ctx, "g")
+	require.NoError(t, err)
+	require.Positive(t, before.Pending)
+	s.ID = "new-question"
+	r.API = reply(api.ErrNotSent)
+	out, err := r.Run(ctx, s)
+	require.NoError(t, err)
+	require.Equal(t, "not_sent", out.Reason)
+	require.Equal(t, "subscription", out.Channel)
+	_, err = r.Run(ctx, s)
+	require.ErrorIs(t, err, aibudget.ErrConflict)
+	after, err := r.Ledger.Balance(ctx, "g")
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	s.ID = "another-question"
+	r.API = reply(nil)
+	out, err = r.Run(ctx, s)
+	require.NoError(t, err)
+	require.Equal(t, "api", out.Channel)
+}
+
+func TestMissingReceiptIsNotOrdinaryRetry(t *testing.T) {
+	r, s := setup(t)
+	r.API = reply(api.ErrIncomplete)
+	_, err := r.Run(ctx, s)
+	require.ErrorIs(t, err, ErrPending)
+	s.ID = "partial"
+	var text string
+	s.Delta = func(v string) error { text += v; return nil }
+	r.API = func(_ context.Context, _ api.Input, _ int64, d func(string) error) (api.Result, error) {
+		require.NoError(t, d("valid paragraph"))
+		return api.Result{}, api.ErrIncomplete
+	}
+	_, err = r.Run(ctx, s)
+	require.ErrorIs(t, err, ErrPending)
+	require.Equal(t, "valid paragraph", text)
+	b, err := r.Ledger.Balance(ctx, "g")
+	require.NoError(t, err)
+	require.EqualValues(t, 200000, b.Pending)
+}

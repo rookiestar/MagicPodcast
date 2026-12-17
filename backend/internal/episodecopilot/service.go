@@ -795,7 +795,7 @@ func (s *Service) run(
 
 		if err != nil {
 			if ctx.Err() == nil {
-				code, message, retryable := classifyRuntimeError(err)
+				code, message, retryable := classifyAnswerError(err, wroteAnswer)
 				emitFailure(ctx, events, baseEvent, code, message, retryable)
 			}
 			return
@@ -1490,6 +1490,14 @@ func assistantText(result json.RawMessage) (string, error) {
 		return "", errors.New("assistant result is invalid")
 	}
 	return payload.Text, nil
+}
+
+// Only output past the citation gate counts as a readable partial answer.
+func classifyAnswerError(err error, wroteAnswer bool) (string, string, bool) {
+	if wroteAnswer && errors.Is(err, airouting.ErrPending) {
+		return "answer_interrupted", "回答已中断，已保留显示的内容。上次费用待确认，重新提问可能另计费用。", true
+	}
+	return classifyRuntimeError(err)
 }
 
 func classifyRuntimeError(err error) (string, string, bool) {

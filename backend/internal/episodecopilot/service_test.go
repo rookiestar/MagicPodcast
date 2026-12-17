@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"magicpodcast/internal/airouting"
 	"magicpodcast/internal/codexruntime"
 
 	"github.com/stretchr/testify/require"
@@ -804,4 +805,15 @@ func TestPreviousTurnIsUsedOnlyInToolFreeAnswer(t *testing.T) {
 	request.PreviousTurn.Answer = strings.Repeat("例", maxPreviousAnswerRunes+1)
 	_, err = normalizeQuestionRequest(request)
 	require.ErrorIs(t, err, ErrInvalidQuestion)
+}
+
+func TestInterruptedAnswerRetryRequiresVisibleBody(t *testing.T) {
+	code, message, retry := classifyAnswerError(airouting.ErrPending, false)
+	require.Equal(t, "channel_unavailable", code)
+	require.Contains(t, message, "请勿重复提交")
+	require.False(t, retry)
+	code, message, retry = classifyAnswerError(airouting.ErrPending, true)
+	require.Equal(t, "answer_interrupted", code)
+	require.Contains(t, message, "另计费用")
+	require.True(t, retry)
 }

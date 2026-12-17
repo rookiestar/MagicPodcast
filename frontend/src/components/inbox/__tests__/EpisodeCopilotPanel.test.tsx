@@ -198,6 +198,7 @@ describe("EpisodeCopilotPanel", () => {
     });
     render(<EpisodeCopilotPanel item={item} />);
     const checkbox = await screen.findByRole("checkbox", {name:"Fast 加速"});
+    expect(checkbox).toHaveAccessibleDescription(/API 单价约为标准的 2 倍，订阅按账户规则计量。切档后关闭/);
     expect(checkbox).not.toBeChecked();
     await chooseProfile(new RegExp("^"+from+"："));
     fireEvent.click(checkbox);

@@ -57,6 +57,15 @@ func (r *Router) now() time.Time {
 }
 
 func classify(err error) (reason, scope string, switchOK, rejected bool) {
+	if errors.Is(err, openairesponses.ErrNotSent) {
+		return "not_sent", "", true, true
+	}
+	if errors.Is(err, openairesponses.ErrIncomplete) {
+		return "incomplete", "", false, false
+	}
+	if errors.Is(err, openairesponses.ErrRefused) {
+		return "refused", "", false, false
+	}
 	var f *openairesponses.Failure
 	if errors.As(err, &f) {
 		switch f.Status {
@@ -120,7 +129,7 @@ func (r *Router) record(probe bool, reason, scope, grant, model string, wait tim
 		return nil
 	}
 	until := int64(0)
-	if reason == "temporary" {
+	if reason == "temporary" || reason == "not_sent" {
 		r.failures++
 		if r.failures < 3 && !probe {
 			return nil
@@ -340,7 +349,7 @@ func (r *Router) attempt(ctx context.Context, s Step, id, model string, delta fu
 	if retry {
 		return true, nil
 	}
-	if reason == "temporary" || callErr == nil && result.Usage == nil {
+	if result.Usage == nil && !rejected && !errors.Is(callErr, context.Canceled) {
 		return false, ErrPending
 	}
 	return false, callErr
