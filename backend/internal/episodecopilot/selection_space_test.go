@@ -37,3 +37,19 @@ func TestPersonaResearchPromptExcludesSelection(t *testing.T) {
 	require.NotContains(t, prompt, "私有语境")
 	require.NotContains(t, prompt, "内部薪酬数据")
 }
+
+// #587: the comparison step gets the same bounded, non-evidence selection
+// background as the coverage judgment, not the whole span appended to the
+// question.
+func TestComparisonQuestionTextBoundsAndLabelsTheSelection(t *testing.T) {
+	question := "他以前怎么看招聘，现在又怎么看定价？"
+	require.Equal(t, question, comparisonQuestionText(QuestionRequest{Question: question}))
+
+	tail := strings.Repeat("选区后段的大量逐字稿。", 1_000)
+	text := comparisonQuestionText(QuestionRequest{Question: question, Selection: "（这里讲招聘）" + tail})
+	require.True(t, strings.HasPrefix(text, question+"\n"))
+	require.Contains(t, text, "不是人物证据")
+	require.Contains(t, text, "（这里讲招聘）")
+	require.NotContains(t, text, tail)
+	require.LessOrEqual(t, len([]rune(text)), len([]rune(question))+700)
+}
