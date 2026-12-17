@@ -10,10 +10,19 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"magicpodcast/internal/airouting"
 	"magicpodcast/internal/models"
 )
 
 func TestSegmentedRunResumesSecondUploadAndPublishesOnce(t *testing.T) {
+	testSegmentedPublish(t, false)
+}
+
+func TestSegmentedRunWithoutEitherChannelDoesNotPublish(t *testing.T) {
+	testSegmentedPublish(t, true)
+}
+
+func testSegmentedPublish(t *testing.T, paused bool) {
 	ctx := context.Background()
 	db := openProcessingTestDB(t)
 	service, resolver := newProcessingServiceWithResolver(db)
@@ -91,6 +100,29 @@ func TestSegmentedRunResumesSecondUploadAndPublishesOnce(t *testing.T) {
 	require.NoError(t, err)
 	for i := 0; i < 2; i++ {
 		require.Equal(t, models.ProcessingRunStatusWaitingExternal, advance(retry.Run.ID).Status)
+	}
+	if paused {
+		previous := artifactTestRequest(900)
+		previous.EpisodeID = episode.ID
+		original, err := store.Publish(ctx, previous)
+		require.NoError(t, err)
+		calls := 0
+		ctx = airouting.WithTask(ctx, airouting.Task{ID: "synthesis", Authorized: func() bool { return true }, Dispatch: func(context.Context, airouting.Step) (airouting.Outcome, error) {
+			calls++
+			return airouting.Outcome{}, airouting.ErrPaused
+		}})
+		state := advance(retry.Run.ID)
+		require.Equal(t, "episode_synthesis_paused", state.ErrorCode)
+		require.Equal(t, 1, calls)
+		require.Zero(t, runtime.ExecuteCallCount())
+		require.Len(t, runner.calls, 12)
+		var published int64
+		require.NoError(t, db.Model(&models.EpisodeArtifactSet{}).Count(&published).Error)
+		require.Zero(t, published)
+		notes, err := os.ReadFile(filepath.Join(original.RootPath, "episode-notes.md"))
+		require.NoError(t, err)
+		require.Equal(t, previous.EpisodeNotes, string(notes))
+		return
 	}
 	runtime.err = fmt.Errorf("synthesis offline")
 	waiting := advance(retry.Run.ID)

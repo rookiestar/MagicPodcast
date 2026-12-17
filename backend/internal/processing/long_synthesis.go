@@ -294,6 +294,22 @@ func alignRepeatedQuote(t *synthesisTopic, lines []TranscriptSegment) {
 		}
 	}
 	if !repeated {
+		// A combined topic may quote a later detail but start with an
+		// earlier statement. Only move to a unique, verbatim opening
+		// clause immediately preceding the quote by the same speaker.
+		if i == 0 || lines[i].Speaker == "" || lines[i-1].Speaker != lines[i].Speaker {
+			return
+		}
+		clause, _, _ := strings.Cut(strings.TrimSpace(lines[i-1].Text), "，")
+		if len([]rune(clause)) < 6 || !strings.HasPrefix(t.Body, clause) {
+			return
+		}
+		for j, row := range lines {
+			if j != i-1 && strings.Contains(row.Text, clause) {
+				return
+			}
+		}
+		t.Order, t.Quote = lines[i-1].Order, lines[i-1].Text
 		return
 	}
 	match := -1
