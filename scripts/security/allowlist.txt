@@ -1,0 +1,5 @@
+# MagicPodcast 密钥扫描豁免表（pathRegex<TAB>matchPrefix，grep -E 语法；prefix 为空表示任意命中）
+# 只豁免测试夹具与文档中的假密钥。每条必须注明原因与复核日期。
+# 豁免新增时在 PR 说明中给出假密钥全文供评审（假密钥可公开）。
+# --- 测试夹具：假赠额密钥（sk-proj- 开头的占位值，非真实凭据）2026-12-19 ---
+backend/internal/personidentity/route_test\.go	sk-proj-
