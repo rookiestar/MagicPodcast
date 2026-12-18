@@ -1,6 +1,6 @@
 package processing
 
-// #670：偏短判定的阈值边界穷举与处置模式验证。
+// #670/#673：偏短判定与时间轴范围核对的阈值边界穷举与处置模式验证。
 
 import (
 	"context"
@@ -143,4 +143,25 @@ func TestPlanAudioPartsDurationModes(t *testing.T) {
 		require.NoError(t, db.Where("episode_id = ?", episode.ID).First(&asset).Error)
 		require.Nil(t, asset.DurationFlaggedAt)
 	})
+}
+
+// #673：时间轴范围核对边界（取整容差 3s；末段起点不充当讲话结束时间）。
+func TestEvaluateTimelineRange(t *testing.T) {
+	// 边界内：末段起点恰在时长处
+	v := evaluateTimelineRange(30_000, 30, TranscriptTimelineToleranceSeconds)
+	require.False(t, v.OutOfRange)
+	require.EqualValues(t, 0, v.TailGapSeconds)
+	// 容差内：末段起点超出 3 秒（测量取整余量）
+	v = evaluateTimelineRange(32_000, 30, TranscriptTimelineToleranceSeconds)
+	require.False(t, v.OutOfRange)
+	// 越界：超出容差
+	v = evaluateTimelineRange(34_500, 30, TranscriptTimelineToleranceSeconds)
+	require.True(t, v.OutOfRange)
+	// 16388 对照：末段起点距片尾约 522 秒（音乐片尾）——不越界，仅记录间隙
+	v = evaluateTimelineRange(3_000_000, 3600, TranscriptTimelineToleranceSeconds)
+	require.False(t, v.OutOfRange)
+	require.EqualValues(t, 600, v.TailGapSeconds)
+	// 毫秒进位：末段 9.8s、时长 10s（起点秒数 10 ≤ 10+3）
+	v = evaluateTimelineRange(9_800, 10, TranscriptTimelineToleranceSeconds)
+	require.False(t, v.OutOfRange)
 }

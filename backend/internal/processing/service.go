@@ -739,6 +739,8 @@ func processingActionSuggestion(
 	externalResultUnresolved bool,
 ) string {
 	switch run.ErrorCode {
+	case TranscriptTimelineOutOfRangeCode:
+		return "逐字稿时间戳超出实测音频范围，已阻止发布；请核对妙记逐字稿后重新同步。"
 	case AudioReusedExistingArtifactCode:
 		return "重取的音频与已完成成果内容一致，已复用现有成果；无需重复加工。"
 	case AudioDurationUnresolvedCode:

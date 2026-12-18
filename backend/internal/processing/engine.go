@@ -519,6 +519,19 @@ func (e *Engine) Advance(
 		)
 	}
 
+	// #673：发布前核对时间轴与实测音频的覆盖——时间戳明显越界（超过实测
+	// 时长 + 取整容差）阻止发布；末段起点距片尾较远只记录检查（log-only，
+	// 不构成拒绝，片尾音乐/静音由对照样本核实）。
+	if rangeErr := e.validateTimelineCoverage(ctx, run.EpisodeID, progress.Segments); rangeErr != nil {
+		return e.handleStepError(
+			runCtx,
+			run.ID,
+			rangeErr,
+			progress.Checkpoint,
+			ExternalProgressCompleted,
+		)
+	}
+
 	run, artifact, err := e.completeWithArtifact(
 		context.WithoutCancel(runCtx),
 		run.ID,
@@ -1298,6 +1311,49 @@ func (e *Engine) handleStepError(
 		return run, err
 	}
 	return run, nil
+}
+
+// validateTimelineCoverage 以实测音频时长核对发布前的时间轴边界。
+// 实测时长取托管资产行（PlanAudioParts 回写的解码测量值）；测量缺失时
+// 跳过核对（仅文件检查的诚实边界），不臆造时长。
+func (e *Engine) validateTimelineCoverage(
+	ctx context.Context,
+	episodeID uint,
+	segments []TranscriptSegment,
+) error {
+	if len(segments) == 0 {
+		return nil
+	}
+	var measured int64
+	err := e.service.db.WithContext(ctx).Model(&models.EpisodeAudioAsset{}).
+		Select("duration_seconds").
+		Where("episode_id = ? AND status = ? AND sha256 = (SELECT audio_digest FROM episode_processing_runs WHERE episode_id = ? AND audio_digest <> '' ORDER BY id DESC LIMIT 1)",
+			episodeID, models.EpisodeAudioAssetStatusReady, episodeID).
+		Order("id DESC").Limit(1).
+		Scan(&measured).Error
+	if err != nil || measured <= 0 {
+		return nil
+	}
+	var maxStartMS int64
+	for _, segment := range segments {
+		if segment.StartMS > maxStartMS {
+			maxStartMS = segment.StartMS
+		}
+	}
+	verdict := evaluateTimelineRange(maxStartMS, measured, TranscriptTimelineToleranceSeconds)
+	if verdict.OutOfRange {
+		return NewAdapterError(
+			TranscriptTimelineOutOfRangeCode,
+			fmt.Sprintf("逐字稿时间戳超出实测音频范围（末段起点 %d 秒，实测 %d 秒）；已阻止发布，请核对妙记逐字稿。",
+				verdict.MaxStartSeconds, measured),
+			false,
+		)
+	}
+	if verdict.TailGapSeconds > 300 {
+		logger.Warnf("transcript tail gap (check-only) episode=%d gap=%ds last_start=%ds duration=%ds",
+			episodeID, verdict.TailGapSeconds, verdict.MaxStartSeconds, measured)
+	}
+	return nil
 }
 
 func (e *Engine) retryDelay(runID uint, attempt int) time.Duration {
