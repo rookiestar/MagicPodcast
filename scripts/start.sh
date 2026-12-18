@@ -8,9 +8,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 source "$SCRIPT_DIR/production-maintenance.sh"
-# 密钥只经环境变量进入后端进程；不进配置文件、日志或发布产物。
-# 开发/隔离栈用 MAGICPODCAST_API_KEY_FILE 指定独立密钥文件，实现生产/开发密钥分离。
-[ -f "$SCRIPT_DIR/load-api-keys.sh" ] && source "$SCRIPT_DIR/load-api-keys.sh" || true
 FRONTEND_DIR="$PROJECT_DIR/frontend"
 BACKEND_DIR="$PROJECT_DIR/backend"
 FRONTEND_PID_FILE="${MAGICPODCAST_FRONTEND_PID_FILE:-/tmp/magicpodcast-frontend.pid}"
@@ -173,6 +170,11 @@ start_frontend_server() {
 
 start_backend_server() {
     : > "$BACKEND_LOG"
+
+    # 密钥只经环境变量进入后端进程；不进配置文件、日志或发布产物。
+    # 开发/隔离栈用 MAGICPODCAST_API_KEY_FILE 指定独立密钥文件，实现生产/开发密钥分离。
+    # 注意：必须放在维护窗口等待之后，避免任何额外延迟进入部署锁的陈旧判定窗口。
+    [ -f "$SCRIPT_DIR/load-api-keys.sh" ] && source "$SCRIPT_DIR/load-api-keys.sh" || true
 
     if command -v screen >/dev/null 2>&1; then
         stop_screen_session "$BACKEND_SCREEN_SESSION" "$BACKEND_DIR"
