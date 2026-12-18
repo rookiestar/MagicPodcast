@@ -494,3 +494,18 @@ func TestEpisodeCoverageDoesNotReserveAPIGrant(t *testing.T) {
 	require.NoError(t, r.Ledger.DB.Table("ai_attempts").Count(&count).Error)
 	require.Zero(t, count)
 }
+
+func TestOptionalEpisodeCoverageDoesNotRejectFastAPISelection(t *testing.T) {
+	r, step := setup(t)
+	r.Subscription = nil
+	sel := *step.Input.Selection
+	require.True(t, sel.Fast)
+	task, ok := FromContext(r.Bind(ctx, "question", step.Grant, step.Input.Authorized,
+		func(codexruntime.ExecutionRequest) int64 { return step.InputLimit }))
+	require.True(t, ok)
+	require.True(t, task.Available(sel))
+	_, err := task.Execute(ctx, EpisodeCoverageStep, step.Input.ExecutionRequest, sel, false, step.OutputLimit, nil)
+	require.ErrorIs(t, err, ErrPaused)
+	_, err = task.Execute(ctx, "answer", step.Input.ExecutionRequest, sel, false, step.OutputLimit, nil)
+	require.NoError(t, err)
+}

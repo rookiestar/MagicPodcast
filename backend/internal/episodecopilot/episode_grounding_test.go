@@ -120,3 +120,28 @@ func TestOrdinaryAnswerRejectsUnverifiedExternalMarkerAfterLocalEvidence(t *test
 	_, valid := gate.Flush()
 	require.False(t, valid)
 }
+
+func TestQuoteFromAnotherSourceComposesWithSelectedSource(t *testing.T) {
+	const note = "本期回顾项目发布。"
+	const transcript = "发布日是五月一日。"
+	loader := &fakeContextLoader{context: EpisodeContext{EpisodeID: 41, ShowNotes: note, Transcript: transcript}}
+	rt := newFakeRuntime(
+		fakeExecution{result: json.RawMessage(`{"decision":"quote","local_quotes":[{"source":"transcript","line":1,"quote":"发布日是五月一日。"}]}`)},
+		fakeExecution{deltas: []string{"选区提到项目发布 [Show Notes L1]。实际日期是五月一日 [逐字稿 L1]。"}},
+	)
+	service, err := NewService(loader, rt, t.TempDir())
+	require.NoError(t, err)
+	stream, err := service.Ask(context.Background(), QuestionRequest{
+		EpisodeID: 41, Question: "是哪一天发布的？", Selection: note, SelectionSource: SelectionSourceShowNotes,
+	})
+	require.NoError(t, err)
+	_, complete, failure, answer := observe(stream)
+	require.Nil(t, failure)
+	require.NotNil(t, complete)
+	require.Contains(t, answer.String(), "[Show Notes L1]")
+	require.Contains(t, answer.String(), "[逐字稿 L1]")
+	require.Len(t, rt.Requests(), 2)
+	for _, c := range rt.Requests() {
+		require.Empty(t, c.ToolRestriction.Allowed)
+	}
+}

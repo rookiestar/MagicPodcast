@@ -251,7 +251,9 @@ func (r *Router) Run(ctx context.Context, s Step) (out Outcome, err error) {
 		return out, ErrPaused
 	}
 	if r.Subscription == nil || r.Policy(s).Check(r.now(), r.Ledger, s, "subscription") != "" {
-		if sel.Fast {
+		// An optional subscription-only check cannot decide availability
+		// for the separately authorized answer step.
+		if sel.Fast && !s.subscriptionOnly {
 			return out, ErrFast
 		}
 		return out, ErrPaused

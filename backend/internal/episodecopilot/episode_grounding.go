@@ -69,7 +69,9 @@ func (s *Service) localEpisodeAnswer(ctx context.Context, request QuestionReques
 		return episodeAssessment{}, nil
 	}
 	quotes := verifiedEpisodeQuotes(result.Quotes, notes, transcript)
-	return episodeAssessment{quotes: quotes, direct: quotes != "" && result.Decision == "quote" && len(result.Quotes) == 1}, nil
+	direct := quotes != "" && result.Decision == "quote" && len(result.Quotes) == 1 &&
+		(request.SelectionSource == "" || result.Quotes[0].Source == request.SelectionSource)
+	return episodeAssessment{quotes: quotes, direct: direct}, nil
 }
 
 func verifiedEpisodeQuotes(quotes []episodeQuote, notes, transcript string) string {
