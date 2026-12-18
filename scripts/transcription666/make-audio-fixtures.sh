@@ -42,6 +42,13 @@ gen_mp3 ad-variant-29.9s.mp3 29.9 500    # 广告差对照：30.024s 声明下�
 # R1 误标夹具：M4A 字节挂 .mp3 文件名（内容与后缀冲突的下载级样本）。
 cp "$OUT/normal-10s.m4a" "$OUT/mp3-named-m4a.mp3"
 
+# #674 长集夹具：22320 秒（6.2 小时），跨越 6 小时分段上限 → 应切 2 段。
+# 生成耗时与体积（约 170MB）都只在运行时发生，不入库。
+if [ "${MAKE_LONG_FIXTURES:-0}" = "1" ]; then
+  "$FFMPEG" -y -loglevel error -f lavfi -i "sine=frequency=300:duration=22320:sample_rate=22050" \
+    -ac 1 -b:a 64k -ar 22050 "$OUT/long-6.2h.mp3"
+fi
+
 # 清单：文件名 → ffprobe 实测秒数（生成环境相关，仅记录生成当次的实测值）。
 ( cd "$OUT"
   for f in *.mp3 *.m4a; do

@@ -221,6 +221,7 @@ MAGICPODCAST_DATABASE_DEBUG=false
 MAGICPODCAST_PROCESSING_LARK_CLI="$worktree/scripts/transcription666/lark-stub.mjs"
 MAGICPODCAST_PROCESSING_LARK_WORK_ROOT="$home/lark"
 MAGICPODCAST_AUDIO_ISOLATION="resolve=audio666.local=93.184.216.34;dial=127.0.0.1:$AUDIO_PORT_DEFAULT"
+MAGICPODCAST_RUNTIME_STUB=1
 LARK_STUB_HOME="$home/lark-stub-home"
 LARK_STUB_LOG="$home/logs/lark-stub.jsonl"
 LARK_STUB_TRANSCRIPT_FILE="$home/lark-stub-home/transcript.txt"

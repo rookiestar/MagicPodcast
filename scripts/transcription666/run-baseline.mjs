@@ -386,7 +386,8 @@ async function runScenarioInner(sc, episodeId, evidence) {
       const startPhase = evidence.phases.at(-1);
       const runId = startPhase.runId;
       await phase("terminal", async () => {
-        const { detail } = await waitTerminal(runId, sc.name);
+        const { detail } = await waitTerminal(runId, sc.name,
+          sc.longRunning ? 900000 : 180000);
         return { status: detail.run.status, errorCode: detail.run.error_code };
       });
       evidence.final = await collect();

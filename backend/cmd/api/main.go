@@ -196,12 +196,19 @@ func main() {
 		processingRuntime = runtimeHost
 		trial := airouting.NewLive(db, runtimeHost, cfg.Processing.Runtime.WorkRoot, cfg.Processing.Runtime.HTTPSProxy)
 		routerOptions = append(routerOptions, router.WithTrial(trial))
-		runtimeAdapter, err := processing.NewLocalRuntimeAdapter(
+		var runtimeAdapter processing.RuntimeAdapter
+		localRuntimeAdapter, err := processing.NewLocalRuntimeAdapter(
 			runtimeHost,
 			cfg.Processing.Runtime.WorkRoot,
 		)
 		if err != nil {
 			logger.Fatalf("Failed to initialize processing Runtime adapter: %v", err)
+		}
+		runtimeAdapter = localRuntimeAdapter
+		// #666-#677 隔离栈：整集提炼用确定性替身（生产路径不走此开关）。
+		if strings.TrimSpace(os.Getenv("MAGICPODCAST_RUNTIME_STUB")) != "" {
+			logger.Warnf("整集提炼替身已启用（仅限隔离验证环境）：MAGICPODCAST_RUNTIME_STUB")
+			runtimeAdapter = processing.NewStubRuntimeAdapter()
 		}
 		minutesAdapter, err := processing.NewFeishuMinutesAdapter(
 			cfg.Processing.LarkCLI,
