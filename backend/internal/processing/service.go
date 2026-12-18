@@ -704,6 +704,8 @@ func processingActionSuggestion(
 	externalResultUnresolved bool,
 ) string {
 	switch run.ErrorCode {
+	case AudioErrorBadContentRepeated:
+		return "两次获取的音频内容相同且都无法使用，已停止自动重取；请检查来源后重新发起，或稍后再试。"
 	case AudioErrorHTTPStatus:
 		return "音频来源拒绝访问或文件已下架，请检查原音频链接。"
 	case AudioErrorFormatUnsupported, AudioErrorContentTypeInvalid:

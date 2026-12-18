@@ -38,6 +38,14 @@ func (s *DiskAudioStore) PlanAudioParts(ctx context.Context, path string) ([]aud
 	}
 	parts, ms, err := inspectAudio(ctx, path)
 	if err != nil {
+		// #669：坏缓存自动重取——解码失败的托管文件退出本次复用（保留内容
+		// 校验值供「同内容停止」判定），允许既有 reconcile 重新下载并验证
+		// 替代文件；关闭开关即保持旧行为（缓存原样保留）。
+		if s.autoRecovery && isDecodeFailureClass(err) {
+			if invalidateErr := s.invalidateReadyAssetForDecodeFailure(ctx, relative); invalidateErr != nil {
+				return nil, invalidateErr
+			}
+		}
 		return nil, err
 	}
 	result := s.db.WithContext(ctx).Model(&models.EpisodeAudioAsset{}).
@@ -126,7 +134,9 @@ func runMedia(ctx context.Context, tool string, args ...string) (string, error) 
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 		return "", NewAdapterError("audio_tool_unavailable", "缺少 "+tool+"，请在转写设备安装 FFmpeg 后重试。", true)
 	}
-	return "", NewAdapterError("audio_decode_failed", "音频处理失败，请检查文件是否损坏及磁盘剩余空间后重试。", false)
+	// #669：解码失败可重试（引擎在转写起步阶段会交还音频准备重取一次；
+	// 同内容再次出现即停止），预算受 attempt 上限约束。
+	return "", NewAdapterError("audio_decode_failed", "音频处理失败，请检查文件是否损坏及磁盘剩余空间后重试。", true)
 }
 
 func splitAudio(ms, size int64, pause func(int64) (int64, error)) ([]audioPart, error) {
@@ -275,4 +285,36 @@ func renderAudioPart(ctx context.Context, src, dst string, part audioPart) error
 		}
 	}
 	return NewAdapterError("audio_part_invalid", "分段音频未通过大小或完整性检查，请核对音频后重试。", false)
+}
+
+// isDecodeFailureClass 判断错误是否属于「内容无法解码」类别。
+func isDecodeFailureClass(err error) bool {
+	var adapterErr *AdapterError
+	if errors.As(err, &adapterErr) {
+		return adapterErr.ErrorCode == "audio_decode_failed"
+	}
+	return false
+}
+
+// invalidateReadyAssetForDecodeFailure 让指定托管文件退出 ready 复用。
+// 与通用失效不同：保留内容校验值（sha256）并把错误类别固定为解码失败，
+// 供 Prepare 阶段的「同内容停止」判定与预算统计使用。
+func (s *DiskAudioStore) invalidateReadyAssetForDecodeFailure(ctx context.Context, relativePath string) error {
+	now := s.now().UTC()
+	update := s.db.WithContext(ctx).
+		Model(&models.EpisodeAudioAsset{}).
+		Where("relative_path = ? AND status = ?", filepath.ToSlash(relativePath), models.EpisodeAudioAssetStatusReady).
+		Updates(map[string]any{
+			"status":           models.EpisodeAudioAssetStatusFailed,
+			"relative_path":    "",
+			"error_code":       "audio_decode_failed",
+			"error_message":    "音频内容无法解码，已退出缓存复用。",
+			"decode_failed_at": now,
+			"failed_at":        now,
+			"updated_at":       now,
+		})
+	if update.Error != nil {
+		return NewAdapterError(AudioErrorStorageFailed, "无法记录音频失效状态，请检查数据库后重试。", true)
+	}
+	return nil
 }

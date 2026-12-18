@@ -122,6 +122,7 @@ processing:
   enabled: true
   pipeline_version: "focus-processing-v2"
   audio_source_compat: true
+  audio_auto_recovery: true
   audio_root: "$home/audio"
   artifact_root: "$home/artifacts"
   lark_cli: "$worktree/scripts/transcription666/lark-stub.mjs"

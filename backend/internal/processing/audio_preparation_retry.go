@@ -53,7 +53,17 @@ func (s *Service) reconcileFailedAudioPreparation(
 
 	if asset.FailedAt != nil && !asset.FailedAt.Before(run.CreatedAt) &&
 		retryableAudioDownload(asset.ErrorCode) && scheduled < int64(len(audioPreparationRetryDelays)) {
-		next := now.Add(audioPreparationRetryDelays[scheduled])
+		// #669：服务端 Retry-After 提示优先于固定退避（取较大值，上限 60s）。
+		delay := audioPreparationRetryDelays[scheduled]
+		if asset.RetryAfterSeconds > 0 {
+			if hinted := time.Duration(asset.RetryAfterSeconds) * time.Second; hinted > delay {
+				delay = hinted
+			}
+		}
+		if delay > time.Minute {
+			delay = time.Minute
+		}
+		next := now.Add(delay)
 		update := s.db.WithContext(ctx).Model(&models.EpisodeProcessingRun{}).
 			Where("id = ? AND status = ? AND current_step = ?", run.ID, models.ProcessingRunStatusQueued, StepAudioPreparation).
 			Where("(next_attempt_at IS NULL OR next_attempt_at <= ?)", asset.FailedAt).
@@ -77,6 +87,10 @@ func retryableAudioDownload(code string) bool {
 	switch code {
 	case AudioErrorSourceUnavailable, AudioErrorHTTPTemporary, AudioErrorEmpty,
 		AudioErrorDownloadTimeout, AudioErrorDownloadFailed:
+		return true
+	case "audio_decode_failed":
+		// #669：解码失败的重取与网络重试共享同一预算（初次后最多两次完整获取，
+		// 由「同内容停止」兜底避免循环）。
 		return true
 	default:
 		return false

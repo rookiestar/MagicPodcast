@@ -256,6 +256,9 @@ func main() {
 		if err != nil {
 			logger.Fatalf("Failed to initialize processing engine: %v", err)
 		}
+		if cfg.Processing.AudioAutoRecovery {
+			engine = engine.WithAudioAutoRecovery(true)
+		}
 		processingWorker, err = processing.NewWorker(
 			processingService,
 			engine,

@@ -32,7 +32,7 @@ const SanitizerVersion = "v14"
 // 避免恢复开发数据时携带待执行的发现和补缺任务。
 // v39 snapshots discard processing events with their parent runs.
 // v40 adds a derived integer recency key from retained episode timestamps.
-const sanitizerSchemaFingerprint = "b625bf63668faf70dbfa6201708c351ab873e619ad3f2504ca752327cadd8e7a"
+const sanitizerSchemaFingerprint = "0410de08e806c618184e225594b048dc9d9f0a236256e487a477be0bf6204f72"
 
 // v38 adds the reviewed partial ordering index for recent updates. It
 // indexes existing episode timestamps. v39 adds the event lookup index and

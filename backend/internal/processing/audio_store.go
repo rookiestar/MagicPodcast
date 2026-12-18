@@ -59,6 +59,7 @@ const (
 	AudioErrorStorageFailed      = "audio_storage_failed"
 	AudioErrorReadyFileInvalid   = "audio_ready_file_invalid"
 	AudioErrorReadyFileMismatch  = "audio_ready_file_digest_mismatch"
+	AudioErrorBadContentRepeated = "audio_bad_content_repeated"
 )
 
 // ReadyAudio is the process-local handoff to transcription and processing.
@@ -102,6 +103,8 @@ type AudioStoreError struct {
 	SafeMessage string
 	Retryable   bool
 	failedHost  string
+	// RetryAfterSeconds 携带服务端 Retry-After 提示（429/503），0 表示无提示。
+	RetryAfterSeconds int64
 }
 
 func (e *AudioStoreError) Error() string {
@@ -113,6 +116,10 @@ func (e *AudioStoreError) Error() string {
 
 func newAudioStoreError(code, message string, retryable bool) *AudioStoreError {
 	return &AudioStoreError{Code: code, SafeMessage: message, Retryable: retryable}
+}
+
+func newAudioStoreErrorWithRetryAfter(code, message string, retryable bool, retryAfterSeconds int64) *AudioStoreError {
+	return &AudioStoreError{Code: code, SafeMessage: message, Retryable: retryable, RetryAfterSeconds: retryAfterSeconds}
 }
 
 type audioDNSResolver interface {
@@ -136,6 +143,15 @@ func withAudioDialIP(
 		if dial != nil {
 			store.dialIP = dial
 		}
+	}
+}
+
+// WithAudioAutoRecovery 控制「坏缓存自动重取」：开启时解码失败的托管文件
+// 退出本次复用并允许自动重取一次（同内容再次出现即停止）；关闭即恢复
+// 旧行为（解码失败直接失败，缓存保留）。
+func WithAudioAutoRecovery(enabled bool) audioStoreOption {
+	return func(store *DiskAudioStore) {
+		store.autoRecovery = enabled
 	}
 }
 
@@ -180,6 +196,7 @@ type DiskAudioStore struct {
 	maxRedirects int
 	now          func() time.Time
 	sourceCompat bool
+	autoRecovery bool
 	client       *http.Client
 	verified     sync.Map
 }
@@ -659,7 +676,19 @@ func (s *DiskAudioStore) Prepare(
 		if retryable {
 			code = AudioErrorHTTPTemporary
 		}
-		failure := newAudioStoreError(code, fmt.Sprintf("audio source returned HTTP %d", response.StatusCode), retryable)
+		// #669：429/503 的 Retry-After 提示优先于固定退避（reconcile 取两者较大值，
+		// 上限 60s），尊重限流等待提示。
+		var retryAfter int64
+		if retryable {
+			if seconds, parseErr := parseRetryAfterSeconds(
+				response.Header.Get("Retry-After"), response.StatusCode,
+			); parseErr == nil {
+				retryAfter = seconds
+			}
+		}
+		failure := newAudioStoreErrorWithRetryAfter(
+			code, fmt.Sprintf("audio source returned HTTP %d", response.StatusCode), retryable, retryAfter,
+		)
 		return ReadyAudio{}, s.failPreparation(ctx, claim, audioFailureAt(failure, response.Request.URL))
 	}
 	extension, extErr := audioExtension(response.Request.URL)
@@ -788,6 +817,16 @@ func (s *DiskAudioStore) Prepare(
 		)
 	}
 
+	digest := hex.EncodeToString(hasher.Sum(nil))
+	// #669：同内容停止——先于内容识别。上一份失败产物若为「解码失败」且内容
+	// 校验值与本次一致，说明重取后仍是同一份坏内容：不再重取，以可区类别终止。
+	if repeated := s.findRepeatedBadContent(ctx, asset.EpisodeID, digest); repeated {
+		return ReadyAudio{}, s.failPreparationWithDigest(ctx, claim, newAudioStoreError(
+			AudioErrorBadContentRepeated,
+			"两次获取的音频内容相同且都无法使用，请检查来源后重试。",
+			false,
+		), digest)
+	}
 	if s.sourceCompat {
 		// #667：按实际音轨识别容器与格式；识别结论决定保存扩展名与媒体类型，
 		// 校验值仍来自下载流本身。识别失败按可区分类别拒绝，不进入上传。
@@ -796,7 +835,9 @@ func (s *DiskAudioStore) Prepare(
 		}
 		identifiedExtension, identifiedType, identifyErr := identifyAudioFromProbe(ctx, temporaryPath)
 		if identifyErr != nil {
-			return ReadyAudio{}, s.failPreparation(ctx, claim, identifyErr)
+			// 识别失败属内容类：保留内容校验值供「同内容停止」判定。
+			return ReadyAudio{}, s.failPreparationWithDigest(ctx, claim,
+				classifyAudioRequestError(identifyErr), digest)
 		}
 		if identifiedExtension != extension || identifiedType != declaredContentType {
 			logger.Infof("audio format identified from content asset=%d episode=%d "+
@@ -828,7 +869,6 @@ func (s *DiskAudioStore) Prepare(
 		)
 	}
 	temporaryPath = finalPath
-	digest := hex.EncodeToString(hasher.Sum(nil))
 	now := s.now().UTC()
 	update := s.db.WithContext(ctx).
 		Model(&models.EpisodeAudioAsset{}).
@@ -1277,6 +1317,41 @@ func audioFailureAt(err error, source *url.URL) *AudioStoreError {
 	return &failure
 }
 
+// findRepeatedBadContent 判断该单集是否已有「同一内容校验值 + 解码失败」的
+// 记录。重取复用同一资产行（状态在 queued/downloading 间轮转，error_code
+// 与 sha256 保留上一轮失败痕迹），因此不按状态过滤；仅匹配解码失败类别：
+// 网络/环境失败不参与（#669 不误伤）。
+func (s *DiskAudioStore) findRepeatedBadContent(ctx context.Context, episodeID uint, digest string) bool {
+	if digest == "" {
+		return false
+	}
+	var count int64
+	if err := s.db.WithContext(ctx).Model(&models.EpisodeAudioAsset{}).
+		Where("episode_id = ? AND sha256 = ? AND decode_failed_at IS NOT NULL",
+			episodeID, digest,
+		).Count(&count).Error; err != nil {
+		return false
+	}
+	return count > 0
+}
+
+// parseRetryAfterSeconds 解析 HTTP Retry-After（秒数形式）。超出 [1,600] 的
+// 声明不采纳（防倒打一耙的无限等待），退避仍保底 2s/8s。
+func parseRetryAfterSeconds(header string, statusCode int) (int64, error) {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return 0, fmt.Errorf("no retry-after header")
+	}
+	seconds, err := strconv.ParseInt(header, 10, 64)
+	if err != nil || seconds <= 0 {
+		return 0, fmt.Errorf("unsupported retry-after value %q", header)
+	}
+	if seconds > 600 {
+		seconds = 600
+	}
+	return seconds, nil
+}
+
 func classifyAudioRequestError(err error) *AudioStoreError {
 	var storeError *AudioStoreError
 	if errors.As(err, &storeError) {
@@ -1515,9 +1590,41 @@ func (s *DiskAudioStore) failPreparation(
 		return s.releasePreparationClaim(ctx, claim, contextError)
 	}
 	storeError := classifyAudioRequestError(cause)
+	return s.failPreparationWithDigest(ctx, claim, storeError, "")
+}
+
+// failPreparationWithDigest 在失败行上保留内容校验值：解码类失败携带
+// sha256 并打解码失败历史标记（独立于 error_code——Claim 会清错误字段），
+// 供「同内容停止」判定；其余失败（下载/网络）不记录摘要。
+func (s *DiskAudioStore) failPreparationWithDigest(
+	ctx context.Context,
+	claim AudioClaim,
+	storeError *AudioStoreError,
+	digest string,
+) error {
 	durableContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	now := s.now().UTC()
+	updates := map[string]any{
+		"status":              models.EpisodeAudioAssetStatusFailed,
+		"relative_path":       "",
+		"sha256":              digest,
+		"size_bytes":          0,
+		"media_type":          "",
+		"extension":           "",
+		"error_code":          storeError.Code,
+		"error_message":       storeError.SafeMessage,
+		"retry_after_seconds": storeError.RetryAfterSeconds,
+		"claim_token":         "",
+		"claim_expires_at":    nil,
+		"failed_at":           now,
+		"updated_at":          now,
+	}
+	if digest != "" && (storeError.Code == "audio_decode_failed" ||
+		storeError.Code == AudioErrorBadContentRepeated) {
+		// 解码失败历史标记：Claim 清错误字段后仍可判定「同一内容曾失败」。
+		updates["decode_failed_at"] = now
+	}
 	update := s.db.WithContext(durableContext).
 		Model(&models.EpisodeAudioAsset{}).
 		Where(
@@ -1526,20 +1633,7 @@ func (s *DiskAudioStore) failPreparation(
 			models.EpisodeAudioAssetStatusDownloading,
 			claim.Token,
 		).
-		Updates(map[string]any{
-			"status":           models.EpisodeAudioAssetStatusFailed,
-			"relative_path":    "",
-			"sha256":           "",
-			"size_bytes":       0,
-			"media_type":       "",
-			"extension":        "",
-			"error_code":       storeError.Code,
-			"error_message":    storeError.SafeMessage,
-			"claim_token":      "",
-			"claim_expires_at": nil,
-			"failed_at":        now,
-			"updated_at":       now,
-		})
+		Updates(updates)
 	if update.Error != nil {
 		return newAudioStoreError(
 			AudioErrorStorageFailed,

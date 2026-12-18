@@ -408,8 +408,25 @@ function resolveFixture(pathname) {
 // 以路径为键（不含查询串），供「首次 5xx、重试成功」场景使用。
 const failFirstCounters = new Map();
 
+// swapafter=<n>&swapto=<fixture>：同一路径前 n 次返回原夹具，之后返回 swapto
+// 夹具（按名查找，含扩展名）。供「首次坏内容、重取到好文件」场景使用。
+const swapCounters = new Map();
+
 function handleAudio(ctx, fixture, matchedBy) {
   const q = ctx.url.searchParams;
+  const swapTo = q.get("swapto");
+  const swapAfter = intFlag(q.get("swapafter"));
+  if (swapTo && swapAfter !== null) {
+    const seen = swapCounters.get(ctx.url.pathname) ?? 0;
+    swapCounters.set(ctx.url.pathname, seen + 1);
+    if (seen >= swapAfter) {
+      const swapped = index.byName.get(swapTo) ?? index.byStem.get(String(swapTo).replace(/\.[^.]+$/, ""));
+      if (swapped) {
+        fixture = swapped;
+        ctx.res.setHeader("X-Swapped-To", swapped.name);
+      }
+    }
+  }
   const ctFlag = q.get("ct");
   let statusFlag = intFlag(q.get("status"));
   const failFirstN = intFlag(q.get("failfirst"));
@@ -523,6 +540,7 @@ function handleAdmin(ctx) {
         counters.served = 0;
         counters.redirects = 0;
         failFirstCounters.clear();
+        swapCounters.clear();
         await truncate(args.logFile, 0);
         ctx.send({
           status: 200,

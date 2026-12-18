@@ -27,8 +27,20 @@ type Engine struct {
 	bridges       []BridgeBinding
 	indexer       TranscriptLibraryIndexer
 
+	// audioAutoRecovery 决定转写起步阶段的解码失败是否交还音频准备
+	// 重取一次（#669）。关闭即按可重试性原样处理。
+	audioAutoRecovery bool
+
 	activeMu sync.Mutex
 	active   map[uint]context.CancelFunc
+}
+
+// WithAudioAutoRecovery 打开「坏缓存自动重取」的引擎侧路径：
+// 转写起步（无检查点）的解码失败把运行交还音频准备，由既有 reconcile
+// 重新下载并验证替代文件（同内容再次出现即停止）。
+func (e *Engine) WithAudioAutoRecovery(enabled bool) *Engine {
+	e.audioAutoRecovery = enabled
+	return e
 }
 
 const (
@@ -1244,7 +1256,16 @@ func (e *Engine) handleStepError(
 				nextStatus = models.ProcessingRunStatusWaitingExternal
 			}
 			updates["status"] = nextStatus
-			updates["current_step"] = StepTranscription
+			if classified.code == "audio_decode_failed" &&
+				len(checkpoint) == 0 &&
+				nextStatus == models.ProcessingRunStatusQueued &&
+				e.audioAutoRecovery {
+				// #669：转写起步的解码失败交还音频准备——既有 reconcile
+				// 会重新下载并验证替代文件（同内容再次出现即停止）。
+				updates["current_step"] = StepAudioPreparation
+			} else {
+				updates["current_step"] = StepTranscription
+			}
 			updates["next_attempt_at"] = nextAttempt
 			updates["error_retryable"] = true
 		} else {

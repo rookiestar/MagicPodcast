@@ -1,0 +1,70 @@
+[
+ {
+  "name": "s3-control-goodcache",
+  "risk": "R4",
+  "kind": "control",
+  "url": "http://audio666.local/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 1,
+   "artifactSwitches": 1
+  },
+  "note": "正常缓存路径对照：一次下载一次上传"
+ },
+ {
+  "name": "s3-badcache-refetch-good",
+  "risk": "R4",
+  "url": "http://audio666.local/a/random-bytes.mp3?swapafter=1&swapto=base-30.024s.mp3",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 2,
+   "feishuUploads": 1,
+   "artifactSwitches": 1
+  },
+  "note": "首次坏内容（随机字节）→ 解码失败退出缓存 → 自动重取到好文件 → 只上传一次"
+ },
+ {
+  "name": "s3-badcache-stops",
+  "risk": "R4",
+  "url": "http://audio666.local/a/random-bytes.mp3",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "failed",
+   "errorCode": "audio_bad_content_repeated",
+   "downloads": 2,
+   "feishuUploads": 0
+  },
+  "note": "两次都是同一份坏内容 → audio_bad_content_repeated 终止，不循环"
+ },
+ {
+  "name": "s3-rate-limit-hint",
+  "risk": "R4",
+  "url": "http://audio666.local/a/base-30.024s.mp3?failfirst=1&status=429&retry_after=7",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 2,
+   "feishuUploads": 1
+  },
+  "note": "429 + Retry-After 7s：提示优先于固定退避，重试后完成"
+ }
+]

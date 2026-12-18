@@ -232,6 +232,9 @@ type ProcessingConfig struct {
 	// AudioSourceCompat 允许缺失、通用或误标的 Content-Type 与无后缀地址继续
 	// 走「按实际音轨识别」路径（#667/#668）。关闭即恢复严格声明校验。
 	AudioSourceCompat bool `mapstructure:"audio_source_compat"`
+	// AudioAutoRecovery 允许坏缓存自动重取（#669）：解码失败的托管文件退出
+	// 本次复用并自动重取一次，同内容再次出现即停止。关闭即恢复旧行为。
+	AudioAutoRecovery bool `mapstructure:"audio_auto_recovery"`
 }
 
 type ProcessingRuntimeConfig struct {
@@ -267,6 +270,8 @@ func Load(configPath string) (*Config, error) {
 	viper.SetDefault("discovery.timezone", "Asia/Shanghai")
 	// #667/#668：缺省允许按实际音轨识别缺失或误标的声明；关闭即恢复严格校验。
 	viper.SetDefault("processing.audio_source_compat", true)
+	// #669：坏缓存自动重取缺省开启；关闭即恢复旧行为。
+	viper.SetDefault("processing.audio_auto_recovery", true)
 	viper.SetDefault("llm.max_tokens_per_request", DefaultLLMMaxTokensPerRequest)
 	_ = viper.BindEnv("discovery.timezone")
 	_ = viper.BindEnv("llm.max_tokens_per_request")
@@ -362,6 +367,7 @@ func bindProcessingEnvKeys() {
 		"processing.schedule.batch_size",
 		"processing.schedule.episode_id",
 		"processing.audio_source_compat",
+		"processing.audio_auto_recovery",
 	} {
 		_ = viper.BindEnv(key)
 	}
