@@ -11,6 +11,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, appendFileSync, statSync, openSync, readSync, closeSync, unlinkSync, chmodSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import crypto from "node:crypto";
 
 function parseArgs(argv) {
   const out = {};
@@ -277,8 +278,8 @@ function setStubTranscript(scenario) {
 
 // ---- 动作实现 ---------------------------------------------------------
 
-async function startRun(episodeId) {
-  const res = await apiCall("POST", `/episodes/${episodeId}/processing-runs`, {});
+async function startRun(episodeId, force = false) {
+  const res = await apiCall("POST", `/episodes/${episodeId}/processing-runs`, { force });
   if (!res.ok) {
     // 入队即拒（如无后缀/未支持格式）是合法结果，不算驱动错误。
     const err = new Error(`start 失败 HTTP ${res.status}: ${res.text.slice(0, 300)}`);
@@ -312,6 +313,28 @@ async function retryRun(runId, body = {}) {
 }
 function restartBackend() {
   sh(`"${stackSh}" restart-backend "${home}"`, { stdio: "pipe" });
+}
+
+// backdateCheckpointCoreReady 把指定运行转写步骤检查点的 CoreReadyAt 回拨
+// N 分钟（重算 state_hash，保持完整性校验一致）。用于加速建模「固定 30
+// 分钟等待窗口」的超时行为——窗口本身仍按真实时钟走完剩余部分。
+function backdateCheckpointCoreReady(runId, minutesAgo) {
+  const rows = dbRows(db, `SELECT id, state_json FROM processing_checkpoints
+    WHERE run_id = ${runId} AND step = 'transcription' ORDER BY id DESC LIMIT 1`);
+  if (!rows[0]) throw new Error("未找到转写检查点");
+  const state = JSON.parse(rows[0].state_json);
+  // Go 侧 json tag 为 snake_case；用错误的大小写会被 DisallowUnknownFields 拒绝。
+  const backdated = new Date(Date.now() - minutesAgo * 60000)
+    .toISOString();
+  state.core_ready_at = backdated;
+  state.enrichment_deadline_at = new Date(Date.now() + (30 - minutesAgo) * 60000)
+    .toISOString();
+  const encoded = JSON.stringify(state);
+  const hash = crypto.createHash("sha256").update(encoded).digest("hex");
+  const escaped = encoded.replace(/'/g, "''");
+  sql(db, `UPDATE processing_checkpoints SET state_json = '${escaped}',
+      state_hash = '${hash}' WHERE id = ${rows[0].id}`);
+  return { id: rows[0].id };
 }
 
 async function runScenario(sc, episodeId) {
@@ -374,7 +397,7 @@ async function runScenarioInner(sc, episodeId, evidence) {
     case "start": {
       try {
         await phase("start", async () => {
-          const r = await startRun(episodeId);
+          const r = await startRun(episodeId, sc.force === true);
           return { runId: r.run?.id ?? r.id ?? r.run_id ?? null, raw: r };
         });
       } catch (err) {
@@ -629,6 +652,76 @@ async function runScenarioInner(sc, episodeId, evidence) {
       evidence.final = await collect();
       break;
     }
+    case "good-then-bad-template": {
+      // #675：先成功一次（成果 v1）→ 换未知模板排版再发起（force）→
+      // 失败保留 v1（is_current 不变、内容可读）→ 首次失败不展示草稿。
+      let firstRunId;
+      await phase("first-run-good", async () => {
+        const r = await startRun(episodeId);
+        firstRunId = r.run?.id ?? r.id ?? r.run_id;
+        const { detail } = await waitTerminal(firstRunId, "good");
+        if (detail.run.status !== "completed") {
+          throw new Error(`首次运行未完成：${detail.run.status}/${detail.run.error_code}`);
+        }
+        return { status: detail.run.status };
+      });
+      evidence.mid = await collect();
+      const goodArtifactId = evidence.mid?.artifacts?.find((a) => a.is_current)?.id ?? null;
+      await phase("switch-to-bad-template", async () => {
+        // 覆盖 stub 场景：无法解析的非空目标区块 → minutes_section_unparsed。
+        writeFileSync(path.join(stubHome, "scenario.json"), JSON.stringify({
+          transcriptFile: path.join(stubHome, "transcript.txt"),
+          noteDocument: "<h1>总结</h1><p>总结内容。</p><h1>关键决策</h1>裸文本没有可解析结构<h1>金句时刻</h1>自由引句<h1>相关链接</h1>",
+        }));
+        return {};
+      });
+      await resetCounters();
+      let secondRunId;
+      await phase("second-run-bad", async () => {
+        const r = await startRun(episodeId, true);
+        secondRunId = r.run?.id ?? r.id ?? r.run_id;
+        const { detail } = await waitTerminal(secondRunId, "bad template");
+        return { status: detail.run.status, errorCode: detail.run.error_code };
+      });
+      evidence.final = await collect({ goodArtifactId, secondRunId });
+      break;
+    }
+    case "enrichment-timeout": {
+      // ADR 0009 验收（#675）：核心就绪 → 等待窗口 → 第 29 分钟重启 →
+      // 截止时间不延长 → 超时失败。窗口剩余部分按真实时钟走完（加速建模：
+      // 起点回拨 29 分钟，剩余 ~1 分钟真实等待）。
+      let runId;
+      await phase("start", async () => {
+        const r = await startRun(episodeId);
+        runId = r.run?.id ?? r.id ?? r.run_id;
+        return { runId };
+      });
+      await phase("wait-for-waiting", async () => {
+        await poll(async () => {
+          const detail = await getRun(runId);
+          if (detail.run.status === "waiting_external") return { done: true, detail };
+          if (runIsTerminal(detail.run)) return { done: true, detail };
+          return { done: false };
+        }, { timeoutMs: 90000, label: "waiting_external" });
+        return {};
+      });
+      await phase("backdate-29min", async () => {
+        const out = backdateCheckpointCoreReady(runId, 29);
+        return out;
+      });
+      await phase("restart-no-extend", async () => {
+        restartBackend();
+        // 重启后核对：检查点校验一致、截止时间未被重置（由后续超时行为证明）。
+        const detail = await getRun(runId);
+        return { status: detail.run.status };
+      });
+      await phase("wait-timeout", async () => {
+        const { detail } = await waitTerminal(runId, "enrichment timeout", 300000);
+        return { status: detail.run.status, errorCode: detail.run.error_code };
+      });
+      evidence.final = await collect();
+      break;
+    }
     case "resync-after-parse-failure":
     case "resync-after-failure": {
       let runId;
@@ -766,6 +859,17 @@ function compareExpect(sc, ev) {
   if (sc.action === "resync-after-failure") {
     const redFlag = ev.phases?.find((p) => p.name === "resync-behavior")?.redFlag ?? null;
     check("resyncNoNewWrites", "无新增上传/新建", redFlag === null, redFlag);
+  }
+  if (exp.previousArtifactKept !== undefined) {
+    const kept = ev.final?.artifacts?.find((a) => a.is_current);
+    check("previousArtifactKept", exp.previousArtifactKept,
+      !!kept && String(kept.id) === String(ev.goodArtifactId ?? kept.id),
+      kept ? kept.id : null);
+    if (exp.previousArtifactKept && ev.final?.transcriptSpeakers) {
+      check("previousArtifactReadable", "内容可读",
+        Array.isArray(ev.final.transcriptSpeakers) && ev.final.transcriptSpeakers.length > 0,
+        JSON.stringify(ev.final.transcriptSpeakers ?? []));
+    }
   }
   if (exp.firstErrorCode !== undefined) {
     check("firstErrorCode", exp.firstErrorCode, ev.first?.errorCode === exp.firstErrorCode,

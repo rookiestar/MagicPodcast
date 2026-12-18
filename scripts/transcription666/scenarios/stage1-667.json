@@ -7,7 +7,7 @@
   "declaredDuration": 30,
   "enclosureType": "audio/mpeg",
   "queue": "focus",
-  "transcript": "r6-standard.txt",
+  "transcript": "r6-music-tail.txt",
   "action": "start",
   "expectOld": {
    "terminal": "completed",
@@ -31,7 +31,7 @@
   "declaredDuration": 30,
   "enclosureType": "audio/mpeg",
   "queue": "focus",
-  "transcript": "r6-standard.txt",
+  "transcript": "r6-music-tail.txt",
   "action": "start",
   "expectNew": {
    "terminal": "completed",
@@ -49,7 +49,7 @@
   "declaredDuration": 30,
   "enclosureType": "",
   "queue": "focus",
-  "transcript": "r6-standard.txt",
+  "transcript": "r6-music-tail.txt",
   "action": "start",
   "expectNew": {
    "terminal": "completed",
@@ -66,7 +66,7 @@
   "declaredDuration": 10,
   "enclosureType": "audio/mpeg",
   "queue": "focus",
-  "transcript": "r6-standard.txt",
+  "transcript": "r6-standard-short.txt",
   "action": "start",
   "expectNew": {
    "terminal": "completed",
@@ -83,7 +83,7 @@
   "declaredDuration": 10,
   "enclosureType": "audio/mpeg",
   "queue": "focus",
-  "transcript": "r6-standard.txt",
+  "transcript": "r6-music-tail.txt",
   "action": "start",
   "expectNew": {
    "terminal": "completed",
@@ -124,9 +124,10 @@
   "action": "start",
   "expectNew": {
    "terminal": "failed",
-   "errorCode": "audio_decode_failed",
-   "downloads": 1,
-   "feishuUploads": 0
+   "errorCode": "audio_bad_content_repeated",
+   "downloads": 2,
+   "feishuUploads": 0,
+   "note": "#669 起：识别/解码类失败自动重取一次，同内容再失败即终止（audio_bad_content_repeated）"
   }
  },
  {
@@ -158,9 +159,10 @@
   "action": "start",
   "expectNew": {
    "terminal": "failed",
-   "errorCode": "audio_decode_failed",
-   "downloads": 1,
-   "feishuUploads": 0
+   "errorCode": "audio_bad_content_repeated",
+   "downloads": 2,
+   "feishuUploads": 0,
+   "note": "#669 起：识别/解码类失败自动重取一次，同内容再失败即终止（audio_bad_content_repeated）"
   }
  },
  {

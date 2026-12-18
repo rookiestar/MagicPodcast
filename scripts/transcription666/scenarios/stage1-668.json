@@ -1,42 +1,140 @@
 [
-  {"name": "s2-control-suffixed", "risk": "R2", "kind": "control",
-   "url": "http://audio666.local/a/normal-10s.m4a", "declaredDuration": 10, "enclosureType": "audio/mp4",
-   "queue": "focus", "transcript": "r6-standard.txt", "action": "start",
-   "expectNew": {"terminal": "completed", "downloads": 1, "feishuUploads": 1, "savedExt": "m4a"},
-   "note": "正常带后缀样本：行为不变"},
-  {"name": "s2-noext-final", "risk": "R2",
-   "url": "http://audio666.local/a/noext-normal-10s", "declaredDuration": 10, "enclosureType": "audio/mp4",
-   "queue": "focus", "transcript": "r6-standard.txt", "action": "start",
-   "expectNew": {"terminal": "completed", "downloads": 1, "feishuUploads": 1, "savedExt": "m4a"},
-   "note": "5511 等价样本：最终地址无后缀，识别 M4A 容器中的 AAC，保存后可播放"},
-  {"name": "s2-noext-after-redirects", "risk": "R2",
-   "url": "http://audio666.local/r/3/a/noext-normal-10s", "declaredDuration": 10, "enclosureType": "audio/mp4",
-   "queue": "focus", "transcript": "r6-standard.txt", "action": "start",
-   "expectNew": {"terminal": "completed", "downloads": 1, "feishuUploads": 1, "savedExt": "m4a"},
-   "note": "首跳/中间跳/末跳均无后缀，重定向链安全检查照常"},
-  {"name": "s2-aac-declared-not-bare", "risk": "R2",
-   "url": "http://audio666.local/a/noext-normal-10s", "declaredDuration": 10, "enclosureType": "audio/aac",
-   "queue": "focus", "transcript": "r6-standard.txt", "action": "start",
-   "expectNew": {"terminal": "completed", "downloads": 1, "feishuUploads": 1, "savedExt": "m4a"},
-   "note": "声明 audio/aac（裸 AAC 语义）但实际 M4A 容器：按容器保存 M4A"},
-  {"name": "s2-five-hops-ok", "risk": "R2",
-   "url": "http://audio666.local/r/5/a/normal-10s.m4a", "declaredDuration": 10, "enclosureType": "audio/mp4",
-   "queue": "focus", "transcript": "r6-standard.txt", "action": "start",
-   "expectNew": {"terminal": "completed", "downloads": 1, "feishuUploads": 1},
-   "note": "恰好 5 次跳转：可通过"},
-  {"name": "s2-six-hops-rejected", "risk": "R2", "kind": "negative",
-   "url": "http://audio666.local/r/6/a/normal-10s.m4a", "declaredDuration": 10, "enclosureType": "audio/mp4",
-   "queue": "focus", "transcript": "r6-standard.txt", "action": "start",
-   "expectNew": {"terminal": "failed", "errorCode": "audio_redirect_blocked", "downloads": 0, "feishuUploads": 0},
-   "note": "第 6 次跳转：拒绝（跳转上限不变）"},
-  {"name": "s2-opus-in-ogg", "risk": "R2",
-   "url": "http://audio666.local/a/unsupported.opus", "declaredDuration": 3, "enclosureType": "audio/opus",
-   "queue": "focus", "transcript": "r6-standard.txt", "action": "start",
-   "expectNew": {"terminal": "completed", "downloads": 1, "feishuUploads": 1, "savedExt": "ogg"},
-   "note": "旧版因后缀拒绝；兼容路径按实际容器（ogg/opus，白名单内）识别接受"},
-  {"name": "s2-neg-exe-suffix", "risk": "R2", "kind": "negative",
-   "url": "http://audio666.local/a/random-bytes.mp3?extfake=1", "declaredDuration": 30, "enclosureType": "application/octet-stream",
-   "queue": "focus", "transcript": "r6-standard.txt", "action": "start",
-   "expectNew": {"terminal": "failed", "errorCode": "audio_decode_failed", "downloads": 1, "feishuUploads": 0},
-   "note": "非音频内容在识别/解码层仍拒绝（安全兜底不依赖后缀）"}
+ {
+  "name": "s2-control-suffixed",
+  "risk": "R2",
+  "kind": "control",
+  "url": "http://audio666.local/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-standard-short.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 1,
+   "savedExt": "m4a"
+  },
+  "note": "正常带后缀样本：行为不变"
+ },
+ {
+  "name": "s2-noext-final",
+  "risk": "R2",
+  "url": "http://audio666.local/a/noext-normal-10s",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-standard-short.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 1,
+   "savedExt": "m4a"
+  },
+  "note": "5511 等价样本：最终地址无后缀，识别 M4A 容器中的 AAC，保存后可播放"
+ },
+ {
+  "name": "s2-noext-after-redirects",
+  "risk": "R2",
+  "url": "http://audio666.local/r/3/a/noext-normal-10s",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-standard-short.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 1,
+   "savedExt": "m4a"
+  },
+  "note": "首跳/中间跳/末跳均无后缀，重定向链安全检查照常"
+ },
+ {
+  "name": "s2-aac-declared-not-bare",
+  "risk": "R2",
+  "url": "http://audio666.local/a/noext-normal-10s",
+  "declaredDuration": 10,
+  "enclosureType": "audio/aac",
+  "queue": "focus",
+  "transcript": "r6-standard-short.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 1,
+   "savedExt": "m4a"
+  },
+  "note": "声明 audio/aac（裸 AAC 语义）但实际 M4A 容器：按容器保存 M4A"
+ },
+ {
+  "name": "s2-five-hops-ok",
+  "risk": "R2",
+  "url": "http://audio666.local/r/5/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-standard-short.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 1
+  },
+  "note": "恰好 5 次跳转：可通过"
+ },
+ {
+  "name": "s2-six-hops-rejected",
+  "risk": "R2",
+  "kind": "negative",
+  "url": "http://audio666.local/r/6/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-standard-short.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "failed",
+   "errorCode": "audio_redirect_blocked",
+   "downloads": 0,
+   "feishuUploads": 0
+  },
+  "note": "第 6 次跳转：拒绝（跳转上限不变）"
+ },
+ {
+  "name": "s2-opus-in-ogg",
+  "risk": "R2",
+  "url": "http://audio666.local/a/unsupported.opus",
+  "declaredDuration": 3,
+  "enclosureType": "audio/opus",
+  "queue": "focus",
+  "transcript": "r6-tiny.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 1,
+   "savedExt": "ogg"
+  },
+  "note": "旧版因后缀拒绝；兼容路径按实际容器（ogg/opus，白名单内）识别接受"
+ },
+ {
+  "name": "s2-neg-exe-suffix",
+  "risk": "R2",
+  "kind": "negative",
+  "url": "http://audio666.local/a/random-bytes.mp3?extfake=1",
+  "declaredDuration": 30,
+  "enclosureType": "application/octet-stream",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "failed",
+   "errorCode": "audio_bad_content_repeated",
+   "downloads": 2,
+   "feishuUploads": 0
+  },
+  "note": "非音频内容在识别/解码层仍拒绝（安全兜底不依赖后缀）"
+ }
 ]

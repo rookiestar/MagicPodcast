@@ -315,10 +315,11 @@ class StubContext {
   }
 
   transcriptContent() {
+    // 场景级 transcriptFile 优先于栈常驻 env：env 只是未指定场景时的缺省。
     const fromScenario = typeof this.scenario.transcriptFile === "string"
       ? this.scenario.transcriptFile.trim()
       : "";
-    const source = process.env.LARK_STUB_TRANSCRIPT_FILE?.trim() || fromScenario;
+    const source = fromScenario || process.env.LARK_STUB_TRANSCRIPT_FILE?.trim() || "";
     if (source) {
       try {
         return nodeFs.readFileSync(source, "utf8");

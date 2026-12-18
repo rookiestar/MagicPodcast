@@ -7,7 +7,7 @@
   "declaredDuration": 10,
   "enclosureType": "audio/mp4",
   "queue": "focus",
-  "transcript": "r6-standard.txt",
+  "transcript": "r6-music-tail.txt",
   "action": "start",
   "expectNew": {
    "terminal": "completed",
@@ -24,7 +24,7 @@
   "declaredDuration": 30,
   "enclosureType": "audio/mpeg",
   "queue": "focus",
-  "transcript": "r6-standard.txt",
+  "transcript": "r6-music-tail.txt",
   "action": "start",
   "expectNew": {
    "terminal": "completed",
@@ -58,7 +58,7 @@
   "declaredDuration": 30,
   "enclosureType": "audio/mpeg",
   "queue": "focus",
-  "transcript": "r6-standard.txt",
+  "transcript": "r6-music-tail.txt",
   "action": "start",
   "expectNew": {
    "terminal": "completed",

@@ -7,7 +7,7 @@
   "declaredDuration": 10,
   "enclosureType": "audio/mp4",
   "queue": "focus",
-  "transcript": "r6-standard.txt",
+  "transcript": "r6-standard-short.txt",
   "action": "start",
   "expectNew": {
    "terminal": "completed",
@@ -28,7 +28,7 @@
   "declaredDuration": 10,
   "enclosureType": "audio/mp4",
   "queue": "focus",
-  "transcript": "r6-missing-blank.txt",
+  "transcript": "r6-missing-blank-short.txt",
   "action": "start",
   "expectNew": {
    "terminal": "completed",
@@ -48,7 +48,7 @@
   "declaredDuration": 10,
   "enclosureType": "audio/mp4",
   "queue": "focus",
-  "transcript": "r6-single-digit-times.txt",
+  "transcript": "r6-single-digit-short.txt",
   "action": "start",
   "expectNew": {
    "terminal": "completed",
@@ -67,7 +67,7 @@
   "declaredDuration": 10,
   "enclosureType": "audio/mp4",
   "queue": "focus",
-  "transcript": "r6-trailing-time-body.txt",
+  "transcript": "r6-trailing-time-short.txt",
   "action": "start",
   "expectNew": {
    "terminal": "completed",
@@ -121,7 +121,7 @@
   "declaredDuration": 10,
   "enclosureType": "audio/mp4",
   "queue": "focus",
-  "transcript": "r6-garbage.txt",
+  "transcript": "r6-standard-short.txt",
   "action": "resync-after-parse-failure",
   "stubScenario": {
    "transcriptFile": "testdata:r6-garbage.txt"
