@@ -1256,12 +1256,14 @@ func (e *Engine) handleStepError(
 				nextStatus = models.ProcessingRunStatusWaitingExternal
 			}
 			updates["status"] = nextStatus
-			if classified.code == "audio_decode_failed" &&
+			if (classified.code == "audio_decode_failed" ||
+				classified.code == AudioDurationSuspiciousCode) &&
 				len(checkpoint) == 0 &&
 				nextStatus == models.ProcessingRunStatusQueued &&
 				e.audioAutoRecovery {
-				// #669：转写起步的解码失败交还音频准备——既有 reconcile
-				// 会重新下载并验证替代文件（同内容再次出现即停止）。
+				// #669/#670：转写起步的内容类失败（解码失败 / 实测明显偏短）
+				// 交还音频准备——既有 reconcile 会重新下载并验证替代文件
+				// （同内容解码失败再次出现即停止；两次偏短且无独立证据即终止）。
 				updates["current_step"] = StepAudioPreparation
 			} else {
 				updates["current_step"] = StepTranscription

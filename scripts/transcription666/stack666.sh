@@ -123,6 +123,7 @@ processing:
   pipeline_version: "focus-processing-v2"
   audio_source_compat: true
   audio_auto_recovery: true
+  audio_duration_check_mode: "block"
   audio_root: "$home/audio"
   artifact_root: "$home/artifacts"
   lark_cli: "$worktree/scripts/transcription666/lark-stub.mjs"
@@ -159,6 +160,8 @@ case "$cmd" in
     # 经仓库自带 data-profile CLI 铸造空库（走后端自己的迁移，版本与代码一致）。
     ( cd "$worktree/backend" && go build -o "$home/dbs/data-profile-cli" ./cmd/data-profile )
     stamp="$home/dbs/.cast-stamp"; touch "$stamp"; sleep 1
+    # 迁移内容变化时同名（同小时+schema）夹具会被工具复用导致旧库——先清缓存。
+    rm -rf "$home/data-profile-home/fixtures"
     "$home/dbs/data-profile-cli" --project-dir "$worktree" --home "$home/data-profile-home" use fixture empty >/dev/null
     # data-profile 在受管 home 下维护库；取铸造时间之后最新的 sqlite。
     casted="$( { ls -t "$home/data-profile-home"/fixtures/*/magicpodcast.db 2>/dev/null || true; } | head -1 )"

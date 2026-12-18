@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"magicpodcast/internal/logger"
 	"magicpodcast/internal/models"
 )
 
@@ -54,7 +55,78 @@ func (s *DiskAudioStore) PlanAudioParts(ctx context.Context, path string) ([]aud
 	if result.Error != nil || result.RowsAffected != 1 {
 		return nil, NewAdapterError(AudioErrorStorageFailed, "无法记录音频实际时长，请检查音频后重试。", true)
 	}
+	if err := s.enforceMeasuredDuration(ctx, relative, (ms+999)/1000); err != nil {
+		return nil, err
+	}
 	return parts, nil
+}
+
+// enforceMeasuredDuration 落实 #670 的偏短分级：
+//   - off：不判定；
+//   - log（未校准前生产缺省）：只记录，不改变流程；
+//   - block：可疑即退出缓存并复核一次（引擎交还音频准备重取）；两次均可疑
+//     且无独立证据时以 audio_duration_unresolved 终止本次运行（手动重新
+//     检查单独留痕，不自动放行）。
+func (s *DiskAudioStore) enforceMeasuredDuration(ctx context.Context, relativePath string, measuredSeconds int64) error {
+	mode := s.durationCheckMode
+	if mode == "" || mode == DurationCheckOff {
+		return nil
+	}
+	var asset models.EpisodeAudioAsset
+	if err := s.db.WithContext(ctx).
+		Where("relative_path = ? AND status = ?", filepath.ToSlash(relativePath), models.EpisodeAudioAssetStatusReady).
+		First(&asset).Error; err != nil {
+		return NewAdapterError(AudioErrorStorageFailed, "无法读取音频资产进行时长核对，请重试。", true)
+	}
+	var declared int64
+	if err := s.db.WithContext(ctx).Model(&models.Episode{}).
+		Select("duration").
+		Where("id = ?", asset.EpisodeID).
+		Scan(&declared).Error; err != nil {
+		return NewAdapterError(AudioErrorStorageFailed, "无法读取节目标注时长，请重试。", true)
+	}
+	verdict := evaluateDurationSuspicion(measuredSeconds, declared)
+	if !verdict.Suspicious {
+		return nil
+	}
+	message := fmt.Sprintf("实测 %d 秒，节目标注 %d 秒：%s。", measuredSeconds, declared, verdict.Reason)
+	if mode == DurationCheckLog {
+		logger.Warnf("audio duration suspicious (log-only) episode=%d measured=%d declared=%d",
+			asset.EpisodeID, measuredSeconds, declared)
+		return nil
+	}
+	// block 模式：两次均可疑即终止；首次可疑退出缓存并复核一次。
+	if asset.DurationFlaggedAt != nil {
+		return NewAdapterError(AudioDurationUnresolvedCode,
+			message+" 两次获取均明显偏短且无独立证据，已暂停；请确认来源完整后重新检查。",
+			false)
+	}
+	if invalidateErr := s.invalidateReadyAssetWithDurationFlag(ctx, relativePath, message); invalidateErr != nil {
+		return invalidateErr
+	}
+	return NewAdapterError(AudioDurationSuspiciousCode, message+" 正在重新获取核对。", true)
+}
+
+// invalidateReadyAssetWithDurationFlag 让可疑文件退出复用并留下时长标记
+// （sha256 保留；decode_failed_at 不动——两类历史互不覆盖）。
+func (s *DiskAudioStore) invalidateReadyAssetWithDurationFlag(ctx context.Context, relativePath, message string) error {
+	now := s.now().UTC()
+	update := s.db.WithContext(ctx).
+		Model(&models.EpisodeAudioAsset{}).
+		Where("relative_path = ? AND status = ?", filepath.ToSlash(relativePath), models.EpisodeAudioAssetStatusReady).
+		Updates(map[string]any{
+			"status":              models.EpisodeAudioAssetStatusFailed,
+			"relative_path":       "",
+			"error_code":          AudioDurationSuspiciousCode,
+			"error_message":       message,
+			"duration_flagged_at": now,
+			"failed_at":           now,
+			"updated_at":          now,
+		})
+	if update.Error != nil {
+		return NewAdapterError(AudioErrorStorageFailed, "无法记录音频可疑状态，请检查数据库后重试。", true)
+	}
+	return nil
 }
 
 func planAudioParts(ctx context.Context, path string) ([]audioPart, error) {

@@ -28,6 +28,7 @@ type EpisodeAudioAsset struct {
 	ErrorMessage    string     `gorm:"size:300;not null;default:''" json:"error_message,omitempty"`
 	RetryAfterSeconds int64      `gorm:"not null;default:0" json:"-"`
 	DecodeFailedAt    *time.Time `json:"-"`
+	DurationFlaggedAt *time.Time `json:"-"`
 	ClaimToken        string     `gorm:"size:64;not null;default:''" json:"-"`
 	ClaimExpiresAt    *time.Time `gorm:"index" json:"-"`
 	QueuedAt        time.Time  `gorm:"not null" json:"queued_at"`

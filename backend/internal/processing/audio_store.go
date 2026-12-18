@@ -146,6 +146,14 @@ func withAudioDialIP(
 	}
 }
 
+// WithAudioDurationCheckMode 设置偏短分级处置（#670）：
+// off 不判定；log 只记录（缺省，未校准前生产姿态）；block 先复核再上传。
+func WithAudioDurationCheckMode(mode string) audioStoreOption {
+	return func(store *DiskAudioStore) {
+		store.durationCheckMode = mode
+	}
+}
+
 // WithAudioAutoRecovery 控制「坏缓存自动重取」：开启时解码失败的托管文件
 // 退出本次复用并允许自动重取一次（同内容再次出现即停止）；关闭即恢复
 // 旧行为（解码失败直接失败，缓存保留）。
@@ -197,6 +205,8 @@ type DiskAudioStore struct {
 	now          func() time.Time
 	sourceCompat bool
 	autoRecovery bool
+	// durationCheckMode：#670 偏短分级处置（off/log/block）。
+	durationCheckMode string
 	client       *http.Client
 	verified     sync.Map
 }
@@ -232,7 +242,7 @@ func (r *isolationAudioResolver) LookupIPAddr(_ context.Context, host string) ([
 // 主机仍解析到声明的「公网」IP（协议、凭据、端口、受限主机与解析目标检查全部
 // 照常执行），仅实际 TCP 连接改拨 dial 目标——供隔离验证栈把真实下载路径指向
 // 本机受控音频源。生产部署不得设置对应环境变量。
-func NewDiskAudioStoreForIsolation(db *gorm.DB, root, spec string, compat bool) (*DiskAudioStore, error) {
+func NewDiskAudioStoreForIsolation(db *gorm.DB, root, spec string, compat bool, options ...audioStoreOption) (*DiskAudioStore, error) {
 	trimmed := strings.TrimSpace(spec)
 	segments := strings.Split(trimmed, ";")
 	var (
@@ -266,14 +276,15 @@ func NewDiskAudioStoreForIsolation(db *gorm.DB, root, spec string, compat bool) 
 	}
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
 	dialTarget := dialSegment
-	options := []audioStoreOption{
+	baseOptions := []audioStoreOption{
 		withAudioResolver(&isolationAudioResolver{answers: answers}),
 		withAudioDialIP(func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return dialer.DialContext(ctx, network, dialTarget)
 		}),
 		WithAudioSourceCompat(compat),
 	}
-	return newDiskAudioStore(db, root, options...)
+	baseOptions = append(baseOptions, options...)
+	return newDiskAudioStore(db, root, baseOptions...)
 }
 
 func newDiskAudioStore(

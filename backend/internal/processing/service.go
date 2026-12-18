@@ -704,6 +704,10 @@ func processingActionSuggestion(
 	externalResultUnresolved bool,
 ) string {
 	switch run.ErrorCode {
+	case AudioDurationUnresolvedCode:
+		return "两次获取的音频实测时长均明显短于节目标注，已暂停；请确认来源完整后重新检查。"
+	case AudioDurationSuspiciousCode:
+		return "实测时长明显偏短，正在复核；无需手动重试。"
 	case AudioErrorBadContentRepeated:
 		return "两次获取的音频内容相同且都无法使用，已停止自动重取；请检查来源后重新发起，或稍后再试。"
 	case AudioErrorHTTPStatus:

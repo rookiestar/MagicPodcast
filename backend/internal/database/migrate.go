@@ -458,11 +458,18 @@ func migrationRegistry() []Migration {
 						return err
 					}
 				}
+				// 时长可疑历史标记（#670）：两次均可疑即终止，复核流程依赖。
+				if !db.Migrator().HasColumn(&models.EpisodeAudioAsset{}, "DurationFlaggedAt") {
+					if err := db.Exec(`ALTER TABLE episode_audio_assets ADD COLUMN duration_flagged_at datetime`).Error; err != nil {
+						return err
+					}
+				}
 				return nil
 			},
 			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
 				{Operation: SchemaChangeAddColumn, Table: "episode_audio_assets", Object: "retry_after_seconds"},
 				{Operation: SchemaChangeAddColumn, Table: "episode_audio_assets", Object: "decode_failed_at"},
+				{Operation: SchemaChangeAddColumn, Table: "episode_audio_assets", Object: "duration_flagged_at"},
 			}},
 		},
 		{

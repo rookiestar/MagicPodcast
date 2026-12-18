@@ -235,6 +235,9 @@ type ProcessingConfig struct {
 	// AudioAutoRecovery 允许坏缓存自动重取（#669）：解码失败的托管文件退出
 	// 本次复用并自动重取一次，同内容再次出现即停止。关闭即恢复旧行为。
 	AudioAutoRecovery bool `mapstructure:"audio_auto_recovery"`
+	// AudioDurationCheckMode：实测时长明显短于节目标注时的处置（#670）。
+	// "log" 只记录（未校准前的生产缺省）；"block" 先复核再上传；"off" 关闭。
+	AudioDurationCheckMode string `mapstructure:"audio_duration_check_mode"`
 }
 
 type ProcessingRuntimeConfig struct {
@@ -272,6 +275,8 @@ func Load(configPath string) (*Config, error) {
 	viper.SetDefault("processing.audio_source_compat", true)
 	// #669：坏缓存自动重取缺省开启；关闭即恢复旧行为。
 	viper.SetDefault("processing.audio_auto_recovery", true)
+	// #670：时长核对缺省只记录；校准后再启用拦截（生产启用按观察期授权）。
+	viper.SetDefault("processing.audio_duration_check_mode", "log")
 	viper.SetDefault("llm.max_tokens_per_request", DefaultLLMMaxTokensPerRequest)
 	_ = viper.BindEnv("discovery.timezone")
 	_ = viper.BindEnv("llm.max_tokens_per_request")
@@ -368,6 +373,7 @@ func bindProcessingEnvKeys() {
 		"processing.schedule.episode_id",
 		"processing.audio_source_compat",
 		"processing.audio_auto_recovery",
+		"processing.audio_duration_check_mode",
 	} {
 		_ = viper.BindEnv(key)
 	}
