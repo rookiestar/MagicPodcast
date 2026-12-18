@@ -81,6 +81,7 @@ func TestServiceStreamsDeterministicStagesAndForwardedActivities(
 		},
 	}
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{
 			progress: []codexruntime.Progress{
 				{
@@ -103,7 +104,7 @@ func TestServiceStreamsDeterministicStagesAndForwardedActivities(
 				},
 			},
 			result: json.RawMessage(
-				`{"resources":[{"title":"Guide","url":"https://developers.openai.com/codex/sdk/","relevance":"official"}],"conflicts":[],"limitations":[]}`,
+				`{"resources":[{"title":"Guide","url":"https://developers.openai.com/codex/sdk/","original_read":true,"quote":"Published technical guidance.","relevance":"official"}],"conflicts":[],"limitations":[]}`,
 			),
 		},
 		fakeExecution{
@@ -145,6 +146,7 @@ func TestServiceStreamsDeterministicStagesAndForwardedActivities(
 		category string
 	}
 	expected := []expectation{
+		{StageReadContext, "stage:" + StageReadContext, "updated", "stage"},
 		{StageResearchRuntime, "stage:" + StageResearchRuntime, "started", "stage"},
 		{StageResearchRuntime, "stage:" + StageResearchRuntime, "completed", "stage"},
 		{StagePublicResearch, "research:a1", "started", "web_search"},
@@ -174,8 +176,8 @@ func TestServiceStreamsDeterministicStagesAndForwardedActivities(
 
 	// Activities share stable IDs for in-place updates and carry the
 	// question-scoped continuous ordinal.
-	require.Equal(t, "runtime contract 主题", statusEntries[2].text)
 	require.Equal(t, "runtime contract 主题", statusEntries[3].text)
+	require.Equal(t, "runtime contract 主题", statusEntries[4].text)
 	for index, entry := range statusEntries {
 		require.Equal(t, uint64(index+1), entry.ordinal, "entry %d", index)
 	}
@@ -189,13 +191,13 @@ func TestServiceStreamsDeterministicStagesAndForwardedActivities(
 	// The answer execution never forwards model-authored display text,
 	// because its prompt is the only one authorized to contain private
 	// notes; only the lifecycle stays visible.
-	composeEntry := statusEntries[8]
+	composeEntry := statusEntries[9]
 	require.Equal(t, StageComposeAnswer, composeEntry.stage)
 	require.Equal(t, "answer:a2", composeEntry.id)
 	require.Empty(t, composeEntry.text)
 
 	// The verified-source count comes from server validation only.
-	require.Contains(t, statusEntries[5].text, "已验证 1 个公开来源")
+	require.Contains(t, statusEntries[6].text, "已验证 1 个公开来源")
 
 	timings := completed.StageTimings
 	require.NotNil(t, timings)
@@ -217,6 +219,7 @@ func TestServiceKeepsCandidatesDistinctFromVerifiedSources(t *testing.T) {
 		},
 	}
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{
 			progress: []codexruntime.Progress{
 				{
@@ -232,7 +235,7 @@ func TestServiceKeepsCandidatesDistinctFromVerifiedSources(t *testing.T) {
 			},
 			result: json.RawMessage(
 				`{"resources":[
-					{"title":"Valid","url":"https://developers.openai.com/codex/sdk/","relevance":"official"},
+					{"title":"Valid","url":"https://developers.openai.com/codex/sdk/","original_read":true,"quote":"Published technical guidance.","relevance":"official"},
 					{"title":"Loopback","url":"http://127.0.0.1:8080/private","relevance":"rejected"}
 				],"conflicts":[],"limitations":[]}`,
 			),
@@ -278,6 +281,7 @@ func TestServiceAnnouncesDegradationBeforeAnswerRuntime(t *testing.T) {
 		},
 	}
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{
 			createErr: &codexruntime.RuntimeError{
 				Code:        codexruntime.ErrorRuntimeUnavailable,
@@ -335,6 +339,7 @@ func TestServiceAbortsOnProfileUnavailableWithoutAnswerStage(t *testing.T) {
 		},
 	}
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{
 			result:    json.RawMessage(`{"resources":[],"conflicts":[],"limitations":[]}`),
 			status:    codexruntime.StatusFailed,
@@ -373,6 +378,7 @@ func TestServiceCancellationKeepsActivitiesAndTargetsOneExecution(
 		},
 	}
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{
 			block: true,
 			progress: []codexruntime.Progress{
@@ -407,7 +413,7 @@ func TestServiceCancellationKeepsActivitiesAndTargetsOneExecution(
 		}
 	}
 	require.True(t, sawForwardedActivity)
-	require.Len(t, runtime.Requests(), 1)
+	require.Len(t, runtime.Requests(), 2)
 	require.Len(t, runtime.CancelledExecutions(), 1)
 }
 
@@ -423,6 +429,7 @@ func TestServiceForwardTruncatesAndBoundsRuntimeActivities(t *testing.T) {
 	oversized := strings.Repeat("长", maxActivityTextRunes+50)
 	manyDomains := strings.Repeat("d.example.com ", maxActivityMetadata+50)
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{
 			progress: []codexruntime.Progress{
 				{
@@ -483,6 +490,7 @@ func TestServiceStageTimingReflectsDegradedResearch(t *testing.T) {
 		},
 	}
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{
 			createErr: errors.New("runtime unavailable"),
 		},

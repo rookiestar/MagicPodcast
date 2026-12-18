@@ -137,3 +137,19 @@ func TestScopeAndExplicitProxy(t *testing.T) {
 	_, err = NewScoped("fake", "org-fixture", "proj_fixture", ":")
 	require.ErrorIs(t, err, ErrInvalid)
 }
+
+func TestRefusalStillCollectsTerminalUsage(t *testing.T) {
+	marker := "data: " + `{"type":"response.refusal.delta","delta":"refusal"}` + "\n\n"
+	receipt := fmt.Sprintf(done, "gpt-6.1-terra", "default", "好")
+	for _, terminal := range []string{"", receipt} {
+		out, err := mock(t, 200, marker+delta+terminal, nil).Run(context.Background(), fixture(), 64, func(string) error { t.Fatal("output following refusal"); return nil })
+		require.ErrorIs(t, err, ErrRefused)
+		require.Empty(t, out.Data)
+		if terminal == "" {
+			require.Nil(t, out.Usage)
+		} else {
+			require.NotNil(t, out.Usage)
+			require.EqualValues(t, 3, out.Usage.Output)
+		}
+	}
+}

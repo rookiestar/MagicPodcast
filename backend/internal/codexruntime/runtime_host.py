@@ -1107,15 +1107,30 @@ async def checked_client(factory, config, profile):
     for attempt in range(2):
         async with factory(config) as client:
             version = runtime_version(client.metadata)
-            ensure_authenticated(await client.account(refresh_token=False))
-            if profile is not None:
-                catalog = await client.models()
+            # Both reads use the initialized client. Never open a thread until
+            # both checks pass, or leave a pending RPC when the client closes.
+            catalog_task = asyncio.create_task(client.models()) if profile is not None else None
+            try:
+                ensure_authenticated(await client.account(refresh_token=False))
+            except BaseException:
+                if catalog_task is not None:
+                    catalog_task.cancel()
+                    await asyncio.gather(catalog_task, return_exceptions=True)
+                raise
+            if catalog_task is not None:
+                catalog = await catalog_task
                 try:
                     validate_profile_support(profile, catalog)
                 except HostFailure as exc:
-                    if attempt == 0 and exc.code == "profile_unavailable":
+                    if exc.code != "profile_unavailable":
+                        raise
+                    if attempt == 0:
                         continue
-                    raise
+                    # A second cold client can also serve a startup snapshot.
+                    # Re-read metadata once on this client, before thread_start.
+                    # Never retry a turn, change tier or bypass validation.
+                    await asyncio.sleep(1.5)
+                    validate_profile_support(profile, await client.models())
             yield client, version
             return
 

@@ -253,3 +253,20 @@ it("returns early composition to pending when a persona answer goes back to rese
   expect(run.stages.find((entry) => entry.id === "compose_answer")?.startedAt).toBe(60);
   expect(run.stages.filter((entry) => entry.status === "running").map((entry) => entry.id)).toEqual(["compose_answer"]);
 });
+
+it("shows skipped public research when episode evidence answers directly", () => {
+  let state = createRunState(1000);
+  for (const [ordinal, stage] of ["research_runtime", "public_research"].entries()) {
+    state = applyStreamEvent(state, statusEvent({
+      id: "stage:" + stage,
+      ordinal,
+      stage,
+      category: "stage",
+      state: "skipped",
+      observed_at: "2026-09-06T12:00:00Z",
+    }), 1100 + ordinal);
+  }
+  expect(state.stages.filter((stage) => stage.status === "skipped").map((stage) => stage.id))
+    .toEqual(["research_runtime", "public_research"]);
+  expect(state.degradedResearch).toBe(false);
+});

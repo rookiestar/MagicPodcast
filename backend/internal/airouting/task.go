@@ -16,6 +16,10 @@ type Task struct {
 	InputBound func(codexruntime.ExecutionRequest) int64
 	Dispatch   func(context.Context, Step) (Outcome, error)
 }
+
+// EpisodeCoverageStep checks local evidence before research or final generation.
+const EpisodeCoverageStep = "episode_coverage"
+
 type taskKey struct{}
 
 func WithTask(ctx context.Context, t Task) context.Context {
@@ -48,7 +52,7 @@ func (t Task) Execute(ctx context.Context, step string, req codexruntime.Executi
 			return nil // domain validation remains with the caller before publication
 		}
 	}
-	out, err := t.Dispatch(ctx, Step{ID: t.ID + "/" + step, Grant: t.Grant, Input: input, Persona: persona, InputLimit: limit, OutputLimit: output, Delta: delta})
+	out, err := t.Dispatch(ctx, Step{ID: t.ID + "/" + step, Grant: t.Grant, Input: input, Persona: persona, subscriptionOnly: step == EpisodeCoverageStep, InputLimit: limit, OutputLimit: output, Delta: delta})
 	if err != nil {
 		return nil, err
 	}
