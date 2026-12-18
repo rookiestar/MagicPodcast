@@ -347,7 +347,20 @@ export function returnToSearchOrigin(origin: EpisodeOrigin) {
   const entry: Entry | undefined = window.history.state?.[STATE];
   if (!origin.search || entry?.href !== locationHref()) return false;
   const distance = entry.index - origin.index;
-  if (distance < 1 || distance >= window.history.length) return false;
+  if (distance < 1) return false;
+
+  // history.length includes forward entries and cannot prove the source is
+  // still reachable. Browsers without the Navigation API use the cached return.
+  const { navigation } = window as Window & {
+    navigation?: {
+      currentEntry: Pick<NavigationHistoryEntry, "index"> | null;
+      entries(): Array<Pick<NavigationHistoryEntry, "index" | "url">>;
+    };
+  };
+  if (!navigation?.currentEntry) return false;
+  const sourceIndex = navigation.currentEntry.index - distance;
+  const source = navigation.entries().find((item) => item.index === sourceIndex);
+  if (source?.url !== new URL(origin.href, window.location.origin).href) return false;
   if (approve(origin.href)) {
     approvedPopHref = origin.href;
     window.history.go(-distance);

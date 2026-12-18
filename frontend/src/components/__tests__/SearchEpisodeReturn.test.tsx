@@ -133,15 +133,29 @@ describe("return to standalone search results", () => {
     ));
   });
 
-  it("原历史记录超出浏览器上限时仍能找回展开的搜索列表", async () => {
+  it("前进记录仍在但原搜索记录已被淘汰时，恢复展开的列表", async () => {
     await openEpisodeFromSearch();
-    act(() => { updateQuery({ tab: "notes" }); });
-    vi.spyOn(window.history, "length", "get").mockReturnValue(2);
+    act(() => {
+      updateQuery({ tab: "notes" });
+      updateQuery({ tab: "transcript" });
+      window.history.back();
+    });
+    await waitFor(() => expect(window.location.search).toContain("tab=notes"));
+    vi.stubGlobal("navigation", {
+      currentEntry: { index: 1 },
+      entries: () => [
+        { index: 0, url: new URL("/episodes/12?from=search", window.location.origin).href },
+        { index: 1, url: window.location.href },
+        { index: 2, url: new URL("/episodes/12?from=search&tab=transcript", window.location.origin).href },
+      ],
+    });
+    const traverse = vi.spyOn(window.history, "go");
     fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
     const link = await screen.findByRole("link", { name: /旧单集 12/ });
     await waitFor(() => expect(link).toHaveFocus());
     await act(() => new Promise((resolve) => setTimeout(resolve, 250)));
     expect(api.search).toHaveBeenCalledTimes(1);
+    expect(traverse).not.toHaveBeenCalled();
   });
 
   it("取消离开时保留详情，再次确认后一次回到原列表", async () => {

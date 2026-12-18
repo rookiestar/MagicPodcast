@@ -139,7 +139,7 @@ export default function EpisodeDetailPage() {
               ? "/search"
               : "/inbox");
     // Approval is performed before Next unmounts the editor.
-    if (origin && episodeOriginIsPrevious(origin)) {
+    if (origin && !origin.search && episodeOriginIsPrevious(origin)) {
       if (closeTo(target)) queueEpisodeReturn(origin);
     } else if (navigate(target, { replace: true })) {
       if (origin) queueEpisodeReturn(origin);
