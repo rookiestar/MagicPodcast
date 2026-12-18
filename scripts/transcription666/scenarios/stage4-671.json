@@ -1,0 +1,49 @@
+[
+ {
+  "name": "r5-url-change-same-content",
+  "risk": "R5",
+  "url": "http://audio666.local/a/base-30.024s.mp3",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "url-change",
+  "urlAfter": "http://audio666.local/a/base-30.024s.mp3?via=updated",
+  "note": "换址同内容：下载后内容一致 → 复用既有成果（零重复上传）；旧成果保留",
+  "expectOld": {
+   "downloadsTotal": 2,
+   "feishuUploadsTotal": 2,
+   "artifactRowsTotal": 2,
+   "recordOldArtifactIntact": true
+  },
+  "expectNew": {
+   "downloadsTotal": 2,
+   "feishuUploadsTotal": 1,
+   "artifactRowsTotal": 1
+  }
+ },
+ {
+  "name": "r5-url-change-diff-content",
+  "risk": "R5",
+  "url": "http://audio666.local/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "url-change",
+  "urlAfter": "http://audio666.local/a/base-30.024s.mp3?via=replaced",
+  "declaredDurationAfter": 30,
+  "note": "换址不同内容：旧成果保留且 is_current 切到新集；旧版音频不得被覆盖",
+  "expectOld": {
+   "downloadsTotal": 2,
+   "feishuUploadsTotal": 2,
+   "artifactRowsTotal": 2,
+   "oldArtifactPlayable": true
+  },
+  "expectNew": {
+   "downloadsTotal": 2,
+   "feishuUploadsTotal": 2,
+   "artifactRowsTotal": 2
+  }
+ }
+]

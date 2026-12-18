@@ -261,6 +261,7 @@ func (s *Service) completeAudioPreparation(
 	episodeID uint,
 	ready ReadyAudio,
 ) (models.EpisodeProcessingRun, bool, error) {
+	now := s.now().UTC()
 	input, err := normalizeProcessingInput(ProcessingInput{
 		AudioDigest:     ready.SHA256,
 		PipelineVersion: s.inputResolver.PipelineVersion(),
@@ -284,6 +285,40 @@ func (s *Service) completeAudioPreparation(
 		}
 		if queryErr != nil {
 			return fmt.Errorf("read audio preparation run: %w", queryErr)
+		}
+		// #671：换址同内容——下载完成后内容校验值与既有已完成成果一致时，
+		// 不再发起第二次转写/上传（同 processing_key 的复用检查此前只覆盖
+		// 「音频已就绪」的启动路径，音频准备运行绕过了它）。预检查运行以
+		// 取消收尾，页面提示复用现有成果；旧成果与妙记身份原样保留。
+		var completed models.EpisodeProcessingRun
+		completedErr := tx.
+			Joins("JOIN episode_artifact_sets ON episode_artifact_sets.run_id = episode_processing_runs.id").
+			Where(
+				"episode_processing_runs.episode_id = ? AND processing_key = ? AND status = ?",
+				episodeID,
+				processingKey(episodeID, input.AudioDigest, input.PipelineVersion),
+				models.ProcessingRunStatusCompleted,
+			).
+			Order("finished_at DESC, episode_processing_runs.id DESC").
+			First(&completed).Error
+		if completedErr == nil {
+			update := tx.Model(&models.EpisodeProcessingRun{}).
+				Where("id = ? AND status = ?", run.ID, models.ProcessingRunStatusQueued).
+				Updates(map[string]any{
+					"status":        models.ProcessingRunStatusCancelled,
+					"error_code":    AudioReusedExistingArtifactCode,
+					"error_message": "重取的音频与已完成成果内容一致，已复用现有成果，未重复上传。",
+					"finished_at":   now,
+					"updated_at":    now,
+				})
+			if update.Error != nil {
+				return fmt.Errorf("close reused audio preparation run: %w", update.Error)
+			}
+			run = models.EpisodeProcessingRun{}
+			return nil
+		}
+		if !errors.Is(completedErr, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("read reusable completed run: %w", completedErr)
 		}
 		update := tx.Model(&models.EpisodeProcessingRun{}).
 			Where(
@@ -704,6 +739,8 @@ func processingActionSuggestion(
 	externalResultUnresolved bool,
 ) string {
 	switch run.ErrorCode {
+	case AudioReusedExistingArtifactCode:
+		return "重取的音频与已完成成果内容一致，已复用现有成果；无需重复加工。"
 	case AudioDurationUnresolvedCode:
 		return "两次获取的音频实测时长均明显短于节目标注，已暂停；请确认来源完整后重新检查。"
 	case AudioDurationSuspiciousCode:

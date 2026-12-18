@@ -60,6 +60,8 @@ const (
 	AudioErrorReadyFileInvalid   = "audio_ready_file_invalid"
 	AudioErrorReadyFileMismatch  = "audio_ready_file_digest_mismatch"
 	AudioErrorBadContentRepeated = "audio_bad_content_repeated"
+	// AudioReusedExistingArtifactCode 预检查运行因内容一致复用既有成果而收尾。
+	AudioReusedExistingArtifactCode = "audio_reused_existing_artifact"
 )
 
 // ReadyAudio is the process-local handoff to transcription and processing.
