@@ -35,7 +35,7 @@ func TestServiceAnswersThroughSeparatedSearchAndReadOnlyFinalExecutions(
 				"resources":[
 					{
 						"title":"Codex SDK guide",
-						"url":"https://developers.openai.com/codex/sdk/",
+						"url":"https://developers.openai.com/codex/sdk/","original_read":true,"quote":"Published technical guidance.",
 						"relevance":"Official SDK behavior"
 					},
 					{
@@ -135,6 +135,7 @@ func TestServiceDegradesWithoutTranscriptAndExcludesPrivateNoteByDefault(
 		},
 	}
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{
 			result: json.RawMessage(
 				`{"resources":[],"conflicts":[],"limitations":["没有外部来源"]}`,
@@ -187,6 +188,7 @@ func TestServiceKeepsTheSelectedExcerptWhenCroppingLargeContext(t *testing.T) {
 		},
 	}
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{
 			result: json.RawMessage(
 				`{"resources":[],"conflicts":[],"limitations":[]}`,
@@ -211,9 +213,10 @@ func TestServiceKeepsTheSelectedExcerptWhenCroppingLargeContext(t *testing.T) {
 	}
 
 	requests := runtime.Requests()
-	require.Len(t, requests, 2)
+	require.Len(t, requests, 3)
 	require.GreaterOrEqual(t, strings.Count(requests[0].Prompt, selected), 2)
 	require.GreaterOrEqual(t, strings.Count(requests[1].Prompt, selected), 2)
+	require.GreaterOrEqual(t, strings.Count(requests[2].Prompt, selected), 2)
 	require.Less(t, utf8.RuneCountInString(requests[0].Prompt), 220_000)
 }
 
@@ -285,11 +288,12 @@ func TestServiceFiltersModelControlledLinksOutsideTheValidatedSourceAppendix(
 		},
 	}
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{
 			result: json.RawMessage(`{
 				"resources":[{
 					"title":"Official [guide](http://127.0.0.1/title)",
-					"url":"https://example.com/reference",
+					"url":"https://example.com/reference","original_read":true,"quote":"Published technical guidance.",
 					"relevance":"See https://private.example/?token=secret"
 				}],
 				"conflicts":["Read [private](http://127.0.0.1/conflict)"],
@@ -348,6 +352,7 @@ func TestServiceFailsClosedWhenAnswerHasNoVerifiableCitation(t *testing.T) {
 		},
 	}
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{
 			result: json.RawMessage(
 				`{"resources":[],"conflicts":[],"limitations":[]}`,
@@ -466,6 +471,7 @@ func TestServicePreservesPartialAnswerAndReportsTerminalFailure(t *testing.T) {
 		},
 	}
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{
 			result: json.RawMessage(
 				`{"resources":[],"conflicts":[],"limitations":[]}`,
@@ -817,3 +823,6 @@ func TestInterruptedAnswerRetryRequiresVisibleBody(t *testing.T) {
 	require.Contains(t, message, "另计费用")
 	require.True(t, retry)
 }
+
+// A local check that found no complete quote leaves research in charge.
+var episodeQuoteMiss = fakeExecution{result: json.RawMessage(`{"local_quotes":[]}`)}

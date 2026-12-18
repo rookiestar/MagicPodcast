@@ -478,3 +478,19 @@ func TestMissingReceiptIsNotOrdinaryRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 200000, b.Pending)
 }
+
+func TestEpisodeCoverageDoesNotReserveAPIGrant(t *testing.T) {
+	r, s := setup(t)
+	r.API = func(context.Context, api.Input, int64, func(string) error) (api.Result, error) {
+		t.Fatal("local evidence check used API")
+		return api.Result{}, nil
+	}
+	task := Task{ID: "question", Grant: s.Grant, Dispatch: r.Run, Authorized: s.Input.Authorized,
+		InputBound: func(codexruntime.ExecutionRequest) int64 { return s.InputLimit }}
+	require.Empty(t, r.Policy(s).Check(r.now(), r.Ledger, s, "api"))
+	_, err := task.Execute(ctx, EpisodeCoverageStep, s.Input.ExecutionRequest, *s.Input.Selection, false, s.OutputLimit, nil)
+	require.NoError(t, err)
+	var count int64
+	require.NoError(t, r.Ledger.DB.Table("ai_attempts").Count(&count).Error)
+	require.Zero(t, count)
+}

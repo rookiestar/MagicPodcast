@@ -123,7 +123,7 @@ func newAnswerCitationGate(
 
 // A source number can be split across streamed chunks, including after a
 // previously valid citation. Hold only a possible unfinished source marker.
-func (g *answerCitationGate) checkedPersonaChunk(value string) string {
+func (g *answerCitationGate) checkedSourceChunk(value string) string {
 	value = g.citationTail + value
 	g.citationTail = ""
 	for _, match := range personaSourceNumber.FindAllStringSubmatch(value, -1) {
@@ -160,9 +160,7 @@ func (g *answerCitationGate) Write(value string) string {
 	if value == "" || g.tooLarge || g.invalidSource || !g.hasEvidence {
 		return ""
 	}
-	if g.persona {
-		value = g.checkedPersonaChunk(value)
-	}
+	value = g.checkedSourceChunk(value)
 	if g.open {
 		return value
 	}

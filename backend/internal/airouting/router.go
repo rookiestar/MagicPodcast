@@ -35,6 +35,7 @@ type Router struct {
 }
 type Step struct {
 	pilotChannel            string
+	subscriptionOnly        bool
 	Persona                 bool
 	ID                      string
 	Grant                   string
@@ -218,7 +219,7 @@ func (r *Router) Run(ctx context.Context, s Step) (out Outcome, err error) {
 		}
 	}()
 	out.Reason = r.Policy(s).Check(r.now(), r.Ledger, s, "api")
-	if r.API == nil {
+	if r.API == nil || s.subscriptionOnly {
 		out.Reason = "disabled"
 	}
 	if s.pilotChannel != "subscription" && out.Reason == "" {

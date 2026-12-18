@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"magicpodcast/internal/contentsearch"
 )
@@ -463,7 +464,12 @@ func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen 
 			return false
 		}
 	}
-	if !claimPolarityMatches(utterance, claim, core, coreStart) {
+	// A complete sentence can contain clauses of opposite polarity. A
+	// verbatim match preserves both, even after a separate introduction.
+	verbatim := sentenceStart(utterance, quoteStart) == quoteStart &&
+		sentenceEnd(utterance, quoteStart) == quoteEnd &&
+		string(utterance[quoteStart:quoteEnd]) == string(claim)
+	if !verbatim && !claimPolarityMatches(utterance, claim, core, coreStart) {
 		return false
 	}
 	// A time-qualified first-person stance cannot back a claim that drops the
@@ -473,6 +479,13 @@ func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen 
 		return false
 	}
 	return true
+}
+
+// Multi-clause claims may carry negation in a different clause from
+// the quote. Permit exact restatements with equivalent limiting phrases.
+func alignedClauses(utterance, claim string) bool {
+	normalize := strings.NewReplacer("那只是", "只限于", "只是", "只限于")
+	return strings.ContainsAny(utterance, "，,；") && normalize.Replace(utterance) == normalize.Replace(claim)
 }
 
 // claimPolarityMatches compares the conclusion's polarity with the utterance
@@ -489,6 +502,26 @@ func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen 
 func claimPolarityMatches(utterance, claim, core []rune, coreStart int) bool {
 	clauseNegations := countNegations(string(utterance[clauseStart(utterance, coreStart):clauseEnd(utterance, coreStart)]))
 	claimTotal := countNegations(string(claim)) % 2
+	// Check that the conclusion has not promoted a negated neighbouring
+	// clause to an affirmative even if the model quoted a different clause.
+	for _, c := range strings.FieldsFunc(string(utterance), func(r rune) bool { return strings.ContainsRune("，,；。", r) }) {
+		if countNegations(c)%2 == 0 {
+			continue
+		}
+		span := longestSharedSpan([]rune(c), claim)
+		if span.end-span.start < 4 {
+			continue
+		}
+		anchor := []rune(c)[span.start:span.end]
+		local, _ := scanBack([]rune(c), span.start)
+		stated, _ := scanBack(claim, indexRunes(claim, anchor))
+		if stated%2 != local%2 {
+			return false
+		}
+	}
+	if claimTotal != clauseNegations%2 && alignedClauses(string(utterance), string(claim)) {
+		return true
+	}
 	coreAt := indexRunes(claim, core)
 	if coreAt < 0 {
 		return claimTotal == clauseNegations%2
@@ -635,6 +668,11 @@ func (g *personaStanceGate) Write(delta string) string {
 		if cut < 0 {
 			break
 		}
+		// Keep closing quotation marks attached to the sentence, even
+		// when the following citation is delivered in a later delta.
+		for cut < len(g.pending) && strings.ContainsRune("”’」』\"", g.pending[cut]) {
+			cut++
+		}
 		lineBreak := g.pending[cut-1] == '\n'
 		// A citation marker that trails the sentence-final punctuation ("结论。")
 		// belongs to that sentence: pull it into the verified span instead of
@@ -667,6 +705,22 @@ func (g *personaStanceGate) Flush() string {
 	return g.verifySentence(sentence)
 }
 
+var publicationPrefix = regexp.MustCompile(`^\s*(?:在|于)?([0-9]{4})\s*年\s*([0-9]{1,2})\s*月\s*([0-9]{1,2})\s*日[，,、：:\s]`)
+
+// Only a verified publication prefix is metadata. Numbers in the claim
+// itself must still occur in the cited utterance.
+func withoutPublicationPrefix(h contentsearch.Hit, s string) string {
+	m := publicationPrefix.FindStringSubmatch(s)
+	if len(m) == 0 {
+		return s
+	}
+	d, err := time.Parse("2006年1月2日", m[1]+"年"+m[2]+"月"+m[3]+"日")
+	if err == nil && d.Format("2006-01-02") == h.PublishedAt {
+		return s[len(m[0]):]
+	}
+	return s
+}
+
 func (g *personaStanceGate) verifySentence(sentence string) string {
 	if strings.Contains(sentence, personaInferenceMark) {
 		return sentence
@@ -679,7 +733,7 @@ func (g *personaStanceGate) verifySentence(sentence string) string {
 		}
 		// Every cited utterance must support the sentence; one contradiction
 		// withholds it even when another citation happens to agree.
-		if !sentenceGroundedInSource(g.hits[n-1].Text, bare) {
+		if !sentenceGroundedInSource(g.hits[n-1].Text, withoutPublicationPrefix(g.hits[n-1], bare)) {
 			if strings.HasSuffix(sentence, "\n") {
 				return personaWithheldNotice + "\n"
 			}
@@ -688,4 +742,15 @@ func (g *personaStanceGate) verifySentence(sentence string) string {
 	}
 	// Uncited sentences are outside deterministic reach and stay released.
 	return sentence
+}
+
+func comparisonCitationsComplete(text string, hits []contentsearch.Hit) bool {
+	episodes := map[uint]bool{}
+	for _, m := range stanceLibraryCitation.FindAllStringSubmatch(text, -1) {
+		n, err := strconv.Atoi(m[1])
+		if err == nil && n > 0 && n <= len(hits) {
+			episodes[hits[n-1].EpisodeID] = true
+		}
+	}
+	return len(episodes) >= 2
 }

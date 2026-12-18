@@ -370,3 +370,68 @@ func TestFailedEarlyQuotationCancelsTheSemanticRequest(t *testing.T) {
 		t.Fatal("semantic lookup continued after the preview lost its source")
 	}
 }
+
+func TestAnchoredTranscriptPreviewPrecedesSemanticSearch(t *testing.T) {
+	for _, tc := range []struct {
+		name, query string
+		compare     bool
+		wantEarly   bool
+	}{
+		{"two matched terms", "他为什么反对长期靠加班？", false, true},
+		{"single common term", "加班", false, false},
+		{"comparison waits for ranking", "他为什么反对长期靠加班？", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("/tmp", "mp-preview-")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			path := filepath.Join(dir, "s")
+			local, err := net.Listen("unix", path)
+			require.NoError(t, err)
+			defer local.Close()
+			person := uint(42)
+			rows := []searchRow{
+				{ContentSearchFragment: models.ContentSearchFragment{ID: 1, EpisodeID: 5, PersonID: &person, SourceKind: SourceTranscript, AttributionStatus: "confirmed", Text: "长期靠加班堆产出会把团队拖垮。"}, ReliableAttribution: true},
+				{ContentSearchFragment: models.ContentSearchFragment{ID: 2, EpisodeID: 5, PersonID: &person, SourceKind: SourceTranscript, AttributionStatus: "confirmed", Text: "加班并不是唯一出路。"}, ReliableAttribution: true},
+			}
+			for i := range rows {
+				rows[i].Tokens = tokenString(tokenize(rows[i].Text))
+			}
+			previewed := make(chan uint, 1)
+			probed := make(chan bool, 1)
+			go func() {
+				client, err := local.Accept()
+				if err != nil {
+					return
+				}
+				defer client.Close()
+				_ = client.SetDeadline(time.Now().Add(time.Second))
+				var payload map[string]any
+				if json.NewDecoder(client).Decode(&payload) != nil {
+					return
+				}
+				probed <- len(previewed) > 0
+				_ = json.NewEncoder(client).Encode(semanticReply{
+					Generation: "test", Scores: map[string]float64{
+						hashText(rows[0].Text): .8, hashText(rows[1].Text): .2,
+					},
+				})
+			}()
+			req := Request{Mode: Hybrid, Query: tc.query, CompareEpisodes: tc.compare, AnchorEpisodeID: 5,
+				Filter: Filter{PersonID: &person, SourceKind: SourceTranscript}}
+			var coverage Coverage
+			ordered, err := rankCandidates(context.Background(), rows, req, path, &coverage, func(c candidate) error {
+				previewed <- c.row.ID
+				return nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, "ready", coverage.Semantic)
+			require.Equal(t, tc.wantEarly, <-probed)
+			require.Len(t, ordered, 2)
+			require.Positive(t, ordered[0].vectorRank)
+			if tc.wantEarly {
+				require.EqualValues(t, 1, <-previewed)
+			}
+		})
+	}
+}
