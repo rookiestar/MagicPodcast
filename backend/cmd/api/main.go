@@ -215,8 +215,9 @@ func main() {
 			},
 		)
 		if err != nil {
-			logger.Fatalf("Failed to initialize Feishu Minutes adapter: %v", err)
+			logger.Fatalf("Failed to initialize Feishu minutes adapter: %v", err)
 		}
+		minutesAdapter = minutesAdapter.WithTranscriptParseCompat(cfg.Processing.TranscriptParseCompat)
 		minutesAdapter.SetSynthesis(runtimeAdapter)
 		minutesAdapter.Trial = trial
 		minutesAdapter.SetAudioPlanner(audioStore.PlanAudioParts)

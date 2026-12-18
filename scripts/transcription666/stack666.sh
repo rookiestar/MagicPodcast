@@ -124,6 +124,7 @@ processing:
   audio_source_compat: true
   audio_auto_recovery: true
   audio_duration_check_mode: "block"
+  transcript_parse_compat: true
   audio_root: "$home/audio"
   artifact_root: "$home/artifacts"
   lark_cli: "$worktree/scripts/transcription666/lark-stub.mjs"

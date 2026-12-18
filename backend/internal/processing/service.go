@@ -1262,8 +1262,16 @@ func shouldRestartTranscriptionOnRetry(
 			return true
 		}
 		state, err := decodeFeishuCheckpoint(json.RawMessage(checkpoint.StateJSON))
-		return err != nil || state.Phase != feishuPhaseTranscriptStored ||
-			state.AudioDigest != run.AudioDigest
+		if err != nil || state.AudioDigest != run.AudioDigest {
+			return true
+		}
+		// #672：妙记已存在（分钟身份在案，阶段已过分钟创建）时，排版解析
+		// 失败不重新上传——重试改为重读同一条妙记并按修正后的排版重新解析。
+		minuteExists := strings.TrimSpace(state.MinuteToken) != "" &&
+			(state.Phase == feishuPhaseMinutesCreated ||
+				state.Phase == feishuPhaseMinutesEnrichment ||
+				state.Phase == feishuPhaseTranscriptStored)
+		return !minuteExists
 	case "stored_transcript_unavailable",
 		"stored_summary_unavailable",
 		artifactPublicReadLimitExceededCode,
@@ -1556,7 +1564,14 @@ func (s *Service) RetryProcessingRunWithResolution(
 				return ErrRetryUnsafe
 			}
 			if resetEnrichment {
-				reset, resetErr := resetCopiedFeishuCheckpoint(checkpoint, now)
+				var reset models.ProcessingCheckpoint
+				var resetErr error
+				if source.ErrorCode == transcriptTimelineInvalidCode {
+					// #672：排版失败重读同一条妙记（回退到 minutes_created）。
+					reset, resetErr = resetCopiedFeishuCheckpointForReparse(checkpoint, now)
+				} else {
+					reset, resetErr = resetCopiedFeishuCheckpoint(checkpoint, now)
+				}
 				if resetErr != nil {
 					return ErrRetryUnsafe
 				}

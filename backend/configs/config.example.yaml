@@ -54,6 +54,9 @@ discovery:
 processing:
   enabled: false
   pipeline_version: "focus-processing-v2"
+  # 逐字稿排版兼容（#672）：已知时间格式归一、缺空行但边界明确时识别新
+  # 说话人区块；无法区分的排版停止发布并引导从已有妙记重新同步。
+  transcript_parse_compat: true
   # 允许缺失、通用或误标的 Content-Type 与无后缀地址继续走「按实际音轨识别」
   # 路径（#667/#668）：下载后在受限媒体工具内探测实际容器与音轨，保存格式按
   # 探测结论落位，完整解码仍在转写规划处把关。false 即恢复严格声明校验。

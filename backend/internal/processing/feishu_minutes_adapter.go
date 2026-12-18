@@ -51,6 +51,7 @@ type ReadyAudioLookup func(
 ) (path string, sha256 string, err error)
 
 type FeishuMinutesAdapter struct {
+	transcriptParseCompat bool
 	Trial      *airouting.Live
 	synthesis  RuntimeAdapter
 	planParts  func(context.Context, string) ([]audioPart, error)
@@ -103,6 +104,14 @@ func NewFeishuMinutesAdapter(
 		adapter.planParts = planAudioParts
 	}
 	return adapter, err
+}
+
+// WithTranscriptParseCompat 开启逐字稿排版兼容（#672）：已知时间格式归一、
+// 缺空行但边界明确时识别新说话人区块；无法区分的排版停止发布。关闭即恢复
+// 严格解析（仅空行分块）。
+func (a *FeishuMinutesAdapter) WithTranscriptParseCompat(enabled bool) *FeishuMinutesAdapter {
+	a.transcriptParseCompat = enabled
+	return a
 }
 
 func newFeishuMinutesAdapterWithRunner(
@@ -587,7 +596,7 @@ func (a *FeishuMinutesAdapter) readMinute(
 	}
 	checkpoint.TranscriptRelativePath = filepath.ToSlash(transcriptRelative)
 	checkpoint.DetailRelativePath = filepath.ToSlash(detailRelative)
-	progress, completeErr := completedFeishuProgress(
+	progress, completeErr := a.completedFeishuProgress(
 		checkpoint,
 		request.PipelineVersion,
 		detail.Summary,
@@ -667,7 +676,7 @@ func (a *FeishuMinutesAdapter) readStoredResult(
 		}
 		summary = parsedDetail.Summary
 	}
-	progress, err := completedFeishuProgress(
+	progress, err := a.completedFeishuProgress(
 		checkpoint,
 		pipelineVersion,
 		summary,
@@ -882,7 +891,7 @@ func progressWithCheckpoint(checkpoint feishuCheckpoint) TranscriptionProgress {
 	}
 }
 
-func completedFeishuProgress(
+func (a *FeishuMinutesAdapter) completedFeishuProgress(
 	checkpoint feishuCheckpoint,
 	pipelineVersion string,
 	summary string,
@@ -920,7 +929,7 @@ func completedFeishuProgress(
 	if err != nil {
 		return progressWithCheckpoint(checkpoint), err
 	}
-	normalizedTranscript, segments, err := normalizeTranscript(string(transcript))
+	normalizedTranscript, segments, err := normalizeTranscript(string(transcript), a.transcriptParseCompat)
 	if err != nil {
 		return progressWithCheckpoint(checkpoint), err
 	}
@@ -1293,7 +1302,7 @@ func (a *FeishuMinutesAdapter) completedProgressFromStoredCore(
 			summary = storedDetail.Summary
 		}
 	}
-	return completedFeishuProgress(
+	return a.completedFeishuProgress(
 		checkpoint,
 		pipelineVersion,
 		summary,
@@ -2380,6 +2389,35 @@ func validFeishuCheckpoint(checkpoint feishuCheckpoint) bool {
 		return false
 	}
 	return true
+}
+
+// resetCopiedFeishuCheckpointForReparse 供排版解析失败的重同步使用：
+// 阶段退回 minutes_created（重读同一条妙记的明细与逐字稿），保留分钟身份
+// 与音频摘要，不重新上传、不新建妙记（#672）。
+func resetCopiedFeishuCheckpointForReparse(
+	checkpoint models.ProcessingCheckpoint,
+	now time.Time,
+) (models.ProcessingCheckpoint, error) {
+	reset, err := resetCopiedFeishuCheckpoint(checkpoint, now)
+	if err != nil {
+		return reset, err
+	}
+	if reset.Adapter != feishuMinutesAdapterName {
+		return reset, nil
+	}
+	state, err := decodeFeishuCheckpoint([]byte(reset.StateJSON))
+	if err != nil {
+		return reset, err
+	}
+	state.Phase = feishuPhaseMinutesCreated
+	encoded, err := encodeFeishuCheckpoint(state)
+	if err != nil {
+		return checkpoint, err
+	}
+	reset.StateJSON = string(encoded)
+	resetHash := sha256.Sum256([]byte(reset.StateJSON))
+	reset.StateHash = hex.EncodeToString(resetHash[:])
+	return reset, nil
 }
 
 func resetCopiedFeishuCheckpoint(

@@ -265,6 +265,9 @@ function setStubTranscript(scenario) {
   const scenarioFile = path.join(stubHome, "scenario.json");
   if (scenario.stubScenario) {
     const spec = { ...scenario.stubScenario };
+    if (typeof spec.transcriptFile === "string" && spec.transcriptFile.startsWith("testdata:")) {
+      spec.transcriptFile = path.join(transcriptsDir, spec.transcriptFile.slice("testdata:".length));
+    }
     if (spec.transcriptFile === undefined) spec.transcriptFile = dest;
     writeFileSync(scenarioFile, JSON.stringify(spec));
   } else {
@@ -342,12 +345,24 @@ async function runScenarioInner(sc, episodeId, evidence) {
     if (existsSync(episodeAudioDir)) {
       tempFiles = readdirSync(episodeAudioDir).filter((f) => f.startsWith(".asset-")).length;
     }
+    let transcriptSpeakers = null;
+    const evidence = episodeEvidence(episodeId);
+    const currentArtifact = evidence.artifacts.find((a) => a.is_current);
+    if (currentArtifact) {
+      try {
+        const res = await apiCall("GET", `/artifact-sets/${currentArtifact.id}/transcript`);
+        const payload = res.json ?? {};
+        const segments = payload.segments ?? payload.timeline?.segments ?? [];
+        transcriptSpeakers = segments.map((seg) => seg.speaker);
+      } catch { transcriptSpeakers = null; }
+    }
     return {
-      ...episodeEvidence(episodeId),
+      ...evidence,
       ...stats,
       transfers,
       downloads: transfers,
       tempFiles,
+      transcriptSpeakers,
       lark: larkCounts().counts,
       larkWrites: larkCounts().writes.length,
       stubState: stubState(),
@@ -613,6 +628,7 @@ async function runScenarioInner(sc, episodeId, evidence) {
       evidence.final = await collect();
       break;
     }
+    case "resync-after-parse-failure":
     case "resync-after-failure": {
       let runId;
       await phase("start", async () => {
@@ -633,14 +649,33 @@ async function runScenarioInner(sc, episodeId, evidence) {
       });
       const newRunId = evidence.phases.at(-1).newRunId;
       await phase("resync-behavior", async () => {
+        // 以重同步起点为基线计增量：首跑的写操作不计入本轮判定。
+        const baseline = larkCounts().counts;
         const { detail } = await poll(async () => {
           const d = await getRun(newRunId);
-          const uploading = larkCounts().counts.driveUpload > 0 || larkCounts().counts.minutesCreate > 0;
-          if (uploading) return { done: true, detail: d, redFlag: "resync 出现了新的上传" };
-          if (runIsTerminal(d.run) || d.run.status === "waiting_external") return { done: true, detail: d };
+          const now = larkCounts().counts;
+          const newUploads = (now.driveUpload ?? 0) - (baseline.driveUpload ?? 0);
+          const newMinutes = (now.minutesCreate ?? 0) - (baseline.minutesCreate ?? 0);
+          if (newUploads > 0 || newMinutes > 0) {
+            return { done: true, detail: d, redFlag: "resync 出现了新的上传/新建" };
+          }
+          if (runIsTerminal(d.run) || d.run.status === "waiting_external") {
+            return { done: true, detail: d };
+          }
           return { done: false };
         }, { timeoutMs: 60000, label: "resync behavior" });
-        return { status: detail.run.status, redFlag: detail.redFlag ?? null };
+        return { status: detail.run.status, errorCode: detail.run.error_code,
+                 redFlag: detail.redFlag ?? null };
+      });
+      // 给重读留出推进时间（进入 waiting_external 即证明已重读），再收尾取消。
+      await phase("resync-settle", async () => {
+        await poll(async () => {
+          const d = await getRun(newRunId);
+          if (runIsTerminal(d.run) || d.run.status === "waiting_external" ||
+              d.run.current_step === "transcription") return { done: true, detail: d };
+          return { done: false };
+        }, { timeoutMs: 45000, label: "resync settle" });
+        return {};
       });
       await phase("cleanup-cancel", async () => { await cancelRun(newRunId); return {}; });
       evidence.final = await collect();
@@ -660,7 +695,8 @@ function compareExpect(sc, ev) {
   const actual = {};
   // resync 场景的核心断言是「首次失败 + 重同步零新增写入」：
   // 终态/错误码对照 first run，而非被清理取消的 resync run。
-  const useFirst = sc.action === "resync-after-failure";
+  const useFirst = sc.action === "resync-after-failure" ||
+    sc.action === "resync-after-parse-failure";
   const lastRun = ev.final?.runs?.at(-1) ?? {};
   const refRuns = useFirst ? [] : ev.final?.runs;
   actual.terminal = refRuns?.length ? lastRun.status : (ev.first?.status ?? null);
@@ -730,6 +766,15 @@ function compareExpect(sc, ev) {
     const redFlag = ev.phases?.find((p) => p.name === "resync-behavior")?.redFlag ?? null;
     check("resyncNoNewWrites", "无新增上传/新建", redFlag === null, redFlag);
   }
+  if (exp.firstErrorCode !== undefined) {
+    check("firstErrorCode", exp.firstErrorCode, ev.first?.errorCode === exp.firstErrorCode,
+      ev.first?.errorCode ?? null);
+  }
+  if (exp.transcriptSegments !== undefined) {
+    const speakers = ev.final?.transcriptSpeakers;
+    check("transcriptSegments", JSON.stringify(exp.transcriptSegments),
+      JSON.stringify(speakers) === JSON.stringify(exp.transcriptSegments), JSON.stringify(speakers));
+  }
   if (exp.tempCleaned !== undefined) {
     check("tempCleaned", "失败后无 .asset-* 临时文件残留",
       (ev.final?.tempFiles ?? 0) === 0, ev.final?.tempFiles ?? null);
@@ -737,6 +782,10 @@ function compareExpect(sc, ev) {
   if (exp.retryUploads !== undefined) {
     const uploads = ev.final?.lark?.driveUpload ?? 0;
     check("retryUploads", exp.retryUploads, uploads === exp.retryUploads, uploads);
+  }
+  if (exp.resyncReadsAtLeast !== undefined) {
+    const reads = ev.final?.lark?.minutesDetail ?? 0;
+    check("resyncReadsAtLeast", exp.resyncReadsAtLeast, reads >= exp.resyncReadsAtLeast, reads);
   }
   if (exp.retryReadsAtLeast !== undefined) {
     const reads = ev.final?.lark?.minutesDetail ?? 0;

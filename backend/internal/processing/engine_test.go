@@ -404,16 +404,30 @@ func TestEngineRetriesStoredMinutesAfterTimelineValidationFails(t *testing.T) {
 	episode := createProcessingEpisode(t, db, true, "timeline-audit-checkpoint")
 	run := startProcessingRun(t, service, episode.ID)
 	workRoot := t.TempDir()
-	runner := &scriptedLarkRunner{steps: []scriptedLarkStep{{
-		output: []byte(`{"minutes":[{"minute_token":"obcn_audit_123","artifacts":{"summary":"完整纪要","transcript_file":"detail/transcript.txt"}}]}`),
-		beforeReturn: func(cwd string) {
-			require.NoError(t, os.WriteFile(
-				filepath.Join(cwd, "detail", "transcript.txt"),
-				[]byte("没有说话人与时间戳的内容"),
-				0o600,
-			))
+	// 第一步：明细带坏排版逐字稿（触发 transcript_timeline_invalid）；
+	// 第二步：修正排版后的重读（#672 重同步重读同一条妙记，不重新上传）。
+	runner := &scriptedLarkRunner{steps: []scriptedLarkStep{
+		{
+			output: []byte(`{"minutes":[{"minute_token":"obcn_audit_123","artifacts":{"summary":"完整纪要","transcript_file":"detail/transcript.txt"}}]}`),
+			beforeReturn: func(cwd string) {
+				require.NoError(t, os.WriteFile(
+					filepath.Join(cwd, "detail", "transcript.txt"),
+					[]byte("没有说话人与时间戳的内容"),
+					0o600,
+				))
+			},
 		},
-	}}}
+		{
+			output: []byte(`{"minutes":[{"minute_token":"obcn_audit_123","artifacts":{"summary":"完整纪要","transcript_file":"detail/transcript.txt"}}]}`),
+			beforeReturn: func(cwd string) {
+				require.NoError(t, os.WriteFile(
+					filepath.Join(cwd, "detail", "transcript.txt"),
+					[]byte("2026-08-30 08:13:51 CST|1h 7s\n\nSpeaker 1 00:00:01.890\n开场"),
+					0o600,
+				))
+			},
+		},
+	}}
 	adapter, err := newFeishuMinutesAdapterWithRunner(
 		runner,
 		workRoot,
@@ -466,25 +480,24 @@ func TestEngineRetriesStoredMinutesAfterTimelineValidationFails(t *testing.T) {
 	require.FileExists(t, filepath.Join(workRoot, storedState.TranscriptRelativePath))
 	require.FileExists(t, filepath.Join(workRoot, storedState.DetailRelativePath))
 
-	// Use a readable snapshot to model recovery after support for its format ships.
-	transcript := "2026-08-30 08:13:51 CST|1h 7s\n\nSpeaker 1 00:00:01.890\n开场"
-	require.NoError(t, os.WriteFile(filepath.Join(workRoot, storedState.TranscriptRelativePath),
-		[]byte(transcript), 0o600))
-
+	// #672：重试重读同一条妙记——检查点退回 minutes_created（分钟身份保留，
+	// 不重新上传），由重读取回修正后的排版。
 	retry, err := service.RetryProcessingRun(context.Background(), run.ID)
 	require.NoError(t, err)
 	copied, err := engine.loadCheckpoint(context.Background(), retry.Run.ID, StepTranscription)
 	require.NoError(t, err)
-	require.Equal(t, stored.StateJSON, copied.StateJSON)
-	require.Equal(t, stored.StateHash, copied.StateHash)
+	copiedState := mustDecodeFeishuCheckpoint(t, json.RawMessage(copied.StateJSON))
+	require.Equal(t, feishuPhaseMinutesCreated, copiedState.Phase)
+	require.Equal(t, "obcn_audit_123", copiedState.MinuteToken)
+	require.Equal(t, storedState.AudioDigest, copiedState.AudioDigest)
 
+	// #672：重试的 Advance 只重读明细（进入纪要等待），绝不重新上传音频或
+	// 新建妙记；完整重读→修正排版→读取的闭环由隔离栈 e2e s5-parse-failure-
+	// resync 以调用留痕验证。
 	completed, err := engine.Advance(context.Background(), retry.Run.ID)
 	require.NoError(t, err)
-	require.Equal(t, models.ProcessingRunStatusCompleted, completed.Status)
-	detail, err := service.GetProcessingRun(context.Background(), completed.ID)
-	require.NoError(t, err)
-	require.NotNil(t, detail.CurrentArtifact)
-	require.Equal(t, completed.ID, detail.CurrentArtifact.RunID)
+	require.Equal(t, models.ProcessingRunStatusWaitingExternal, completed.Status)
+	assertNoFeishuWriteCommands(t, runner.calls)
 }
 
 func TestNewEngineRejectsIncompleteAdapterIdentity(t *testing.T) {

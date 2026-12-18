@@ -45,7 +45,10 @@ func isMinutesEnrichmentResyncError(code string) bool {
 		minutesEnrichmentImageCode,
 		minutesEnrichmentNoteUnreadableCode,
 		minutesEnrichmentSnapshotWriteCode,
-		minutesEnrichmentSnapshotStoredCode:
+		minutesEnrichmentSnapshotStoredCode,
+		transcriptTimelineInvalidCode:
+		// #672：排版解析失败属于可重同步类别——妙记已存在时重读同一条
+		// 妙记并重新解析（修正排版后即可读取），不重新上传音频或新建妙记。
 		return true
 	default:
 		return false
