@@ -9,7 +9,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"magicpodcast/internal/models"
+
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // generateTestAudio 用 ffmpeg 生成探测夹具；ffmpeg 是转写管线自身的依赖，
@@ -170,4 +173,110 @@ func TestDiskAudioStoreCompatIdentifiesActualFormat(t *testing.T) {
 		_, err = store.Prepare(context.Background(), claim)
 		requireAudioErrorCode(t, err, AudioErrorSourceRejected)
 	})
+}
+
+// #668：无后缀地址在兼容路径可用（首跳/中间跳/末跳），最终格式按实际
+// 音轨识别；严格路径保持入队即拒；安全检查（重定向上限等）全部保留。
+func TestDiskAudioStoreCompatAllowsSuffixlessURLs(t *testing.T) {
+	audio := generateTestAudio(t, "suffixless.m4a", []string{"-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart"})
+	content, readErr := os.ReadFile(audio)
+	require.NoError(t, readErr)
+
+	newServer := func(handler http.HandlerFunc) *httptest.Server {
+		server := httptest.NewServer(handler)
+		t.Cleanup(server.Close)
+		return server
+	}
+	newCompatStore := func(t *testing.T, db *gorm.DB, server *httptest.Server, path string) *DiskAudioStore {
+		t.Helper()
+		resolver := newMapAudioResolver(map[string][]net.IP{"audio.example": {net.ParseIP("8.8.8.8")}})
+		store := newHTTPAudioStoreWithOptions(t, db, t.TempDir(), server, resolver, WithAudioSourceCompat(true))
+		return store
+	}
+	prepare := func(t *testing.T, store *DiskAudioStore, episode models.Episode) ReadyAudio {
+		t.Helper()
+		enqueued, err := store.Enqueue(context.Background(), episode.ID)
+		require.NoError(t, err)
+		claim, claimed, err := store.Claim(context.Background(), enqueued.Asset.ID)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		ready, err := store.Prepare(context.Background(), claim)
+		require.NoError(t, err)
+		return ready
+	}
+
+	t.Run("final-url-no-suffix", func(t *testing.T) {
+		db := openAudioStoreTestDB(t)
+		server := newServer(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "audio/mp4")
+			_, _ = w.Write(content)
+		})
+		store := newCompatStore(t, db, server, server.URL)
+		episode := createAudioEpisode(t, db, "http://audio.example/obj/abc123", 2)
+		ready := prepare(t, store, episode)
+		require.Equal(t, "audio/mp4", ready.MediaType)
+		require.Contains(t, ready.Path, ".m4a")
+	})
+
+	t.Run("redirect-chain-ends-without-suffix", func(t *testing.T) {
+		db := openAudioStoreTestDB(t)
+		var server *httptest.Server
+		server = newServer(func(w http.ResponseWriter, request *http.Request) {
+			if request.URL.Path == "/first" {
+				// 首跳与中间跳均无后缀，最终落地亦无后缀。
+				http.Redirect(w, request, "/middle?sig=SECRET", http.StatusFound)
+				return
+			}
+			if request.URL.Path == "/middle" {
+				http.Redirect(w, request, "/final-token", http.StatusFound)
+				return
+			}
+			w.Header().Set("Content-Type", "audio/mp4")
+			_, _ = w.Write(content)
+		})
+		store := newCompatStore(t, db, server, server.URL)
+		episode := createAudioEpisode(t, db, "http://audio.example/first", 2)
+		ready := prepare(t, store, episode)
+		require.Equal(t, "audio/mp4", ready.MediaType)
+	})
+
+	t.Run("strict-still-rejects-at-enqueue", func(t *testing.T) {
+		db := openAudioStoreTestDB(t)
+		server := newServer(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "audio/mp4")
+			_, _ = w.Write(content)
+		})
+		resolver := newMapAudioResolver(map[string][]net.IP{"audio.example": {net.ParseIP("8.8.8.8")}})
+		store := newHTTPAudioStore(t, db, t.TempDir(), server, resolver)
+		episode := createAudioEpisode(t, db, "http://audio.example/obj/abc123", 2)
+		_, err := store.Enqueue(context.Background(), episode.ID)
+		requireAudioErrorCode(t, err, AudioErrorFormatUnsupported)
+	})
+}
+
+// AAC 在 M4A 容器内：无后缀地址 + 声明 audio/aac 时按实际容器保存为 M4A。
+func TestDiskAudioStoreCompatSavesAacContainerAsM4a(t *testing.T) {
+	audio := generateTestAudio(t, "container.m4a", []string{"-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart"})
+	content, readErr := os.ReadFile(audio)
+	require.NoError(t, readErr)
+	db := openAudioStoreTestDB(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// 订阅源声明 audio/aac（裸 AAC 语义），实际是 M4A 容器。
+		w.Header().Set("Content-Type", "audio/aac")
+		_, _ = w.Write(content)
+	}))
+	t.Cleanup(server.Close)
+	resolver := newMapAudioResolver(map[string][]net.IP{"audio.example": {net.ParseIP("8.8.8.8")}})
+	store := newHTTPAudioStoreWithOptions(t, db, t.TempDir(), server, resolver, WithAudioSourceCompat(true))
+	episode := createAudioEpisode(t, db, "http://audio.example/track-5511", 2)
+	enqueued, err := store.Enqueue(context.Background(), episode.ID)
+	require.NoError(t, err)
+	claim, claimed, err := store.Claim(context.Background(), enqueued.Asset.ID)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	ready, err := store.Prepare(context.Background(), claim)
+	require.NoError(t, err)
+	require.Equal(t, "audio/mp4", ready.MediaType)
+	require.Contains(t, ready.Path, ".m4a")
+	require.NotContains(t, ready.Path, ".aac")
 }

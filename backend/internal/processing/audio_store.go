@@ -662,10 +662,12 @@ func (s *DiskAudioStore) Prepare(
 		failure := newAudioStoreError(code, fmt.Sprintf("audio source returned HTTP %d", response.StatusCode), retryable)
 		return ReadyAudio{}, s.failPreparation(ctx, claim, audioFailureAt(failure, response.Request.URL))
 	}
-	extension, err := audioExtension(response.Request.URL)
-	if err != nil {
-		return ReadyAudio{}, s.failPreparation(ctx, claim, audioFailureAt(err, response.Request.URL))
+	extension, extErr := audioExtension(response.Request.URL)
+	if extErr != nil && !s.sourceCompat {
+		return ReadyAudio{}, s.failPreparation(ctx, claim, audioFailureAt(extErr, response.Request.URL))
 	}
+	// #668：兼容路径允许最终地址无后缀——extension 此时为空占位，
+	// 由下载后的实际音轨识别覆盖；识别失败按可区分类别拒绝。
 	var mediaType string
 	declaredContentType := response.Header.Get("Content-Type")
 	if s.sourceCompat {
@@ -988,7 +990,9 @@ func (s *DiskAudioStore) loadAndValidateEpisode(
 	if err != nil {
 		return models.Episode{}, "", err
 	}
-	if _, err := audioExtension(sourceURL); err != nil {
+	if _, err := audioExtension(sourceURL); err != nil && !s.sourceCompat {
+		// #668：兼容路径允许无后缀/未登记后缀地址——安全检查照常执行，
+		// 最终格式由下载后的实际音轨识别决定；严格路径保持旧行为。
 		return models.Episode{}, "", err
 	}
 	sourceURL.Fragment = ""
@@ -1061,7 +1065,9 @@ func (s *DiskAudioStore) validateRemoteURL(
 	if err != nil {
 		return nil, err
 	}
-	if _, err := audioExtension(parsed); err != nil {
+	if _, err := audioExtension(parsed); err != nil && !s.sourceCompat {
+		// #668：兼容路径每一跳仍执行协议/凭据/端口/受限主机/解析目标检查，
+		// 仅不再以后缀拒绝；严格路径保持旧行为。
 		return nil, err
 	}
 	return s.safeHostIPs(ctx, parsed.Hostname())
