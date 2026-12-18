@@ -9,6 +9,7 @@ export { singleParam, positiveID, episodeIDFromHref, episodeHref } from "./navig
 const CHANGE = "magicpodcast-navigation";
 const BEFORE = "magicpodcast-before-navigation";
 const STATE = "magicpodcastNavigation";
+export const SEARCH_EXPANSION_KEY = "magicpodcastSearchExpansion";
 
 type Entry = {
   index: number;
@@ -155,7 +156,16 @@ export function closeTo(href: string) {
 
 export function readSearchReturnKey(href: string) {
   const entry: Entry | undefined = window.history.state?.[STATE];
-  return entry?.href === href ? entry.searchReturn?.key : undefined;
+  if (entry?.href === href && entry.searchReturn) return entry.searchReturn.key;
+  // When the original entry was evicted, Next replaces the detail entry and
+  // drops its custom history fields. Use the same pending return as scroll restoration.
+  return pendingEpisodeReturn?.href === href ? pendingEpisodeReturn.search?.key : undefined;
+}
+
+export function readSearchExpansion() {
+  const pending = pendingEpisodeReturn;
+  if (pending?.href === locationHref() && pending.search) return pending.search.expansion;
+  return window.history.state?.[SEARCH_EXPANSION_KEY];
 }
 
 export function rememberSearchReturnKey(key: string) {
@@ -276,7 +286,15 @@ export function normalizeEpisodeQuery() {
 export type EpisodeRoute = ReturnType<typeof parseEpisodeRoute>;
 
 
-export type EpisodeOrigin = { episodeID: number; href: string; scrollY: number; triggerID: string; index: number; containers?: Array<{ levels: number; top: number; left: number }> };
+export type EpisodeOrigin = {
+  episodeID: number;
+  href: string;
+  scrollY: number;
+  triggerID: string;
+  index: number;
+  search?: { key: string; expansion: unknown };
+  containers?: Array<{ levels: number; top: number; left: number }>;
+};
 const ORIGIN = "magicpodcastEpisodeOrigin";
 let pendingEpisodeOrigin: EpisodeOrigin | undefined;
 let pendingEpisodeReturn: EpisodeOrigin | undefined;
@@ -295,6 +313,10 @@ export function rememberEpisodeOrigin(episodeID: number, triggerID: string) {
     if (parent.scrollTop || parent.scrollLeft) containers.push({ levels, top: parent.scrollTop, left: parent.scrollLeft });
   }
   const origin: EpisodeOrigin = { episodeID, href, scrollY: window.scrollY, triggerID, index: entry.index, containers };
+  const searchKey = readSearchReturnKey(href);
+  if (searchKey) {
+    origin.search = { key: searchKey, expansion: window.history.state[SEARCH_EXPANSION_KEY] };
+  }
   pendingEpisodeOrigin = origin;
   const sourceEntry = entry.searchReturn
     ? { ...entry, searchReturn: { ...entry.searchReturn, origin } }
@@ -317,6 +339,34 @@ export function readEpisodeOrigin(episodeID: number | null): EpisodeOrigin | und
 
 export function episodeOriginIsPrevious(origin: EpisodeOrigin) {
   return window.history.state?.[STATE]?.previous === origin.href;
+}
+
+// Detail tabs and related episodes push entries. Return to the original search
+// entry in one traversal so the drawer, expansion and scroll state stay together.
+export function returnToSearchOrigin(origin: EpisodeOrigin) {
+  const entry: Entry | undefined = window.history.state?.[STATE];
+  if (!origin.search || entry?.href !== locationHref()) return false;
+  const distance = entry.index - origin.index;
+  if (distance < 1) return false;
+
+  // history.length includes forward entries and cannot prove the source is
+  // still reachable. Browsers without the Navigation API use the cached return.
+  const { navigation } = window as Window & {
+    navigation?: {
+      currentEntry: Pick<NavigationHistoryEntry, "index"> | null;
+      entries(): Array<Pick<NavigationHistoryEntry, "index" | "url">>;
+    };
+  };
+  if (!navigation?.currentEntry) return false;
+  const sourceIndex = navigation.currentEntry.index - distance;
+  const source = navigation.entries().find((item) => item.index === sourceIndex);
+  if (source?.url !== new URL(origin.href, window.location.origin).href) return false;
+  if (approve(origin.href)) {
+    approvedPopHref = origin.href;
+    window.history.go(-distance);
+  }
+  // A rejected navigation is handled too. Never fall through to router.replace.
+  return true;
 }
 
 export function queueEpisodeReturn(origin: EpisodeOrigin) {

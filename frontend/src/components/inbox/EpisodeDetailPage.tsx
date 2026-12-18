@@ -13,6 +13,7 @@ import {
   attachEpisodeOrigin,
   closeTo,
   readEpisodeOrigin,
+  returnToSearchOrigin,
   episodeOriginIsPrevious,
   queueEpisodeReturn,
   navigate,
@@ -126,6 +127,7 @@ export default function EpisodeDetailPage() {
       discoveryParams.size ? `?${discoveryParams.toString()}` : ""
     }`;
     const origin = readEpisodeOrigin(route.id);
+    if (origin && returnToSearchOrigin(origin)) return;
     const target = origin?.href ?? (
       from === "discovery"
         ? discoveryTarget
@@ -137,7 +139,7 @@ export default function EpisodeDetailPage() {
               ? "/search"
               : "/inbox");
     // Approval is performed before Next unmounts the editor.
-    if (origin && episodeOriginIsPrevious(origin)) {
+    if (origin && !origin.search && episodeOriginIsPrevious(origin)) {
       if (closeTo(target)) queueEpisodeReturn(origin);
     } else if (navigate(target, { replace: true })) {
       if (origin) queueEpisodeReturn(origin);
