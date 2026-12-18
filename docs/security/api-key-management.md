@@ -22,8 +22,9 @@
 ## 注入链
 
 - 普通启动：`scripts/start.sh` → source `scripts/load-api-keys.sh` → 导出 `MAGICPODCAST_LLM_API_KEY` → screen/nohup 拉起 `backend/api`。
-- 滚动发布：`scripts/release.sh` → 同一加载器 → `rolling-production.mjs`（继承环境）→ spawn `.magicpodcast-releases/<id>/backend.api`。
-- supervisor 恢复、launchd 启动（`production-startup.sh`）最终都收敛到上述两条链。
+- 滚动发布与 supervisor 恢复：`rolling-production.mjs` 的 `startPair()` 在 spawn `backend.api` 前经 `backendEnvWithApiKey()` 直接读取密钥文件注入（bash 加载器的导出无法从子进程传回 Node 父进程，故在 Node 侧统一加载；前端进程不注入）。
+- 手动 `release.sh --prepare` 构建/非滚动路径：`scripts/release.sh` 与 `scripts/start.sh` 均 source 加载器兜底。
+- launchd 启动（`production-startup.sh`）收敛到 supervisor/上述链路。
 - `MAGICPODCAST_SKIP_DOTENV=1` 的隔离栈：自行 `export MAGICPODCAST_LLM_API_KEY=$(cat "$MAGICPODCAST_API_KEY_FILE")` 或 source 加载器后指定 dev 文件。
 
 加载器规则：已显式导出则不覆盖；文件须为普通文件、0400/0600、≤4096 字节、无内部空白；不满足则拒绝加载并继续启动（密钥视为未配置）。

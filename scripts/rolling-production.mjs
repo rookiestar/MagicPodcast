@@ -199,6 +199,31 @@ async function identify(port, cwd, executable) {
   return identity ? { pid, identity } : null;
 }
 
+// 生产密钥只经环境变量进入后端进程（与 scripts/load-api-keys.sh 同规则）：
+// 普通文件、0400/0600、≤4096 字节、trim 后非空且无内部空白。滚动发布与
+// supervisor 恢复都直接从本进程 spawn backend.api，bash 加载器（start.sh /
+// release.sh 子进程）的导出无法传回本父进程，故在此统一注入。前端进程不注入。
+async function backendEnvWithApiKey(baseEnv) {
+  const childEnv = { ...baseEnv };
+  if (childEnv.MAGICPODCAST_LLM_API_KEY) return childEnv;
+  const home = process.env.HOME;
+  const file = process.env.MAGICPODCAST_API_KEY_FILE
+    || (home ? join(home, '.config', 'magicpodcast', 'llm-api-key') : '');
+  if (!file) return childEnv;
+  try {
+    const info = await lstat(file);
+    if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size <= 0 || info.size > 4096) {
+      return childEnv;
+    }
+    const key = (await readFile(file, 'utf8')).trim();
+    if (!key || /\s/.test(key)) return childEnv;
+    childEnv.MAGICPODCAST_LLM_API_KEY = key;
+  } catch {
+    // 文件缺失或不可读时按未配置处理，不阻塞启动
+  }
+  return childEnv;
+}
+
 async function startPair(pair, { activate = false } = {}) {
   if (isLegacy(pair)) throw new Error('Legacy process must already be running to bootstrap');
   const stage = stageDir(pair);
@@ -220,7 +245,7 @@ async function startPair(pair, { activate = false } = {}) {
   try {
     const backend = await identify(pair.backendPort, backendDir, join(stage, 'backend.api'));
     if (!backend) {
-      started.push(await detach(join(stage, 'backend.api'), [], { cwd: backendDir, env, output: join(stage, 'backend.log') }));
+      started.push(await detach(join(stage, 'backend.api'), [], { cwd: backendDir, env: await backendEnvWithApiKey(env), output: join(stage, 'backend.log') }));
     } else if ((await json(origin(pair.backendPort) + '/health')).release_id !== pair.releaseId) {
       throw new Error('Backend port belongs to a different release');
     }
