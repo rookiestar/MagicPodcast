@@ -15,9 +15,12 @@ export type SyncBatchTaskStatus =
 export interface SyncBatchPodcastProgress {
   id: number;
   title: string;
-  status: "pending" | "running" | "done" | "no_update" | "failed" | "skipped" | "restricted";
+  status: "pending" | "done" | "no_update" | "failed" | "skipped" | "restricted";
   created?: number;
   updated?: number;
+  unchanged?: number;
+  conflicts?: number;
+  skipped?: number;
   errors?: number;
   detail?: string;
 }
@@ -94,7 +97,8 @@ function isNotFound(error: unknown): boolean {
   return status === 404;
 }
 
-// #605 T7：补录候选预览（只读）。claimed=来源声明集数，actual=库内活跃单集。
+// #605 T7：补录候选预览（只读）。claimed=源站报告集数（0 表示未知），
+// actual=库内活跃单集。
 export interface BackfillPreviewEntry {
   id: number;
   title: string;
@@ -104,6 +108,13 @@ export interface BackfillPreviewEntry {
   bucket: "missing" | "partial" | "complete" | "unknown";
   feed_url_valid: boolean;
   fetch_error_count: number;
+  history_status?: string;
+}
+
+export interface BackfillStartResult {
+  created: number;
+  reused: number;
+  rejected: number;
 }
 
 export const backfillApi = {
@@ -111,5 +122,20 @@ export const backfillApi = {
     const response = await api.get("/api/v1/sync/backfill/preview");
     const body = response.data as { data?: { entries?: BackfillPreviewEntry[] } };
     return body?.data?.entries ?? [];
+  },
+
+  // 一次请求启动全部所选节目：逐档请求会被同步操作限流拒绝。
+  start: async (podcastIds: number[]): Promise<BackfillStartResult> => {
+    const response = await api.post(
+      "/api/v1/sync/backfill",
+      { podcast_ids: podcastIds },
+      { headers: { "X-MagicPodcast-Confirmation": "BACKFILL HISTORY" } },
+    );
+    const body = response.data as { data?: Partial<BackfillStartResult> };
+    return {
+      created: body?.data?.created ?? 0,
+      reused: body?.data?.reused ?? 0,
+      rejected: body?.data?.rejected ?? 0,
+    };
   },
 };

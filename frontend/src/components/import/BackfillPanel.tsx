@@ -7,8 +7,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { IconPlayerPlay } from "@tabler/icons-react";
 import EditorialTitle from "@/components/layout/EditorialTitle";
-import { backfillApi, type BackfillPreviewEntry } from "@/lib/api/syncBatch";
-import { syncApi } from "@/lib/api/sync";
+import { backfillApi, type BackfillPreviewEntry, type BackfillStartResult } from "@/lib/api/syncBatch";
 
 type FilterKey = "all" | "missing" | "partial" | "complete" | "unknown" | "feed_error";
 
@@ -32,7 +31,8 @@ export default function BackfillPanel() {
   const [filter, setFilter] = useState<FilterKey>("all");
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [starting, setStarting] = useState(false);
-  const [startedInfo, setStartedInfo] = useState<{ ok: number; reused: number } | null>(null);
+  const [startedInfo, setStartedInfo] = useState<BackfillStartResult | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -90,20 +90,17 @@ export default function BackfillPanel() {
       `已有 ${summary.actual} 集保留。`,
     )) return;
     setStarting(true);
-    let ok = 0;
-    let reused = 0;
-    for (const row of selectedEntries) {
-      try {
-        const result = await syncApi.startPodcastEpisodeSync(row.id);
-        if (result.created) ok += 1;
-        else reused += 1;
-      } catch {
-        // 单档失败不阻断其余档；失败档保留在未完成列表，可再次补录。
-      }
+    setStartError(null);
+    try {
+      setStartedInfo(await backfillApi.start(selectedEntries.map((row) => row.id)));
+      setSelected(new Set());
+    } catch (error) {
+      setStartedInfo(null);
+      setStartError(error instanceof Error ? error.message : "启动补录失败，请稍后重试");
+    } finally {
+      setStarting(false);
+      void refresh();
     }
-    setStartedInfo({ ok, reused });
-    setStarting(false);
-    void refresh();
   }, [selectedEntries, summary, refresh]);
 
   return (
@@ -164,7 +161,7 @@ export default function BackfillPanel() {
                     <span className="line-clamp-1 flex-1 text-slate-700 dark:text-slate-200">{row.title}</span>
                     <span className="text-slate-500 dark:text-slate-400">
                       已收录 {row.actual}
-                      {row.claimed > 0 ? ` / 声明 ${row.claimed}` : " / 数量未知"}
+                      {row.claimed > 0 ? ` / 源站报告 ${row.claimed}` : " / 源站总数未知"}
                       {row.estimated_new > 0 && ` · 预计新增 ${row.estimated_new}`}
                     </span>
                   </label>
@@ -191,7 +188,14 @@ export default function BackfillPanel() {
             )}
             {startedInfo && (
               <span className="text-xs text-orange-600 dark:text-orange-400" role="status">
-                已启动 {startedInfo.ok} 个补录任务{startedInfo.reused > 0 ? `，复用 ${startedInfo.reused} 个进行中任务` : ""}
+                已启动 {startedInfo.created} 个补录任务
+                {startedInfo.reused > 0 ? `，复用 ${startedInfo.reused} 个已有任务` : ""}
+                {startedInfo.rejected > 0 ? `，${startedInfo.rejected} 档未启动（已取消关注或启动失败）` : ""}
+              </span>
+            )}
+            {startError && (
+              <span className="text-xs text-red-600 dark:text-red-400" role="alert">
+                {startError}
               </span>
             )}
           </div>

@@ -100,15 +100,8 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		// 「7 天边界」的较晚者（24 小时重叠保证窗口边界的修订不遗漏，
 		// 单集身份使重叠重处理安全）。无进度、进度过旧或异常同样保持
 		// 7 天有界——更早的缺口由补录入口（历史同步任务）显式覆盖。
-		dailyWindowStart := time.Now().AddDate(0, 0, -7)
-		if podcast.LastEpisodeSyncAt != nil {
-			withOverlap := podcast.LastEpisodeSyncAt.Add(-24 * time.Hour)
-			if withOverlap.After(dailyWindowStart) {
-				dailyWindowStart = withOverlap
-			}
-		}
 		useIncremental = true
-		lastFetchTime = dailyWindowStart
+		lastFetchTime = dailyEpisodeWindowStart(&podcast, time.Now())
 	}
 
 	// A primary failure may use a public recent list or a verified alternative.
@@ -232,6 +225,19 @@ func (s *Service) syncPodcastEpisodeItems(podcast *models.Podcast, items []*gofe
 	return s.syncPodcastEpisodeItemsWithContext(context.Background(), podcast, items, config, true, nil)
 }
 
+// dailyEpisodeWindowStart 返回日常（智能）同步的窗口下界：最多回看 7 天；
+// 有单集同步进度时取「进度前 24 小时」与 7 天边界的较晚者。24 小时重叠
+// 保证窗口边界的修订不遗漏，单集身份使重叠重处理安全（#605）。
+func dailyEpisodeWindowStart(podcast *models.Podcast, now time.Time) time.Time {
+	start := now.AddDate(0, 0, -7)
+	if podcast.LastEpisodeSyncAt != nil {
+		if withOverlap := podcast.LastEpisodeSyncAt.Add(-24 * time.Hour); withOverlap.After(start) {
+			start = withOverlap
+		}
+	}
+	return start
+}
+
 // incrementalEpisodeBaseline 返回增量单集同步的时间基准。「自上次更新」
 // 使用单集同步游标；配置了最近 N 天范围时使用该窗口起点，保持两种范围
 // 语义彼此独立（#399）。
@@ -266,30 +272,36 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 	// 全量解析结果，没有外层增量视图；这里统一执行 7 天有界过滤，保证
 	// 日常入口（批量任务/普通/SSE）的窗口外条目不会被写入。历史补录
 	// （HistorySyncManager，Full 模式）不经过此筛选。
+	syncStartedAt := time.Now()
+	// 窗口未覆盖到上次游标时（游标缺失或早于窗口），窗口外仍可能有未处理
+	// 条目：本次成功也不能推进游标，否则「自上次更新」等依赖游标的范围
+	// 会越过未提交区间（#399）。
+	windowCoversCursor := true
 	if config.Mode == SyncModeSmart {
-		dailyWindowStart := time.Now().AddDate(0, 0, -7)
-		if podcast.LastEpisodeSyncAt != nil {
-			withOverlap := podcast.LastEpisodeSyncAt.Add(-24 * time.Hour)
-			if withOverlap.After(dailyWindowStart) {
-				dailyWindowStart = withOverlap
-			}
-		}
+		windowStart := dailyEpisodeWindowStart(podcast, syncStartedAt)
+		windowCoversCursor = podcast.LastEpisodeSyncAt != nil && !windowStart.After(*podcast.LastEpisodeSyncAt)
 		filtered := make([]*gofeed.Item, 0, len(items))
+		undated := 0
 		for _, item := range items {
-			if item.PublishedParsed == nil || item.PublishedParsed.After(dailyWindowStart) {
+			if item.PublishedParsed == nil {
+				// 日期缺失的条目无法证明在窗口内，不自动当作新集（#605）。
+				undated++
+				continue
+			}
+			published := *item.PublishedParsed
+			if published.After(windowStart) && !published.After(syncStartedAt) {
 				filtered = append(filtered, item)
 			}
 		}
 		if len(filtered) < len(items) {
-			logger.Infof("   [%s] 日常同步窗口筛选: %d/%d 条在 7 天窗口内",
-				podcast.Title, len(filtered), len(items))
+			logger.Infof("   [%s] 日常同步窗口筛选: %d/%d 条在 7 天窗口内（缺日期 %d 条未处理）",
+				podcast.Title, len(filtered), len(items), undated)
 		}
 		items = filtered
 	}
 
 	var cursor *time.Time
-	if !config.preservePrimaryCursor {
-		syncStartedAt := time.Now()
+	if !config.preservePrimaryCursor && windowCoversCursor {
 		cursor = &syncStartedAt
 	}
 	if err := ctx.Err(); err != nil {
@@ -511,7 +523,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				exists = true
 				matchedByLinkFallback = true
 				logger.Infof("   🔗 稳定链接复用既有单集 %d: %s（%s）", existing.ID, item.Title, verdict.reason)
-			} else if len(existingByLink[incomingLinks[index]]) > 1 {
+			} else if verdict.ambiguous {
 				// 有歧义（复用链接）时显式记录可查原因，本条不新增不覆盖。
 				logger.Infof("   ⚠️ 跳过episode: %s - %s", item.Title, verdict.reason)
 				result.AmbiguousLinkConflicts++

@@ -102,6 +102,10 @@ func EnsureHistoryTasks(db *gorm.DB, podcastIDs []uint, trigger string, watermar
 		}
 		hasTask := make(map[uint]bool, len(existing))
 		for _, task := range existing {
+			// 因取消关注/删除而停止的任务不代表历史已处理：重新关注后可再登记。
+			if task.Status == models.HistorySyncStatusCancelled {
+				continue
+			}
 			hasTask[task.PodcastID] = true
 		}
 		for _, id := range uniqueIDs {
@@ -518,11 +522,12 @@ func (m *HistorySyncManager) claimHistoryTask(task *models.PodcastHistorySyncTas
 		m.revertClaim(task)
 		return false
 	}
-	// #604：取消关注或删除的节目，停止未开始的导入补录工作（标记取消、
-	// 不复活已删除记录、不重跑）。
+	// #604：已删除的节目停止未开始的补录（不复活已删除记录）；取消关注只
+	// 停止导入触发的补录——工作流自定义源与手动同步的节目本就可以未关注。
 	var podcast models.Podcast
 	if err := m.db.Unscoped().First(&podcast, task.PodcastID).Error; err != nil ||
-		podcast.DeletedAt.Valid || !podcast.IsSubscribed {
+		podcast.DeletedAt.Valid ||
+		(task.Trigger == models.HistorySyncTriggerImport && !podcast.IsSubscribed) {
 		m.revertClaim(task)
 		m.db.Model(&models.PodcastHistorySyncTask{}).Where("id = ?", task.ID).
 			Updates(map[string]interface{}{

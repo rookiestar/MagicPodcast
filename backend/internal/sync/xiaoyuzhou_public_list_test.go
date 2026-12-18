@@ -124,7 +124,11 @@ func TestRecoveredXiaoyuzhouRSSReusesCreditedCoProduction(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&local).Error)
 	rssItem := &gofeed.Item{GUID: episodeID, Link: "https://www.xiaoyuzhoufm.com/episode/" + episodeID, Title: "RSS copy"}
-	result, err := service.syncPodcastEpisodeItems(&show, []*gofeed.Item{rssItem}, DefaultEpisodeSyncConfig)
+	// 条目无发布日期：日常 7 天窗口不处理缺日期条目（#605），身份复用
+	// 语义在全量（补录）路径上验证。
+	fullConfig := DefaultEpisodeSyncConfig
+	fullConfig.Mode = SyncModeFull
+	result, err := service.syncPodcastEpisodeItems(&show, []*gofeed.Item{rssItem}, fullConfig)
 	require.NoError(t, err)
 	require.Zero(t, result.Created)
 	require.Equal(t, 1, result.Skipped)
