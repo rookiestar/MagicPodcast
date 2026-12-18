@@ -183,6 +183,71 @@ func NewDiskAudioStore(db *gorm.DB, root string) (*DiskAudioStore, error) {
 	return newDiskAudioStore(db, root)
 }
 
+// isolationAudioResolver 把指定主机静态解析到声明的 IP，其余主机回落默认解析。
+type isolationAudioResolver struct {
+	answers map[string][]net.IP
+}
+
+func (r *isolationAudioResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	if ips, ok := r.answers[strings.ToLower(host)]; ok {
+		result := make([]net.IPAddr, 0, len(ips))
+		for _, ip := range ips {
+			result = append(result, net.IPAddr{IP: ip})
+		}
+		return result, nil
+	}
+	return net.DefaultResolver.LookupIPAddr(context.Background(), host)
+}
+
+// NewDiskAudioStoreForIsolation 构造接入受控音频源的隔离验证实例。
+//
+// spec 形如 "resolve=<host>=<公网IP>[,<host>=<公网IP>...];dial=<host>:<port>"。
+// 主机仍解析到声明的「公网」IP（协议、凭据、端口、受限主机与解析目标检查全部
+// 照常执行），仅实际 TCP 连接改拨 dial 目标——供隔离验证栈把真实下载路径指向
+// 本机受控音频源。生产部署不得设置对应环境变量。
+func NewDiskAudioStoreForIsolation(db *gorm.DB, root, spec string) (*DiskAudioStore, error) {
+	trimmed := strings.TrimSpace(spec)
+	segments := strings.Split(trimmed, ";")
+	var (
+		resolveSegment string
+		dialSegment    string
+	)
+	for _, segment := range segments {
+		segment = strings.TrimSpace(segment)
+		switch {
+		case strings.HasPrefix(segment, "resolve="):
+			resolveSegment = strings.TrimPrefix(segment, "resolve=")
+		case strings.HasPrefix(segment, "dial="):
+			dialSegment = strings.TrimPrefix(segment, "dial=")
+		}
+	}
+	if resolveSegment == "" || dialSegment == "" {
+		return nil, fmt.Errorf("audio isolation spec requires resolve= and dial= segments")
+	}
+	answers := make(map[string][]net.IP)
+	for _, entry := range strings.Split(resolveSegment, ",") {
+		entry = strings.TrimSpace(entry)
+		parts := strings.SplitN(entry, "=", 2)
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+			return nil, fmt.Errorf("audio isolation resolve entry must be <host>=<ip>, got %q", entry)
+		}
+		ip := net.ParseIP(strings.TrimSpace(parts[1]))
+		if ip == nil {
+			return nil, fmt.Errorf("audio isolation resolve entry %q has invalid ip", entry)
+		}
+		answers[strings.ToLower(strings.TrimSpace(parts[0]))] = []net.IP{ip}
+	}
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	dialTarget := dialSegment
+	options := []audioStoreOption{
+		withAudioResolver(&isolationAudioResolver{answers: answers}),
+		withAudioDialIP(func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, dialTarget)
+		}),
+	}
+	return newDiskAudioStore(db, root, options...)
+}
+
 func newDiskAudioStore(
 	db *gorm.DB,
 	root string,

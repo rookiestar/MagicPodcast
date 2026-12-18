@@ -1,0 +1,752 @@
+{
+ "set": "acceptance",
+ "frozenAt": "2026-12-19",
+ "rule": "验收保留集：冻结后不得修改；开发样本调参只允许发生在 baseline.json",
+ "scenarios": [
+  {
+   "name": "r1-control-valid",
+   "risk": "R1",
+   "kind": "control",
+   "url": "http://audio666.local/a/base-30.024s.mp3",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "completed",
+    "downloads": 1,
+    "feishuUploads": 1,
+    "minutesCreated": 1,
+    "artifactSwitches": 1
+   }
+  },
+  {
+   "name": "r1-ct-none",
+   "risk": "R1",
+   "url": "http://audio666.local/a/base-30.024s.mp3?ct=none",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "failed",
+    "errorCode": "audio_content_type_invalid",
+    "downloads": 1,
+    "feishuUploads": 0
+   }
+  },
+  {
+   "name": "r1-ct-generic",
+   "risk": "R1",
+   "url": "http://audio666.local/a/base-30.024s.mp3?ct=generic",
+   "declaredDuration": 30,
+   "enclosureType": "",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "failed",
+    "errorCode": "audio_content_type_invalid",
+    "downloads": 1,
+    "feishuUploads": 0
+   }
+  },
+  {
+   "name": "r1-ct-cross",
+   "risk": "R1",
+   "url": "http://audio666.local/a/normal-10s.m4a?ct=wrong",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "note": "URL 后缀 .m4a 与响应 Content-Type audio/mpeg 冲突，实际字节是有效 M4A：旧版按声明判定拒绝",
+   "expectOld": {
+    "terminal": "failed",
+    "downloads": 1,
+    "feishuUploads": 0
+   }
+  },
+  {
+   "name": "r2-control-suffixed",
+   "risk": "R2",
+   "kind": "control",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "completed",
+    "downloads": 1,
+    "feishuUploads": 1,
+    "savedExt": "m4a"
+   }
+  },
+  {
+   "name": "r2-noext-final",
+   "risk": "R2",
+   "url": "http://audio666.local/a/noext-normal-10s",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "enqueueRejected": true,
+    "errorCode": "audio_format_unsupported",
+    "downloads": 0,
+    "feishuUploads": 0
+   }
+  },
+  {
+   "name": "r2-noext-after-redirects",
+   "risk": "R2",
+   "url": "http://audio666.local/r/3/a/noext-normal-10s",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "enqueueRejected": true,
+    "errorCode": "audio_format_unsupported",
+    "downloads": 0,
+    "feishuUploads": 0
+   }
+  },
+  {
+   "name": "r2-aac-not-bare",
+   "risk": "R2",
+   "url": "http://audio666.local/a/noext-normal-10s",
+   "declaredDuration": 10,
+   "enclosureType": "audio/aac",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "note": "响应声明 audio/aac 但实际是 M4A 容器；保存格式必须按实际容器，不得当作裸 AAC",
+   "expectOld": {
+    "enqueueRejected": true,
+    "errorCode": "audio_format_unsupported",
+    "downloads": 0,
+    "feishuUploads": 0
+   }
+  },
+  {
+   "name": "neg-webpage-as-mp3",
+   "risk": "R1",
+   "kind": "negative",
+   "url": "http://audio666.local/a/webpage-as-mp3.mp3",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "failed",
+    "downloads": 1,
+    "feishuUploads": 0
+   }
+  },
+  {
+   "name": "neg-empty",
+   "risk": "R3",
+   "kind": "negative",
+   "url": "http://audio666.local/a/empty.mp3",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "failed",
+    "downloads": 3,
+    "feishuUploads": 0,
+    "note": "audio_empty 在可重试集合中：空文件 3 次拉取（首试+2 次退避）后终态失败"
+   }
+  },
+  {
+   "name": "neg-playlist",
+   "risk": "R1",
+   "kind": "negative",
+   "url": "http://audio666.local/a/playlist-as-mp3.mp3",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "failed",
+    "downloads": 1,
+    "feishuUploads": 0
+   }
+  },
+  {
+   "name": "neg-no-audio-track",
+   "risk": "R1",
+   "kind": "negative",
+   "url": "http://audio666.local/a/no-audio-track.m4a",
+   "declaredDuration": 5,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "failed",
+    "downloads": 1,
+    "feishuUploads": 0
+   }
+  },
+  {
+   "name": "neg-undecodable",
+   "risk": "R1",
+   "kind": "negative",
+   "url": "http://audio666.local/a/random-bytes.mp3",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "failed",
+    "downloads": 1,
+    "feishuUploads": 0
+   }
+  },
+  {
+   "name": "neg-unsupported-opus",
+   "risk": "R1",
+   "kind": "negative",
+   "url": "http://audio666.local/a/unsupported.opus",
+   "declaredDuration": 3,
+   "enclosureType": "audio/opus",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "enqueueRejected": true,
+    "errorCode": "audio_format_unsupported",
+    "downloads": 0,
+    "feishuUploads": 0
+   }
+  },
+  {
+   "name": "r3-truncated-9.6s",
+   "risk": "R3",
+   "url": "http://audio666.local/a/truncated-9.6s.mp3",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "note": "评审原始样本：30.024s 母带字节截短到 32%，解码成功约 9.6s",
+   "expectOld": {
+    "terminal": "completed",
+    "downloads": 1,
+    "feishuUploads": 1,
+    "artifactSwitches": 1,
+    "decodedDurationSeconds": 10,
+    "note": "旧版把残缺音频当整集发布（风险本体）"
+   }
+  },
+  {
+   "name": "r3-truncated-m4a",
+   "risk": "R3",
+   "url": "http://audio666.local/a/truncated-m4a.m4a",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "failed",
+    "errorCode": "audio_decode_failed",
+    "downloads": 1,
+    "feishuUploads": 0,
+    "note": "实测：-xerror 下字节截短 M4A 解码报错被拒；截短漏网仅 MP3 路径"
+   }
+  },
+  {
+   "name": "r3-long-half",
+   "risk": "R3",
+   "url": "http://audio666.local/a/long-half-act-1200s.mp3",
+   "declaredDuration": 2400,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "completed",
+    "downloads": 1,
+    "feishuUploads": 1,
+    "decodedDurationSeconds": 1200
+   }
+  },
+  {
+   "name": "r3-transfer-cut",
+   "risk": "R3",
+   "url": "http://audio666.local/a/base-30.024s.mp3?truncate=77000",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "failed",
+    "downloadsAtLeast": 2,
+    "feishuUploads": 0,
+    "note": "传输中断走 2s/8s 退避重试，两次都失败后终态失败"
+   }
+  },
+  {
+   "name": "r3-clmismatch",
+   "risk": "R3",
+   "url": "http://audio666.local/a/base-30.024s.mp3?clmismatch=120000",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "note": "声明 Content-Length 120000 但发送完整文件（240996 字节）：声明与传输不符",
+   "expectOld": {
+    "terminal": "failed",
+    "feishuUploads": 0
+   }
+  },
+  {
+   "name": "r3-control-ad-variant",
+   "risk": "R3",
+   "kind": "control",
+   "url": "http://audio666.local/a/ad-variant-29.9s.mp3",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "completed",
+    "downloads": 1,
+    "feishuUploads": 1
+   }
+  },
+  {
+   "name": "r3-control-vbr",
+   "risk": "R3",
+   "kind": "control",
+   "url": "http://audio666.local/a/vbr-normal.mp3",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "completed",
+    "downloads": 1,
+    "feishuUploads": 1
+   }
+  },
+  {
+   "name": "r3-control-short-declared",
+   "risk": "R3",
+   "kind": "control",
+   "url": "http://audio666.local/a/decl-100s-act-50s.mp3",
+   "declaredDuration": 100,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "note": "恰好一半边界：旧版无任何时长核对，直接完成（新版两组阈值均不得拦截）",
+   "expectOld": {
+    "terminal": "completed",
+    "downloads": 1,
+    "feishuUploads": 1
+   }
+  },
+  {
+   "name": "r3-control-no-duration",
+   "risk": "R3",
+   "kind": "control",
+   "url": "http://audio666.local/a/base-30.024s.mp3",
+   "declaredDuration": 0,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "note": "订阅源无时长标注：未知值不得按零处理",
+   "expectOld": {
+    "terminal": "completed",
+    "downloads": 1,
+    "feishuUploads": 1
+   }
+  },
+  {
+   "name": "r4-retry-after-500",
+   "risk": "R4",
+   "url": "http://audio666.local/a/base-30.024s.mp3?failfirst=1&status=500",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "note": "首次 500、之后正常：验证 2s/8s 退避与最终成功",
+   "expectOld": {
+    "terminal": "completed",
+    "downloads": 2,
+    "feishuUploads": 1
+   }
+  },
+  {
+   "name": "r4-cancel-midrun",
+   "risk": "R4",
+   "url": "http://audio666.local/a/base-30.024s.mp3?slow=4096",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "cancel-when-downloading",
+   "stubScenario": {
+    "failRules": [
+     {
+      "op": "minutes+upload",
+      "nth": 1,
+      "mode": "hang:30"
+     }
+    ]
+   },
+   "expectOld": {
+    "terminal": "cancelled",
+    "feishuWritesCompleted": 0,
+    "note": "下载/上传进行中取消：终止运行，零新增远端写入"
+   }
+  },
+  {
+   "name": "r4-restart-midrun",
+   "risk": "R4",
+   "url": "http://audio666.local/a/base-30.024s.mp3",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "restart-when-transcribing",
+   "stubScenario": {
+    "failRules": [
+     {
+      "op": "drive+upload",
+      "nth": 1,
+      "mode": "hang:30"
+     }
+    ]
+   },
+   "expectOld": {
+    "terminalAfterRestart": "completed-or-failed",
+    "feishuUploadsAtMost": 1,
+    "note": "记录旧版重启后行为：interrupted 或恢复；上传挂起期间重启"
+   }
+  },
+  {
+   "name": "r4-cancel-while-waiting",
+   "risk": "R4",
+   "url": "http://audio666.local/a/base-30.024s.mp3",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "cancel-when-waiting",
+   "stubScenario": {
+    "minutePendingReads": 999
+   },
+   "expectOld": {
+    "terminal": "cancelled",
+    "feishuWritesAfterCancel": 0
+   }
+  },
+  {
+   "name": "r4-cancel-while-writing",
+   "risk": "R4",
+   "url": "http://audio666.local/a/base-30.024s.mp3",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "cancel-while-writing",
+   "stubScenario": {
+    "failRules": [
+     {
+      "op": "drive+upload",
+      "nth": 1,
+      "mode": "hang:30"
+     }
+    ]
+   },
+   "expectOld": {
+    "terminal": "failed",
+    "errorCode": "lark_drive_result_unknown",
+    "feishuWritesCompleted": 0,
+    "note": "实测：hang 30s 内取消未中止 exec，终态 failed/result_unknown（fail-closed 生效）"
+   }
+  },
+  {
+   "name": "r6-retry-after-parse-failure",
+   "risk": "R6",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-nonmonotonic.txt",
+   "action": "start-then-retry",
+   "expectOld": {
+    "terminal": "failed",
+    "errorCode": "transcript_timeline_invalid",
+    "retryUploads": 1,
+    "retryReadsAtLeast": 0,
+    "note": "实测：解析失败后重试会重新下载路径复用缓存但重新上传音频（R6 风险本体，#672 处理）"
+   }
+  },
+  {
+   "name": "entry-done-manual",
+   "risk": "入口",
+   "kind": "control",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "done",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "completed",
+    "feishuUploads": 1
+   }
+  },
+  {
+   "name": "entry-scheduled-focus",
+   "risk": "入口",
+   "kind": "control",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "scheduled",
+   "prepare": "readyaudio",
+   "expectOld": {
+    "terminal": "completed",
+    "feishuUploads": 1,
+    "trigger": "scheduled"
+   },
+   "note": "全量候选下无后缀/坏址单集会让调度运行以 candidate_start_failed 收场（R2 污染定时批次的实证）；本场景经 schedule.episode_id 钉住单集做确定性验证"
+  },
+  {
+   "name": "r5-url-change-same-content",
+   "risk": "R5",
+   "url": "http://audio666.local/a/base-30.024s.mp3",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "url-change",
+   "urlAfter": "http://audio666.local/a/base-30.024s.mp3?via=updated",
+   "note": "换址同内容：首次完成后改址再发起，记录旧版是否重复下载/重复上传（R5 风险本体）",
+   "expectOld": {
+    "downloadsTotal": 2,
+    "feishuUploadsTotal": 2,
+    "artifactRowsTotal": 2,
+    "recordOldArtifactIntact": true
+   }
+  },
+  {
+   "name": "r5-url-change-diff-content",
+   "risk": "R5",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "url-change",
+   "urlAfter": "http://audio666.local/a/base-30.024s.mp3?via=replaced",
+   "declaredDurationAfter": 30,
+   "note": "换址不同内容：旧成果保留且 is_current 切到新集；旧版音频不得被覆盖",
+   "expectOld": {
+    "downloadsTotal": 2,
+    "feishuUploadsTotal": 2,
+    "artifactRowsTotal": 2,
+    "oldArtifactPlayable": true
+   }
+  },
+  {
+   "name": "r4-badcache-decodefail",
+   "risk": "R4",
+   "url": "http://audio666.local/a/base-30.024s.mp3",
+   "declaredDuration": 30,
+   "enclosureType": "audio/mpeg",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "badcache",
+   "prepare": "badcache",
+   "note": "预置校验一致但无法解码的坏缓存：旧版无限复用坏文件，重试不解",
+   "expectOld": {
+    "terminal": "failed",
+    "errorCode": "audio_decode_failed",
+    "downloads": 0,
+    "feishuUploads": 0,
+    "retriesReuseBadFile": true
+   }
+  },
+  {
+   "name": "r6-standard",
+   "risk": "R6",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "completed",
+    "feishuUploads": 1,
+    "artifactSwitches": 1
+   }
+  },
+  {
+   "name": "r6-crlf",
+   "risk": "R6",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-crlf.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "completed",
+    "feishuUploads": 1
+   }
+  },
+  {
+   "name": "r6-hours-fractional",
+   "risk": "R6",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-hours-fractional.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "completed",
+    "feishuUploads": 1
+   }
+  },
+  {
+   "name": "r6-missing-blank",
+   "risk": "R6",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-missing-blank.txt",
+   "action": "start",
+   "note": "缺空行：记录旧版实际解析结果（说话人归并错误或行入正文）",
+   "expectOld": {
+    "terminal": "completed",
+    "feishuUploads": 1,
+    "recordParsed": true
+   }
+  },
+  {
+   "name": "r6-trailing-time-body",
+   "risk": "R6",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-trailing-time-body.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "completed",
+    "feishuUploads": 1
+   }
+  },
+  {
+   "name": "r6-empty-segment",
+   "risk": "R6",
+   "kind": "negative",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-empty-segment.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "failed",
+    "errorCode": "transcript_timeline_invalid",
+    "artifactSwitches": 0
+   }
+  },
+  {
+   "name": "r6-nonmonotonic",
+   "risk": "R6",
+   "kind": "negative",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-nonmonotonic.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "failed",
+    "errorCode": "transcript_timeline_invalid"
+   }
+  },
+  {
+   "name": "r6-no-timestamps",
+   "risk": "R6",
+   "kind": "negative",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-no-timestamps.txt",
+   "action": "start",
+   "expectOld": {
+    "terminal": "failed",
+    "errorCode": "transcript_timeline_invalid"
+   }
+  },
+  {
+   "name": "r6-beyond-audio",
+   "risk": "R6",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-beyond-audio.txt",
+   "action": "start",
+   "note": "时间戳超出音频范围：旧版照常发布（风险本体，#673 处理）",
+   "expectOld": {
+    "terminal": "completed",
+    "feishuUploads": 1
+   }
+  },
+  {
+   "name": "r6-resync-after-section-failure",
+   "risk": "R6",
+   "url": "http://audio666.local/a/normal-10s.m4a",
+   "declaredDuration": 10,
+   "enclosureType": "audio/mp4",
+   "queue": "focus",
+   "transcript": "r6-standard.txt",
+   "action": "resync-after-failure",
+   "note": "区块解析失败 → 失败后重新同步：必须复用原妙记，零新增上传/新建",
+   "expectOld": {
+    "terminal": "failed",
+    "errorCode": "minutes_section_unparsed",
+    "feishuUploadsTotal": 1,
+    "minutesCreatedTotal": 1
+   },
+   "stubScenario": {
+    "noteDocument": "<h1>总结</h1><p>总结内容。</p><h1>关键决策</h1>裸文本没有可解析的列表或段落标签<h1>金句时刻</h1><h1>相关链接</h1>"
+   }
+  }
+ ]
+}
