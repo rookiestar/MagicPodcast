@@ -2,6 +2,10 @@ package contentsearch
 
 import (
 	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -56,4 +60,50 @@ func TestEvidenceCurrentIgnoresDuplicateHits(t *testing.T) {
 	current, err := service.EvidenceCurrent(context.Background(), person, duplicated)
 	require.NoError(t, err)
 	require.True(t, current)
+}
+
+// #587: the vector worker derives comparison facets by splitting the text it
+// receives. Recall still merges the selection, but the facets must come from
+// the question alone, or a selection's trailing clauses replace the two sides
+// being compared.
+func TestVectorRankRequestKeepsComparisonFacetsOnTheQuestion(t *testing.T) {
+	ctx := context.Background()
+	db := openSearchDB(t)
+	s, err := NewService(db)
+	require.NoError(t, err)
+	lib := indexBaseline(t, db, s)
+	person := lib.people["person-zhangsan-tech"]
+	dir, err := os.MkdirTemp("/tmp", "mp-vec-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	s.semanticSocket = filepath.Join(dir, "s")
+	listener, err := net.Listen("unix", s.semanticSocket)
+	require.NoError(t, err)
+	defer listener.Close()
+	sent := make(chan map[string]any, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var req map[string]any
+		if json.NewDecoder(conn).Decode(&req) != nil {
+			return
+		}
+		sent <- req
+		_ = json.NewEncoder(conn).Encode(semanticReply{Generation: "test", Scores: map[string]float64{}})
+	}()
+	question := "他以前怎么看加班，现在又怎么看招聘？"
+	selection := "这一段他讲到团队扩张，后来很多岗位开始外包。最后他提到用户留存比拉新更重要"
+	_, err = s.Search(ctx, Request{
+		Query: question, QueryContext: selection, Mode: Vector, CompareEpisodes: true,
+		Scope:  Scope{EpisodeIDs: lib.allEpisodeIDs},
+		Filter: Filter{PersonID: &person, SourceKind: SourceTranscript}, Limit: 10,
+	})
+	require.NoError(t, err)
+	req := <-sent
+	require.Equal(t, "rank", req["op"])
+	require.Equal(t, question+"\n"+selection, req["query"], "recall keeps the selection's terms")
+	require.Equal(t, question, req["facet_query"], "facets come from the question alone")
 }

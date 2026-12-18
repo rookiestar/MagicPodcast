@@ -100,9 +100,12 @@ func localSearchRPC(ctx context.Context, socket string, timeout time.Duration, r
 	return read(json.NewDecoder(conn))
 }
 
-func semanticScores(ctx context.Context, socket, query string, keys []string, compare bool) (semanticReply, error) {
+// semanticScores encodes the recall text (question plus any selection) and
+// scores the authorized keys. Comparison facets are derived from facetQuery,
+// the question alone, so a selection cannot replace the compared sides.
+func semanticScores(ctx context.Context, socket, query, facetQuery string, keys []string, compare bool) (semanticReply, error) {
 	var reply semanticReply
-	err := localSearchRPC(ctx, socket, 2*time.Second, map[string]any{"op": "rank", "query": query, "keys": keys, "compare": compare}, func(decoder *json.Decoder) error { return decoder.Decode(&reply) })
+	err := localSearchRPC(ctx, socket, 2*time.Second, map[string]any{"op": "rank", "query": query, "facet_query": facetQuery, "keys": keys, "compare": compare}, func(decoder *json.Decoder) error { return decoder.Decode(&reply) })
 	if err == nil && (reply.Error != "" || reply.Generation == "" || reply.Scores == nil) {
 		err = fmt.Errorf("local vector index unavailable")
 	}
@@ -229,7 +232,7 @@ func rankCandidates(ctx context.Context, rows []searchRow, request Request, sock
 		slowPreview = func() error { return preview(lexical[0]) }
 	}
 	reply, err := awaitSemantic(ctx, func(fetchCtx context.Context) semanticReply {
-		result, err := semanticScores(fetchCtx, socket, query, keys, request.CompareEpisodes)
+		result, err := semanticScores(fetchCtx, socket, query, strings.TrimSpace(request.Query), keys, request.CompareEpisodes)
 		if err != nil {
 			if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 				return semanticReply{Error: "timeout"}

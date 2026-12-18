@@ -201,6 +201,42 @@ class PassageRankingContext(unittest.TestCase):
             self.rank({"query": "问题", "query_context": ["选区"], "passages": ["一"]})
 
 
+class RankFacetQuery(unittest.TestCase):
+    """#587: comparison facets come from the question, not the merged selection."""
+
+    def handle(self, request):
+        state = object.__new__(TranscriptIndex)
+        # No stored embeddings: only the encoder call and returned facets matter.
+        state.encoder = SimpleNamespace(query=Mock(return_value=[None, None, None]), np=None)
+        state.path = Path(tempfile.mkdtemp(prefix="mp-rank-", dir="/tmp"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(state.path, True))
+        state.path = state.path / "index.sqlite"
+        with contextlib.closing(sqlite3.connect(state.path)) as db, db:
+            db.execute("CREATE TABLE embeddings(generation TEXT, hash TEXT, vectors BLOB)")
+        state.generation, state.lexicon, state.reranker, state.rank_requests = "g", None, None, 0
+        reply = state.handle(request)
+        return state.encoder.query.call_args.args, reply
+
+    def test_selection_does_not_replace_the_compared_sides(self):
+        question = "他以前怎么看招聘，现在又怎么看定价？"
+        selection = "后来融资之后节奏变快，很多岗位开始外包。最后他提到用户留存比拉新更重要"
+        merged = question + "\n" + selection
+        args, reply = self.handle(
+            {"op": "rank", "query": merged, "facet_query": question, "keys": [], "compare": True}
+        )
+        self.assertEqual(args, (merged, True, question))
+        self.assertEqual(reply["facets"], ["他以前怎么看招聘", "现在又怎么看定价"])
+
+    def test_older_callers_without_facet_query_keep_the_merged_text(self):
+        args, reply = self.handle({"op": "rank", "query": "问题", "keys": [], "compare": False})
+        self.assertEqual(args, ("问题", False, "问题"))
+        self.assertEqual(reply["facets"], [])
+
+    def test_non_text_facet_query_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "invalid request"):
+            self.handle({"op": "rank", "query": "问题", "facet_query": ["x"], "keys": []})
+
+
 class WorkerResilience(unittest.TestCase):
     """The update worker must survive any fault and never vanish silently."""
 

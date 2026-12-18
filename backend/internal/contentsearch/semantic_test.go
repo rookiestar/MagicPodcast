@@ -108,7 +108,7 @@ func TestLocalSemanticRequestHonorsCancellation(t *testing.T) {
 		}
 	}()
 	start := time.Now()
-	_, err = semanticScores(ctx, path, "查询", nil, false)
+	_, err = semanticScores(ctx, path, "查询", "查询", nil, false)
 	require.Error(t, err)
 	require.Less(t, time.Since(start), 500*time.Millisecond)
 }

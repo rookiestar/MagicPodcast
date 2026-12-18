@@ -262,10 +262,7 @@ func (s *Service) refineComparison(ctx context.Context, req QuestionRequest, sco
 		proof[i].ContextBefore = ""
 		proof[i].ContextAfter = ""
 	}
-	question := req.Question
-	if req.Selection != "" {
-		question += "\n选区：" + req.Selection
-	}
+	question := comparisonQuestionText(req)
 	work, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	proofMode := req.ProfileID == "balanced" && req.Selection == "" && !req.IncludePrivateNote && req.PreviousTurn == nil
@@ -341,6 +338,17 @@ func (s *Service) refineComparison(ctx context.Context, req QuestionRequest, sco
 		return comparisonRefinement{hits: nil, status: "stale"}, contentsearch.ErrStaleDocument
 	}
 	return comparisonRefinement{hits: out, status: "refined"}, nil
+}
+
+// comparisonQuestionText is the question as the comparison step sees it. The
+// selection only says what the question refers to (#587): like the coverage
+// judgment, this step gets a bounded head labelled as non-evidence, never the
+// whole span as if it were part of the question.
+func comparisonQuestionText(req QuestionRequest) string {
+	if req.Selection == "" {
+		return req.Question
+	}
+	return req.Question + "\n" + strings.TrimSpace(librarySelectionBackground(req.Selection))
 }
 
 var comparisonPlanSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"supported_sources":{"type":"array","items":{"type":"integer","minimum":1,"maximum":10}},"missing":{"type":"array","maxItems":2,"items":{"type":"object","additionalProperties":false,"properties":{"episode":{"type":"integer"},"query":{"type":"string"}},"required":["episode","query"]}},"fully_supported":{"type":"boolean"}},"required":["supported_sources","missing","fully_supported"]}`)
