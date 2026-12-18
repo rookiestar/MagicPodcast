@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo } from "react";
-import { singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
+import { readSearchExpansion, SEARCH_EXPANSION_KEY, singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
 import type { SearchType } from "@/lib/searchSidebarState";
 import { SearchSidebarContent } from "@/components/search/SearchSidebarContent";
 import { SearchSidebarHeader } from "@/components/search/SearchSidebarHeader";
@@ -9,7 +9,6 @@ import { useSearchSidebar } from "@/hooks/useSearchSidebar";
 import { getSearchSidebarPanelState } from "@/lib/searchSidebarState";
 import { readSearchReturn, saveSearchReturn } from "@/lib/searchReturnState";
 
-const SEARCH_EXPANSION_KEY = "magicpodcastSearchExpansion";
 const COLLAPSED_RESULTS = { podcasts: false, episodes: false };
 
 interface SearchExpansion {
@@ -19,7 +18,7 @@ interface SearchExpansion {
 }
 
 function readExpansion(query: string, type: SearchType) {
-  const saved = window.history.state?.[SEARCH_EXPANSION_KEY] as SearchExpansion | undefined;
+  const saved = readSearchExpansion() as SearchExpansion | undefined;
   return saved?.query === query && saved.type === type ? saved.groups : COLLAPSED_RESULTS;
 }
 

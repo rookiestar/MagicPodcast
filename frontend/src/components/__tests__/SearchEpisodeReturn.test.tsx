@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SearchSidebar from "@/components/SearchSidebar";
 import EpisodeDetailPage from "@/components/inbox/EpisodeDetailPage";
 import { CompletionUndoProvider } from "@/components/inbox/CompletionUndoProvider";
-import { useEpisodeReturnRestoration, useLocationHref } from "@/lib/navigation";
+import { navigate, updateQuery, useEpisodeReturnRestoration, useLocationHref } from "@/lib/navigation";
 import { getSearchHistory } from "@/lib/searchHistoryState";
 import type { SearchData } from "@/types";
 
@@ -93,12 +93,25 @@ describe("return to standalone search results", () => {
     return view;
   }
 
-  it.each(["详情返回列表", "浏览器后退"])("%s还原展开结果、位置和焦点，不再搜索", async (method) => {
+  it.each(["详情返回列表", "浏览器后退", "切换笔记", "转写和人物", "跳转关联单集"])("%s还原展开结果、位置和焦点，不再搜索", async (method) => {
     await openEpisodeFromSearch();
-    if (method === "详情返回列表") {
-      fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
-    } else {
+    if (method === "切换笔记") act(() => { updateQuery({ tab: "notes" }); });
+    if (method === "转写和人物" || method === "跳转关联单集") {
+      act(() => {
+        updateQuery({ tab: "transcript", artifact: "minutes" });
+        updateQuery({ artifact: "transcript" }, true);
+        updateQuery({ panel: "people", person: "23" });
+        updateQuery({ panel: null, person: null, assistant: "1" });
+      });
+    }
+    if (method === "跳转关联单集") {
+      act(() => { navigate("/episodes/99?tab=transcript"); });
+      await waitFor(() => expect(api.getItem).toHaveBeenCalledWith(99));
+    }
+    if (method === "浏览器后退") {
       act(() => window.history.back());
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
     }
 
     const originalLink = await screen.findByRole("link", { name: /旧单集 12/ });
@@ -120,10 +133,36 @@ describe("return to standalone search results", () => {
     ));
   });
 
+  it("原历史记录超出浏览器上限时仍能找回展开的搜索列表", async () => {
+    await openEpisodeFromSearch();
+    act(() => { updateQuery({ tab: "notes" }); });
+    vi.spyOn(window.history, "length", "get").mockReturnValue(2);
+    fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
+    const link = await screen.findByRole("link", { name: /旧单集 12/ });
+    await waitFor(() => expect(link).toHaveFocus());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 250)));
+    expect(api.search).toHaveBeenCalledTimes(1);
+  });
+
+  it("取消离开时保留详情，再次确认后一次回到原列表", async () => {
+    await openEpisodeFromSearch();
+    act(() => { updateQuery({ tab: "notes" }); });
+    const block = vi.fn((event: Event) => event.preventDefault());
+    window.addEventListener("magicpodcast-before-navigation", block, { once: true });
+    const back = screen.getByRole("button", { name: "返回列表" });
+    fireEvent.click(back);
+    expect(block).toHaveBeenCalledOnce();
+    expect(window.location.pathname).toBe("/episodes/12");
+    fireEvent.click(back);
+    await screen.findByRole("link", { name: /旧单集 12/ });
+    expect(api.search).toHaveBeenCalledTimes(1);
+  });
+
   it("离开超过 30 分钟时重新搜索", async () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     await openEpisodeFromSearch();
+    act(() => { updateQuery({ tab: "transcript" }); });
     clock.mockReturnValue(now + 30 * 60 * 1000 + 1);
     api.search.mockResolvedValueOnce({ data: makeResults("新") });
     fireEvent.click(screen.getByRole("button", { name: "返回列表" }));

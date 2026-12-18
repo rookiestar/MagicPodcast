@@ -13,6 +13,7 @@ import {
   attachEpisodeOrigin,
   closeTo,
   readEpisodeOrigin,
+  returnToSearchOrigin,
   episodeOriginIsPrevious,
   queueEpisodeReturn,
   navigate,
@@ -126,6 +127,7 @@ export default function EpisodeDetailPage() {
       discoveryParams.size ? `?${discoveryParams.toString()}` : ""
     }`;
     const origin = readEpisodeOrigin(route.id);
+    if (origin && returnToSearchOrigin(origin)) return;
     const target = origin?.href ?? (
       from === "discovery"
         ? discoveryTarget
