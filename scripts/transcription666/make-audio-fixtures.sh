@@ -39,12 +39,16 @@ gen_mp3 ad-variant-29.9s.mp3 29.9 500    # 广告差对照：30.024s 声明下�
 "$FFMPEG" -y -loglevel error -f lavfi -i "sine=frequency=330:duration=30.024:sample_rate=44100" \
   -ac 1 -q:a 7 "$OUT/vbr-normal.mp3"     # 可变码率对照：实测与声明一致
 
+# R1 误标夹具：M4A 字节挂 .mp3 文件名（内容与后缀冲突的下载级样本）。
+cp "$OUT/normal-10s.m4a" "$OUT/mp3-named-m4a.mp3"
+
 # 清单：文件名 → ffprobe 实测秒数（生成环境相关，仅记录生成当次的实测值）。
 ( cd "$OUT"
   for f in *.mp3 *.m4a; do
     [ -e "$f" ] || continue
-    d="$("$FFPROBE" -v error -show_entries format=duration -of csv=p=0 "$f")"
-    s="$("$FFPROBE" -v error -show_entries stream=codec_name,codec_type -of csv=p=0 "$f" | tr '\n' ';')"
+    # 负向夹具（空文件/网页等）探测会失败：记录 unknown 而不是中断生成。
+    d="$("$FFPROBE" -v error -show_entries format=duration -of csv=p=0 "$f" 2>/dev/null || echo unknown)"
+    s="$("$FFPROBE" -v error -show_entries stream=codec_name,codec_type -of csv=p=0 "$f" 2>/dev/null | tr '\n' ';')"
     printf '%s\t%s\t%s\n' "$f" "$d" "$s"
   done ) > "$OUT/manifest.probe.tsv"
 

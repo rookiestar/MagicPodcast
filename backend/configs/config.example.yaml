@@ -54,6 +54,10 @@ discovery:
 processing:
   enabled: false
   pipeline_version: "focus-processing-v2"
+  # 允许缺失、通用或误标的 Content-Type 与无后缀地址继续走「按实际音轨识别」
+  # 路径（#667/#668）：下载后在受限媒体工具内探测实际容器与音轨，保存格式按
+  # 探测结论落位，完整解码仍在转写规划处把关。false 即恢复严格声明校验。
+  audio_source_compat: true
   audio_root: "/absolute/path/to/magicpodcast/processing/audio"
   artifact_root: "/absolute/path/to/magicpodcast/processing/artifacts"
   lark_cli: "/absolute/path/to/lark-cli"

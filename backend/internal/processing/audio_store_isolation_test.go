@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -20,7 +21,7 @@ func TestNewDiskAudioStoreForIsolationRejectsInvalidSpec(t *testing.T) {
 		"resolve=a.example;dial=127.0.0.1:9",
 		"resolve=a.example=not-an-ip;dial=127.0.0.1:9",
 	} {
-		_, err := NewDiskAudioStoreForIsolation(db, t.TempDir(), spec)
+		_, err := NewDiskAudioStoreForIsolation(db, t.TempDir(), spec, false)
 		require.Error(t, err, "spec %q must be rejected", spec)
 	}
 }
@@ -29,7 +30,10 @@ func TestNewDiskAudioStoreForIsolationRejectsInvalidSpec(t *testing.T) {
 // 只有实际 TCP 连接改拨受控源。生产路径不经过该构造器。
 func TestNewDiskAudioStoreForIsolationDialsControlledOrigin(t *testing.T) {
 	db := newAudioStoreTestDB(t)
-	body := []byte("controlled-origin-audio")
+	// 兼容路径会做文本内容粗判与容器探测：夹具必须是真实音频字节。
+	body, err := os.ReadFile(generateTestAudio(t, "controlled.mp3",
+		[]string{"-b:a", "64k", "-ar", "22050"}))
+	require.NoError(t, err)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "audio/mpeg")
 		_, _ = w.Write(body)
@@ -39,6 +43,7 @@ func TestNewDiskAudioStoreForIsolationDialsControlledOrigin(t *testing.T) {
 	store, err := NewDiskAudioStoreForIsolation(
 		db, t.TempDir(),
 		"resolve=audio666.local=93.184.216.34;dial="+server.Listener.Addr().String(),
+		true,
 	)
 	require.NoError(t, err)
 
@@ -49,8 +54,8 @@ func TestNewDiskAudioStoreForIsolationDialsControlledOrigin(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, claimed)
 
-	ready, err := store.Prepare(context.Background(), claim)
-	require.NoError(t, err)
+	ready, prepareErr := store.Prepare(context.Background(), claim)
+	require.NoError(t, prepareErr)
 	require.Equal(t, int64(len(body)), ready.SizeBytes)
 	require.Equal(t, "audio/mpeg", ready.MediaType)
 }

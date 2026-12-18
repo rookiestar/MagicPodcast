@@ -8,7 +8,7 @@
 // 用法：node run-baseline.mjs --worktree <wt> --home <home> --scenarios <json>
 //        [--filter <名称子串>] [--api http://127.0.0.1:18200]
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, appendFileSync, statSync, openSync, readSync, closeSync, unlinkSync, chmodSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, appendFileSync, statSync, openSync, readSync, closeSync, unlinkSync, chmodSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -337,11 +337,17 @@ async function runScenarioInner(sc, episodeId, evidence) {
     const stats = await audioStats();
     const transfers = readJsonl(path.join(home, "logs", "audio-server.jsonl"))
       .filter((e) => ["served", "truncated", "destroyed"].includes(e.outcome)).length;
+    let tempFiles = null;
+    const episodeAudioDir = path.join(home, "audio", "episodes", String(episodeId));
+    if (existsSync(episodeAudioDir)) {
+      tempFiles = readdirSync(episodeAudioDir).filter((f) => f.startsWith(".asset-")).length;
+    }
     return {
       ...episodeEvidence(episodeId),
       ...stats,
       transfers,
       downloads: transfers,
+      tempFiles,
       lark: larkCounts().counts,
       larkWrites: larkCounts().writes.length,
       stubState: stubState(),
@@ -649,7 +655,8 @@ async function runScenarioInner(sc, episodeId, evidence) {
 // ---- 对照 expectOld ---------------------------------------------------
 
 function compareExpect(sc, ev) {
-  const exp = sc.expectOld ?? {};
+  // 阶段票（stage1-*.json）用 expectNew 描述修复后预期；基线样本用 expectOld。
+  const exp = sc.expectNew ?? sc.expectOld ?? {};
   const actual = {};
   // resync 场景的核心断言是「首次失败 + 重同步零新增写入」：
   // 终态/错误码对照 first run，而非被清理取消的 resync run。
@@ -722,6 +729,10 @@ function compareExpect(sc, ev) {
   if (sc.action === "resync-after-failure") {
     const redFlag = ev.phases?.find((p) => p.name === "resync-behavior")?.redFlag ?? null;
     check("resyncNoNewWrites", "无新增上传/新建", redFlag === null, redFlag);
+  }
+  if (exp.tempCleaned !== undefined) {
+    check("tempCleaned", "失败后无 .asset-* 临时文件残留",
+      (ev.final?.tempFiles ?? 0) === 0, ev.final?.tempFiles ?? null);
   }
   if (exp.retryUploads !== undefined) {
     const uploads = ev.final?.lark?.driveUpload ?? 0;

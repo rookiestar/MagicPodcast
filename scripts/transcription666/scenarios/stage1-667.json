@@ -1,0 +1,184 @@
+[
+ {
+  "name": "s1-control-valid",
+  "risk": "R1",
+  "kind": "control",
+  "url": "http://audio666.local/a/base-30.024s.mp3",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectOld": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 1,
+   "minutesCreated": 1,
+   "artifactSwitches": 1
+  },
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 1,
+   "artifactSwitches": 1
+  },
+  "note": "正常标记样本：行为不变、内容校验值不变"
+ },
+ {
+  "name": "s1-ct-none",
+  "risk": "R1",
+  "url": "http://audio666.local/a/base-30.024s.mp3?ct=none",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 1,
+   "artifactSwitches": 1,
+   "savedExt": "mp3"
+  },
+  "note": "缺失 Content-Type：识别后正常进入转写，按实际格式保存"
+ },
+ {
+  "name": "s1-ct-generic",
+  "risk": "R1",
+  "url": "http://audio666.local/a/base-30.024s.mp3?ct=generic",
+  "declaredDuration": 30,
+  "enclosureType": "",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 1,
+   "artifactSwitches": 1,
+   "savedExt": "mp3"
+  }
+ },
+ {
+  "name": "s1-ct-cross",
+  "risk": "R1",
+  "url": "http://audio666.local/a/normal-10s.m4a?ct=wrong",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 1,
+   "savedExt": "m4a"
+  },
+  "note": "声明 audio/mpeg 与 .m4a 后缀冲突：按实际容器保存 M4A"
+ },
+ {
+  "name": "s1-mp3-named-m4a",
+  "risk": "R1",
+  "url": "http://audio666.local/a/mp3-named-m4a.mp3",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 1,
+   "savedExt": "m4a"
+  },
+  "note": "M4A 字节挂 .mp3 名：内容优先于后缀与声明，保存为 M4A；保存后可播放、进入转写"
+ },
+ {
+  "name": "s1-neg-webpage",
+  "risk": "R1",
+  "kind": "negative",
+  "url": "http://audio666.local/a/webpage-as-mp3.mp3",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "failed",
+   "errorCode": "audio_source_rejected",
+   "downloads": 1,
+   "feishuUploads": 0,
+   "tempCleaned": true
+  },
+  "note": "伪装成音频的网页：拒绝且错误码可区分；临时文件不残留"
+ },
+ {
+  "name": "s1-neg-playlist",
+  "risk": "R1",
+  "kind": "negative",
+  "url": "http://audio666.local/a/playlist-as-mp3.mp3",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "failed",
+   "errorCode": "audio_decode_failed",
+   "downloads": 1,
+   "feishuUploads": 0
+  }
+ },
+ {
+  "name": "s1-neg-no-track",
+  "risk": "R1",
+  "kind": "negative",
+  "url": "http://audio666.local/a/no-audio-track.m4a",
+  "declaredDuration": 5,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "failed",
+   "errorCode": "audio_no_track",
+   "downloads": 1,
+   "feishuUploads": 0
+  }
+ },
+ {
+  "name": "s1-neg-undecodable",
+  "risk": "R1",
+  "kind": "negative",
+  "url": "http://audio666.local/a/random-bytes.mp3",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "failed",
+   "errorCode": "audio_decode_failed",
+   "downloads": 1,
+   "feishuUploads": 0
+  }
+ },
+ {
+  "name": "s1-neg-empty",
+  "risk": "R3",
+  "kind": "negative",
+  "url": "http://audio666.local/a/empty.mp3",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "failed",
+   "errorCode": "audio_empty",
+   "downloads": 3,
+   "feishuUploads": 0
+  },
+  "note": "空文件在可重试集合：3 次拉取后终态失败，行为不变"
+ }
+]

@@ -229,6 +229,9 @@ type ProcessingConfig struct {
 	WorkerBatchSize      int                      `mapstructure:"worker_batch_size"`
 	Runtime              ProcessingRuntimeConfig  `mapstructure:"runtime"`
 	Schedule             ProcessingScheduleConfig `mapstructure:"schedule"`
+	// AudioSourceCompat 允许缺失、通用或误标的 Content-Type 与无后缀地址继续
+	// 走「按实际音轨识别」路径（#667/#668）。关闭即恢复严格声明校验。
+	AudioSourceCompat bool `mapstructure:"audio_source_compat"`
 }
 
 type ProcessingRuntimeConfig struct {
@@ -262,6 +265,8 @@ func Load(configPath string) (*Config, error) {
 	// （MAGICPODCAST_FEED_USER_AGENT）。绑定到具体叶子键后生效。
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	viper.SetDefault("discovery.timezone", "Asia/Shanghai")
+	// #667/#668：缺省允许按实际音轨识别缺失或误标的声明；关闭即恢复严格校验。
+	viper.SetDefault("processing.audio_source_compat", true)
 	viper.SetDefault("llm.max_tokens_per_request", DefaultLLMMaxTokensPerRequest)
 	_ = viper.BindEnv("discovery.timezone")
 	_ = viper.BindEnv("llm.max_tokens_per_request")
@@ -356,6 +361,7 @@ func bindProcessingEnvKeys() {
 		"processing.schedule.timezone",
 		"processing.schedule.batch_size",
 		"processing.schedule.episode_id",
+		"processing.audio_source_compat",
 	} {
 		_ = viper.BindEnv(key)
 	}

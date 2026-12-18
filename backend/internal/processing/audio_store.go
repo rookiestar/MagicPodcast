@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"magicpodcast/internal/logger"
 	"magicpodcast/internal/models"
 
 	"gorm.io/gorm"
@@ -138,6 +139,14 @@ func withAudioDialIP(
 	}
 }
 
+// WithAudioSourceCompat 允许缺失、通用或误标的 Content-Type 与无后缀地址继续
+// 走「按实际音轨识别」验证（#667/#668）。关闭即恢复严格声明校验的旧行为。
+func WithAudioSourceCompat(enabled bool) audioStoreOption {
+	return func(store *DiskAudioStore) {
+		store.sourceCompat = enabled
+	}
+}
+
 func withAudioLimits(maxBytes int64, timeout, claimTTL time.Duration) audioStoreOption {
 	return func(store *DiskAudioStore) {
 		if maxBytes > 0 {
@@ -170,6 +179,7 @@ type DiskAudioStore struct {
 	claimTTL     time.Duration
 	maxRedirects int
 	now          func() time.Time
+	sourceCompat bool
 	client       *http.Client
 	verified     sync.Map
 }
@@ -179,8 +189,8 @@ type verifiedAudioDigest struct {
 	digest string
 }
 
-func NewDiskAudioStore(db *gorm.DB, root string) (*DiskAudioStore, error) {
-	return newDiskAudioStore(db, root)
+func NewDiskAudioStore(db *gorm.DB, root string, options ...audioStoreOption) (*DiskAudioStore, error) {
+	return newDiskAudioStore(db, root, options...)
 }
 
 // isolationAudioResolver 把指定主机静态解析到声明的 IP，其余主机回落默认解析。
@@ -205,7 +215,7 @@ func (r *isolationAudioResolver) LookupIPAddr(_ context.Context, host string) ([
 // 主机仍解析到声明的「公网」IP（协议、凭据、端口、受限主机与解析目标检查全部
 // 照常执行），仅实际 TCP 连接改拨 dial 目标——供隔离验证栈把真实下载路径指向
 // 本机受控音频源。生产部署不得设置对应环境变量。
-func NewDiskAudioStoreForIsolation(db *gorm.DB, root, spec string) (*DiskAudioStore, error) {
+func NewDiskAudioStoreForIsolation(db *gorm.DB, root, spec string, compat bool) (*DiskAudioStore, error) {
 	trimmed := strings.TrimSpace(spec)
 	segments := strings.Split(trimmed, ";")
 	var (
@@ -244,6 +254,7 @@ func NewDiskAudioStoreForIsolation(db *gorm.DB, root, spec string) (*DiskAudioSt
 		withAudioDialIP(func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return dialer.DialContext(ctx, network, dialTarget)
 		}),
+		WithAudioSourceCompat(compat),
 	}
 	return newDiskAudioStore(db, root, options...)
 }
@@ -655,9 +666,17 @@ func (s *DiskAudioStore) Prepare(
 	if err != nil {
 		return ReadyAudio{}, s.failPreparation(ctx, claim, audioFailureAt(err, response.Request.URL))
 	}
-	mediaType, err := validateAudioContentType(response.Header.Get("Content-Type"), extension)
-	if err != nil {
-		return ReadyAudio{}, s.failPreparation(ctx, claim, audioFailureAt(err, response.Request.URL))
+	var mediaType string
+	declaredContentType := response.Header.Get("Content-Type")
+	if s.sourceCompat {
+		// #667：声明类型缺失、通用二进制或与后缀不符不再直接拒绝；
+		// 实际容器与音轨以下载后的受限探测为准（见下）。
+		mediaType = declaredContentType
+	} else {
+		mediaType, err = validateAudioContentType(declaredContentType, extension)
+		if err != nil {
+			return ReadyAudio{}, s.failPreparation(ctx, claim, audioFailureAt(err, response.Request.URL))
+		}
 	}
 	if response.ContentLength > s.maxBytes {
 		return ReadyAudio{}, s.failPreparation(
@@ -765,6 +784,25 @@ func (s *DiskAudioStore) Prepare(
 				true,
 			),
 		)
+	}
+
+	if s.sourceCompat {
+		// #667：按实际音轨识别容器与格式；识别结论决定保存扩展名与媒体类型，
+		// 校验值仍来自下载流本身。识别失败按可区分类别拒绝，不进入上传。
+		if rejected := rejectTextContentFile(temporaryPath); rejected != nil {
+			return ReadyAudio{}, s.failPreparation(ctx, claim, rejected)
+		}
+		identifiedExtension, identifiedType, identifyErr := identifyAudioFromProbe(ctx, temporaryPath)
+		if identifyErr != nil {
+			return ReadyAudio{}, s.failPreparation(ctx, claim, identifyErr)
+		}
+		if identifiedExtension != extension || identifiedType != declaredContentType {
+			logger.Infof("audio format identified from content asset=%d episode=%d "+
+				"declared=%q detected=%s/%s", asset.ID, asset.EpisodeID,
+				declaredContentType, identifiedType, identifiedExtension)
+		}
+		extension = identifiedExtension
+		mediaType = identifiedType
 	}
 
 	relativePath := filepath.Join(
