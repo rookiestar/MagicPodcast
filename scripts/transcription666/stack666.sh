@@ -260,6 +260,10 @@ EOF
     # immutable artifact 已存在（DB 已重置但磁盘残留）。
     rm -rf "$home/artifacts" "$home/audio" "$home/lark"
     mkdir -p "$home/artifacts" "$home/audio" "$home/lark"
+    # 防御：清掉可能残留的调度钉住行（重复键会让 YAML 解析 FATAL）。
+    if [ -f "$home/config.yaml" ]; then
+      sed -i '' '/^    episode_id: [0-9]*$/d' "$home/config.yaml"
+    fi
     (
       clear_inherited_magicpodcast_env
       set -a; . "$home/backend.env"; set +a
