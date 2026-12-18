@@ -40,6 +40,12 @@ wait_http() {
 
 
 write_config() { # $1=home $2=back_port $3=db $4=worktree $5=cron
+  # 回退演练（#676）：ROLLBACK_MODE=1 关闭来源兼容/自动恢复/时长分级/解析兼容。
+  if [ "${ROLLBACK_MODE:-0}" = "1" ]; then
+    RC_COMPAT=false; RC_RECOVERY=false; RC_DURATION="off"; RC_PARSE=false
+  else
+    RC_COMPAT=true; RC_RECOVERY=true; RC_DURATION="block"; RC_PARSE=true
+  fi
   local home="$1" back_port="$2" db="$3" worktree="$4" cron="$5"
   cat > "$home/config.yaml" <<EOF
 # transcription666 隔离验证配置：镜像生产形态；外部音频源指向 audio-server，
@@ -121,10 +127,10 @@ llm:
 processing:
   enabled: true
   pipeline_version: "focus-processing-v2"
-  audio_source_compat: true
-  audio_auto_recovery: true
-  audio_duration_check_mode: "block"
-  transcript_parse_compat: true
+  audio_source_compat: ${RC_COMPAT}
+  audio_auto_recovery: ${RC_RECOVERY}
+  audio_duration_check_mode: "${RC_DURATION}"
+  transcript_parse_compat: ${RC_PARSE}
   audio_root: "$home/audio"
   artifact_root: "$home/artifacts"
   lark_cli: "$worktree/scripts/transcription666/lark-stub.mjs"
