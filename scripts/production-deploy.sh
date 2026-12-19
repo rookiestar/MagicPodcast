@@ -5,6 +5,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/sqlite-readonly.sh"
 
 usage() {
   cat <<'EOF'
@@ -292,6 +293,33 @@ if [ "$ACTION" = deploy ]; then
 
   restore_source "$TARGET_SHA"
   SOURCE_SWITCHED=true
+  # 迁移兼容门：目标 commit 声明的最高迁移版本不得超过生产库当前 schema。
+  # 超前即秒拒（构建前），避免新后端启动时 FATAL schema not ready 才失败回滚。
+  # 清单缺失或 schema 不可读（隔离测试夹具、占位库）时跳过——后端启动时的
+  # schema 校验仍是最终安全网，本门只是提前拦截的优化，不阻塞不确定场景。
+  gate_expected=""
+  gate_current=""
+  if git_at cat-file -e "$TARGET_SHA:backend/internal/database/migrate.go" 2>/dev/null; then
+    gate_expected="$(git_at show "$TARGET_SHA:backend/internal/database/migrate.go" \
+      | grep -oE 'Version:[[:space:]]*[0-9]+' | grep -oE '[0-9]+' | sort -n | tail -1)"
+  fi
+  case "$gate_expected" in
+    ''|*[!0-9]*) printf 'migration gate: no migration manifest in target tree; skipped\n' ;;
+    *)
+      gate_db="${MAGICPODCAST_RELEASE_DATABASE_PATH:-${MAGICPODCAST_DATABASE_PATH:-$PROJECT_DIR/backend/data/magicpodcast.db}}"
+      gate_current="$(sqlite_readonly "$gate_db" 'SELECT COALESCE(MAX(version), 0) FROM schema_migrations;' 2>/dev/null)" \
+        || gate_current=""
+      case "$gate_current" in
+        ''|*[!0-9]*) printf 'migration gate: production schema unreadable; skipped (backend enforces at startup)\n' ;;
+        *)
+          if [ "$gate_expected" -gt "$gate_current" ]; then
+            fail "目标 commit 需要迁移 $((gate_current + 1))..$gate_expected，生产库当前 schema=$gate_current。请先按流程运行 scripts/migrate-db.sh（需要已验证备份与维护窗口），或改派不含这些迁移的 commit。"
+          fi
+          printf 'migration gate: target schema %s <= production schema %s\n' "$gate_expected" "$gate_current"
+          ;;
+      esac
+      ;;
+  esac
   run_release_dry_run
   if [ "$DRY_RUN" = true ]; then
     restore_source "$ORIGINAL_SOURCE_SHA"
