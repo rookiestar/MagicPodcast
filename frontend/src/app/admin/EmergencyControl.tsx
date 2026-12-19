@@ -1,5 +1,6 @@
 "use client";
 
+import { containDialogTab } from "@/lib/dialogTab";
 import { useEffect, useRef, useState } from "react";
 import styles from "./page.module.css";
 import { AlertTriangleIcon } from "./GrantIcons";
@@ -11,13 +12,11 @@ export default function EmergencyControl({
   stopped,
   stopping,
   stopError,
-  disabled,
   onConfirm,
 }: {
   stopped: boolean;
   stopping: boolean;
   stopError: string;
-  disabled: boolean;
   onConfirm: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
@@ -46,8 +45,7 @@ export default function EmergencyControl({
           紧急控制
         </h3>
         <p>
-          紧急停用影响全部入口：禁止发起新 API 请求，在途费用仍会保留并结算；
-          校准、刷新、换期都不会解除停用。单入口的限制见上方各入口明细。
+          紧急停用影响全部入口，已发出的请求仍会结算。
         </p>
         {stopped && (
           <p className={styles.alertLine}>API 已紧急停用，新请求全部拒绝。</p>
@@ -62,7 +60,7 @@ export default function EmergencyControl({
         ref={triggerRef}
         type="button"
         className="editorial-btn editorial-btn--danger"
-        disabled={stopped || stopping || disabled}
+        disabled={stopped || stopping}
         onClick={(event) => {
           if (event.isTrusted) setConfirming(true);
         }}
@@ -81,13 +79,14 @@ export default function EmergencyControl({
         >
           <div
             role="dialog"
+            onKeyDown={containDialogTab}
             aria-modal="true"
             aria-label="确认紧急停用"
             className={styles.dialog}
           >
             <h4 className={styles.dialogTitle}>紧急停用 API？</h4>
             <p>
-              将禁止全部入口发起新 API 请求，在途费用仍会结算。校准无法解除停用；
+              将禁止全部入口发起新 API 请求，在途费用仍会结算。校准、刷新和换期都无法解除停用；
               恢复需要管理员在服务器侧处理。
             </p>
             <div className={styles.dialogActions}>

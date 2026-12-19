@@ -11,7 +11,7 @@ import { useSyncZoneOperation } from "@/hooks/useSyncZoneOperation";
 import { useStableLogScroll } from "@/hooks/useStableLogScroll";
 import { useSyncLogSession } from "@/hooks/useSyncLogSession";
 
-function SyncPageContent() {
+export default function SyncPageClient() {
   const {
     logs,
     filter,
@@ -37,17 +37,20 @@ function SyncPageContent() {
   });
 
   return (
-    <main className="import-main">
-      <div className="import-workspace" data-stage={syncing ? "running" : "idle"}>
-        <section className="import-operation-panel" aria-label="同步节目设置">
+    <ManagementShell current="/sync" title="同步节目" meta="最近 7 天" className="import-page sync-zone" actions={
           <SyncMetadataPanel
             disabled={syncing}
             syncing={syncing}
             onSync={handleSync}
           />
+    }>
+    <main className="import-main">
+      <div className="import-workspace" data-stage={syncing ? "running" : "idle"}>
+        <section className="import-operation-panel" aria-label="同步节目设置">
+          <p className="import-guidance-copy">检查全部已关注节目的 RSS，更新节目资料及任务开始前最近 7 天的单集。</p>
           <SyncBatchTaskPanel refreshKey={syncing ? 1 : 0} />
         </section>
-        <aside className="import-log-column" aria-label="同步日志">
+        <aside hidden={!syncing && logs.length === 0} className="import-log-column" aria-label="同步日志">
           <details className="import-log-disclosure" open={syncing}>
             <summary>详细日志<span>{logs.length > 0 ? `${logs.length} 条记录` : "暂无本次日志"}</span></summary>
             <SyncLogPanel
@@ -72,13 +75,6 @@ function SyncPageContent() {
         </aside>
       </div>
     </main>
-  );
-}
-
-export default function SyncPageClient() {
-  return (
-    <ManagementShell current="/sync" title="同步节目" className="import-page sync-zone">
-      <SyncPageContent />
     </ManagementShell>
   );
 }

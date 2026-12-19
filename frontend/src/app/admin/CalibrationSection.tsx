@@ -3,11 +3,11 @@
 import { type RefObject } from "react";
 import styles from "./page.module.css";
 import { amountValid, timeZoneLabel, type Snapshot } from "./model";
-import { ChevronIcon } from "./GrantIcons";
 
 // 手动校准：默认折叠，仅在用户主动展开后填写。
 // 官方明细只通过用户主动点击的外链打开；保存只写入手填记录。
 export default function CalibrationSection({
+  needsReview,
   open,
   grant,
   expired,
@@ -17,9 +17,9 @@ export default function CalibrationSection({
   sectionRef,
   onAmount,
   onExpiry,
-  onToggle,
   onSubmit,
 }: {
+  needsReview?: boolean;
   open: boolean;
   grant: Snapshot | null;
   expired: boolean;
@@ -29,23 +29,11 @@ export default function CalibrationSection({
   sectionRef: RefObject<HTMLDivElement | null>;
   onAmount: (value: string) => void;
   onExpiry: (value: string) => void;
-  onToggle: () => void;
   onSubmit: () => void;
 }) {
   const renewing = !grant || !!expired;
   return (
-    <div ref={sectionRef} className={styles.calibration}>
-      <details open={open} className={styles.details}>
-        <summary
-          onClick={(event) => {
-            // 受控展开：交给 onToggle 同步 header 按钮文案。
-            event.preventDefault();
-            if (event.isTrusted) onToggle();
-          }}
-        >
-          <span className={styles.summaryTitle}>手动校准</span>
-          <ChevronIcon className={styles.chevron} />
-        </summary>
+    <div ref={sectionRef} id="manual-calibration" hidden={!open} className={styles.calibration}>
         <form
           className={styles.manual}
           onSubmit={(event) => {
@@ -76,7 +64,7 @@ export default function CalibrationSection({
               placeholder="0.00"
               aria-invalid={amount.length > 0 && !amountValid(amount)}
               onChange={(e) => onAmount(e.target.value)}
-              disabled={!!busy}
+              disabled={!!busy || needsReview}
             />
             <small>
               本期内只能确认或下调余额；输入高于当前记录时会被拒绝，原账目保留，可修正后重试。
@@ -101,13 +89,12 @@ export default function CalibrationSection({
           </label>
           <button
             className="editorial-btn editorial-btn--primary"
-            disabled={!!busy}
+            disabled={!!busy || needsReview}
             type="submit"
           >
             {busy === "calibrate" ? "保存中…" : "保存校准"}
           </button>
         </form>
-      </details>
     </div>
   );
 }

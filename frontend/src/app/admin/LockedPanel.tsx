@@ -33,7 +33,7 @@ export default function LockedPanel({
         <h3 className="type-card-title">查看项目账本</h3>
       </div>
       <p className={styles.surfaceLead}>
-        使用 MagicPodcast 管理口令查看赠额和通道状态。口令不会进入地址栏、日志或本地存储。
+        使用 MagicPodcast 管理口令查看赠额和通道状态。
       </p>
       <div className={styles.lockedRow}>
         <label className={styles.lockedField}>
@@ -62,7 +62,7 @@ export default function LockedPanel({
         </button>
       </div>
       <small className={styles.surfaceNote}>
-        无需输入 OpenAI 密钥；本页不会接收任何 OpenAI 密钥。切换设备或离开页面后需重新输入。
+        口令不会写入日志或本地存储，离开页面后需重新输入。
       </small>
       {locked && (
         <p role="status" className={styles.alert}>

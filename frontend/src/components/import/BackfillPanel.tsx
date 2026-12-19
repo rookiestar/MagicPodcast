@@ -194,6 +194,7 @@ export default function BackfillPanel() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [previewOpen, setPreviewOpen] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [startedTitles, setStartedTitles] = useState(new Map<number, string>());
   const [startedInfo, setStartedInfo] = useState<BackfillStartResult | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
   // 防连点守卫：state 更新异步，双击窗口期内 disabled 属性尚未重渲染，
@@ -263,6 +264,7 @@ export default function BackfillPanel() {
     setStartError(null);
     try {
       const result = await backfillApi.start(selectedEntries.map((row) => row.id));
+      setStartedTitles(new Map(selectedEntries.map(row => [row.id, row.title])));
       setStartedInfo(result);
       setPreviewOpen(false);
       setSelected(new Set());
@@ -284,17 +286,12 @@ export default function BackfillPanel() {
     <>
       <section aria-label="历史补录" className="relative">
         <div className="import-guidance">
-          <p className="import-eyebrow">按节目选择</p>
-          <EditorialTitle as="h3" className="text-base font-medium text-slate-900 dark:text-slate-100">
-            补齐所选节目的历史单集
-          </EditorialTitle>
           <p className="import-guidance-copy">
-            默认不选择任何节目。勾选需要补录的节目，确认后逐档启动持久历史同步
-            （可恢复、复用进行中任务）；已有单集会保留。
-            筛选、预览与取消都不写入任何数据。
+            仅补齐勾选节目的历史单集，已有单集会保留。确认后复用进行中的任务。
           </p>
         </div>
 
+        {!entries && !loadError && <p role="status" className="type-secondary">正在读取补录候选节目…</p>}
         {loadError && (
           <div className="mt-2">
             <p className="text-xs text-red-600 dark:text-red-400" role="alert">
@@ -312,7 +309,7 @@ export default function BackfillPanel() {
 
         {entries !== null && (
           <>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-1" role="tablist" aria-label="补录候选筛选">
                 {(Object.keys(FILTER_LABEL) as FilterKey[]).map((key) => {
                   const count = key === "all"
@@ -328,10 +325,10 @@ export default function BackfillPanel() {
                       // 选中态墨底浅字（#700 AC6）：import-page 会按字面覆写
                       // slate 类色（.import-page .bg-slate-900 → 纸色），
                       // 这里用显式色值保证墨底浅字不被覆写。
-                      className={`min-h-[36px] rounded px-2 py-1 text-xs ${
+                      className={`min-h-[44px] rounded px-2 py-1 text-xs ${
                         filter === key
                           ? "bg-[#171717] text-[#fff9ed] dark:bg-[#e7e0d2] dark:text-[#171717]"
-                          : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                          : "bg-transparent text-slate-600"
                       }`}
                     >
                       {FILTER_LABEL[key]} {count}
@@ -345,7 +342,7 @@ export default function BackfillPanel() {
                 onChange={(event) => setSearch(event.target.value)}
                 placeholder="搜索节目"
                 aria-label="按节目名搜索"
-                className="editorial-field-focus min-h-[36px] w-full rounded border border-[#c7bbab] bg-white px-2 py-1 text-xs text-slate-800 sm:w-52 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+                className="editorial-field-focus min-h-[44px] w-full rounded border border-[#c7bbab] bg-white px-2 py-1 text-xs text-slate-800 sm:w-52 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
 
@@ -368,7 +365,7 @@ export default function BackfillPanel() {
                       }`}
                       data-selected={isSelected || undefined}
                     >
-                      <label className="flex min-h-[36px] cursor-pointer flex-wrap items-center gap-x-2 gap-y-0.5 sm:flex-nowrap">
+                      <label className="flex min-h-[44px] cursor-pointer flex-wrap items-center gap-x-2 gap-y-0.5 sm:flex-nowrap">
                         <input
                           type="checkbox"
                           checked={isSelected}
@@ -379,7 +376,7 @@ export default function BackfillPanel() {
                         <span className="min-w-0 flex-1 break-words text-slate-700 dark:text-slate-200">
                           {row.title}
                           <span
-                            className={`ml-2 inline-block rounded-full px-2 py-0.5 align-middle text-[10px] leading-none ${BUCKET_BADGE_CLASS[rowBucket]}`}
+                            className={`block w-fit py-0.5 text-xs ${BUCKET_BADGE_CLASS[rowBucket]}`}
                           >
                             {FILTER_LABEL[rowBucket]}
                           </span>
@@ -403,7 +400,7 @@ export default function BackfillPanel() {
 
             {/* 选择栏：桌面吸底、手机位于全站底栏上方；末行可完整滚入视野。 */}
             <div
-              className="sticky bottom-[var(--app-mobile-nav-height)] z-30 -mx-4 mt-4 border-t border-[#c7bbab] bg-[#fff9ed]/95 px-4 py-3 shadow-[0_-4px_12px_rgba(23,23,23,0.06)] backdrop-blur lg:bottom-0 dark:border-slate-700 dark:bg-slate-900/95"
+              className="sticky bottom-[var(--app-mobile-nav-height)] z-30 mt-2 border-t border-[#d8cfc0] bg-[#f8f5ed]/95 py-3 backdrop-blur lg:bottom-0 dark:border-slate-700 dark:bg-slate-900/95"
               data-testid="backfill-selection-bar"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -439,6 +436,17 @@ export default function BackfillPanel() {
               </div>
             </div>
 
+            {startedInfo?.results?.length ? (
+              <details className="import-log-disclosure" open>
+                <summary>逐档补录结果</summary>
+                <ul>{startedInfo.results.map(row => (
+                  <li key={row.podcast_id} className="flex justify-between gap-3 py-2 text-sm">
+                    <span>{startedTitles.get(row.podcast_id) ?? `节目 #${row.podcast_id}`}</span>
+                    <span className="shrink-0">{{created:"新建", reused:"复用进行中任务", not_found:"未启动 · 已取消关注", error:"未启动 · 启动失败"}[row.outcome]}{row.task_id ? ` #${row.task_id}` : ""}</span>
+                  </li>
+                ))}</ul>
+              </details>
+            ) : null}
             {startedInfo && (
               <p className="mt-3 text-xs text-orange-600 dark:text-orange-400" role="status" data-testid="backfill-start-result">
                 已启动 {startedInfo.created} 个补录任务

@@ -1,6 +1,5 @@
 "use client";
 
-import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   useMemo,
   useRef,
@@ -529,13 +528,8 @@ export default function ImportOpmlPanel({
       {!importing && <div className="import-new-operation">
       <div className="import-guidance">
 
-        <EditorialTitle as="h3" className="text-base font-medium text-slate-900 dark:text-slate-100">
-          {lastTask ? "导入另一份订阅" : "导入你的播客订阅"}
-        </EditorialTitle>
         <p className="import-guidance-copy">
-          选择或拖入订阅文件，预览差异后导入。保留已有关注和标签，文件夹不转为标签；
-          确认后新关注的节目会在后台自动补齐来源可提供的历史单集资料（只写资料，
-          不下载音频）。RSS 暂不可用的有效链接仍会收录并标记待同步。
+          从其他播客应用导入订阅。保留已有关注和标签，新节目将自动补齐历史单集资料。
         </p>
       </div>
 
@@ -571,10 +565,14 @@ export default function ImportOpmlPanel({
         <p className="import-file-name break-all">
           {file
             ? `${file.name} · ${(file.size / 1024).toFixed(2)} KB`
-            : "也可以点击上方按钮选择文件"}
+            : null}
         </p>
       </div>
 
+      <details className="import-log-disclosure">
+        <summary>导入说明</summary>
+        <p className="type-body">文件夹不转为标签。确认后仅补齐来源可提供的单集资料，不下载音频。RSS 暂不可用的有效链接仍会收录并标记待同步。</p>
+      </details>
       {previewLoading && (
         <p className="text-sm text-slate-500 dark:text-slate-400" role="status">
           正在核对本地库差异...

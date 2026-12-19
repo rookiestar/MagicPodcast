@@ -35,7 +35,7 @@ const STATUS_CHIP_CLASS: Record<SyncBatchTaskStatus, string> = {
 
 const METER_CLASS: Record<SyncBatchTaskStatus, string> = {
   queued: "bg-slate-400",
-  running: "bg-blue-500",
+  running: "bg-[#c4552a]",
   cancelling: "bg-orange-500",
   cancelled: "bg-slate-400",
   partial: "bg-orange-500",
@@ -88,18 +88,25 @@ export default function SyncBatchTaskPanel({ refreshKey = 0 }: { refreshKey?: nu
   const [actionPending, setActionPending] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const [readVersion, setReadVersion] = useState(0);
+  const requestId = useRef(0);
   const refresh = useCallback(async () => {
+    const id = ++requestId.current;
     try {
       const latest = await syncBatchApi.latest();
+      if (id !== requestId.current) return;
       setTask(latest);
       setPhase("ready");
       setLoadError(null);
     } catch (error) {
+      if (id !== requestId.current) return;
       // 保留已有任务数据（慢请求/瞬时失败不闪空面板），但失败一律进入
       // 错误态：无任务时不得继续伪装成「尚无同步批量任务」而隐藏重试
       // 入口（#705 评审）。404=尚无任务由 latest() 以成功路径返回，不经此处。
       setLoadError(error instanceof Error ? error.message : "查询同步任务失败");
       setPhase("error");
+    } finally {
+      if (id === requestId.current) setReadVersion(v => v + 1);
     }
   }, []);
 
@@ -114,7 +121,7 @@ export default function SyncBatchTaskPanel({ refreshKey = 0 }: { refreshKey?: nu
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
     };
-  }, [task, refresh]);
+  }, [task, refresh, readVersion]);
 
   const onCancel = useCallback(async () => {
     if (!task) return;
@@ -204,15 +211,20 @@ export default function SyncBatchTaskPanel({ refreshKey = 0 }: { refreshKey?: nu
   const notableRows = progressRows.filter((row) => row.status !== "done" && row.status !== "no_update");
 
   // 未完成原因：任务级 error_message 优先；否则按类别拼一句。
+  const syncFailed = (row: SyncBatchTask["podcast_progress"][number]) =>
+    row.status === "failed" && /^(transaction failed|failed to update|同步单集|单集写入|更新播客)/.test(row.detail ?? "");
+  const writes = progressRows.filter(syncFailed).length;
+  const reads = task.failed_podcasts - writes;
   const fallbackReason = [
-    task.failed_podcasts > 0 ? `抓取失败 ${task.failed_podcasts} 档` : "",
+    reads > 0 ? `抓取失败 ${reads} 档` : "",
+    writes > 0 ? `同步失败 ${writes} 档` : "",
     restrictedCount > 0 ? `来源受限 ${restrictedCount} 档` : "",
     skippedOnlyCount > 0 ? `跳过 ${skippedOnlyCount} 档` : "",
     task.pending_podcasts > 0 ? `待处理 ${task.pending_podcasts} 档` : "",
   ]
     .filter(Boolean)
     .join("，");
-  const reasonLine = task.error_message || fallbackReason || "所有节目均已处理。";
+  const reasonLine = [task.error_message, fallbackReason].filter(Boolean).join(" · ") || "所有节目均已处理。";
 
   return (
     <section
@@ -251,7 +263,7 @@ export default function SyncBatchTaskPanel({ refreshKey = 0 }: { refreshKey?: nu
         <span className="font-mono">{percent}%</span>
       </div>
 
-      <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300 sm:grid-cols-3">
+      <div className="sync-metrics">
         <span>新增 {task.created_episodes} 集</span>
         <span>更新 {task.updated_episodes} 集</span>
         <span className={incompleteCount > 0 ? "text-orange-600 dark:text-orange-400" : ""}>
@@ -310,7 +322,7 @@ export default function SyncBatchTaskPanel({ refreshKey = 0 }: { refreshKey?: nu
             type="button"
             onClick={() => setExpanded((value) => !value)}
             aria-expanded={expanded}
-            className="min-h-[44px] text-sm text-slate-600 underline decoration-dotted dark:text-slate-300"
+            className="editorial-quiet-action"
           >
             {expanded ? "收起逐档进度" : `逐档进度（${notableRows.length} 档未完成/异常）`}
           </button>
@@ -318,7 +330,7 @@ export default function SyncBatchTaskPanel({ refreshKey = 0 }: { refreshKey?: nu
       </div>
 
       {expanded && (
-        <ul className="mt-2 max-h-64 space-y-1 overflow-y-auto text-xs text-slate-600 dark:text-slate-300">
+        <ul className="sync-progress-list mt-2 max-h-64 overflow-y-auto text-sm">
           {progressRows.map((row) => {
             const abnormal = row.status !== "done" && row.status !== "no_update";
             return (
@@ -327,7 +339,11 @@ export default function SyncBatchTaskPanel({ refreshKey = 0 }: { refreshKey?: nu
                 className={`flex items-baseline justify-between gap-2 ${abnormal ? "text-slate-800 dark:text-slate-100" : ""}`}
                 data-progress-status={row.status}
               >
-                <span className="line-clamp-1">{row.title}</span>
+                <span className="min-w-0 break-words">{row.title}{abnormal && row.detail && <small className="block text-xs text-slate-500">
+                  {syncFailed(row) ? row.detail.startsWith("transaction") ? "节目资料写入失败" : "单集资料写入失败"
+                    : /timeout/i.test(row.detail) ? "来源响应超时"
+                    : row.status === "restricted" ? "来源限制访问" : row.status === "failed" ? "无法读取节目来源" : ""}
+                </small>}</span>
                 <span
                   className={`shrink-0 ${
                     row.status === "failed"
@@ -337,7 +353,7 @@ export default function SyncBatchTaskPanel({ refreshKey = 0 }: { refreshKey?: nu
                         : ""
                   }`}
                 >
-                  {PODCAST_STATUS_LABEL[row.status] ?? row.status}
+                  {syncFailed(row) ? "抓取后同步失败" : PODCAST_STATUS_LABEL[row.status] ?? row.status}
                   {row.created ? ` +${row.created}` : ""}
                   {row.updated ? ` ~${row.updated}` : ""}
                   {row.errors ? ` ✕${row.errors}` : ""}
@@ -350,7 +366,8 @@ export default function SyncBatchTaskPanel({ refreshKey = 0 }: { refreshKey?: nu
 
       {loadError && task && (
         <p className="mt-2 text-xs text-red-600 dark:text-red-400" role="alert">
-          {loadError}
+          进度更新失败，显示上次读取的结果。
+          <button type="button" className="editorial-quiet-action" onClick={() => void refresh()}>重新读取进度</button>
         </p>
       )}
 

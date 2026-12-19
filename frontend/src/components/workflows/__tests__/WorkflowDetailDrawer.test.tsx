@@ -128,7 +128,7 @@ describe("WorkflowDetailDrawer (#698)", () => {
 
     fireEvent.click(screen.getByText("toggle-5"));
     expect(onToggle).toHaveBeenCalledWith(5);
-    fireEvent.click(screen.getByText("edit-5"));
+    fireEvent.click(screen.getByRole("button", { name: "编辑工作流" }));
     expect(onEdit).toHaveBeenCalledWith(5);
   });
 

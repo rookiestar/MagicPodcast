@@ -101,7 +101,7 @@ function ImportPageContent() {
         : "idle";
 
   const logPanel = (
-    <aside className="import-log-column" aria-label="操作日志">
+    <aside hidden={!operationRunning && logs.length === 0} className="import-log-column" aria-label="操作日志">
       <details className="import-log-disclosure" open={operationRunning}>
         <summary>详细日志<span>{logs.length > 0 ? `${logs.length} 条记录` : "暂无本次日志"}</span></summary>
         <SyncLogPanel
@@ -179,7 +179,7 @@ function ImportPageContent() {
 // M1 外壳：标题行由 ManagementShell 承担，不再有全宽重复「管理」标题条。
 export default function ImportPageClient() {
   return (
-    <ManagementShell current="/import" title="导入订阅" className="import-page">
+    <ManagementShell current="/import" title="导入订阅" meta="OPML" className="import-page">
       <ImportPageContent />
     </ManagementShell>
   );

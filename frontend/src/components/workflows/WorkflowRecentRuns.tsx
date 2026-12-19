@@ -35,7 +35,7 @@ interface WorkflowRecentRunsProps {
   runsError?: boolean;
   onRetry?: () => void;
   /** 点击条形/文字结果时打开执行详情（抽屉），事件向外层透传。 */
-  onOpen?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  onOpen?: (event: React.MouseEvent<HTMLButtonElement>, jobId: number) => void;
   /** 外部控制禁用（例如详情抽屉已在本行打开）。 */
   disabled?: boolean;
 }
@@ -54,10 +54,10 @@ export default function WorkflowRecentRuns({
       run.triggered_by === "manual" ? " · 手动" : ""
     }`;
 
-  const handleClick = (event: React.MouseEvent<HTMLButtonElement>) => {
+  const handleClick = (event: React.MouseEvent<HTMLButtonElement>, jobId: number) => {
     event.preventDefault();
     event.stopPropagation();
-    onOpen?.(event);
+    onOpen?.(event, jobId);
   };
 
   if (runsError) {
@@ -95,28 +95,22 @@ export default function WorkflowRecentRuns({
   const chronological = [...runs].reverse();
 
   return (
-    <button
-      type="button"
-      className="workflow-rhythm-runs"
-      onClick={handleClick}
-      disabled={disabled}
-      aria-label={`查看${workflow.name}的执行历史，最近一次${latestLabel}，${formatDateTime(latest.created_at)}`}
-      title={`查看${workflow.name}的执行历史，最近一次${latestLabel}`}
-    >
-      <span className="workflow-runs-bars" aria-hidden="true">
-        {chronological.map((run) => (
-          <i
-            key={run.id}
-            data-status={run.status}
-            data-active={isActiveRun(run.status) || undefined}
-            title={barTitle(run)}
-          />
+    <div className="workflow-rhythm-runs" role="group" aria-label={`查看${workflow.name}的执行历史`}>
+      <span className="workflow-runs-bars">
+        {chronological.map(run => (
+          <button key={run.id} type="button" disabled={disabled} title={barTitle(run)}
+            aria-label={barTitle(run)} onClick={e => handleClick(e, run.id)}>
+            <i data-status={run.status} data-active={isActiveRun(run.status) || undefined} />
+          </button>
         ))}
       </span>
+      <button type="button" disabled={disabled} title={barTitle(latest)}
+        aria-label={`最近一次${latestLabel}，${formatDateTime(latest.created_at)}`} onClick={e => handleClick(e, latest.id)}>
       <span className="workflow-runs-text" data-tone={isFailedRun(latest.status) ? "warn" : isActiveRun(latest.status) ? "active" : "ok"}>
         {latestLabel}
         <small>最近一次 · {formatDateTime(latest.created_at)}</small>
       </span>
-    </button>
+      </button>
+    </div>
   );
 }

@@ -7,6 +7,13 @@ export default async function ImportPage({ searchParams }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  if (params.tab === "sync") redirect("/sync");
+  if (params.tab === "sync") {
+    const query = new URLSearchParams();
+    for (const [name, value] of Object.entries(params)) {
+      if (name === "tab" || value === undefined) continue;
+      for (const item of Array.isArray(value) ? value : [value]) query.append(name, item);
+    }
+    redirect(query.size ? `/sync?${query}` : "/sync");
+  }
   return <ImportPageClient />;
 }

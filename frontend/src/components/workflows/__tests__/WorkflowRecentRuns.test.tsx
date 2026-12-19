@@ -122,10 +122,12 @@ describe("WorkflowRecentRuns (#698)", () => {
 
   it("点击条形/文字结果触发 onOpen 打开详情", () => {
     const onOpen = vi.fn();
-    render(<WorkflowRecentRuns workflow={baseWorkflow({ recent_runs: [run(1, "completed")] })} onOpen={onOpen} />);
+    render(<WorkflowRecentRuns workflow={baseWorkflow({ recent_runs: [run(2, "completed"), run(1, "failed")] })} onOpen={onOpen} />);
 
-    fireEvent.click(screen.getByLabelText(/查看每日精选的执行历史/));
-    expect(onOpen).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByLabelText(/查看每日精选的执行历史/).querySelector("i")!);
+    expect(onOpen).toHaveBeenLastCalledWith(expect.anything(), 1);
+    fireEvent.click(screen.getByLabelText(/最近一次已完成/));
+    expect(onOpen).toHaveBeenLastCalledWith(expect.anything(), 2);
   });
 
   it("recentRunLabel 覆盖各状态并防未知状态伪装", () => {

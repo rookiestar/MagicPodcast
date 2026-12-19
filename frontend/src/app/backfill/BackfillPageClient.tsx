@@ -9,7 +9,7 @@ import BackfillPanel from "@/components/import/BackfillPanel";
 
 export default function BackfillPageClient() {
   return (
-    <ManagementShell current="/backfill" title="历史补录" className="import-page backfill-zone">
+    <ManagementShell current="/backfill" title="历史补录" meta="按节目选择" className="import-page backfill-zone">
       <main className="import-main">
         <BackfillPanel />
       </main>

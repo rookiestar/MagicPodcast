@@ -15,7 +15,7 @@ import {
   optionName,
   usd,
 } from "./model";
-import { LockIcon, PencilIcon } from "./GrantIcons";
+import { LockIcon, PencilIcon, ChevronIcon } from "./GrantIcons";
 import LockedPanel from "./LockedPanel";
 import MetricsSplit from "./MetricsSplit";
 import StatusLines from "./StatusLines";
@@ -43,6 +43,7 @@ export default function AdminPage() {
   const [stopped, setStopped] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState("");
+  const [unknown, setUnknown] = useState(false);
   const [unverified, setUnverified] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [now, setNow] = useState(0);
@@ -75,6 +76,7 @@ export default function AdminPage() {
     setConfirmed({});
     setPilot(false);
     setStopped(false);
+    setUnknown(false);
     setUnverified(false);
     setStopError("");
     setGrant(null);
@@ -151,14 +153,14 @@ export default function AdminPage() {
         );
       else setStopped(true);
     } catch {
-      setStopError("未能确认停用，请查看账本。");
+      if (gen === generation.current) setStopError("未能确认停用，请查看账本。");
     } finally {
       setStopping(false);
     }
   }
 
   async function request(calibrate: boolean, approve = false) {
-    if (active.current) return;
+    if (active.current || (unknown && (calibrate || approve))) return;
     if (!key.current?.value) {
       key.current?.focus();
       setStatus("请输入 MagicPodcast 管理口令。");
@@ -218,11 +220,17 @@ export default function AdminPage() {
       const data = await result.json();
       if (gen !== generation.current) return;
       if (!result.ok) {
-        if (calibrate) setUnverified(true);
+        if (calibrate && result.status >= 500) {
+          setUnknown(true);
+          setStatus("无法确认校准结果，请先核对账本。");
+          return;
+        }
+        if (calibrate) setUnverified(data.error === "unverified");
         if (result.status === 403) clearLedger();
         setStatus(errors[data.error] ?? "未能确认结果，请查看项目账本。");
         return;
       }
+      setUnknown(false);
       setPilot(!!data.pilot);
       setConfigured(!!data.configured);
       setConfirmed({});
@@ -249,7 +257,7 @@ export default function AdminPage() {
     } catch {
       // 被锁定/切离中止的请求静默丢弃，不覆盖已清空的状态。
       if (gen !== generation.current) return;
-      if (calibrate) setUnverified(true);
+      if (calibrate) setUnknown(true);
       setStatus("无法确认结果，请查看项目账本。不会自动重试。");
     } finally {
       if (active.current === controller) {
@@ -269,7 +277,8 @@ export default function AdminPage() {
       : "API 试点已暂停";
 
   const alerts: { tone: "alert" | "warn" | "info"; text: string }[] = [];
-  if (unverified)
+  if (unknown) alerts.push({tone: "warn", text: "校准结果待核对。当前显示上次读取的余额，请重新读取账本后再操作。"});
+  else if (unverified)
     alerts.push({
       tone: "warn",
       text: "上次校准未通过：本期内只能确认或下调余额，不能增加余额或更改到期时间。原账目已保留，请修正输入后重试。",
@@ -315,6 +324,24 @@ export default function AdminPage() {
       text: "服务端尚未就绪，请核对专用项目密钥与订阅服务。",
     });
 
+  function toggleCalibration() {
+    if (busy || unknown) return false;
+    const next = !editing;
+    setEditing(next);
+    setAmount("");
+    const end = grant && !expired ? new Date(grant.Expires) : null;
+    setExpiry(
+      end
+        ? new Date(
+            end.getTime() - end.getTimezoneOffset() * 60000,
+          )
+            .toISOString()
+            .slice(0, 19)
+        : "",
+    );
+    setStatus("");
+    return next;
+  }
   const titleActions = loaded ? (
     <div className={styles.titleActions}>
 
@@ -331,23 +358,12 @@ export default function AdminPage() {
       <button
         type="button"
         className="editorial-btn editorial-btn--primary"
-        disabled={!!busy}
+        aria-expanded={editing}
+        aria-controls="manual-calibration"
+        disabled={!!busy || unknown}
         onClick={(event) => {
           if (!event.isTrusted) return;
-          const next = !editing;
-          setEditing(next);
-          setAmount("");
-          const end = grant && !expired ? new Date(grant.Expires) : null;
-          setExpiry(
-            end
-              ? new Date(
-                  end.getTime() - end.getTimezoneOffset() * 60000,
-                )
-                  .toISOString()
-                  .slice(0, 19)
-              : "",
-          );
-          setStatus("");
+          const next = toggleCalibration();
           if (next)
             requestAnimationFrame(() =>
               calibrationRef.current?.scrollIntoView({
@@ -366,7 +382,7 @@ export default function AdminPage() {
     <ManagementShell
       current="/admin"
       title="OpenAI 赠额"
-      meta={pilotStatus}
+      meta={loaded ? pilotStatus : undefined}
       actions={titleActions}
     >
       <main className={styles.panel}>
@@ -381,19 +397,7 @@ export default function AdminPage() {
           }}
           onKeyChange={clearLedger}
         />
-        {!loaded ? (
-          <>
-            <EmergencyControl
-              stopped={stopped}
-              stopping={stopping}
-              stopError={stopError}
-              disabled={!!busy}
-              onConfirm={() => {
-                void stopAPI();
-              }}
-            />
-          </>
-        ) : (
+        {loaded && (
           <>
             <MetricsSplit
               grant={grant}
@@ -405,12 +409,17 @@ export default function AdminPage() {
               stopError={stopError}
               alerts={alerts}
             />
+            {unknown && <button type="button" className="editorial-btn editorial-btn--primary" disabled={!!busy} onClick={() => void request(false)}>重新读取账本</button>}
+            <details className={styles.details}>
+              <summary>校准与费用明细<ChevronIcon className={styles.chevron} /></summary>
             <LedgerDetails
               grant={grant}
               blocked={!!blocked}
               expired={!!expired}
             />
+            </details>
             <CalibrationSection
+              needsReview={unknown}
               open={editing}
               grant={grant}
               expired={!!expired}
@@ -420,20 +429,6 @@ export default function AdminPage() {
               sectionRef={calibrationRef}
               onAmount={setAmount}
               onExpiry={setExpiry}
-              onToggle={() => {
-                const next = !editing;
-                setEditing(next);
-                setAmount("");
-                const end = grant && !expired ? new Date(grant.Expires) : null;
-                setExpiry(
-                  end
-                    ? new Date(end.getTime() - end.getTimezoneOffset() * 60000)
-                        .toISOString()
-                        .slice(0, 19)
-                    : "",
-                );
-                setStatus("");
-              }}
               onSubmit={() => {
                 void request(true);
               }}
@@ -502,7 +497,7 @@ export default function AdminPage() {
                   （后台任务仅使用标准速度）
                 </p>
               )}
-              <PilotApproval
+              {!unknown && <PilotApproval
                 confirmed={confirmed}
                 selected={selected}
                 busy={busy}
@@ -519,7 +514,7 @@ export default function AdminPage() {
                 onApprove={() => {
                   void request(false, true);
                 }}
-              />
+              />}
               <EntryList
                 entries={entries}
                 speeds={speeds}
@@ -532,15 +527,6 @@ export default function AdminPage() {
                 }}
               />
             </section>
-            <EmergencyControl
-              stopped={stopped}
-              stopping={stopping}
-              stopError={stopError}
-              disabled={!!busy}
-              onConfirm={() => {
-                void stopAPI();
-              }}
-            />
             <p className={styles.footNote}>
               只保存你填写的余额和到期时间。校准不会访问 OpenAI
               官方账单、不会自动续期、不会重置支出、不会恢复停用，也不会开启试点。
@@ -548,6 +534,12 @@ export default function AdminPage() {
             </p>
           </>
         )}
+        <EmergencyControl
+          stopped={stopped}
+          stopping={stopping}
+          stopError={stopError}
+          onConfirm={() => void stopAPI()}
+        />
       </main>
     </ManagementShell>
   );

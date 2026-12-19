@@ -2,6 +2,7 @@
 // 工作流详情抽屉（#698）：从列表页点名称或「最近执行」条进入，桌面为右侧
 // 620px 抽屉，手机全屏单栏；默认定位执行历史。报告与展开地址落在列表 URL
 // 上（?dialog=detail&workflow=<id>[&job=|&report=]），可刷新、可直达、后退逐层关闭。
+import { containDialogTab } from "@/lib/dialogTab";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import WorkflowActionMenu from "./WorkflowActionMenu";
 import WorkflowJobsPanel from "./WorkflowJobsPanel";
@@ -57,8 +58,9 @@ export default function WorkflowDetailDrawer({
   const { workflow, isLoading, isError, mutate } = useWorkflow(workflowId ?? null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   // 抽屉内独立的执行历史页码：不占用底层列表的 ?page=，切换工作流时回到第一页。
+  const [config, setConfig] = useState(false);
   const [jobsPage, setJobsPage] = useState(1);
-  useEffect(() => { setJobsPage(1); }, [workflowId]);
+  useEffect(() => { setJobsPage(1); setConfig(false); }, [workflowId]);
 
   const { mutate: mutateAnyKey } = useSWRConfig();
   // 「立即执行」成功后显式刷新该工作流的执行历史缓存：已挂载面板的
@@ -102,6 +104,7 @@ export default function WorkflowDetailDrawer({
         aria-modal="true"
         aria-label={workflow ? `${workflow.name}的执行详情` : "工作流执行详情"}
         onKeyDown={(event) => {
+          containDialogTab(event);
           if (event.key === "Escape" && reportJobId === null) {
             event.preventDefault();
             event.stopPropagation();
@@ -118,24 +121,10 @@ export default function WorkflowDetailDrawer({
           </div>
           <div className="workflow-drawer-tools">
             {workflow && (
-              <button
-                type="button"
-                className={`editorial-btn editorial-btn--primary workflow-drawer-run`}
-                onClick={(event) => void handleDrawerTrigger(workflow.id, event)}
-                disabled={triggeringId === workflow.id}
-                title="执行工作流"
-              >
-                {triggeringId === workflow.id
-                  ? <IconLoader2 size={16} className="animate-spin" aria-hidden="true" />
-                  : <IconPlayerPlay size={16} aria-hidden="true" />}
-                立即执行
-              </button>
-            )}
-            {workflow && (
               <WorkflowActionMenu
                 workflow={workflow}
                 onToggle={async (id) => { await onToggle(id); await mutate(); }}
-                onEdit={() => onEdit(workflow.id)}
+
                 onDelete={(id) => onDelete(id)}
               />
             )}
@@ -156,7 +145,7 @@ export default function WorkflowDetailDrawer({
           <p className="workflow-drawer-meta">
             <span>{formatWorkflowSchedule(workflow.schedule)}</span>
             <span>{scopeLabel}</span>
-            <span>{workflow.is_enabled && workflow.stats?.next_execution ? `下次执行 · ${new Date(workflow.stats.next_execution).toLocaleString("zh-CN")}` : "已停用"}</span>
+            <span>{workflow.is_enabled && workflow.stats?.next_execution ? `下次执行 · ${new Date(workflow.stats.next_execution).toLocaleString("zh-CN")}` : workflow.is_enabled ? "下次执行时间待确认" : "已停用"}</span>
           </p>
         )}
 
@@ -170,7 +159,18 @@ export default function WorkflowDetailDrawer({
           ) : isLoading && !workflow ? (
             <div role="status" className="workflow-drawer-loading">正在读取工作流…</div>
           ) : workflow ? (
-            <WorkflowJobsPanel
+            <>
+            <div className="drawer-tabs">
+              <button aria-pressed={!config} onClick={() => setConfig(false)}>执行历史</button>
+              <button aria-pressed={config} onClick={() => setConfig(true)}>配置预览</button>
+            </div>
+            {config ? <div className="drawer-config">
+              <p>{workflow.description}</p>
+              <p>定时规则　{workflow.schedule}</p>
+              <p>节目范围　{scopeLabel} {workflow.scope_config?.podcast_ids?.length}</p>
+              <p>智能摘要　{workflow.rules_config?.llm_enabled ? "开启" : "关闭"}</p>
+              <Link href={`/workflows/${workflow.id}?tab=config`}>查看完整配置</Link>
+            </div> : <WorkflowJobsPanel
               workflowId={workflow.id}
               requestedJobId={requestedJobId}
               selectJob={selectJob}
@@ -179,7 +179,8 @@ export default function WorkflowDetailDrawer({
               invalidJobAddress={invalidJobAddress}
               page={jobsPage}
               onPageChange={setJobsPage}
-            />
+            />}
+            </>
           ) : (
             <div className="editorial-state">
               <h3>工作流不存在</h3>
@@ -197,6 +198,20 @@ export default function WorkflowDetailDrawer({
           >
             编辑工作流
           </button>
+            {workflow && (
+              <button
+                type="button"
+                className={`editorial-btn editorial-btn--primary workflow-drawer-run`}
+                onClick={(event) => void handleDrawerTrigger(workflow.id, event)}
+                disabled={triggeringId === workflow.id}
+                title="执行工作流"
+              >
+                {triggeringId === workflow.id
+                  ? <IconLoader2 size={16} className="animate-spin" aria-hidden="true" />
+                  : <IconPlayerPlay size={16} aria-hidden="true" />}
+                立即执行
+              </button>
+            )}
           {workflow && (
             <Link className="workflow-drawer-fullpage" href={`/workflows/${workflow.id}?tab=jobs`}>
               打开完整页面

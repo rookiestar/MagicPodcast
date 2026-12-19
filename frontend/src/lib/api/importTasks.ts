@@ -1,4 +1,4 @@
-import { api } from "./client";
+import { api, inlineApiErrorConfig } from "./client";
 
 // 导入预览条目分类（与后端 sync.ImportEntryKind 对应）。
 export type ImportEntryKind =
@@ -123,7 +123,7 @@ export const importTasksApi = {
     const response = await api.post<{ preview: ImportPreview }>(
       "/api/v1/sync/import/preview",
       formData,
-      { headers: { "Content-Type": "multipart/form-data" } },
+      { ...inlineApiErrorConfig, headers: { "Content-Type": "multipart/form-data" } },
     );
     return response.data.preview;
   },
