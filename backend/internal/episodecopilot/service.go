@@ -302,6 +302,7 @@ func (s *Service) run(
 		personaPerson      personidentity.PersonView
 		library            contentsearch.Result
 		comparisonAnswer   string
+		comparisonPreview  *LibraryFinding
 		librarySufficient  bool
 		librarySearchError error
 		participating      []contentsearch.Hit
@@ -355,6 +356,9 @@ func (s *Service) run(
 		var retrieved personaLibrary
 		retrieved, librarySufficient, librarySearchError = s.searchLibrary(ctx, request, personaPerson, publishEvidence)
 		library, comparisonAnswer = retrieved.Result, retrieved.preparedAnswer
+		// searchLibrary has re-located the published finding in the final
+		// evidence list, including its person, version, fragment and words.
+		comparisonPreview = retrieved.finding
 		if errors.Is(librarySearchError, contentsearch.ErrStaleDocument) {
 			emitFailure(ctx, events, baseEvent, "person_attribution_changed", "发言归属或来源已更新，请重新提问。", true)
 			return
@@ -430,20 +434,42 @@ func (s *Service) run(
 			ModelProfile: codexruntime.ModelProfileID(request.ProfileID), ToolRestriction: &codexruntime.ToolRestriction{Allowed: []codexruntime.ToolCapability{}}}
 	}
 	var pending codexruntime.ExecutionID
+	var starting chan codexruntime.ExecutionID
+	var stopStartup context.CancelFunc
 	if eligibleDraft {
 		select {
 		case s.comparisonDraft <- struct{}{}:
 			defer func() { <-s.comparisonDraft }()
-			// The normal private answer can begin while the independent coverage
-			// check runs. Its output stays inside the runtime until coverage passes.
-			first, err := s.runtime.CreateExecution(ctx, answerRequest(researchResult{Limitations: []string{libraryOnlyLimitation}}, true))
-			if err == nil {
-				pending = first.ID
-			}
+			// CreateExecution waits until the runtime is ready. Start both
+			// preflights together, keeping all output private until coverage
+			// passes. Only the owner consumes or cancels the returned ID.
+			draftCtx, cancel := context.WithCancel(ctx)
+			stopStartup = cancel
+			defer cancel()
+			starting = make(chan codexruntime.ExecutionID, 1)
+			draft := answerRequest(researchResult{Limitations: []string{libraryOnlyLimitation}}, true)
+			go func(ready chan<- codexruntime.ExecutionID) {
+				first, err := s.runtime.CreateExecution(draftCtx, draft)
+				if err != nil {
+					ready <- ""
+					return
+				}
+				ready <- first.ID
+			}(starting)
 		default: // Another reader already has an overlapping answer.
 		}
 	}
+	joinDraft := func() {
+		if starting != nil {
+			pending = <-starting
+			starting = nil
+		}
+	}
 	discardDraft := func() {
+		if starting != nil {
+			stopStartup()
+			joinDraft()
+		}
 		if pending != "" {
 			s.cancelExecution(pending)
 			pending = ""
@@ -746,6 +772,9 @@ func (s *Service) run(
 	var stanceGate *personaStanceGate
 	if request.TargetPersonID != 0 && len(library.Hits) > 0 {
 		stanceGate = newPersonaStanceGate(library.Hits)
+		if skipResearch {
+			stanceGate.finding = comparisonPreview
+		}
 	}
 	if request.TargetPersonID != 0 {
 		citationGate.persona = true
@@ -778,6 +807,7 @@ func (s *Service) run(
 			return
 		}
 	} else {
+		joinDraft()
 		execution := pending
 		var err error
 		if execution == "" && !routed(ctx) {
@@ -859,6 +889,9 @@ func (s *Service) run(
 	if stanceGate != nil {
 		filteredTail = stanceGate.Write(filteredTail)
 	}
+	if request.TargetPersonID != 0 {
+		streamedAnswer.WriteString(filteredTail)
+	}
 	if !emitAnswerDelta(filteredTail) {
 		return
 	}
@@ -895,6 +928,7 @@ func (s *Service) run(
 	if request.TargetPersonID != 0 {
 		// Union of previewed and cited evidence, one entry per fragment: a
 		// cited hit is usually one that was already previewed.
+		streamedAnswer.WriteString(gatedTail)
 		gateHits := append([]contentsearch.Hit(nil), participating...)
 		for _, match := range libraryCitationPattern.FindAllStringSubmatch(streamedAnswer.String(), -1) {
 			if n, err := strconv.Atoi(match[1]); err == nil && n >= 1 && n <= len(library.Hits) {
@@ -906,7 +940,7 @@ func (s *Service) run(
 			return
 		}
 	}
-	if stanceGate != nil && comparisonQuestion(request.Question) && !comparisonCitationsComplete(streamedAnswer.String()+gatedTail, library.Hits) {
+	if stanceGate != nil && !skipResearch && comparisonQuestion(request.Question) && !comparisonCitationsComplete(streamedAnswer.String(), library.Hits) {
 		gatedTail += "\n\n本次回答未能核实两期各自的完整依据，无法据此确认跨期结论。"
 	}
 	if !emitAnswerDelta(gatedTail) {
@@ -925,8 +959,21 @@ func (s *Service) run(
 	}
 	appendix := buildSourceAppendix(request, episodeContext, research)
 	if request.TargetPersonID != 0 {
+		// Judge the citations that survived stance checks, before adding the
+		// source list. A search verdict alone cannot prove both sides.
+		partial := skipResearch && comparisonQuestion(request.Question) &&
+			!comparisonCitationsComplete(streamedAnswer.String(), library.Hits)
+		if partial {
+			if !emitAnswerDelta("\n\n本次回答缺少两期各自可核实的本人原话，不足以完整比较。") {
+				return
+			}
+			if len(research.Limitations) == 1 && research.Limitations[0] == libraryOnlyLimitation {
+				research.Limitations = nil
+			}
+		}
 		appendix = buildPersonaSourceAppendix(
 			library,
+			partial,
 			research,
 			librarySufficient,
 			librarySearchError != nil,
@@ -1162,10 +1209,8 @@ func (s *Service) consumeExecution(ctx context.Context, id codexruntime.Executio
 					Retryable:   false,
 				}
 		}
-		return codexruntime.ExecutionSnapshot{}, deltas, fmt.Errorf(
-			"runtime execution ended with status %s",
-			final.Status,
-		)
+		failure := fmt.Errorf("runtime execution ended with status %s", final.Status)
+		return codexruntime.ExecutionSnapshot{}, deltas, codexruntime.WithStructuredFailure(failure, final.ErrorCode)
 	}
 	return final, deltas, nil
 }
@@ -1729,7 +1774,7 @@ func truncateRunes(value string, limit int) string {
 	return string(runes[:limit])
 }
 
-const comparisonAnswerOpening = "比较能由两期原话回答时，开头直接写清读者所问的两方要点，每一方紧接各自的出处。每边独立成句，先给出带出处的完整原话，保留否定与条件；发布日期只放在句首，不添加到引文。检查两边的具体限制是否都已写明，再归纳。保留发言者是在提问、陈述还是推测，以及有关数额、时间和适用条件；不重复收尾。"
+const comparisonAnswerOpening = "先核对两方所引的单集编号，必须来自不同单集，不能以同一期的两段话代替。按问题顺序分两段，每段开头按来源日期写【发布于YYYY-MM-DD】，紧接一个具体回答和该期的 [库内 S编号]。不得把发布日期当成发言中事件的发生日期。每段只答一个要点，保留原话中完整的主谓关系和关键措辞。判断与具体解释分见同一期两条原话时，先写判断，再写解释，分两句分别引用。单条已说清就只写一句。尤其遇到转折或否定，连同原句的主语、否定词、动词和对象一起保留，不要把对事实的描述改成建议，也不要把局部判断推广为普遍结论。所问的是本人怎样提问时，写“我当时问的是”，保留原问题的主语、问法和问号，直接问句逐字沿用，不改成正反问或断言。保留转述、推测与条件，数额沿用原文的数字和单位。每句只引直接支持该句的一条原话。缺一方就写清哪一方的什么细节无法核实。简短作答，不重复收尾。"
 
 // appendDistinctHit adds hit unless the same fragment (episode, source kind,
 // version and order) is already present.

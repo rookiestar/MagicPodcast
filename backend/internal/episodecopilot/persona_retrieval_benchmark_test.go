@@ -3,6 +3,7 @@ package episodecopilot
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -91,6 +92,22 @@ func TestPersonaFrozenRankings(t *testing.T) {
 		result, _, err := service.searchLibrary(ctx, QuestionRequest{EpisodeID: q.EpisodeID, TargetPersonID: q.PersonID, ProfileID: "balanced", Question: q.Question, Selection: q.Selection}, person, nil)
 		cancel()
 		line := map[string]any{"id": q.ID, "hits": result.Hits, "coverage": result.Coverage, "duration_ms": time.Since(start).Milliseconds()}
+		locators := func(hits []contentsearch.Hit) []string {
+			ids := make([]string, 0, len(hits))
+			for _, h := range hits {
+				ids = append(ids, fmt.Sprintf("%d/%s/%d", h.EpisodeID, h.SourceVersion, h.FragmentOrder))
+			}
+			return ids
+		}
+		line["initial_ms"] = result.initialMS
+		line["initial"] = locators(result.initial)
+		line["diagnostics"] = result.diagnostics
+		line["comparison_requested"] = comparisonQuestion(q.Question)
+		var ranked [][]string
+		for _, side := range result.diagnostics.rankings {
+			ranked = append(ranked, locators(side))
+		}
+		line["rankings"] = ranked
 		if err != nil {
 			line["error"] = err.Error()
 		}
