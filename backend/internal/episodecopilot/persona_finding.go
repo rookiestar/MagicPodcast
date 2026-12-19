@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -70,17 +72,22 @@ func (v findingVerdict) checked(person uint, hits []contentsearch.Hit) *comparis
 	return &comparisonFinding{hit: h, text: text}
 }
 
-func (s *Service) startComparisonFinding(parent context.Context, req QuestionRequest, hits []contentsearch.Hit) <-chan *comparisonFinding {
+type findingAttempt struct {
+	result  chan *comparisonFinding
+	expired atomic.Bool
+}
+
+func (s *Service) startComparisonFinding(parent context.Context, req QuestionRequest, hits []contentsearch.Hit) *findingAttempt {
 	select {
 	case s.comparisonDraft <- struct{}{}:
 	default:
 		return nil
 	}
-	result := make(chan *comparisonFinding, 1)
+	attempt := &findingAttempt{result: make(chan *comparisonFinding, 1)}
 	go func() {
 		defer func() {
 			<-s.comparisonDraft
-			close(result)
+			close(attempt.result)
 		}()
 		ctx, cancel := context.WithTimeout(parent, 17500*time.Millisecond)
 		defer cancel()
@@ -98,14 +105,21 @@ func (s *Service) startComparisonFinding(parent context.Context, req QuestionReq
 			Prompt:           fmt.Sprintf(findingPrompt, req.Question, comparisonEvidence(hits)),
 		}, nil, nil)
 		if err != nil {
+			expired := ctx.Err() == context.DeadlineExceeded && parent.Err() == nil
+			attempt.expired.Store(expired)
+			slog.Debug("comparison finding stopped", "expired", expired, "code", codexruntime.ErrorCode(err))
 			return
 		}
 		var v findingVerdict
-		if json.Unmarshal(response.Result, &v) == nil {
-			result <- v.checked(req.TargetPersonID, hits)
+		if json.Unmarshal(response.Result, &v) != nil {
+			slog.Debug("comparison finding invalid")
+			return
 		}
+		checked := v.checked(req.TargetPersonID, hits)
+		slog.Debug("comparison finding assessed", "eligible", v.Eligible, "accepted", checked != nil)
+		attempt.result <- checked
 	}()
-	return result
+	return attempt
 }
 
 // Publish an independently verified side while the other search is still active.
