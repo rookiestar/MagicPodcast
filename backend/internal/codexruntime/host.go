@@ -147,6 +147,7 @@ type managedExecution struct {
 	handoffPending  bool
 	handoffUntil    time.Time
 
+	prepared    chan struct{}
 	started     chan struct{}
 	terminal    chan struct{}
 	nativeAck   chan struct{}
@@ -431,6 +432,10 @@ func (h *ProcessHost) createExecution(ctx context.Context, request ExecutionRequ
 		cancelDone:  make(chan struct{}),
 	}
 
+	if input != nil {
+		execution.prepared = make(chan struct{})
+	}
+
 	if err := command.Start(); err != nil {
 		closeProcessFiles(
 			stdinReader,
@@ -479,52 +484,63 @@ func (h *ProcessHost) createExecution(ctx context.Context, request ExecutionRequ
 
 	timer := time.NewTimer(h.config.StartupTimeout)
 	defer timer.Stop()
-	writeResult := make(chan error, 1)
-	go func() {
-		if err := h.writeFrame(execution, frame); err != nil || input == nil {
-			writeResult <- err
-			return
-		}
+	// Preflight and execution each have a bounded startup. Only the gap
+	// after verified preflight and before the caller supplies a prompt
+	// belongs to retrieval, which is governed by the request context.
+	write := func(command executeFrame) <-chan error {
+		result := make(chan error, 1)
+		go func() { result <- h.writeFrame(execution, command) }()
+		return result
+	}
+	writeResult := write(frame)
+	var prepared, terminal <-chan struct{}
+	var activate <-chan ExecutionRequest
+	if input != nil {
+		terminal = execution.terminal
+	}
+writing:
+	for {
 		select {
-		case req := <-input:
+		case err := <-writeResult:
+			if err != nil {
+				h.failExecution(execution, ErrorRuntimeUnavailable, "runtime host could not accept the execution")
+				h.forceStop(execution, syscall.SIGKILL)
+				return ExecutionSnapshot{}, h.snapshotError(execution)
+			}
+			if input == nil {
+				break writing
+			}
+			prepared = execution.prepared
+		case <-prepared:
+			timer.Stop()
+			prepared = nil
+			activate = input
+		case req := <-activate:
+			timer.Reset(h.config.StartupTimeout)
+			input, activate, terminal = nil, nil, nil
 			frame.Type, frame.Prompt, frame.OutputSchema = "execute", req.Prompt, req.OutputSchema
-			writeResult <- h.writeFrame(execution, frame)
-		case <-execution.terminal:
-			writeResult <- nil
-		case <-execution.processDone:
-			writeResult <- nil
+			writeResult = write(frame)
+		case <-terminal:
+			return ExecutionSnapshot{}, h.snapshotError(execution)
+		case <-ctx.Done():
+			execution.mu.Lock()
+			execution.cancelRequested = true
+			execution.mu.Unlock()
+			h.stopForCancellation(
+				execution,
+				syscall.SIGKILL,
+				CancellationSIGKILL,
+			)
+			return ExecutionSnapshot{}, ctx.Err()
+		case <-timer.C:
+			h.failExecution(
+				execution,
+				ErrorRuntimeUnavailable,
+				"runtime host preflight timed out",
+			)
+			h.forceStop(execution, syscall.SIGKILL)
+			return ExecutionSnapshot{}, h.snapshotError(execution)
 		}
-	}()
-	select {
-	case err := <-writeResult:
-		if err == nil {
-			break
-		}
-		h.failExecution(
-			execution,
-			ErrorRuntimeUnavailable,
-			"runtime host could not accept the execution",
-		)
-		h.forceStop(execution, syscall.SIGKILL)
-		return ExecutionSnapshot{}, h.snapshotError(execution)
-	case <-ctx.Done():
-		execution.mu.Lock()
-		execution.cancelRequested = true
-		execution.mu.Unlock()
-		h.stopForCancellation(
-			execution,
-			syscall.SIGKILL,
-			CancellationSIGKILL,
-		)
-		return ExecutionSnapshot{}, ctx.Err()
-	case <-timer.C:
-		h.failExecution(
-			execution,
-			ErrorRuntimeUnavailable,
-			"runtime host preflight timed out",
-		)
-		h.forceStop(execution, syscall.SIGKILL)
-		return ExecutionSnapshot{}, h.snapshotError(execution)
 	}
 
 	select {
@@ -1049,6 +1065,12 @@ func (h *ProcessHost) acceptFrame(
 	now := time.Now().UTC()
 
 	switch frame.Type {
+	case "prepared":
+		if execution.prepared == nil || frame.Sequence != 1 || execution.snapshot.Status != StatusStarting {
+			h.failExecutionLocked(execution, ErrorProtocol, "runtime preparation frame is invalid")
+			return false
+		}
+		close(execution.prepared)
 	case "ready":
 		if execution.snapshot.Status != StatusStarting ||
 			strings.TrimSpace(frame.RuntimeVersion) == "" {

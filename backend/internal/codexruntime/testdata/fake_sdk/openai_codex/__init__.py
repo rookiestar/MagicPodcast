@@ -96,6 +96,8 @@ class AsyncCodex:
 
     async def account(self, *, refresh_token=False):
         assert refresh_token is False
+        if os.environ.get("FAKE_CODEX_STALL") == "account":
+            await asyncio.Event().wait()
         if os.environ.get("FAKE_CODEX_TRACE_PREPARE"):
             Path(self.config.cwd, "account-started").touch()
         if os.environ.get("FAKE_CODEX_OVERLAP_PREFLIGHT"):
@@ -123,6 +125,9 @@ class AsyncCodex:
         sandbox,
         model=None,
     ):
+        if os.environ.get("FAKE_CODEX_STALL") == "thread":
+            Path(cwd, "thread-started").touch()
+            await asyncio.Event().wait()
         if os.environ.get("FAKE_CODEX_OVERLAP_PREFLIGHT") == "1":
             assert model == "gpt-6.2-sol", "expected verified model at thread startup"
         assert approval_mode == ApprovalMode.deny_all

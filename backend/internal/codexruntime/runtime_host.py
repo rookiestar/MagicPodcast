@@ -1348,6 +1348,7 @@ async def serve() -> int:
 
     async def activate():
         nonlocal command_task
+        emitter.emit("prepared")
         check = validate_activation(request, await read_command(reader))
         command_task = asyncio.create_task(watch_commands(reader, check, cancel_state))
         return check
