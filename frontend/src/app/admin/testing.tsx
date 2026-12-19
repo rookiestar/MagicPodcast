@@ -1,0 +1,195 @@
+import { vi } from "vitest";
+import { fireEvent } from "@testing-library/react";
+import type { Speed, EntryRow, Snapshot } from "./model";
+
+// 管理页赠额区测试夹具：隔离数据，无真实请求。
+
+export const TOKEN = "test-admin-token-0123456789abcdef";
+
+export const snapshot: Snapshot = {
+  Observed: 1797670620505,
+  Expires: 1798732740000,
+  Remaining: 24500000,
+  Ceiling: 22500000,
+  Available: 19849950,
+  Pending: 400000,
+  Held: 0,
+  Settled: 2250050,
+  PilotUsed: 2228920,
+  Manual: true,
+  Derived: false,
+  Warning: false,
+  Frozen: false,
+  Expired: false,
+  Stale: false,
+};
+
+export const entries: EntryRow[] = [
+  {
+    Entry: "identity",
+    Restricted: false,
+    API: 3,
+    Subscription: 0,
+    Switched: 0,
+    Cost: 332190,
+    Pending: 190000,
+  },
+  {
+    Entry: "episode",
+    Restricted: false,
+    API: 4,
+    Subscription: 1,
+    Switched: 1,
+    Cost: 843660,
+    Pending: 210000,
+  },
+  {
+    Entry: "persona",
+    Restricted: false,
+    API: 2,
+    Subscription: 1,
+    Switched: 1,
+    Cost: 421130,
+    Pending: 0,
+  },
+  {
+    Entry: "synthesis",
+    Restricted: false,
+    API: 3,
+    Subscription: 1,
+    Switched: 1,
+    Cost: 653070,
+    Pending: 0,
+  },
+];
+
+export const speeds: Speed[] = [
+  {
+    Entry: "identity",
+    Profile: "identity",
+    Channel: "API",
+    Fast: false,
+    Actual: "Standard",
+    Attempts: 3,
+  },
+  {
+    Entry: "episode",
+    Profile: "quick",
+    Channel: "API",
+    Fast: true,
+    Actual: "Fast",
+    Attempts: 1,
+  },
+  {
+    Entry: "episode",
+    Profile: "quick",
+    Channel: "subscription",
+    Fast: false,
+    Actual: "unknown",
+    Attempts: 2,
+  },
+  {
+    Entry: "persona",
+    Profile: "deep",
+    Channel: "API",
+    Fast: false,
+    Actual: "unknown",
+    Attempts: 1,
+  },
+];
+
+export function grantPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    configured: true,
+    pilot: true,
+    profiles: ["quick", "quick-fast", "identity", "synthesis"],
+    speeds,
+    stops: { Operator: false, Calibration: false },
+    snapshot: snapshot,
+    entries,
+    ...overrides,
+  };
+}
+
+type Route = {
+  match: (url: string, init: RequestInit | undefined) => boolean;
+  respond: () => { status: number; body: unknown } | Promise<{ status: number; body: unknown }>;
+};
+
+export function fetchMock(routes: Route[]) {
+  const calls: { url: string; init: RequestInit | undefined }[] = [];
+  const impl = vi.fn(async (url: string, init?: RequestInit) => {
+    calls.push({ url, init });
+    const route = routes.find((r) => r.match(url, init));
+    if (!route) throw new Error("no route matched: " + url);
+    const result = await route.respond();
+    return {
+      ok: result.status >= 200 && result.status < 300,
+      status: result.status,
+      json: async () => result.body,
+    };
+  });
+  return { impl, calls };
+}
+
+export const getRoute = (body: Record<string, unknown>, status = 200): Route => ({
+  match: (url, init) =>
+    url.endsWith("/admin/grant") && (init?.method ?? "GET") === "GET",
+  respond: () => ({ status, body }),
+});
+
+export const calibrateRoute = (
+  respond: () => { status: number; body: unknown },
+): Route => ({
+  match: (url, init) =>
+    url.endsWith("/admin/grant/calibrate") && init?.method === "POST",
+  respond,
+});
+
+export const approveRoute = (
+  respond: () => { status: number; body: unknown },
+): Route => ({
+  match: (url, init) =>
+    url.endsWith("/admin/grant/approve") && init?.method === "POST",
+  respond,
+});
+
+export const stopRoute = (path = "/admin/grant/stop"): Route => ({
+  match: (url, init) => url.endsWith(path) && init?.method === "POST",
+  respond: () => ({ status: 200, body: { stopped: true } }),
+});
+
+// happy-dom 环境补齐：安全上下文与滚动 API。
+export function installSecureContext() {
+  Object.defineProperty(window, "isSecureContext", {
+    value: true,
+    configurable: true,
+  });
+}
+
+// 页面用 isTrusted 阻断合成点击；测试里显式派发受信事件穿过该守卫。
+// 经 fireEvent 派发以获得 act 包裹。
+export function clickTrusted(el: Element) {
+  const event = new MouseEvent("click", {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+  });
+  Object.defineProperty(event, "isTrusted", { get: () => true });
+  fireEvent(el, event);
+}
+
+export function hidePage() {
+  Object.defineProperty(document, "visibilityState", {
+    value: "hidden",
+    configurable: true,
+  });
+  fireEvent(document, new Event("visibilitychange"));
+}
+
+export function showPage() {
+  Object.defineProperty(document, "visibilityState", {
+    value: "visible",
+    configurable: true,
+  });
+}

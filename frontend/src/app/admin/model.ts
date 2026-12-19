@@ -1,0 +1,116 @@
+// OpenAI 赠额页共享类型、文案与格式化助手。
+// 仅本页使用；金额为微美元（百万分之一美元），时间戳为 Unix 毫秒。
+
+export const names = {
+  identity: "人物识别",
+  synthesis: "长节目提炼",
+  episode: "单集助手",
+  persona: "跨集人物问答",
+} as const;
+
+export type EntryName = keyof typeof names;
+
+export const entryOrder: EntryName[] = [
+  "identity",
+  "synthesis",
+  "episode",
+  "persona",
+];
+
+export const profiles: Record<string, string> = {
+  quick: "快速",
+  balanced: "均衡",
+  deep: "深度",
+  identity: "人物识别",
+  synthesis: "长节目提炼",
+};
+
+export const options = Object.keys(profiles).flatMap((id) =>
+  ["identity", "synthesis"].includes(id) ? [id] : [id, id + "-fast"],
+);
+
+export const optionName = (id: string) =>
+  (profiles[id.replace(/-fast$/, "")] ?? "未知档位") +
+  (id.endsWith("-fast") ? " Fast" : " 标准");
+
+export type Speed = {
+  Entry: EntryName;
+  Profile: string;
+  Channel: string;
+  Fast: boolean;
+  Actual: string;
+  Attempts: number;
+};
+export type EntryRow = {
+  Entry: EntryName;
+  Restricted: boolean;
+  API: number;
+  Subscription: number;
+  Switched: number;
+  Cost: number;
+  Pending: number;
+};
+export type Snapshot = {
+  Observed: number;
+  Expires: number;
+  Remaining: number;
+  Ceiling: number;
+  Available: number;
+  Pending: number;
+  Held: number;
+  Settled: number;
+  PilotUsed: number;
+  Derived: boolean;
+  Manual: boolean;
+  Warning: boolean;
+  Frozen: boolean;
+  Expired: boolean;
+  Stale: boolean;
+};
+
+export const TRIAL_LIMIT = 3000000;
+
+export const date = (ms: number) =>
+  new Date(ms).toLocaleString("zh-CN", {
+    hour12: false,
+    timeZoneName: "short",
+  });
+
+export const timeZoneLabel = () => {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const offset = -new Date().getTimezoneOffset() / 60;
+  const sign = offset >= 0 ? "+" : "−";
+  const hours = Math.abs(offset);
+  const gh = Math.floor(hours);
+  const gm = Math.round((hours - gh) * 60);
+  return `${zone}（GMT${sign}${gm ? `${gh}:${String(gm).padStart(2, "0")}` : gh}）`;
+};
+
+const currency = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 6,
+});
+export const usd = (value: number) => currency.format(value / 1e6);
+
+export const checks = {
+  Exclusive: "已核对赠额组织和专用项目，赠额没有其他使用方",
+  NoPaid: "已关闭自动充值，无购买余额或其他付费结算途径",
+  Limits: "项目与密钥均已设置 $3 强制限额（仅提醒无效）",
+  PlanOnly: "Codex 仅使用订阅额度，未开启额外付费",
+  AcceptRisk: "接受限额生效延迟可能产生的额外费用，允许上述入口使用 API",
+};
+
+export const errors: Record<string, string> = {
+  confirmation: "请逐项核对试点条件。",
+  not_ready: "未能启用，请刷新账本并核对密钥、预算及停用状态。",
+  unconfigured: "服务器尚未配置管理口令或项目归属。",
+  forbidden: "管理口令无效，请使用 MagicPodcast 的专用管理口令。",
+  invalid: "请检查美元余额和到期时间，余额最多保留六位小数。",
+  unverified: "本期内不能增加余额或更改到期时间。原账目已保留。",
+  ledger: "账本暂时不可用，请检查数据库状态。",
+  busy: "已有管理员正在校准，请稍后查看项目账本。",
+};
+
+export const amountValid = (amount: string) =>
+  /^(0|[1-9][0-9]{0,7})(\.[0-9]{1,6})?$/.test(amount);
