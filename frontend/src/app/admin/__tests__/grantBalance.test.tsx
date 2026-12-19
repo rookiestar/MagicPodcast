@@ -90,8 +90,10 @@ describe("更新余额弹窗（#710 T1）", () => {
     // 到期输入本期锁定（不可改期）
     const expiry = balanceDialog().getByLabelText(/到期时间/) as HTMLInputElement;
     expect(expiry.disabled).toBe(true);
-    // 保存不附带授权：弹窗内没有档位或五项确认
-    expect(screen.queryByLabelText(/赠额没有其他使用方/)).toBeNull();
+    // 保存不附带授权：余额弹窗内没有档位或五项确认
+    expect(
+      balanceDialog().queryByLabelText(/赠额没有其他使用方/),
+    ).toBeNull();
   });
 
   it("取消与 Escape 均关闭弹窗且不发出请求，焦点回到触发按钮", async () => {

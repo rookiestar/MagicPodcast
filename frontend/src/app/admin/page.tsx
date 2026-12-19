@@ -13,25 +13,24 @@ import {
   amountValid,
   errors,
   names,
-  optionName,
   usd,
 } from "./model";
-import { LockIcon, ChevronIcon } from "./GrantIcons";
+import { LockIcon } from "./GrantIcons";
 import LockedPanel from "./LockedPanel";
 import UsageOverview from "./UsageOverview";
 import BalanceDialog from "./BalanceDialog";
 import FeatureUsage from "./FeatureUsage";
+import AdvancedSettings from "./AdvancedSettings";
+import EnableDialog from "./EnableDialog";
 import StatusLines, { type Alert } from "./StatusLines";
-import LedgerDetails from "./LedgerDetails";
-import PilotApproval from "./PilotApproval";
-import EntryList from "./EntryList";
-import EmergencyControl from "./EmergencyControl";
 
 export default function AdminPage() {
   const [editing, setEditing] = useState(false);
   const [amount, setAmount] = useState("");
   const [expiry, setExpiry] = useState("");
   const [balanceError, setBalanceError] = useState("");
+  const [approving, setApproving] = useState(false);
+  const [approveError, setApproveError] = useState("");
   const [speeds, setSpeeds] = useState<Speed[]>([]);
   const [usage, setUsage] = useState<UsageRow[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
@@ -54,6 +53,7 @@ export default function AdminPage() {
   const key = useRef<HTMLInputElement>(null);
   const active = useRef<AbortController | null>(null);
   const balanceBtn = useRef<HTMLButtonElement>(null);
+  const enableBtn = useRef<HTMLButtonElement>(null);
   // 请求代次：锁定/切离/改口令清空账本时自增，使迟到的响应不再回填状态
   // （#703 评审：清空必须同时取消并失效在途请求）。
   const generation = useRef(0);
@@ -75,6 +75,8 @@ export default function AdminPage() {
     setAmount("");
     setExpiry("");
     setBalanceError("");
+    setApproving(false);
+    setApproveError("");
     setSpeeds([]);
     setSelected([]);
     setEntries([]);
@@ -245,6 +247,7 @@ export default function AdminPage() {
           return;
         }
         if (result.status === 403) {
+          setApproving(false);
           clearLedger();
           setStatus(errors.forbidden);
           return;
@@ -254,6 +257,9 @@ export default function AdminPage() {
           setBalanceError(
             errors[data.error] ?? "未能确认结果，请核对输入后重试。",
           );
+        } else if (approve) {
+          // 启用失败：弹窗保留勾选与错误说明，不自动重发。
+          setApproveError(errors[data.error] ?? "未能确认结果，请核对后重试。");
         } else {
           setStatus(errors[data.error] ?? "未能确认结果，请查看项目账本。");
         }
@@ -270,6 +276,8 @@ export default function AdminPage() {
       setSelected(data.profiles ?? []);
       setSpeeds(data.speeds ?? []);
       setEditing(false);
+      setApproving(false);
+      setApproveError("");
       setBalanceError("");
       setAmount("");
       setExpiry("");
@@ -291,6 +299,10 @@ export default function AdminPage() {
       if (calibrate) {
         setUnknown(true);
         closeBalance();
+        return;
+      }
+      if (approve) {
+        setApproveError("无法确认结果，请核对连接后重试。不会自动重试。");
         return;
       }
       setStatus("无法确认结果，请查看项目账本。不会自动重试。");
@@ -346,8 +358,19 @@ export default function AdminPage() {
       text: `${restrictedCount} 个入口已限制为仅订阅：订阅不可用时该入口停止处理，此页无法解除限制。`,
     });
 
+  // 启用入口：符合条件且本期尚未启用时，在警示条提供独立按钮。
+  // 费用未决（待核账/在途）期间阻断并说明原因。
+  const grantEligible =
+    !!grant &&
+    !!grant.Available &&
+    grant.PilotUsed < TRIAL_LIMIT &&
+    !grant.Pending &&
+    !grant.Held;
+  const enableEligible =
+    loaded && grantEligible && !pilot && !stopped && !blocked && !unknown && configured;
+
   // 警示条：异常状态优先给出原因与影响；正常时不出现。
-  let warning: { text: string; reread?: boolean } | null = null;
+  let warning: { text: string; reread?: boolean; enable?: boolean } | null = null;
   if (unknown) {
     warning = {
       text: "无法确认上次保存或读取的结果。请重新读取账本核对后再操作；不会自动重试。",
@@ -379,6 +402,7 @@ export default function AdminPage() {
   } else if (loaded && !pilot) {
     warning = {
       text: "尚未启用 API，目前使用 Codex 订阅。登记余额不会自动启用，需单独确认启用。",
+      enable: enableEligible,
     };
   } else if (grant && !pilotActive) {
     warning = {
@@ -499,6 +523,23 @@ export default function AdminPage() {
                     重新读取账本
                   </button>
                 )}
+                {warning.enable && (
+                  <button
+                    ref={enableBtn}
+                    type="button"
+                    className="editorial-btn editorial-btn--primary"
+                    aria-haspopup="dialog"
+                    aria-expanded={approving}
+                    disabled={!!busy}
+                    onClick={(event) => {
+                      if (!event.isTrusted) return;
+                      setApproveError("");
+                      setApproving(true);
+                    }}
+                  >
+                    启用 API
+                  </button>
+                )}
               </div>
             )}
             <UsageOverview grant={grant} expired={!!expired} apiActive={!!pilotActive} />
@@ -509,109 +550,24 @@ export default function AdminPage() {
               speeds={speeds}
               profiles={selected}
               pilotActive={!!pilotActive}
+              stopped={stopped}
+              stopping={stopping}
+              busy={busy}
+              onRestrict={(entry: EntryName) => {
+                void stopAPI(entry);
+              }}
             />
-            <details className={styles.details}>
-              <summary>费用明细<ChevronIcon className={styles.chevron} /></summary>
-              <LedgerDetails
-                grant={grant}
-                blocked={!!blocked}
-                expired={!!expired}
-              />
-            </details>
-            <section className={styles.channels} aria-label="通道控制">
-              <div className={styles.channelsHead}>
-                <h3 className="type-card-title">通道控制</h3>
-                <span
-                  className={
-                    stopped
-                      ? styles.pillDanger
-                      : pilotActive
-                        ? styles.pillOk
-                        : styles.pill
-                  }
-                >
-                  <i className={styles.dot} aria-hidden="true" />
-                  {stopped
-                    ? "API 已停用"
-                    : pilotActive
-                      ? "API 优先 · 订阅兜底"
-                      : !pilot
-                        ? "试点未开启"
-                        : "预算不足，使用订阅"}
-                </span>
-              </div>
-              <p>
-                人物识别、长节目提炼、单集助手与跨集人物问答共用 $3
-                试点累计限额。余额不足或临近到期时，使用同档订阅。
-              </p>
-              {grant && !expired && (
-                <>
-                  <div
-                    className={styles.meter}
-                    role="img"
-                    aria-label={`试点累计占用 ${Math.min(100, (grant.PilotUsed / TRIAL_LIMIT) * 100).toFixed(0)}%，四入口共用 3 美元限额`}
-                  >
-                    <i
-                      className={
-                        grant.PilotUsed * 5 >= TRIAL_LIMIT * 4
-                          ? styles.meterWarn
-                          : styles.meterOk
-                      }
-                      style={{
-                        width: `${Math.min(100, (grant.PilotUsed / TRIAL_LIMIT) * 100)}%`,
-                      }}
-                    />
-                  </div>
-                  <div className={styles.meterCaption}>
-                    <span>
-                      试点累计占用{" "}
-                      <strong>{grant.PilotUsed / 1e6} / 3.00 美元</strong>
-                    </span>
-                    {!stopped && !blocked && !pilot && (
-                      <span className={styles.meterHint}>
-                        启用入口见下方试点授权
-                      </span>
-                    )}
-                  </div>
-                </>
-              )}
-              {loaded && pilot && (
-                <p className={styles.pilotLine}>
-                  本期已选组合 ·{" "}
-                  {selected.length ? selected.map(optionName).join("、") : "—"}
-                  （后台任务仅使用标准速度）
-                </p>
-              )}
-              {!unknown && <PilotApproval
-                confirmed={confirmed}
-                selected={selected}
-                busy={busy}
-                stopping={stopping}
-                editing={editing}
-                grant={grant}
-                blocked={!!blocked}
-                stopped={stopped}
-                pilot={pilot}
-                configured={configured}
-                expired={!!expired}
-                onConfirm={setConfirmed}
-                onSelect={setSelected}
-                onApprove={() => {
-                  void request(false, true);
-                }}
-              />}
-              <EntryList
-                entries={entries}
-                speeds={speeds}
-                stopped={stopped}
-                stopping={stopping}
-                busy={busy}
-                loaded={loaded}
-                onRestrict={(entry: EntryName) => {
-                  void stopAPI(entry);
-                }}
-              />
-            </section>
+            <AdvancedSettings
+              grant={grant}
+              stopped={stopped}
+              stopping={stopping}
+              stopError={stopError}
+              selected={selected}
+              pilot={pilot}
+              onConfirmStop={() => {
+                void stopAPI();
+              }}
+            />
             <p className={styles.footNote}>
               API 余额不会自动同步；精选报告使用 DeepSeek，联网研究使用订阅，
               均不消耗这笔额度。保存只记录你填写的余额和到期时间：不会自动续期、
@@ -619,14 +575,6 @@ export default function AdminPage() {
               管理口令只保存在本页内存中，不进入地址栏、日志或本地存储。
             </p>
           </>
-        )}
-        {loaded && grant && (
-          <EmergencyControl
-            stopped={stopped}
-            stopping={stopping}
-            stopError={stopError}
-            onConfirm={() => void stopAPI()}
-          />
         )}
       </main>
       <BalanceDialog
@@ -644,6 +592,26 @@ export default function AdminPage() {
           void request(true);
         }}
       />
+      {loaded && grant && (
+        <EnableDialog
+          open={approving}
+          grant={grant}
+          busy={busy}
+          confirmed={confirmed}
+          selected={selected}
+          error={approveError}
+          onConfirm={setConfirmed}
+          onSelect={setSelected}
+          onClose={() => {
+            setApproving(false);
+            setApproveError("");
+            enableBtn.current?.focus();
+          }}
+          onApprove={() => {
+            void request(false, true);
+          }}
+        />
+      )}
     </ManagementShell>
   );
 }
