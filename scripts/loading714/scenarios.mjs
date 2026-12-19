@@ -411,4 +411,79 @@ export const SCENARIOS = {
       firstPodcastTitle: { text: true, selectors: [".podcast-library-card:not(.is-skeleton) h3"] },
     },
   },
+
+  // ============ P02（#716）：标签 / 清单 / 工作流列表 ============
+  ...Object.fromEntries(["390", "1440"].flatMap((vp) => [
+    [`tags-${vp}`, {
+      path: "/tags",
+      viewport: vp,
+      delay: [{ match: "/api/v1/tags", ms: 2500 }],
+      settleMs: 5000,
+      shotTimes: { early: 300, waiting: 1200, loaded: 3400 },
+      loadedMark: "firstTagRowReal",
+      jumpMarks: ["firstTagRow", "toolbarDescription"],
+      shots: ["early", "waiting", "loaded"],
+      marks: {
+        firstTagRow: {
+          selectors: [".tag-grid .tag-card:not(.is-skeleton)", ".tag-grid .tag-card.is-skeleton"],
+        },
+        firstTagRowReal: { selector: ".tag-grid .tag-card:not(.is-skeleton)" },
+        toolbarDescription: {
+          text: true,
+          selectors: [".page-toolbar-mobile-description", ".page-toolbar-description"],
+        },
+        pageTitle: { text: true, selectors: [".page-toolbar-mobile-copy h1", ".page-toolbar h1"] },
+        toolbarActions: { selector: ".tag-toolbar-actions" },
+      },
+    }],
+    [`collections-${vp}`, {
+      path: "/collections",
+      viewport: vp,
+      delay: [{ match: "/api/v1/collections", ms: 2500 }],
+      settleMs: 5000,
+      shotTimes: { early: 300, waiting: 1200, loaded: 3400 },
+      loadedMark: "firstCardReal",
+      jumpMarks: ["firstCard", "headerDescription"],
+      shots: ["early", "waiting", "loaded"],
+      marks: {
+        firstCard: {
+          selectors: [
+            ".collection-card:not(.is-skeleton) .collection-card-covers",
+            ".collection-card.is-skeleton .collection-card-covers",
+          ],
+        },
+        firstCardReal: { selector: ".collection-card:not(.is-skeleton) .collection-card-covers" },
+        headerDescription: {
+          text: true,
+          selectors: [".page-toolbar-description"],
+        },
+        pageTitle: { text: true, selectors: [".collection-list-header h1"] },
+        searchField: { selector: ".collection-search input" },
+      },
+    }],
+    [`workflows-${vp}`, {
+      path: "/workflows",
+      viewport: vp,
+      delay: [{ match: "/api/v1/workflows", ms: 2500 }],
+      settleMs: 5000,
+      shotTimes: { early: 300, waiting: 1200, loaded: 3400 },
+      loadedMark: "firstRowReal",
+      jumpMarks: ["firstRow", "zoneNav"],
+      shots: ["early", "waiting", "loaded"],
+      marks: {
+        firstRow: {
+          selectors: [
+            ".workflow-rhythm-row:not(.is-skeleton)",
+            ".workflow-rhythm-row.is-skeleton",
+          ],
+        },
+        firstRowReal: { selector: ".workflow-rhythm-row:not(.is-skeleton)" },
+        zoneNav: { selector: "[class*='zoneNav']" },
+        titleMeta: {
+          text: true,
+          selectors: ["[class*='titleMeta']"],
+        },
+      },
+    }],
+  ])),
 };

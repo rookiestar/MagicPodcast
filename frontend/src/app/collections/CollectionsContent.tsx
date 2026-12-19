@@ -8,6 +8,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { IconSearch } from "@tabler/icons-react";
 import PageLayout from "@/components/layout/PageLayout";
+import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
+import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
 import PodcastCover from "@/components/podcasts/PodcastCover";
 import CollectionImportForm from "@/components/collections/CollectionImportForm";
 import {
@@ -20,6 +22,18 @@ import type { CollectionSummary } from "@/types/collection";
 
 const collectionListFetcher = ([, search]: readonly [string, string]) =>
   fetchCollectionSummaries(search);
+
+// 骨架行短线宽度（%），有限变化避免整屏等长。
+const COLLECTION_SKELETON_ROWS: Array<[string, string, string]> = [
+  ["64%", "82%", "48%"],
+  ["52%", "74%", "44%"],
+  ["70%", "86%", "52%"],
+  ["48%", "78%", "40%"],
+  ["62%", "84%", "46%"],
+  ["56%", "76%", "42%"],
+  ["66%", "88%", "50%"],
+  ["50%", "72%", "44%"],
+];
 
 /**
  * 播客清单列表：标题搜索、导入入口与真实收录计数。
@@ -49,6 +63,10 @@ export default function CollectionsContent() {
 
   const collections = useMemo(() => data ?? [], [data]);
   const failed = Boolean(error && !isLoading && collections.length === 0);
+  // #714：首次读取期间清单位以浅色四格封面与短线预留，说明放首行；
+  // 无清单、筛选无结果与读取失败各有其态（见下方分支）。
+  const pending = isLoading && !data;
+  const listHintReady = useEditorialLoadingHint(pending);
 
   const applySearch = (value: string) => {
     setSearchDraft(value);
@@ -72,11 +90,19 @@ export default function CollectionsContent() {
             <h1 className="editorial-section-title" data-editorial-display-text="true">
               播客清单
             </h1>
-            {data && (
+            {pending ? (
+              listHintReady ? (
+                <p className="page-toolbar-description hidden md:block">
+                  <EditorialLoadingHint>正在读取清单…</EditorialLoadingHint>
+                </p>
+              ) : (
+                <p className="page-toolbar-description hidden md:block">\u00A0</p>
+              )
+            ) : data ? (
               <p className="page-toolbar-description hidden md:block">
                 {`${search ? "匹配" : "共"} ${collections.length} 份清单`}
               </p>
-            )}
+            ) : null}
           </div>
           <CollectionImportForm
             onImported={(id) => router.push(`/collections/${id}`)}
@@ -120,8 +146,34 @@ export default function CollectionsContent() {
           </button>
         </p>
       )}
-      {isLoading && !data && <p role="status">正在读取清单…</p>}
-      {failed ? (
+      {pending ? (
+        <ul className="collection-card-list is-skeleton" aria-busy="true">
+          {COLLECTION_SKELETON_ROWS.map((widths, index) => (
+            <li key={index} className="collection-card is-skeleton" aria-hidden="true">
+              <div className="collection-card-covers is-skeleton">
+                {[0, 1, 2, 3].map((cell) => (
+                  <span key={cell} className="editorial-skeleton-cover" />
+                ))}
+              </div>
+              <div className="collection-card-main">
+                {index === 0 && listHintReady ? (
+                  <span className="collection-card-skeleton-hint md:hidden">
+                    <EditorialLoadingHint>正在读取清单…</EditorialLoadingHint>
+                  </span>
+                ) : (
+                  <span
+                    className="editorial-skeleton-line is-collection-title"
+                    style={{ width: widths[0] }}
+                  />
+                )}
+                <span className="editorial-skeleton-note is-collection-desc" style={{ width: widths[1] }} />
+                <span className="editorial-skeleton-note is-collection-meta" style={{ width: widths[2] }} />
+              </div>
+              <span className="editorial-skeleton-note is-collection-date" />
+            </li>
+          ))}
+        </ul>
+      ) : failed ? (
         <div className="collection-empty" role="alert">
           <h3>清单暂时无法读取</h3>
           <p>{collectionErrorMessage(error, "连接未成功，可稍后重试。")}</p>
