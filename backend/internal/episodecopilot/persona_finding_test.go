@@ -49,7 +49,7 @@ func TestComparisonFindingBusyAndCallerCancellation(t *testing.T) {
 	require.Nil(t, service.startComparisonFinding(ctx, q, nil))
 	cancel()
 	select {
-	case result, open := <-done:
+	case result, open := <-done.result:
 		require.False(t, open)
 		require.Nil(t, result)
 	case <-time.After(time.Second):
@@ -210,7 +210,7 @@ func TestComparisonFindingUsesOnlySpeakerEvidence(t *testing.T) {
 	require.NotNil(t, done)
 	require.Eventually(t, func() bool { return len(rt.Requests()) == 1 }, time.Second, time.Millisecond)
 	cancel()
-	<-done
+	<-done.result
 	prompt := rt.Requests()[0].Prompt
 	require.NotContains(t, prompt, h.ContextBefore)
 	require.NotContains(t, prompt, h.ContextAfter)

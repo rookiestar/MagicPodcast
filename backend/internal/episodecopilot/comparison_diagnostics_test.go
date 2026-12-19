@@ -376,3 +376,30 @@ func TestComparisonFullSupportStillAdmitsMissingSides(t *testing.T) {
 	require.Equal(t, original[:8], out[:8])
 	require.Equal(t, []hit{a, b}, out[8:])
 }
+
+func TestDifferentHintsKeepDistinctLeadsFromSameEpisodeAfterReserves(t *testing.T) {
+	type hit = contentsearch.Hit
+	initial := []hit{{EpisodeID: 3, Text: "third initial"}, {EpisodeID: 4, Text: "fourth initial"}}
+	sides := [][]hit{
+		{{EpisodeID: 2, Text: "first clue"}, {EpisodeID: 1, Text: "a"}, {EpisodeID: 1, Text: "b"}, {EpisodeID: 1, Text: "c"}},
+		{{EpisodeID: 2, Text: "second clue"}, {EpisodeID: 3, Text: "alternative"}, {EpisodeID: 4, Text: "more"}, {EpisodeID: 2, Text: "d"}, {EpisodeID: 2, Text: "e"}},
+	}
+	plan := comparisonPlan{Missing: []contentsearch.ComparisonSide{{Episode: 1}, {Episode: 2}}}
+	for _, reverse := range []bool{false, true} {
+		if reverse {
+			sides[0], sides[1] = sides[1], sides[0]
+			plan.Missing[0], plan.Missing[1] = plan.Missing[1], plan.Missing[0]
+		}
+		out := mergeComparisonHits(initial, plan, sides, 10, 3)
+		require.Len(t, out, 10)
+		for i, side := range sides {
+			require.Contains(t, out, side[0])
+			for _, candidate := range side {
+				if candidate.EpisodeID == plan.Missing[i].Episode {
+					require.Contains(t, out[:6], candidate)
+				}
+			}
+		}
+		require.Contains(t, out, hit{EpisodeID: 3, Text: "alternative"})
+	}
+}

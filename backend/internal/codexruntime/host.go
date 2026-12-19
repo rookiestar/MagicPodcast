@@ -300,7 +300,14 @@ func (h *ProcessHost) CreateExecution(
 	ctx context.Context,
 	request ExecutionRequest,
 ) (ExecutionSnapshot, error) {
-	profile, workingDirectory, err := h.validateExecutionRequest(request)
+	return h.createExecution(ctx, request, nil)
+}
+
+func (h *ProcessHost) createExecution(ctx context.Context, request ExecutionRequest, input <-chan ExecutionRequest) (ExecutionSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return ExecutionSnapshot{}, err
+	}
+	profile, workingDirectory, err := h.validateExecutionRequest(request, input != nil)
 	if err != nil {
 		return ExecutionSnapshot{}, err
 	}
@@ -331,6 +338,12 @@ func (h *ProcessHost) CreateExecution(
 		Sandbox:          profile.Sandbox,
 		AllowedTools:     append([]ToolCapability{}, profile.AllowedTools...),
 		ModelProfile:     modelProfile,
+	}
+	if input != nil {
+		if profile.Sandbox != SandboxReadOnly || len(profile.AllowedTools) > 0 || modelProfile == nil {
+			return ExecutionSnapshot{}, newRuntimeError(ErrorCapabilityDenied, "assistant preparation requires a restricted profile", false)
+		}
+		frame.Type = "prepare"
 	}
 	encodedFrame, err := json.Marshal(frame)
 	if err != nil || len(encodedFrame)+1 > h.config.MaxFrameBytes {
@@ -468,7 +481,19 @@ func (h *ProcessHost) CreateExecution(
 	defer timer.Stop()
 	writeResult := make(chan error, 1)
 	go func() {
-		writeResult <- h.writeFrame(execution, frame)
+		if err := h.writeFrame(execution, frame); err != nil || input == nil {
+			writeResult <- err
+			return
+		}
+		select {
+		case req := <-input:
+			frame.Type, frame.Prompt, frame.OutputSchema = "execute", req.Prompt, req.OutputSchema
+			writeResult <- h.writeFrame(execution, frame)
+		case <-execution.terminal:
+			writeResult <- nil
+		case <-execution.processDone:
+			writeResult <- nil
+		}
 	}()
 	select {
 	case err := <-writeResult:
@@ -797,7 +822,7 @@ func resolveProtocolProfile(id ModelProfileID, selected *Selection) (*protocolMo
 }
 
 func (h *ProcessHost) validateExecutionRequest(
-	request ExecutionRequest,
+	request ExecutionRequest, preparing bool,
 ) (Profile, string, error) {
 	h.mu.RLock()
 	closed := h.closed
@@ -817,7 +842,7 @@ func (h *ProcessHost) validateExecutionRequest(
 			false,
 		)
 	}
-	if strings.TrimSpace(request.Prompt) == "" ||
+	if (!preparing && strings.TrimSpace(request.Prompt) == "") ||
 		len(request.Prompt) > h.config.MaxPromptBytes {
 		return Profile{}, "", newRuntimeError(
 			ErrorInvalidRequest,

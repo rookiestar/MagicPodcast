@@ -77,3 +77,29 @@ class CatalogCheck(unittest.IsolatedAsyncioTestCase):
             async with host.checked_client(factory, None, None):
                 client.account.assert_awaited_once_with(refresh_token=False)
                 client.models.assert_not_called()
+
+
+class AssistantPreparation(unittest.TestCase):
+    def test_binding_is_immutable_until_the_turn_is_supplied(self):
+        frame = dict(
+            protocol_version=host.PROTOCOL_VERSION, type="prepare",
+            execution_id="one", kind="assistant", working_directory="/tmp",
+            prompt="", sandbox="read_only", allowed_tools=[],
+            model_profile=dict(profile_id="balanced", model="example",
+                               effort="medium", service_tier=""),
+        )
+        request = host.validate_execute(frame, preparing=True)
+        turn = dict(frame, type="execute", prompt="question", output_schema={"type": "object"})
+        self.assertEqual(host.validate_activation(request, turn).prompt, "question")
+        for change in [
+            dict(execution_id="two"), dict(working_directory="/"), dict(type="prepare"),
+            dict(allowed_tools=["web_search"]), dict(sandbox="workspace_write"),
+            dict(model_profile=None), dict(prompt=""), dict(output_schema=[]),
+        ]:
+            with self.subTest(change=change), self.assertRaises(host.HostFailure):
+                host.validate_activation(request, dict(turn, **change))
+        for change in [dict(prompt="early"), dict(allowed_tools=["web_search"]),
+                       dict(kind="episode_notes"), dict(sandbox="workspace_write"),
+                       dict(model_profile=None), dict(output_schema={})]:
+            with self.subTest(change=change), self.assertRaises(host.HostFailure):
+                host.validate_execute(dict(frame, **change), preparing=True)

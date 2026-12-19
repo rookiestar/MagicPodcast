@@ -96,6 +96,8 @@ class AsyncCodex:
 
     async def account(self, *, refresh_token=False):
         assert refresh_token is False
+        if os.environ.get("FAKE_CODEX_TRACE_PREPARE"):
+            Path(self.config.cwd, "account-started").touch()
         if os.environ.get("FAKE_CODEX_OVERLAP_PREFLIGHT"):
             await asyncio.wait_for(self.catalog_started.wait(), timeout=0.5)
         authenticated = os.environ.get("FAKE_CODEX_UNAUTH") != "1"

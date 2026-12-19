@@ -18,7 +18,7 @@ import sys
 import time
 import urllib.parse
 from contextlib import asynccontextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -545,7 +545,7 @@ def validate_model_profile(value: Any) -> ModelProfile:
     )
 
 
-def validate_execute(command: dict[str, Any]) -> Request:
+def validate_execute(command: dict[str, Any], *, preparing: bool = False) -> Request:
     if set(command) - ALLOWED_COMMAND_KEYS:
         raise HostFailure(
             "runtime_protocol_error",
@@ -556,7 +556,7 @@ def validate_execute(command: dict[str, Any]) -> Request:
             "runtime_protocol_error",
             "runtime protocol version is not supported",
         )
-    if command.get("type") != "execute":
+    if command.get("type") != ("prepare" if preparing else "execute"):
         raise HostFailure(
             "runtime_protocol_error",
             "runtime first command must create an execution",
@@ -599,7 +599,11 @@ def validate_execute(command: dict[str, Any]) -> Request:
             "invalid_request",
             "runtime working directory is invalid",
         )
-    if not isinstance(prompt, str) or not prompt.strip():
+    if preparing:
+        if (kind != "assistant" or sandbox != "read_only" or allowed_tools != []
+                or model_profile is None or prompt != "" or output_schema is not None):
+            raise HostFailure("invalid_request", "invalid assistant preparation")
+    elif not isinstance(prompt, str) or not prompt.strip():
         raise HostFailure(
             "invalid_request",
             "runtime prompt is invalid",
@@ -641,6 +645,17 @@ def validate_execute(command: dict[str, Any]) -> Request:
         allowed_tools=frozenset(allowed_tools),
         model_profile=model_profile,
     )
+
+
+def validate_activation(prepared: Request, command: dict[str, Any] | None) -> Request:
+    # A preparation may accept only one validated turn in the same isolated
+    # directory. Compare all fields, including future capability additions.
+    if command is None:
+        raise HostFailure("runtime_protocol_error", "missing execute command")
+    actual = validate_execute(command)
+    if replace(actual, prompt="", output_schema=None) != prepared:
+        raise HostFailure("runtime_protocol_error", "assistant preparation mismatch")
+    return actual
 
 
 async def watch_commands(
@@ -1139,6 +1154,7 @@ async def run_sdk(
     request: Request,
     emitter: Emitter,
     cancel_state: CancelState,
+    activate=None,
 ) -> Outcome:
     try:
         import openai_codex
@@ -1186,6 +1202,10 @@ async def run_sdk(
             async with checked_client(
                 openai_codex.AsyncCodex, config, request.model_profile,
             ) as (client, verified_runtime_version):
+                if activate is not None:
+                    request = await activate()
+                    if cancel_state.event.is_set():
+                        return Outcome(status="cancelled")
                 # Use the verified model from the start instead of opening a
                 # default-model thread and switching on the first turn.
                 thread_options = {}
@@ -1313,7 +1333,8 @@ async def serve() -> int:
     command = await read_command(reader)
     if command is None:
         return 2
-    request = validate_execute(command)
+    preparing = command.get("type") == "prepare"
+    request = validate_execute(command, preparing=preparing)
     emitter = Emitter(request.execution_id)
     cancel_state = CancelState()
     loop = asyncio.get_running_loop()
@@ -1323,11 +1344,18 @@ async def serve() -> int:
         except (NotImplementedError, RuntimeError):
             pass
 
-    command_task = asyncio.create_task(
-        watch_commands(reader, request, cancel_state)
-    )
+    command_task = None
+
+    async def activate():
+        nonlocal command_task
+        check = validate_activation(request, await read_command(reader))
+        command_task = asyncio.create_task(watch_commands(reader, check, cancel_state))
+        return check
+
+    if not preparing:
+        command_task = asyncio.create_task(watch_commands(reader, request, cancel_state))
     try:
-        outcome = await run_sdk(request, emitter, cancel_state)
+        outcome = await run_sdk(request, emitter, cancel_state, activate if preparing else None)
     except HostFailure as exc:
         outcome = Outcome(
             status="failed",
@@ -1335,8 +1363,9 @@ async def serve() -> int:
             safe_message=exc.safe_message,
         )
     finally:
-        command_task.cancel()
-        await asyncio.gather(command_task, return_exceptions=True)
+        if command_task is not None:
+            command_task.cancel()
+            await asyncio.gather(command_task, return_exceptions=True)
 
     if outcome.status == "completed":
         emitter.emit(

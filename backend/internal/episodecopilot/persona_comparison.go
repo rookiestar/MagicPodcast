@@ -96,6 +96,7 @@ func (l *GORMContextLoader) comparisonTopics(ctx context.Context, hits []content
 }
 
 type comparisonPlan struct {
+	partial        *findingVerdict
 	FullySupported bool                           `json:"fully_supported"`
 	Supported      []int                          `json:"supported_sources"`
 	Missing        []contentsearch.ComparisonSide `json:"missing"`
@@ -231,6 +232,17 @@ func mergeComparisonHits(original []contentsearch.Hit, plan comparisonPlan, side
 	// reserves, prefer other episodes seen in both retrieval passes. Take
 	// only the best pair per episode before returning to the mixed order.
 	if len(sides) == 2 {
+		// Distinct hints may still produce two different leading passages
+		// from one nominated episode. The reserve for its own query does
+		// not cover the other query's lead. Use only a remaining slot.
+		left, right := plan.Missing[0].Episode, plan.Missing[1].Episode
+		if left != 0 && right != 0 && left != right && len(sides[0]) > 0 && len(sides[1]) > 0 {
+			first, second := sides[0][0], sides[1][0]
+			if first.EpisodeID == second.EpisodeID && (first.EpisodeID == left || first.EpisodeID == right) {
+				add(first)
+				add(second)
+			}
+		}
 		// An unnamed side's top hit can belong to the other side's
 		// nominated episode. Give it a turn before grouping by episode.
 		sameLead := false
@@ -398,6 +410,15 @@ func (p pairedProof) checkedPlan(hits []contentsearch.Hit) (comparisonPlan, stri
 	}
 	plan.FullySupported = p.Complete
 	if !plan.coversComparison(hits) {
+		// A partial verdict can never stand in for a complete answer.
+		if !p.Complete && len(plan.Supported) == 1 && len(plan.Missing) == 1 && strings.HasPrefix(p.Answer, "单方：") {
+			for i, side := range p.Sides {
+				other := p.Sides[1-i]
+				if side.Source == plan.Supported[0] && side.Episode != 0 && other.Episode != 0 && other.Episode != side.Episode && other.Source == 0 {
+					plan.partial = &findingVerdict{Eligible: true, Episode: side.Episode, Source: side.Source, Quote: side.Quote, Finding: strings.TrimPrefix(p.Answer, "单方：")}
+				}
+			}
+		}
 		plan.FullySupported = false
 		return plan, "", true
 	}
@@ -517,6 +538,7 @@ func (s *Service) refineComparison(ctx context.Context, req QuestionRequest, sco
 	work, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	proofMode := req.ProfileID == "balanced" && req.Selection == "" && !req.IncludePrivateNote && req.PreviousTurn == nil
+	var plan comparisonPlan
 	var evidence string
 	schema, prompt := comparisonPlanSchema, comparisonSearchGuidance+comparisonPlanPrompt
 	if proofMode {
@@ -537,7 +559,7 @@ func (s *Service) refineComparison(ctx context.Context, req QuestionRequest, sco
 	if !routed(ctx) && proofMode && show != nil {
 		next := s.startComparisonFinding(work, req, initial)
 		if next != nil {
-			finish := watchComparisonFinding(work, cancel, next, initial, show)
+			finish := watchComparisonFinding(work, cancel, next.result, initial, show)
 			defer func() {
 				finding, err := finish()
 				if err != nil {
@@ -546,6 +568,11 @@ func (s *Service) refineComparison(ctx context.Context, req QuestionRequest, sco
 					return
 				}
 				if retErr == nil {
+					// Reuse the already checked side only after the optional
+					// call times out, never after a rejected verdict or cancellation.
+					if finding == nil && next.expired.Load() && refined.status == "refined" && ctx.Err() == nil && plan.partial != nil {
+						finding = plan.partial.checked(req.TargetPersonID, initial)
+					}
 					refined.finding = finding.locate(refined.hits)
 				}
 			}()
@@ -578,6 +605,9 @@ func (s *Service) refineComparison(ctx context.Context, req QuestionRequest, sco
 		if proofMode {
 			retainComparisonClues(req.Question, plan.Missing)
 		}
+	}
+	if proofMode && show != nil {
+		prepareComparisonAnswer(ctx)
 	}
 	rankStart := time.Now()
 	rankings, err := search.ComparisonSources(ctx, corpus, plan.Missing)
@@ -631,7 +661,7 @@ const pairedProofPrompt = `按问题顺序核对两期发言，sides 每方一�
 episode 填有明确线索的单集编号，否则填 0，不能仅凭标题认定。先查该期是否有一条原话能直接回答该方的对象、细节、语气和限定。
 有据：source 填 S 编号，quote 逐字摘足以证明该点的最短连续原话，query 只填核心短语备用。
 缺证时 source 填 0，quote 留空，保留问题中做具体动作的主体，不补写后续动作。仅对缺证方按下列要求写检索词。
-` + comparisonSearchGuidance + `同一期不能代替两期。仅话题相近、他人观点、把提问当断言均不算有据。缺任一方或需核实外部事实时，complete 为假，answer 留空。
+` + comparisonSearchGuidance + `同一期不能代替两期。仅话题相近、他人观点、把提问当断言均不算有据。缺任一方或需核实外部事实时，complete 为假，answer 默认为空。仅当两问各自独立、恰好一方有完整依据且无需外部事实时，answer 写“单方：”加一句第三人称直接回答，忠于该方 quote 的条件、否定、提问和归属，不写编号。
 仅两期各有完整依据时 complete 为真。answer 模拟本人，每期一句，以【发布于YYYY-MM-DD】开头，具体回答后紧跟对应的 [库内 S数字]。提问用“我当时问的是”引出。直接问句逐字保留主语、问法和问号，不改成正反问或断言。转述注明谁的判断，保留理由、条件和推测语气，数字单位照原文。推演标【推演】，不列清单。
 读者问题：%s
 本人已确认的原话：%s
