@@ -48,12 +48,14 @@ function ImportPageContent() {
     previewLoading,
     previewError,
     previewConsumed,
+    latestTaskLoaded,
     canSubmitImport,
     confirmedUrls,
     lastTask,
     taskEntries,
     latestTaskError,
     countRetryableEntries,
+    selectFile,
     handleFileChange,
     handleImport,
     toggleConfirmed,
@@ -140,6 +142,9 @@ function ImportPageContent() {
             lastTask={lastTask}
             taskEntries={taskEntries}
             latestTaskError={latestTaskError}
+            latestTaskLoaded={latestTaskLoaded}
+            previewConsumed={previewConsumed}
+            onFileSelect={selectFile}
             hasNewPreview={Boolean(freshPreview)}
             liveProgress={liveProgress?.current !== undefined && liveProgress.total !== undefined ? { current: liveProgress.current, total: liveProgress.total } : undefined}
             onFileChange={handleFileChange}

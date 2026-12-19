@@ -129,7 +129,7 @@ export default function AppendToWorkflowDialog({
             添加到工作流
           </EditorialTitle>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            已选 {selected.length} 档
+            已选 {selected.length} 档 · 只列出指定节目范围的工作流；重复添加不会产生重复成员
           </p>
         </div>
 

@@ -1,8 +1,16 @@
 "use client";
 
 import EditorialTitle from "@/components/layout/EditorialTitle";
-import { useMemo, useState, type ChangeEventHandler } from "react";
+import {
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ChangeEventHandler,
+  type DragEvent,
+} from "react";
 import { IconChevronDown, IconFileUpload } from "@tabler/icons-react";
+import "./importPanel.css";
 import {
   CONFIRMABLE_KINDS,
   type ImportPreview,
@@ -26,7 +34,13 @@ interface ImportOpmlPanelProps {
   latestTaskError: boolean;
   hasNewPreview?: boolean;
   liveProgress?: { current: number; total: number };
+  /** 首次“最近任务”读取已结束；用于区分“尚无记录”与“读取中”。 */
+  latestTaskLoaded?: boolean;
+  /** 当前文件的预览是否已被一次导入消费；消费后禁止再次提交。 */
+  previewConsumed?: boolean;
   onFileChange: ChangeEventHandler<HTMLInputElement>;
+  /** 拖放/程序化选择文件的入口；缺省时降级为包装 onFileChange。 */
+  onFileSelect?: (file: File) => void;
   onImport: () => void;
   onToggleConfirmed: (entry: ImportPreviewEntry) => void;
   onConfirmAllPending: () => void;
@@ -105,12 +119,84 @@ function formatTaskTime(value: string | null | undefined) {
   return parsed.toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
+// formatImportTaskAge 把任务开始时间换算成相对时效（“3 天前”），用于给
+// 恢复出来的旧记录标明“这份结果离现在有多远”。时钟偏差（未来时间）不显示。
+export function formatImportTaskAge(
+  value: string | null | undefined,
+  now: number = Date.now(),
+): string {
+  if (!value) return "";
+  const started = new Date(value).getTime();
+  if (Number.isNaN(started)) return "";
+  const elapsed = now - started;
+  if (elapsed <= 0) return "";
+  const minutes = Math.floor(elapsed / 60000);
+  if (minutes < 1) return "1 分钟内";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days} 天前`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months} 个月前`;
+  return `${Math.floor(months / 12)} 年前`;
+}
+
 const IMPORT_TASK_STATUS_LABELS: Record<ImportTask["status"], string> = {
   running: "正在后台执行",
   completed: "已完成",
   interrupted: "因服务重启中断（待继续）",
   failed: "失败",
 };
+
+// TaskFacts 把一次任务的四个关键口径分开呈现（#699 AC5）：来源声明数、
+// 订阅保存进度、本地实际收录与待处理分布，避免挤成一行计数文本。
+function TaskFacts({ task }: { task: ImportTask }) {
+  // 口径与后端 opml_import.go 一致：merged 是 success 的子集（success 同时
+  // 计入 new/updated/merged），不得与 merged 相加；pending 表示订阅已保存、
+  // 仅 RSS 暂不可达；processed 是全部已核对条目（含失败/跳过），不能当作
+  // 「已保存订阅」展示（#704 评审）。
+  const locallyPresent = task.success_count + task.unchanged_count;
+  const savedCount =
+    task.success_count + task.unchanged_count + task.pending_count;
+  const outstanding =
+    task.pending_count + task.conflict_count + task.failed_count;
+  const facts = [
+    {
+      term: "来源声明",
+      value: `${task.total} 条`,
+      note: "订阅文件声明的条目数",
+    },
+    {
+      term: "订阅保存",
+      value: `${savedCount} 条`,
+      note: `已核对并保存订阅关系；其中待同步（RSS 暂不可达）${task.pending_count} 条、未变化 ${task.unchanged_count} 条`,
+    },
+    {
+      term: "本地实际收录",
+      value: `${locallyPresent} 档`,
+      note: `新增/更新（含已关联 ${task.merged_count}）${task.success_count} · 未变化 ${task.unchanged_count}`,
+    },
+    {
+      term: "待处理",
+      value: `${outstanding} 条`,
+      note: `待同步 ${task.pending_count} · 冲突/已删除 ${task.conflict_count} · 失败 ${task.failed_count}`,
+    },
+  ];
+  return (
+    <dl className="import-task-facts" data-testid="import-task-facts">
+      {facts.map(({ term, value, note }) => (
+        <div key={term}>
+          <dt>{term}</dt>
+          <dd>
+            {value}
+            <small>{note}</small>
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
 
 function TaskBanner({
   task,
@@ -131,6 +217,8 @@ function TaskBanner({
     task.status === "running" ? 0 : countRetryableEntries(task, taskEntries);
   const isInterrupted = task.status === "interrupted";
   const startedAt = formatTaskTime(task.started_at);
+  const taskAge = formatImportTaskAge(task.started_at);
+  const finishedAt = formatTaskTime(task.finished_at);
 
   return (
     <div
@@ -143,6 +231,8 @@ function TaskBanner({
       <p className="mt-0.5 text-xs text-blue-700 dark:text-blue-300">
         {task.status === "running" && `任务 #${task.id} · `}来源文件「{task.file_name}」
         {startedAt && ` · 开始于 ${startedAt}`}
+        {taskAge && `（${taskAge}）`}
+        {finishedAt && ` · 结束于 ${finishedAt}`}
       </p>
       {task.status === "running" && (
         <div className="import-task-progress">
@@ -150,11 +240,7 @@ function TaskBanner({
           <span>{task.processed} / {task.total} 条已处理</span>
         </div>
       )}
-      <p className="import-task-counts">
-        新增/更新 {task.success_count} · 未变化 {task.unchanged_count} · 待同步{" "}
-        {task.pending_count} · 冲突 {task.conflict_count} · 失败{" "}
-        {task.failed_count}
-      </p>
+      {task.status !== "running" && <TaskFacts task={task} />}
       {task.status === "failed" && task.error_message && (
         <p className="mt-1 break-words text-xs text-red-700 dark:text-red-300">
           失败原因：{task.error_message}
@@ -288,6 +374,23 @@ function TaskResults({
   );
 }
 
+// emitSelectedFile 是拖放与文件选择框的公共出口：优先走 onFileSelect
+// （hook 的 selectFile，同一校验路径），缺省时把文件包装成与输入框一致的
+// change 事件，保证现有调用方不改动也能获得同一校验与“不替换有效选择”。
+function emitSelectedFile(
+  file: File,
+  onFileChange: ChangeEventHandler<HTMLInputElement>,
+  onFileSelect?: (file: File) => void,
+) {
+  if (onFileSelect) {
+    onFileSelect(file);
+    return;
+  }
+  onFileChange({
+    target: { files: [file], value: "" },
+  } as unknown as ChangeEvent<HTMLInputElement>);
+}
+
 export default function ImportOpmlPanel({
   file,
   disabled,
@@ -302,7 +405,10 @@ export default function ImportOpmlPanel({
   latestTaskError,
   hasNewPreview = false,
   liveProgress,
+  latestTaskLoaded = false,
+  previewConsumed = false,
   onFileChange,
+  onFileSelect,
   onImport,
   onToggleConfirmed,
   onConfirmAllPending,
@@ -312,9 +418,35 @@ export default function ImportOpmlPanel({
   countRetryableEntries,
 }: ImportOpmlPanelProps) {
   const [revealedTaskID, setRevealedTaskID] = useState<number | null>(null);
+  // 拖放计数：拖拽会先后进出子元素，用深度计数避免中途闪烁。
+  const dragDepthRef = useRef(0);
+  const [isDragOver, setIsDragOver] = useState(false);
   const confirmableEntries =
     preview?.entries.filter((entry) => CONFIRMABLE_KINDS.has(entry.kind)) ?? [];
   const pendingConfirmCount = confirmableEntries.length;
+
+  const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (disabled || !event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  };
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (disabled || !event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+  };
+  const handleDragLeave = () => {
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setIsDragOver(false);
+  };
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    if (disabled) return;
+    const dropped = event.dataTransfer.files?.[0];
+    if (dropped) emitSelectedFile(dropped, onFileChange, onFileSelect);
+  };
 
   const detailKinds = useMemo(() => {
     if (!preview) return [];
@@ -330,11 +462,35 @@ export default function ImportOpmlPanel({
       ? "正在核对当前文件差异，预览完成后可开始导入"
       : previewError
         ? "预览失败，重试成功后才能开始导入"
-        : "等待当前文件的预览完成后可开始导入";
+        : previewConsumed
+          ? "这份文件已完成一次导入；如需再次导入，请重新选择文件完成预览"
+          : "等待当前文件的预览完成后可开始导入";
   const showHistoryByDefault = Boolean(lastTask && (
     lastTask.status === "running" || (!importing &&
       (lastTask.status !== "completed" || (Boolean(file) && !hasNewPreview)))
   ));
+
+  const previewMetrics = useMemo(() => {
+    if (!preview) return [];
+    const metrics: Array<{ label: string; value: number; tone?: string }> = [
+      { label: "共计", value: preview.total },
+      { label: "新增", value: preview.new_count, tone: "good" },
+      { label: "已在库中", value: preview.existing_count },
+    ];
+    if (preview.collection_count > 0) {
+      metrics.push({ label: "清单已收录", value: preview.collection_count });
+    }
+    if (preview.deleted_count > 0) {
+      metrics.push({ label: "已删除记录", value: preview.deleted_count, tone: "warn" });
+    }
+    if (preview.invalid_count > 0) {
+      metrics.push({ label: "无效", value: preview.invalid_count, tone: "bad" });
+    }
+    if (pendingConfirmCount > 0) {
+      metrics.push({ label: "需确认", value: pendingConfirmCount, tone: "warn" });
+    }
+    return metrics;
+  }, [preview, pendingConfirmCount]);
 
   return (
     <>
@@ -377,12 +533,25 @@ export default function ImportOpmlPanel({
           {lastTask ? "导入另一份订阅" : "导入你的播客订阅"}
         </EditorialTitle>
         <p className="import-guidance-copy">
-          选择订阅文件，预览差异后导入。保留已有关注和标签，文件夹不转为标签；
-          RSS 暂不可用的有效链接仍会收录并标记待同步。
+          选择或拖入订阅文件，预览差异后导入。保留已有关注和标签，文件夹不转为标签；
+          确认后新关注的节目会在后台自动补齐来源可提供的历史单集资料（只写资料，
+          不下载音频）。RSS 暂不可用的有效链接仍会收录并标记待同步。
         </p>
       </div>
 
-      <div className="import-file-field">
+      <div
+        className={`import-dropzone${isDragOver ? " is-over" : ""}${disabled ? " is-disabled" : ""}`}
+        data-testid="import-dropzone"
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        <IconFileUpload aria-hidden="true" />
+        <p className="import-dropzone-title">
+          {file ? "已选择订阅文件，可拖入新文件替换" : "将订阅文件拖到这里"}
+        </p>
+        <p className="import-dropzone-hint">支持 .opml 与 .xml 文件，最大 8MB</p>
         <label
           htmlFor="opml-file-input"
           aria-disabled={disabled}
@@ -402,7 +571,7 @@ export default function ImportOpmlPanel({
         <p className="import-file-name break-all">
           {file
             ? `${file.name} · ${(file.size / 1024).toFixed(2)} KB`
-            : "支持 .opml 与 .xml 文件，最大 8MB"}
+            : "也可以点击上方按钮选择文件"}
         </p>
       </div>
 
@@ -434,33 +603,24 @@ export default function ImportOpmlPanel({
           className="import-preview rounded-lg border border-slate-200 p-3 text-sm dark:border-slate-700"
           aria-label="导入预览"
         >
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-            <span className="font-medium">
-              共 {preview.total} 条
-              {preview.duplicate_merged_count > 0 &&
-                `（文件内重复已归并 ${preview.duplicate_merged_count} 条）`}
-            </span>
-            <span className="rounded-full bg-green-100 px-2 py-0.5 text-green-700 dark:bg-green-900/30 dark:text-green-300">
-              新增 {preview.new_count}
-            </span>
-            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-              已在库中 {preview.existing_count}
-            </span>
-            {preview.collection_count > 0 && (
-              <span className="rounded-full bg-blue-100 px-2 py-0.5 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
-                清单已收录 {preview.collection_count}
-              </span>
-            )}
-            {preview.deleted_count > 0 && (
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">
-                已删除记录 {preview.deleted_count}
-              </span>
-            )}
-            {preview.invalid_count > 0 && (
-              <span className="rounded-full bg-red-100 px-2 py-0.5 text-red-700 dark:bg-red-900/30 dark:text-red-300">
-                无效 {preview.invalid_count}
-              </span>
-            )}
+          <p className="import-preview-total">
+            共 {preview.total} 条
+            {preview.duplicate_merged_count > 0 &&
+              `（文件内重复已归并 ${preview.duplicate_merged_count} 条）`}
+          </p>
+          <div className="import-metrics" role="list" aria-label="导入分类统计">
+            {previewMetrics.map(({ label, value, tone }) => (
+              <div
+                key={label}
+                className="import-metric"
+                role="listitem"
+                data-tone={tone}
+                data-testid={`import-metric-${label}`}
+              >
+                <span className="import-metric-value">{value}</span>
+                <span className="import-metric-label">{label}</span>
+              </div>
+            ))}
           </div>
           {file && (
             <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
@@ -600,6 +760,11 @@ export default function ImportOpmlPanel({
         )}
       </div>}
       </div>}
+      {!lastTask && latestTaskLoaded && !latestTaskError && (
+        <p className="import-no-task" data-testid="import-no-task">
+          本地还没有导入记录；完成一次导入后，最近一次的结果会保留在这里，刷新页面也能找回。
+        </p>
+      )}
       {lastTask && (
         <details
           key={lastTask.id}
@@ -613,7 +778,10 @@ export default function ImportOpmlPanel({
             <span>
               <strong>上次导入记录 · {IMPORT_TASK_STATUS_LABELS[lastTask.status]}</strong>
               <small>
-                {[formatTaskTime(lastTask.started_at),
+                {[formatTaskTime(lastTask.started_at) +
+                  (formatImportTaskAge(lastTask.started_at)
+                    ? `（${formatImportTaskAge(lastTask.started_at)}）`
+                    : ""),
                   lastTask.pending_count > 0 ? `待同步 ${lastTask.pending_count} 条` : "",
                   lastTask.failed_count > 0 ? `失败 ${lastTask.failed_count} 条` : ""]
                   .filter(Boolean).join(" · ")}
