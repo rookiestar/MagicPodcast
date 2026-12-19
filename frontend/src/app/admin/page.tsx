@@ -1,90 +1,29 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import ManagementShell from "@/components/layout/ManagementShell";
 import styles from "./page.module.css";
-
-const names = {
-  identity: "人物识别",
-  synthesis: "长节目提炼",
-  episode: "单集助手",
-  persona: "跨集人物问答",
-};
-const profiles: Record<string, string> = {
-  quick: "快速",
-  balanced: "均衡",
-  deep: "深度",
-  identity: "人物识别",
-  synthesis: "长节目提炼",
-};
-const options = Object.keys(profiles).flatMap((id) =>
-  ["identity", "synthesis"].includes(id) ? [id] : [id, id + "-fast"],
-);
-const optionName = (id: string) =>
-  profiles[id.replace(/-fast$/, "")] +
-  (id.endsWith("-fast") ? " Fast" : " 标准");
-type Speed = {
-  Entry: keyof typeof names;
-  Profile: string;
-  Channel: string;
-  Fast: boolean;
-  Actual: string;
-  Attempts: number;
-};
-type Entry = {
-  Entry: keyof typeof names;
-  Restricted: boolean;
-  API: number;
-  Subscription: number;
-  Switched: number;
-  Cost: number;
-  Pending: number;
-};
-type Snapshot = {
-  Observed: number;
-  Expires: number;
-  Remaining: number;
-  Ceiling: number;
-  Available: number;
-  Pending: number;
-  Held: number;
-  Settled: number;
-  PilotUsed: number;
-  Derived: boolean;
-  Manual: boolean;
-  Warning: boolean;
-  Frozen: boolean;
-  Expired: boolean;
-  Stale: boolean;
-};
-const date = (ms: number) =>
-  new Date(ms).toLocaleString("zh-CN", {
-    hour12: false,
-    timeZoneName: "short",
-  });
-const currency = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 6,
-});
-const usd = (value: number) => currency.format(value / 1e6);
-const checks = {
-  Exclusive: "已核对赠额组织和专用项目，赠额没有其他使用方",
-  NoPaid: "已关闭自动充值，无购买余额或其他付费结算途径",
-  Limits: "项目与密钥均已设置 $3 强制限额（仅提醒无效）",
-  PlanOnly: "Codex 仅使用订阅额度，未开启额外付费",
-  AcceptRisk: "接受限额生效延迟可能产生的额外费用，允许上述入口使用 API",
-};
-const errors: Record<string, string> = {
-  confirmation: "请逐项核对试点条件。",
-  not_ready: "未能启用，请刷新账本并核对密钥、预算及停用状态。",
-  unconfigured: "服务器尚未配置管理口令或项目归属。",
-  forbidden: "管理口令无效，请使用 MagicPodcast 的专用管理口令。",
-  invalid: "请检查美元余额和到期时间，余额最多保留六位小数。",
-  unverified: "本期内不能增加余额或更改到期时间。原账目已保留。",
-  ledger: "账本暂时不可用，请检查数据库状态。",
-  busy: "已有管理员正在校准，请稍后查看项目账本。",
-};
+import {
+  type EntryName,
+  type EntryRow,
+  type Snapshot,
+  type Speed,
+  TRIAL_LIMIT,
+  amountValid,
+  errors,
+  names,
+  optionName,
+  usd,
+} from "./model";
+import { LockIcon, PencilIcon } from "./GrantIcons";
+import LockedPanel from "./LockedPanel";
+import MetricsSplit from "./MetricsSplit";
+import StatusLines from "./StatusLines";
+import LedgerDetails from "./LedgerDetails";
+import CalibrationSection from "./CalibrationSection";
+import PilotApproval from "./PilotApproval";
+import EntryList from "./EntryList";
+import EmergencyControl from "./EmergencyControl";
 
 export default function AdminPage() {
   const [editing, setEditing] = useState(false);
@@ -92,7 +31,7 @@ export default function AdminPage() {
   const [expiry, setExpiry] = useState("");
   const [speeds, setSpeeds] = useState<Speed[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
-  const [entries, setEntries] = useState<Entry[]>([]);
+  const [entries, setEntries] = useState<EntryRow[]>([]);
   const [grant, setGrant] = useState<Snapshot | null>(null);
   const [status, setStatus] = useState("");
   const [confirmed, setConfirmed] = useState<Record<string, boolean>>({});
@@ -109,6 +48,11 @@ export default function AdminPage() {
   const [now, setNow] = useState(0);
   const key = useRef<HTMLInputElement>(null);
   const active = useRef<AbortController | null>(null);
+  // 请求代次：锁定/切离/改口令清空账本时自增，使迟到的响应不再回填状态
+  // （#703 评审：清空必须同时取消并失效在途请求）。
+  const generation = useRef(0);
+  const calibrationRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     // Only update local age indicators. No background reads or renewal.
     const timer = setInterval(() => setNow(Date.now()), 60000);
@@ -117,12 +61,62 @@ export default function AdminPage() {
       active.current?.abort();
     };
   }, []);
+
+  // 丢弃已解锁内容与未提交授权（保留正在输入的口令，供修正后重试）。
+  const clearLedger = useCallback(() => {
+    generation.current += 1;
+    active.current?.abort();
+    setEditing(false);
+    setAmount("");
+    setExpiry("");
+    setSpeeds([]);
+    setSelected([]);
+    setEntries([]);
+    setConfirmed({});
+    setPilot(false);
+    setStopped(false);
+    setUnverified(false);
+    setStopError("");
+    setGrant(null);
+    setLoaded(false);
+    setConfigured(false);
+    setStatus("");
+  }, []);
+
+  // 锁定：在丢弃内容之外同时清空口令本身。口令只存在于内存 ref。
+  const reset = useCallback(() => {
+    if (key.current) key.current.value = "";
+    clearLedger();
+  }, [clearLedger]);
+
+  useEffect(() => {
+    // 切离页面（隐藏/关闭/进入后退缓存）时立即清除口令与账本展示，
+    // 保证后退与恢复后不泄露已解锁内容。
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") reset();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("pagehide", reset);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("pagehide", reset);
+    };
+  }, [reset]);
+
   const expired = grant && (grant.Expired || now >= grant.Expires);
   const stale =
     grant &&
     (grant.Stale || (!grant.Manual && now - grant.Observed > 43200000));
   const cutoff = grant?.Manual && grant.Expires - now <= 86550000;
   const blocked = cutoff || expired || stale || grant?.Frozen;
+  const pilotActive =
+    loaded &&
+    pilot &&
+    !blocked &&
+    !stopped &&
+    grant?.Available &&
+    grant.PilotUsed < TRIAL_LIMIT;
+
   async function stopAPI(entry?: keyof typeof names) {
     if (!key.current?.value || stopping || !window.isSecureContext) {
       setStopError("请通过安全连接输入管理口令。");
@@ -130,6 +124,7 @@ export default function AdminPage() {
     }
     setStopping(true);
     setStopError("");
+    const gen = generation.current;
     try {
       const response = await fetch(
         "/api/v1/admin/grant/" + (entry ? "subscription/" + entry : "stop"),
@@ -143,6 +138,7 @@ export default function AdminPage() {
         },
       );
       const data = await response.json();
+      if (gen !== generation.current) return;
       if (!response.ok || data.stopped !== true) {
         setStopError(errors[data.error] ?? "未能确认停用，请查看账本。");
         return;
@@ -160,6 +156,7 @@ export default function AdminPage() {
       setStopping(false);
     }
   }
+
   async function request(calibrate: boolean, approve = false) {
     if (active.current) return;
     if (!key.current?.value) {
@@ -174,10 +171,7 @@ export default function AdminPage() {
     let body;
     if (calibrate) {
       const expires = new Date(expiry);
-      if (
-        !/^(0|[1-9][0-9]{0,7})(\.[0-9]{1,6})?$/.test(amount) ||
-        !(expires.getTime() > Date.now())
-      ) {
+      if (!amountValid(amount) || !(expires.getTime() > Date.now())) {
         setStatus(errors.invalid);
         return;
       }
@@ -193,6 +187,7 @@ export default function AdminPage() {
         Observed: grant?.Observed,
       });
     const controller = new AbortController();
+    const gen = generation.current;
     active.current = controller;
     setBusy(approve ? "approve" : calibrate ? "calibrate" : "read");
     setStatus(
@@ -221,15 +216,10 @@ export default function AdminPage() {
         },
       );
       const data = await result.json();
+      if (gen !== generation.current) return;
       if (!result.ok) {
         if (calibrate) setUnverified(true);
-        if (result.status === 403) {
-          setGrant(null);
-          setEntries([]);
-          setSelected([]);
-          setSpeeds([]);
-          setLoaded(false);
-        }
+        if (result.status === 403) clearLedger();
         setStatus(errors[data.error] ?? "未能确认结果，请查看项目账本。");
         return;
       }
@@ -254,14 +244,18 @@ export default function AdminPage() {
             ? "手填记录已保存到项目账本。"
             : data.snapshot
               ? "已读取项目账本。"
-              : "账本尚无校准记录。",
+              : "账本尚无校准记录，可使用手动校准录入本期账目。",
       );
     } catch {
+      // 被锁定/切离中止的请求静默丢弃，不覆盖已清空的状态。
+      if (gen !== generation.current) return;
       if (calibrate) setUnverified(true);
       setStatus("无法确认结果，请查看项目账本。不会自动重试。");
     } finally {
-      active.current = null;
-      setBusy(null);
+      if (active.current === controller) {
+        active.current = null;
+        setBusy(null);
+      }
     }
   }
   const pilotStatus = !loaded
@@ -273,376 +267,287 @@ export default function AdminPage() {
         grant.PilotUsed < 3000000
       ? "API 优先 · 订阅兜底"
       : "API 试点已暂停";
+
+  const alerts: { tone: "alert" | "warn" | "info"; text: string }[] = [];
+  if (unverified)
+    alerts.push({
+      tone: "warn",
+      text: "上次校准未通过：本期内只能确认或下调余额，不能增加余额或更改到期时间。原账目已保留，请修正输入后重试。",
+    });
+  if (grant?.Pending)
+    alerts.push({
+      tone: "warn",
+      text: `待核账费用 ${usd(grant.Pending)} 继续占用预算，结果未知请先核账，不会自动重发。`,
+    });
+  if (grant?.Warning && !blocked)
+    alerts.push({ tone: "warn", text: "本期预算占用已达 80% 或以上。" });
+  if (grant?.Held)
+    alerts.push({
+      tone: "info",
+      text: `在途预留 ${usd(grant.Held)} 尚未结算，保留至结算完成。`,
+    });
+  if (blocked)
+    alerts.push({
+      tone: "alert",
+      text:
+        (expired
+          ? "赠额已到期"
+          : cutoff
+            ? "距到期不足 24 小时及单次请求预留时间"
+            : stale
+              ? "校准已超过 12 小时"
+              : "账本已冻结") + "，暂停新增支出。",
+    });
+  if (stopped)
+    alerts.push({
+      tone: "alert",
+      text: "API 已紧急停用：影响全部入口的新 API 请求；在途费用仍会保留并正常结算；校准、刷新、换期都不会解除停用。",
+    });
+  const restrictedCount = entries.filter((row) => row.Restricted).length;
+  if (restrictedCount)
+    alerts.push({
+      tone: "info",
+      text: `${restrictedCount} 个入口已限制为仅订阅：订阅不可用时该入口停止处理，此页无法解除限制。`,
+    });
+  if (loaded && !configured)
+    alerts.push({
+      tone: "alert",
+      text: "服务端尚未就绪，请核对专用项目密钥与订阅服务。",
+    });
+
+  const titleActions = loaded ? (
+    <div className={styles.titleActions}>
+
+      <button
+        type="button"
+        className="editorial-btn editorial-btn--ghost"
+        onClick={(event) => {
+          if (event.isTrusted) reset();
+        }}
+      >
+        <LockIcon />
+        锁定
+      </button>
+      <button
+        type="button"
+        className="editorial-btn editorial-btn--primary"
+        disabled={!!busy}
+        onClick={(event) => {
+          if (!event.isTrusted) return;
+          const next = !editing;
+          setEditing(next);
+          setAmount("");
+          const end = grant && !expired ? new Date(grant.Expires) : null;
+          setExpiry(
+            end
+              ? new Date(
+                  end.getTime() - end.getTimezoneOffset() * 60000,
+                )
+                  .toISOString()
+                  .slice(0, 19)
+              : "",
+          );
+          setStatus("");
+          if (next)
+            requestAnimationFrame(() =>
+              calibrationRef.current?.scrollIntoView({
+                behavior: "smooth",
+                block: "nearest",
+              }),
+            );
+        }}
+      >
+        <PencilIcon />
+        {editing ? "收起校准" : "手动校准"}
+      </button>
+    </div>
+  ) : undefined;
   return (
-    <ManagementShell current="/admin" title="OpenAI 赠额" meta={pilotStatus}>
+    <ManagementShell
+      current="/admin"
+      title="OpenAI 赠额"
+      meta={pilotStatus}
+      actions={titleActions}
+    >
       <main className={styles.panel}>
-        <div className={styles.controls}>
-          <label htmlFor="grant-key">MagicPodcast 管理口令</label>
-          <div>
-            <input
-              ref={key}
-              id="grant-key"
-              autoComplete="off"
-              type="password"
-              placeholder="请勿输入 OpenAI 密钥"
-              disabled={!!busy || stopping}
-              onChange={() => {
-                setEditing(false);
-                setAmount("");
-                setExpiry("");
-                setLoaded(false);
-                setEntries([]);
-                setSelected([]);
-                setSpeeds([]);
-                setConfirmed({});
-                setPilot(false);
-                setStopped(false);
-                setUnverified(false);
-                setStopError("");
-                setGrant(null);
-                setStatus("");
+        {/* 口令输入常驻 DOM：解锁后仅视觉隐藏，保证后续操作仍能携带内存中的口令 */}
+        <LockedPanel
+          locked={!loaded}
+          busy={busy}
+          keyRef={key}
+          status={status}
+          onUnlock={() => {
+            void request(false);
+          }}
+          onKeyChange={clearLedger}
+        />
+        {!loaded ? (
+          <>
+            <EmergencyControl
+              stopped={stopped}
+              stopping={stopping}
+              stopError={stopError}
+              disabled={!!busy}
+              onConfirm={() => {
+                void stopAPI();
               }}
             />
-            <button
-              className="editorial-btn"
-              type="button"
-              disabled={!!busy}
-              onClick={() => request(false)}
-            >
-              查看账本
-            </button>
-          </div>
-        </div>
-        <div className={styles.row}>
-          <div>
-            <p>上次核对的 Pro 赠额余额</p>
-            <strong>
-              {grant ? usd(grant.Remaining) : loaded ? "未校准" : "待查看"}
-            </strong>
-          </div>
-          <button
-            className="editorial-btn editorial-btn--primary"
-            type="button"
-            disabled={!!busy}
-            onClick={(event) => {
-              if (!event.isTrusted) return;
-              setEditing(!editing);
-              setAmount("");
-              const end = grant && !expired ? new Date(grant.Expires) : null;
-              setExpiry(
-                end
-                  ? new Date(end.getTime() - end.getTimezoneOffset() * 60000)
-                      .toISOString()
-                      .slice(0, 19)
-                  : "",
-              );
-              setStatus("");
-            }}
-          >
-            {editing ? "取消" : "手动校准"}
-          </button>
-        </div>
-        {editing && (
-          <form
-            className={styles.manual}
-            onSubmit={(event) => {
-              event.preventDefault();
-              void request(true);
-            }}
-          >
-            <p>
-              请对照{" "}
-              <a
-                href="https://platform.openai.com/settings/organization/billing/credit-grants"
-                target="_blank"
-                rel="noreferrer"
-              >
-                官方赠额明细 ↗
-              </a>{" "}
-              填写，只计本期 Pro 赠额。
-            </p>
-            <label>
-              剩余额度（美元）
-              <input
-                required
-                type="text"
-                inputMode="decimal"
-                autoComplete="off"
-                value={amount}
-                placeholder="0.00"
-                onChange={(e) => setAmount(e.target.value)}
-                disabled={!!busy}
-              />
-            </label>
-            <label>
-              到期时间（{Intl.DateTimeFormat().resolvedOptions().timeZone}）
-              <input
-                type="datetime-local"
-                required
-                step="1"
-                value={expiry}
-                onChange={(e) => setExpiry(e.target.value)}
-                disabled={!!busy || (!!grant && !expired)}
-              />
-            </label>
-            <p>
-              请先确认时区。本期内只能下调或确认余额，到期后才能录入新一期。
-            </p>
-            <button
-              className="editorial-btn editorial-btn--primary"
-              disabled={!!busy}
-              type="submit"
-            >
-              {busy === "calibrate" ? "保存中…" : "保存校准"}
-            </button>
-          </form>
-        )}
-        <p role="status" className={styles.alert}>
-          {status}
-        </p>
-        {unverified && (
-          <p className={styles.alert}>上次校准未通过，历史记录仅供核对。</p>
-        )}
-        {grant?.Warning && !blocked && (
-          <p className={styles.alert}>本期预算占用已达 80% 或以上。</p>
-        )}
-        {!!grant?.Pending && (
-          <p className={styles.alert}>待核账费用继续占用预算。</p>
-        )}
-        {blocked && (
-          <p className={styles.alert}>
-            {expired
-              ? "赠额已到期"
-              : cutoff
-                ? "距到期不足 24 小时及单次请求预留时间"
-                : stale
-                  ? "校准已超过 12 小时"
-                  : "账本已冻结"}
-            ，暂停新增支出。
-          </p>
-        )}
-        <dl>
-          <div>
-            <dt>到期时间</dt>
-            <dd>{grant ? date(grant.Expires) : "未知"}</dd>
-          </div>
-          <div>
-            <dt>上次成功校准</dt>
-            <dd>{grant ? date(grant.Observed) : "—"}</dd>
-          </div>
-          <div>
-            <dt>数据来源</dt>
-            <dd>
-              {grant
-                ? grant.Manual
-                  ? "手动填写 · 未经官方核验"
-                  : grant.Derived
-                    ? "官方赠额 · 发放减已用"
-                    : "官方赠额 · 单笔剩余"
-                : "—"}
-            </dd>
-          </div>
-          {grant && (
-            <>
-              <div>
-                <dt>本期项目上限</dt>
-                <dd>{usd(grant.Ceiling)}</dd>
+          </>
+        ) : (
+          <>
+            <MetricsSplit
+              grant={grant}
+              blocked={!!blocked}
+              expired={!!expired}
+            />
+            <StatusLines
+              status={status}
+              stopError={stopError}
+              alerts={alerts}
+            />
+            <LedgerDetails
+              grant={grant}
+              blocked={!!blocked}
+              expired={!!expired}
+            />
+            <CalibrationSection
+              open={editing}
+              grant={grant}
+              expired={!!expired}
+              busy={busy}
+              amount={amount}
+              expiry={expiry}
+              sectionRef={calibrationRef}
+              onAmount={setAmount}
+              onExpiry={setExpiry}
+              onToggle={() => {
+                const next = !editing;
+                setEditing(next);
+                setAmount("");
+                const end = grant && !expired ? new Date(grant.Expires) : null;
+                setExpiry(
+                  end
+                    ? new Date(end.getTime() - end.getTimezoneOffset() * 60000)
+                        .toISOString()
+                        .slice(0, 19)
+                    : "",
+                );
+                setStatus("");
+              }}
+              onSubmit={() => {
+                void request(true);
+              }}
+            />
+            <section className={styles.channels} aria-label="通道控制">
+              <div className={styles.channelsHead}>
+                <h3 className="type-card-title">通道控制</h3>
+                <span
+                  className={
+                    stopped
+                      ? styles.pillDanger
+                      : pilotActive
+                        ? styles.pillOk
+                        : styles.pill
+                  }
+                >
+                  <i className={styles.dot} aria-hidden="true" />
+                  {stopped
+                    ? "API 已停用"
+                    : pilotActive
+                      ? "API 优先 · 订阅兜底"
+                      : !pilot
+                        ? "试点未开启"
+                        : "预算不足，使用订阅"}
+                </span>
               </div>
-              <div>
-                <dt>项目预算余量（估算）</dt>
-                <dd>{usd(blocked ? 0 : grant.Available)}</dd>
-              </div>
-              {!expired && (
+              <p>
+                人物识别、长节目提炼、单集助手与跨集人物问答共用 $3
+                试点累计限额。余额不足或临近到期时，使用同档订阅。
+              </p>
+              {grant && !expired && (
                 <>
-                  <div>
-                    <dt>已结算 / 在途 / 待核账</dt>
-                    <dd>
-                      {[grant.Settled, grant.Held, grant.Pending]
-                        .map(usd)
-                        .join(" / ")}
-                    </dd>
+                  <div
+                    className={styles.meter}
+                    role="img"
+                    aria-label={`试点累计占用 ${Math.min(100, (grant.PilotUsed / TRIAL_LIMIT) * 100).toFixed(0)}%，四入口共用 3 美元限额`}
+                  >
+                    <i
+                      className={
+                        grant.PilotUsed * 5 >= TRIAL_LIMIT * 4
+                          ? styles.meterWarn
+                          : styles.meterOk
+                      }
+                      style={{
+                        width: `${Math.min(100, (grant.PilotUsed / TRIAL_LIMIT) * 100)}%`,
+                      }}
+                    />
                   </div>
-                  <div>
-                    <dt>试点累计占用</dt>
-                    <dd>{usd(grant.PilotUsed)} / $3.00</dd>
+                  <div className={styles.meterCaption}>
+                    <span>
+                      试点累计占用{" "}
+                      <strong>{grant.PilotUsed / 1e6} / 3.00 美元</strong>
+                    </span>
+                    {!stopped && !blocked && !pilot && (
+                      <span className={styles.meterHint}>
+                        启用入口见下方试点授权
+                      </span>
+                    )}
                   </div>
                 </>
               )}
-            </>
-          )}
-        </dl>
-        <div className={styles.row}>
-          <div>
-            <h3>通道控制</h3>
-            <p>
-              人物识别、长节目提炼、单集及跨集人物问答共用
-              $3。余额不足或临近到期时使用同档订阅。
-            </p>
-            {loaded && !configured && (
-              <p>服务端尚未就绪，请核对专用项目密钥与订阅服务。</p>
-            )}
-          </div>
-          <button
-            type="button"
-            className="editorial-btn"
-            disabled={stopped || stopping}
-            onClick={(event) => {
-              if (event.isTrusted) void stopAPI();
-            }}
-          >
-            {stopped
-              ? "API 已紧急停用"
-              : stopping
-                ? "正在停用…"
-                : "紧急停用 API"}
-          </button>
-        </div>
-        {loaded &&
-          configured &&
-          grant?.Manual &&
-          !stopped &&
-          !blocked &&
-          !pilot &&
-          grant.Available > 0 &&
-          grant.PilotUsed < 3000000 && (
-            <div className={styles.approval}>
-              <h3>启用本期试点</h3>
-              <p>
-                请逐项确认。系统无法自动核实官方账户设置。仅勾选已经通过 API
-                和订阅实测的组合。未勾选的档位保留旧方案。
-              </p>
-              {Object.entries(checks).map(([id, label]) => (
-                <label key={id}>
-                  <input
-                    type="checkbox"
-                    checked={!!confirmed[id]}
-                    disabled={!!busy || stopping}
-                    onChange={(e) =>
-                      setConfirmed({ ...confirmed, [id]: e.target.checked })
-                    }
-                  />
-                  {label}
-                </label>
-              ))}
-              <h4>已通过双通道验证的档位</h4>
-              <p>
-                先选标准，再选 Fast。后台任务仅用标准速度。启用后本期不可追加。
-              </p>
-              {options.map((id) => (
-                <label key={id}>
-                  <input
-                    type="checkbox"
-                    checked={selected.includes(id)}
-                    disabled={
-                      !!busy ||
-                      stopping ||
-                      (id.endsWith("-fast") &&
-                        !selected.includes(id.slice(0, -5)))
-                    }
-                    onChange={(e) =>
-                      setSelected(
-                        e.target.checked
-                          ? [...selected, id]
-                          : selected.filter(
-                              (v) => v !== id && v !== id + "-fast",
-                            ),
-                      )
-                    }
-                  />
-                  {optionName(id)}
-                </label>
-              ))}
-              <button
-                className="editorial-btn"
-                type="button"
-                disabled={
-                  !selected.length ||
-                  !!busy ||
-                  stopping ||
-                  editing ||
-                  !!grant.Pending ||
-                  !!grant.Held ||
-                  !Object.keys(checks).every((k) => confirmed[k])
-                }
-                onClick={(e) => {
-                  if (e.isTrusted) void request(false, true);
+              {loaded && pilot && (
+                <p className={styles.pilotLine}>
+                  本期已选组合 ·{" "}
+                  {selected.length ? selected.map(optionName).join("、") : "—"}
+                  （后台任务仅使用标准速度）
+                </p>
+              )}
+              <PilotApproval
+                confirmed={confirmed}
+                selected={selected}
+                busy={busy}
+                stopping={stopping}
+                editing={editing}
+                grant={grant}
+                blocked={!!blocked}
+                stopped={stopped}
+                pilot={pilot}
+                configured={configured}
+                expired={!!expired}
+                onConfirm={setConfirmed}
+                onSelect={setSelected}
+                onApprove={() => {
+                  void request(false, true);
                 }}
-              >
-                启用 $3 试点
-              </button>
-            </div>
-          )}
-        {loaded && pilot && (
-          <p>本期已选组合 · {selected.map(optionName).join("、")}</p>
-        )}
-        {stopped && (
-          <p className={styles.alert}>
-            已禁止新 API 请求。在途费用仍会结算，校准不会解除停用。
-          </p>
-        )}
-        {stopError && (
-          <p role="alert" className={styles.alert}>
-            {stopError}
-          </p>
-        )}
-        {!!entries.length && (
-          <details className={styles.details}>
-            <summary>各入口累计用量与限制</summary>
-            <p>
-              仅统计新通道。研究用订阅，回答可用
-              API。订阅未返回实际速度。限制为仅订阅后，订阅不可用时停止处理。此页无法解除限制。
+              />
+              <EntryList
+                entries={entries}
+                speeds={speeds}
+                stopped={stopped}
+                stopping={stopping}
+                busy={busy}
+                loaded={loaded}
+                onRestrict={(entry: EntryName) => {
+                  void stopAPI(entry);
+                }}
+              />
+            </section>
+            <EmergencyControl
+              stopped={stopped}
+              stopping={stopping}
+              stopError={stopError}
+              disabled={!!busy}
+              onConfirm={() => {
+                void stopAPI();
+              }}
+            />
+            <p className={styles.footNote}>
+              只保存你填写的余额和到期时间。校准不会访问 OpenAI
+              官方账单、不会自动续期、不会重置支出、不会恢复停用，也不会开启试点。
+              管理口令只保存在本页内存中，不进入地址栏、日志或本地存储。
             </p>
-            {entries.map((row) => (
-              <div key={row.Entry} className={styles.row}>
-                <div>
-                  <strong className={styles.entry}>{names[row.Entry]}</strong>
-                  <p>
-                    API {row.API} 次 · 订阅 {row.Subscription} 次 · 切换{" "}
-                    {row.Switched} 次
-                  </p>
-                  <p>
-                    已结算 {usd(row.Cost)} · 待核账 {usd(row.Pending)}
-                  </p>
-                  {speeds
-                    .filter((s) => s.Entry === row.Entry)
-                    .map((s) => (
-                      <p
-                        key={[s.Profile, s.Channel, s.Fast, s.Actual].join("-")}
-                      >
-                        {profiles[s.Profile] ?? "未知档位"} ·{" "}
-                        {s.Channel === "API" ? "API" : "订阅"} · 请求{" "}
-                        {s.Fast ? "Fast" : "标准"} · 实际
-                        {s.Actual === "Standard"
-                          ? "标准"
-                          : s.Actual === "Fast"
-                            ? " Fast"
-                            : "未知"}{" "}
-                        · {s.Attempts} 次
-                      </p>
-                    ))}
-                </div>
-                <button
-                  type="button"
-                  className="editorial-btn"
-                  disabled={row.Restricted || stopped || stopping || !!busy}
-                  aria-label={
-                    names[row.Entry] +
-                    (row.Restricted ? "已限制为仅订阅" : "限制为仅订阅")
-                  }
-                  onClick={(event) => {
-                    if (event.isTrusted) void stopAPI(row.Entry);
-                  }}
-                >
-                  {row.Restricted ? "已限制为仅订阅" : "限制为仅订阅"}
-                </button>
-              </div>
-            ))}
-          </details>
+          </>
         )}
-        <p>
-          只保存你填写的余额和到期时间。校准不会访问
-          OpenAI、重置支出或开启试点。
-        </p>
       </main>
     </ManagementShell>
   );
