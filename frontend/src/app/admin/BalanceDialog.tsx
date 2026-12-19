@@ -36,9 +36,16 @@ export default function BalanceDialog({
   const cancelRef = useRef<HTMLButtonElement>(null);
   const amountRef = useRef<HTMLInputElement>(null);
 
+  // 初始聚焦只在弹窗打开时执行一次：父组件的重渲染（如每分钟的
+  // 时间戳刷新）不得把焦点从正在编辑的字段抢回（评审 P2 修复）。
   useEffect(() => {
     if (!open) return;
     amountRef.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
