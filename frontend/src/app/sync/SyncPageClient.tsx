@@ -21,7 +21,7 @@ function SyncPageContent() {
     addLog,
     startLogSession,
     clearLogSession,
-  } = useSyncLogSession();
+  } = useSyncLogSession("sync");
   const {
     autoScroll,
     logContainerRef,

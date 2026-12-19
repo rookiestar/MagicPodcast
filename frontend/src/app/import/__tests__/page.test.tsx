@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -337,6 +338,24 @@ describe("ImportPage（导入订阅分区）", () => {
       expect(screen.getByLabelText("导入预览")).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: "开始导入" })).toBeEnabled();
+  });
+
+  it("does not restore sync logs as import logs (#702 review)", async () => {
+    localStorage.setItem(
+      "syncLogs",
+      JSON.stringify([
+        { id: "1", type: "success", message: "同步已完成", timestamp: "12:00:00" },
+      ]),
+    );
+    localStorage.setItem("syncLogMode", "sync");
+
+    render(<ImportPageClient />);
+
+    await waitFor(() => {
+      expect(screen.queryByText("同步已完成")).not.toBeInTheDocument();
+    });
+    const logAside = screen.getByLabelText("操作日志");
+    expect(within(logAside).getAllByText("暂无本次日志").length).toBeGreaterThan(0);
   });
 
   it("clears restored logs and removes the saved copy", async () => {

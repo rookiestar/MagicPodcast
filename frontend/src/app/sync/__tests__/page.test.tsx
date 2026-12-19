@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -124,6 +125,44 @@ describe("SyncPage（同步节目分区）", () => {
     await waitFor(() => {
       expect(localStorage.getItem("syncing")).toBeNull();
     });
+  });
+
+  it("does not restore import logs as sync logs (#702 review)", async () => {
+    localStorage.setItem(
+      "syncLogs",
+      JSON.stringify([
+        { id: "1", type: "success", message: "导入完成", timestamp: "12:00:00" },
+      ]),
+    );
+    localStorage.setItem("syncLogMode", "import");
+
+    render(<SyncPageClient />);
+
+    // 属于导入分区的日志不得标成「同步日志」出现。
+    await waitFor(() => {
+      expect(screen.queryByText("导入完成")).not.toBeInTheDocument();
+    });
+    const logAside = screen.getByLabelText("同步日志");
+    expect(within(logAside).getAllByText("暂无本次日志").length).toBeGreaterThan(0);
+  });
+
+  it("restores saved sync logs only on the sync zone", async () => {
+    localStorage.setItem(
+      "syncLogs",
+      JSON.stringify([
+        { id: "1", type: "success", message: "同步已完成", timestamp: "12:00:00" },
+      ]),
+    );
+    localStorage.setItem("syncLogMode", "sync");
+
+    render(<SyncPageClient />);
+
+    await waitFor(() => {
+      expect(screen.getByText("同步已完成")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("heading", { name: "同步日志" }),
+    ).toBeInTheDocument();
   });
 
   it("shows a clear refresh message for interrupted sync state", async () => {

@@ -18,9 +18,11 @@ import {
   type SyncLogMode,
 } from "@/lib/syncLogState";
 
-export function useSyncLogSession() {
+// zone：本分区只恢复属于自己操作（import|sync）的日志，避免 #696 分区
+// 拆分后把另一种操作的结果标成当前分区的日志。
+export function useSyncLogSession(zone: SyncLogMode = "import") {
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [logMode, setLogMode] = useState<SyncLogMode>("import");
+  const [logMode, setLogMode] = useState<SyncLogMode>(zone);
   const [restoredMode, setRestoredMode] = useState<SyncLogMode | null>(null);
   const [filter, setFilter] = useState<SyncLogFilter>("all");
   const [storageReady, setStorageReady] = useState(false);
@@ -35,17 +37,17 @@ export function useSyncLogSession() {
     const restoredSession = restoreSyncLogSession({
       savedLogs: readStorageValue(STORAGE_KEYS.SYNC_LOGS),
       savedLogMode: readStorageValue(STORAGE_KEYS.SYNC_LOG_MODE),
-      wasSyncing: readStorageValue(STORAGE_KEYS.SYNCING) === "true",
-      wasImporting: readStorageValue(STORAGE_KEYS.IMPORTING) === "true",
+      wasSyncing: zone === "sync" && readStorageValue(STORAGE_KEYS.SYNCING) === "true",
+      wasImporting: zone === "import" && readStorageValue(STORAGE_KEYS.IMPORTING) === "true",
     });
 
-    if (restoredSession.logs.length > 0) {
+    if (restoredSession.mode === zone && restoredSession.logs.length > 0) {
       setLogs(restoredSession.logs);
-      setLogMode(restoredSession.mode);
-      setRestoredMode(restoredSession.mode);
+      setLogMode(zone);
+      setRestoredMode(zone);
     }
     setStorageReady(true);
-  }, []);
+  }, [zone]);
 
   useEffect(() => {
     if (!storageReady) return;
