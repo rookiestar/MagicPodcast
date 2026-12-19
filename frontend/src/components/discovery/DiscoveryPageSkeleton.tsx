@@ -90,6 +90,8 @@ export default function DiscoveryPageSkeleton({
           <ol className="discovery-candidate-list">
             {SKELETON_ROWS.map((row) => (
               <li key={row}>
+                {/* 与完成态同构：操作列是 .discovery-candidate 的兄弟，
+                    占卡片网格的独立第二列，行高与封面对位一致。 */}
                 <article className="discovery-candidate-card is-skeleton">
                   <div className="discovery-candidate is-skeleton">
                     <span className="discovery-index">
@@ -101,10 +103,10 @@ export default function DiscoveryPageSkeleton({
                       <span className="editorial-skeleton-line" />
                       <span className="editorial-skeleton-note is-wide" />
                     </span>
-                    <span className="discovery-candidate-state is-skeleton">
-                      <span className="editorial-skeleton-note" />
-                    </span>
                   </div>
+                  <span className="discovery-candidate-state is-skeleton">
+                    <span className="editorial-skeleton-note" />
+                  </span>
                 </article>
               </li>
             ))}
