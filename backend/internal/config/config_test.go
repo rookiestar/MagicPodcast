@@ -28,6 +28,7 @@ func TestLoadAppliesRuntimeEnvOverrides(t *testing.T) {
 	t.Setenv("MAGICPODCAST_DATABASE_PATH", "/tmp/magicpodcast-test.db")
 	t.Setenv("MAGICPODCAST_DATABASE_BUSY_TIMEOUT_MS", "2500")
 	t.Setenv("MAGICPODCAST_LLM_MAX_TOKENS_PER_REQUEST", "12000")
+	t.Setenv("MAGICPODCAST_LLM_API_KEY", "sk-test-env-override-0001")
 
 	writeTestConfig(t, configPath, `
 server:
@@ -37,6 +38,9 @@ server:
 database:
   path: ./data/test.db
   debug: true
+llm:
+  enabled: true
+  api_key: "file-only-placeholder"
 xyz_api:
   url: http://localhost:8081
 `)
@@ -66,6 +70,9 @@ xyz_api:
 	}
 	if loaded.LLM.MaxTokensPerRequest != 12000 {
 		t.Fatalf("LLM.MaxTokensPerRequest = %d, want 12000", loaded.LLM.MaxTokensPerRequest)
+	}
+	if loaded.LLM.APIKey != "sk-test-env-override-0001" {
+		t.Fatalf("LLM.APIKey = %q, want env override sk-test-env-override-0001", loaded.LLM.APIKey)
 	}
 }
 

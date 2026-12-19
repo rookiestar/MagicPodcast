@@ -1,0 +1,9 @@
+# MagicPodcast 密钥特征库（label<TAB>regex，grep -E 语法）
+# 新增特征时同步更新 docs/security/api-key-management.md 与自测样例。
+openai-project	sk-proj-[A-Za-z0-9_-]{20,}
+openai-service	sk-svcacct-[A-Za-z0-9_-]{20,}
+generic-sk	(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9]{32,}
+openai-marker	T3BlbkFJ[A-Za-z0-9]{5,}
+github-token	(^|[^A-Za-z0-9_-])(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}
+github-fine-grained	github_pat_[A-Za-z0-9_]{20,}
+key-assignment	(OPENAI_API_KEY|MAGICPODCAST_LLM_API_KEY|MAGICPODCAST_GRANT_API_KEY|DEEPSEEK_API_KEY|SILICONFLOW_API_KEY|LLM_API_KEY)[A-Za-z0-9_]*["']?[[:space:]]*[:=][[:space:]]*["']?sk-
