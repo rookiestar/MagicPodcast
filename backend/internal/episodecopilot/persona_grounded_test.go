@@ -385,6 +385,10 @@ func TestComparisonQuestionStrongAndWeakCues(t *testing.T) {
 		{"strong last and this", "上次和这次的说法有什么不同？", true},
 		{"weak with time reference", "你对远程办公的看法后来有变化吗？", true},
 		{"weak with episode reference", "这几期的观点分别是什么？那时候你还在职。", true},
+		{"paired transition", "聊出版时你提过编辑成本；到线上发行那期，你又提到哪些风险？", true},
+		{"paired transition with comma", "谈招聘时他说人少，到了扩张那集他又怎么说？", true},
+		{"single episode followup", "说到招人那期，你又补充了什么？", false},
+		{"same episode", "回到招人那期，你说预算时又补充了什么？", false},
 		{"double episode mention", "那期的说法和后来那集的说法一致吗？", true},
 		{"cross-instance reference with weak cue", "这两次分别关心什么？", true},
 		{"another-instance reference with weak cue", "另一次聊到项目时，你分别关心什么？", true},
@@ -440,4 +444,70 @@ func TestPersonaAnswerCitingPreviewedEvidenceCompletes(t *testing.T) {
 		}
 	}
 	require.True(t, complete)
+}
+
+func TestComparisonPublicationDateIsNotAnAmountInTheUtterance(t *testing.T) {
+	h := confirmedUtterance("我赞成给加班费，标准是100元。")
+	h.PublishedAt = "2025-03-01"
+	for _, tt := range []struct {
+		line  string
+		valid bool
+	}{
+		{"【发布于2025-03-01】我赞成给加班费，标准是100元 [库内 S1]。", true},
+		{"【发布于2025-03-02】我赞成给加班费，标准是100元 [库内 S1]。", false},
+		{"【发布于2025-03-01】我赞成给加班费，标准是2025元 [库内 S1]。", false},
+		{"【发布于2025-03-01】我不赞成给加班费 [库内 S1]。", false},
+		{"我在2025-03-01赞成给加班费 [库内 S1]。", false},
+	} {
+		gate := newPersonaStanceGate([]contentsearch.Hit{h})
+		got := gate.Write(tt.line) + gate.Flush()
+		if tt.valid {
+			require.Equal(t, tt.line, got)
+		} else {
+			require.Equal(t, personaWithheldNotice, got)
+		}
+	}
+}
+
+func TestComparisonAmountSpacingKeepsTheScale(t *testing.T) {
+	for _, amount := range []string{"10 亿", "10亿", "10　亿"} {
+		h := confirmedUtterance("当时我认为项目收入可能达到" + amount + "元。")
+		h.PublishedAt = "2023-09-16"
+		for _, claim := range []string{"10亿", "10 亿", "10　亿", "10", "1 亿", "100亿", "10 万", "10 0亿"} {
+			g := newPersonaStanceGate([]contentsearch.Hit{h})
+			line := "【发布于2023-09-16】当时我认为项目收入可能达到" + claim + "元 [库内 S1]。"
+			got := g.Write(line) + g.Flush()
+			if claim == "10亿" || claim == "10 亿" || claim == "10　亿" {
+				require.Equal(t, line, got, "%s vs %s", amount, claim)
+			} else {
+				require.Equal(t, personaWithheldNotice, got, "%s vs %s", amount, claim)
+			}
+		}
+	}
+}
+
+func TestComparisonGateDistinguishesModalQuestionsFromNegation(t *testing.T) {
+	for _, tt := range []struct {
+		source, claim string
+		ok            bool
+	}{
+		{"你能介绍一下团队的工作流程吗？", "我问你能不能介绍一下团队的工作流程？", true},
+		{"你会分享这项研究的进展吗？", "你会不会分享这项研究的进展？", true},
+		{"你能介绍一下团队的工作流程吗？", "你不能介绍一下团队的工作流程？", false},
+		{"你们能介绍一下团队的工作流程吗？", "他们能不能介绍一下团队的工作流程？", false},
+		{"你能介绍一下团队的工作流程吗？", "你能不能介绍一下团队的工作流程以外的情况？", false},
+		{"你能介绍一下团队的工作流程吗？", "你可能不能介绍一下团队的工作流程？", false},
+		{"你能介绍一下团队的工作流程。", "你能不能介绍一下团队的工作流程？", false},
+		{"你能介绍一下团队的工作流程吗？", "你能不能介绍一下团队的工作流程。", false},
+		{"你能介绍一下团队的工作流程吗？", "你能不能介绍一下团队的工作流程，耗时20天？", false},
+	} {
+		g := newPersonaStanceGate([]contentsearch.Hit{confirmedUtterance(tt.source)})
+		line := tt.claim + " [库内 S1]"
+		got := g.Write(line) + g.Flush()
+		if tt.ok {
+			require.Equal(t, line, got)
+		} else {
+			require.Equal(t, personaWithheldNotice, got)
+		}
+	}
 }

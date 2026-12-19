@@ -29,6 +29,58 @@ def source_key(hit):
     )
 
 
+def comparison_trace(question, result, positions):
+    """Report only ranks and stage codes. A missing stage has no measured rank."""
+    diag = result["diagnostics"]
+    coverage = result.get("coverage") or {}
+    status = coverage.get("comparison")
+    if not status:
+        status = "skipped" if result.get("comparison_requested") else "not_triggered"
+    rows = []
+    for group, final in zip(question["required_groups"], positions, strict=True):
+        episode = group[0]["episode_id"]
+        expected = {
+            f"{ref['episode_id']}/{ref['source_version']}/{ref['fragment_order']}"
+            for ref in group
+        }
+
+        def position(keys):
+            return next((i for i, key in enumerate(keys, 1) if key in expected), None)
+
+        initial = position(result["initial"])
+        ranks = []
+        for target, order in zip(diag.get("targets", []), result.get("rankings") or []):
+            overall = position(order)
+            other_episode = target and target != episode
+            if other_episode and overall is None:
+                continue
+            local = [key for key in order if key.startswith(f"{episode}/")]
+            detail = {"overall": overall, "episode": position(local)}
+            if other_episode:
+                detail["other_episode"] = True
+            ranks.append(detail)
+        if final is not None:
+            outcome = "retained"
+        elif initial or any(r["overall"] for r in ranks):
+            outcome = "lost_at_merge"
+        elif ranks:
+            outcome = "not_returned"
+        elif status == "refined":
+            outcome = "episode_not_targeted"
+        else:
+            outcome = status
+        rows.append({"initial": initial, "supplement": ranks, "final": final,
+                     "outcome": outcome})
+    return {
+        "status": status,
+        "reason": diag.get("reason") or coverage.get("semantic_failure"),
+        "initial_ms": result.get("initial_ms"),
+        "model_ms": diag["model_ms"],
+        "ranking_ms": diag["ranking_ms"],
+        "sides": rows,
+    }
+
+
 def rank(questions, run):
     if set(run) != {q["id"] for q in questions}:
         raise ValueError(
@@ -58,6 +110,8 @@ def rank(questions, run):
             "hit": found,
             "search_error": bool(result.get("error")),
         }
+        if q["category"] == "cross" and "diagnostics" in result:
+            ranks[q["id"]]["comparison"] = comparison_trace(q, result, positions)
     return dict(counts), ranks
 
 

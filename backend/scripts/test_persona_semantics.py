@@ -64,8 +64,8 @@ class ComparisonSources(unittest.TestCase):
             reranker=SimpleNamespace(shortlist=self.ranker, lock=threading.Lock()),
         )
 
-    def search(self, *episodes, connected=lambda: True):
-        request = {"passages": self.docs,
+    def search(self, *episodes, connected=lambda: True, leads=()):
+        request = {"passages": self.docs, "initial_episodes": leads,
                    "sides": [{"episode": ep, "query": "需求"} for ep in episodes]}
         return comparison_sources(
             self.index, lambda path: contextlib.nullcontext(self.db), request, connected
@@ -79,6 +79,26 @@ class ComparisonSources(unittest.TestCase):
             self.assertEqual(len(set(side)), 20)
             self.assertTrue(set(side) <= set(range(25)))
         self.assertEqual(self.search(999)[0], list(range(20)))
+
+    def test_initial_episodes_get_a_second_look_when_both_sides_are_missing(self):
+        # A model hint for one side actually names the other episode.
+        for result in self.search(0, 1, leads=[2, 1]):
+            self.assertTrue(set(range(20, 25)).issubset(result))
+            self.assertEqual(16, len(set(result)))
+        self.assertEqual(self.search(1), self.search(1, leads=[2, 1]))
+
+    def test_shared_episode_hint_leaves_room_for_other_episodes(self):
+        # Both rewrites name the same episode. A relevant utterance from
+        # another episode would be crowded out by two full local quotas.
+        for i, doc in enumerate(self.docs):
+            doc["episode"] = 1 if i >= 11 else 2
+        self.assertNotIn(10, self.search(1)[0])
+        for order in self.search(1, 1):
+            self.assertIn(10, order)
+            self.assertIn(11, order)
+            self.assertEqual(len(order), 20)
+            self.assertEqual(len(set(order)), 20)
+        self.assertEqual(self.search(0, 0), [list(range(20))] * 2)
 
     def test_incomplete_generation_and_cancelled_request_never_use_the_ranker(self):
         with self.assertRaises(InterruptedError):

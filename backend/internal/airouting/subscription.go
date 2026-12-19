@@ -48,7 +48,7 @@ func (s Subscription) Run(ctx context.Context, req codexruntime.ExecutionRequest
 				}
 				terminal = snap.Status.Terminal()
 				if snap.Status != codexruntime.StatusCompleted || len(snap.Result) == 0 {
-					return out, ErrPaused
+					return out, codexruntime.WithStructuredFailure(ErrPaused, snap.ErrorCode)
 				}
 				out.Data = snap.Result
 				return out, nil

@@ -593,6 +593,37 @@ class Evaluation(unittest.TestCase):
         rows[1]["actual_path"] = "web"
         self.assertIsNone(module["timing_report"](rows)[-1]["relative_to"]["A"]["matched_actual_path"]["gate"])
 
+    def test_comparison_diagnostics_do_not_invent_a_hit_or_disclose_text(self):
+        q = {"required_groups": [[{"episode_id": 1, "source_version": "v1",
+                                   "fragment_order": 8, "text": "private"}]]}
+        row = {"comparison_requested": True, "coverage": {"comparison": "refined"},
+               "diagnostics": {"targets": [1], "model_ms": 8, "ranking_ms": 3},
+               "initial": ["1/v1/3"], "rankings": [["2/v1/1", "1/v1/3", "1/v1/8"]]}
+        trace = module["comparison_trace"](q, row, [None])
+        self.assertEqual(trace["sides"][0], {"initial": None, "final": None,
+                                              "outcome": "lost_at_merge",
+                                              "supplement": [{"overall": 3, "episode": 2}]})
+        self.assertNotIn("private", str(trace))
+        row["rankings"] = [["1/v1/3"]]
+        stage = module["comparison_trace"](q, row, [None])["sides"][0]
+        self.assertEqual(stage["outcome"], "not_returned")
+        row["diagnostics"]["targets"] = [2]
+        stage = module["comparison_trace"](q, row, [None])["sides"][0]
+        self.assertEqual(stage["outcome"], "episode_not_targeted")
+        # A wrong episode hint can still retrieve the required utterance.
+        row["rankings"] = [["2/v1/1", "1/v1/8"]]
+        stage = module["comparison_trace"](q, row, [None])["sides"][0]
+        self.assertEqual(stage["outcome"], "lost_at_merge")
+        self.assertEqual(stage["supplement"], [{"overall": 2, "episode": 1,
+                                                 "other_episode": True}])
+        self.assertEqual(module["comparison_trace"](q, row, [6])["sides"][0]["outcome"],
+                         "retained")
+        row.update(coverage={"semantic_failure": "timeout"}, rankings=None)
+        trace = module["comparison_trace"](q, row, [None])
+        self.assertEqual(trace["status"], "skipped")
+        self.assertEqual(trace["reason"], "timeout")
+        self.assertEqual(trace["sides"][0]["supplement"], [])
+
     def test_new_equivalents_require_same_episode_and_speaker(self):
         hit = {
             "episode_id": 1,
