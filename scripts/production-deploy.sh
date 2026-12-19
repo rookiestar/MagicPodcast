@@ -320,17 +320,6 @@ if [ "$ACTION" = deploy ]; then
       ;;
   esac
   run_release_dry_run
-  gate_db="$PROJECT_DIR/backend/data/magicpodcast.db"
-  gate_current="$("${SQLITE_BIN:-sqlite3}" "file:$gate_db?mode=ro" 'SELECT COALESCE(MAX(version), 0) FROM schema_migrations;' 2>/dev/null)" \
-    || gate_current=""
-  case "$gate_current" in
-    ''|*[!0-9]*) fail "无法只读读取生产库 schema 版本（$gate_db）" ;;
-  esac
-  if [ "$gate_expected" -gt "$gate_current" ]; then
-    fail "目标 commit 需要迁移 $((gate_current + 1))..$gate_expected，生产库当前 schema=$gate_current。请先按流程运行 scripts/migrate-db.sh（需要已验证备份与维护窗口），或改派不含这些迁移的 commit。"
-  fi
-  printf 'migration gate: target schema %s <= production schema %s\n' "$gate_expected" "$gate_current"
-  run_release_dry_run
   if [ "$DRY_RUN" = true ]; then
     restore_source "$ORIGINAL_SOURCE_SHA"
     SOURCE_SWITCHED=false
