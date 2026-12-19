@@ -1,0 +1,232 @@
+/* #696 方案 A 管理页外壳。
+ * 1360px 参考：内区约 1200、目录 200、栏距 clamp(40, 5vw, 80)；约 925px 及以下
+ * 目录转顶部横排；约 767px 及以下手机单栏。尺寸为对照基准，服从全站外框与可读性。 */
+
+.layout {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: clamp(40px, 5vw, 80px);
+  max-width: 1280px;
+  margin-inline: auto;
+  padding: clamp(24px, 4vh, 42px) 24px 96px;
+}
+
+.side {
+  align-self: start;
+  position: sticky;
+  top: calc(var(--app-navbar-offset, 64px) + 28px);
+}
+
+.sideHeading {
+  margin: 0;
+  padding: 6px 14px 23px;
+  font-family: var(--font-display);
+  font-weight: var(--font-display-weight, 650);
+  font-size: 24px;
+  line-height: 1.32;
+  color: #171717;
+}
+
+.zoneNav {
+  display: grid;
+}
+
+.zoneLink {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  min-height: 47px;
+  margin: 1px 0;
+  padding: 0 14px;
+  border-radius: 6px;
+  color: #51493f;
+  font-size: 14px;
+  line-height: 1.5;
+  text-decoration: none;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.zoneLink:hover {
+  background: rgba(234, 226, 211, 0.55);
+  text-decoration: none;
+}
+
+.zoneLink:focus-visible {
+  outline: 2px solid #1768d0;
+  outline-offset: 2px;
+}
+
+.zoneLink[aria-current="page"] {
+  background: #ece4d6;
+  color: #171717;
+  font-weight: 600;
+}
+
+.zoneLink[aria-current="page"]:hover {
+  background: #ece4d6;
+}
+
+.zoneIcon {
+  width: 19px;
+  height: 19px;
+  flex: none;
+  color: #554d42;
+}
+
+.zoneLink[aria-current="page"] .zoneIcon {
+  color: #e96321;
+}
+
+.sep {
+  border-top: 1px solid var(--editorial-rule, #d8cfc0);
+  margin: 17px 14px;
+}
+
+/* 标题行：标题、次要信息与主要操作同排；起始线与下方内容一致。 */
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 46px;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+
+.title {
+  font-size: 26px;
+}
+
+.titleMeta {
+  padding-top: 4px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: var(--editorial-muted, #6f6559);
+}
+
+.titleActions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+
+.content {
+  min-width: 0;
+}
+
+@media (max-width: 1100px) {
+  .layout {
+    grid-template-columns: 164px minmax(0, 1fr);
+    gap: 32px;
+    padding-inline: 20px;
+  }
+
+  .titleRow {
+    gap: 10px;
+  }
+
+  .titleActions {
+    gap: 6px;
+  }
+}
+
+/* 约 925px 及以下：目录转顶部横排，始终只有一项选中。 */
+@media (max-width: 925px) {
+  .layout {
+    display: block;
+    padding: 16px 16px 96px;
+  }
+
+  .side {
+    position: static;
+  }
+
+  .sideHeading {
+    display: none;
+  }
+
+  .zoneNav {
+    display: flex;
+    justify-content: space-between;
+    gap: 2px;
+    border-bottom: 1px solid var(--editorial-rule, #d8cfc0);
+    margin-bottom: 18px;
+  }
+
+  .zoneLink {
+    flex: 1;
+    justify-content: center;
+    gap: 6px;
+    min-height: 46px;
+    margin: 0;
+    padding: 0 4px;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  .zoneLink:hover {
+    background: none;
+    color: #171717;
+  }
+
+  .zoneLink[aria-current="page"] {
+    background: none;
+    border-bottom-color: #e96321;
+    color: #171717;
+  }
+
+  .sep {
+    display: none;
+  }
+
+  .titleRow {
+    gap: 4px;
+    margin-bottom: 16px;
+  }
+
+  .title {
+    font-size: 22px;
+  }
+
+  .titleActions {
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .titleMeta {
+    font-size: 12px;
+  }
+}
+
+/* 手机单栏：隐藏图标保五项单行（与原型一致）。 */
+@media (max-width: 767px) {
+  .zoneIcon {
+    display: none;
+  }
+
+  .zoneLink {
+    gap: 4px;
+    padding: 0 3px;
+    min-height: 46px;
+  }
+}
+
+@media (max-width: 380px) {
+  .titleMeta {
+    display: none;
+  }
+
+  .zoneLink {
+    font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zoneLink {
+    transition: none;
+  }
+}

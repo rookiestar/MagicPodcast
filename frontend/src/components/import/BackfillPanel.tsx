@@ -6,7 +6,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { IconPlayerPlay } from "@tabler/icons-react";
-import EditorialTitle from "@/components/layout/EditorialTitle";
 import { backfillApi, type BackfillPreviewEntry, type BackfillStartResult } from "@/lib/api/syncBatch";
 
 type FilterKey = "all" | "missing" | "partial" | "complete" | "unknown" | "feed_error";
@@ -108,9 +107,6 @@ export default function BackfillPanel() {
       className="import-guidance mt-4 border-t border-slate-200 pt-4 dark:border-slate-700"
       aria-label="补录历史单集"
     >
-      <EditorialTitle as="h4" className="text-sm font-medium text-slate-900 dark:text-slate-100">
-        补录历史单集
-      </EditorialTitle>
       <p className="import-guidance-copy mt-1 text-xs text-slate-500 dark:text-slate-400">
         默认不选择任何节目。勾选需要补录的节目，确认后逐档启动持久历史同步
         （可恢复、复用进行中任务）；预览与取消不写入任何数据。

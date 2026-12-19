@@ -2,11 +2,19 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import AppNavbar from "../AppNavbar";
 import MobileBottomNav from "../MobileBottomNav";
-import ManagementNav, { isManagementPath } from "../ManagementNav";
+import ManagementShell, { isManagementPath } from "../ManagementShell";
 import PageToolbar from "../PageToolbar";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/",
+}));
+
+vi.mock("@/contexts/SearchContext", () => ({
+  useSearch: () => ({
+    isSearchOpen: false,
+    openSearch: vi.fn(),
+    closeSearch: vi.fn(),
+  }),
 }));
 
 vi.mock("@/lib/api/consumption", () => ({
@@ -75,14 +83,33 @@ describe("global navigation", () => {
     }
   });
 
-  it("groups imports, workflow details and grant calibration under management", () => {
-    const { container } = render(<ManagementNav current="/import" />);
-    expect(screen.getByRole("link", { name: "导入" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("link", { name: "工作流" })).toHaveAttribute("href", "/workflows");
-    expect(screen.getByRole("link", { name: "OpenAI 赠额" })).toHaveAttribute("href", "/admin");
-    expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
+  it("groups workflow, subscription care zones and grant under one management shell", () => {
+    const { container } = render(<ManagementShell current="/import" title="导入订阅">管理分区</ManagementShell>);
+    expect(screen.getByRole("link", { name: "导入订阅" })).toHaveAttribute("aria-current", "page");
+    for (const [label, href] of [
+      ["工作流", "/workflows"],
+      ["同步节目", "/sync"],
+      ["历史补录", "/backfill"],
+      ["OpenAI 赠额", "/admin"],
+    ] as const) {
+      expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", href);
+    }
+    expect(
+      container.querySelectorAll("nav[aria-label='管理分区'] [aria-current='page']"),
+    ).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: "管理" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "导入订阅" })).toBeInTheDocument();
+  });
+
+  it("marks every management zone path as current under the 管理 entry", () => {
+    expect(isManagementPath("/workflows")).toBe(true);
     expect(isManagementPath("/workflows/42/reports/123")).toBe(true);
+    expect(isManagementPath("/import")).toBe(true);
+    expect(isManagementPath("/sync")).toBe(true);
+    expect(isManagementPath("/backfill")).toBe(true);
+    expect(isManagementPath("/admin")).toBe(true);
     expect(isManagementPath("/imported")).toBe(false);
+    expect(isManagementPath("/synthesis")).toBe(false);
   });
 
   it("gives editorial page headers a shared alignment contract", () => {

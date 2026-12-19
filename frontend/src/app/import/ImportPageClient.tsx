@@ -1,15 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
-import ManagementNav from "@/components/layout/ManagementNav";
-import PageLayout from "@/components/layout/PageLayout";
+// #696 方案 A：导入订阅独立分区（M1 拆分）。原第二层页签取消；
+// 同步已关注节目迁往 /sync，历史补录迁往 /backfill。本分区只负责
+// 选择/拖入订阅文件、预览差异、确认导入与上次任务跟踪。
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import ManagementShell from "@/components/layout/ManagementShell";
 import ImportOpmlPanel from "@/components/import/ImportOpmlPanel";
-import ImportPageTabs, { type ImportTab } from "@/components/import/ImportPageTabs";
 import SyncLogPanel from "@/components/import/SyncLogPanel";
-import BackfillPanel from "@/components/import/BackfillPanel";
-import SyncBatchTaskPanel from "@/components/import/SyncBatchTaskPanel";
-import SyncMetadataPanel from "@/components/import/SyncMetadataPanel";
 import ImportRetryConfirmationDialog from "@/components/import/ImportRetryConfirmationDialog";
 import type { ImportEntryResult } from "@/lib/api/importTasks";
 import { RETRY_CONFIRMATION_TEXT } from "@/lib/api/importTasks";
@@ -17,21 +15,12 @@ import { useImportSyncOperations } from "@/hooks/useImportSyncOperations";
 import { useStableLogScroll } from "@/hooks/useStableLogScroll";
 import { useSyncLogSession } from "@/hooks/useSyncLogSession";
 
-function ImportPageContent({ initialTab }: { initialTab: ImportTab }) {
+function ImportPageContent() {
   const [retryConfirmation, setRetryConfirmation] = useState<{
     taskId: number;
     entry?: ImportEntryResult;
     count: number;
   } | null>(null);
-  const href = useLocationHref();
-  const query = useMemo(() => new URL(href || `/import?tab=${initialTab}`, "http://navigation.local").searchParams, [href, initialTab]);
-  const activeTab: ImportTab = singleParam(query, "tab") === "sync" ? "sync" : "import";
-  const setActiveTab = (tab: ImportTab) => updateQuery({ tab });
-  useEffect(() => {
-    if (query.has("tab") && !["import", "sync"].includes(singleParam(query, "tab") ?? "")) {
-      updateQuery({ tab: null }, true);
-    }
-  }, [query]);
 
   const {
     logs,
@@ -44,7 +33,6 @@ function ImportPageContent({ initialTab }: { initialTab: ImportTab }) {
     startLogSession,
     clearLogSession,
   } = useSyncLogSession();
-  const logPanelMode = logs.length > 0 ? logMode : activeTab;
   const {
     autoScroll,
     logContainerRef,
@@ -56,7 +44,6 @@ function ImportPageContent({ initialTab }: { initialTab: ImportTab }) {
   const {
     file,
     importing,
-    syncing,
     preview,
     previewLoading,
     previewError,
@@ -69,7 +56,6 @@ function ImportPageContent({ initialTab }: { initialTab: ImportTab }) {
     countRetryableEntries,
     handleFileChange,
     handleImport,
-    handleSync,
     toggleConfirmed,
     confirmAllPending,
     handleRetry,
@@ -81,7 +67,7 @@ function ImportPageContent({ initialTab }: { initialTab: ImportTab }) {
     startLogSession,
   });
 
-  const operationRunning = importing || syncing;
+  const operationRunning = importing;
   const requestRetryConfirmation = (entry?: ImportEntryResult) => {
     if (!lastTask) return;
     const count = entry ? 1 : countRetryableEntries(lastTask, taskEntries);
@@ -103,99 +89,72 @@ function ImportPageContent({ initialTab }: { initialTab: ImportTab }) {
 
   // 使用当前交互阶段，不比较浏览器与服务器的时钟。
   const freshPreview =
-    activeTab === "import" &&
-    (previewLoading || !!previewError || (!!preview && !previewConsumed));
+    previewLoading || !!previewError || (!!preview && !previewConsumed);
   const stage = operationRunning
     ? "running"
     : freshPreview
       ? "preview"
-      : (activeTab === "import" ? lastTask : logs.length > 0 && logMode === "sync")
+      : lastTask
         ? "done"
         : "idle";
 
+  const logPanel = (
+    <aside className="import-log-column" aria-label="操作日志">
+      <details className="import-log-disclosure" open={operationRunning}>
+        <summary>详细日志<span>{logs.length > 0 ? `${logs.length} 条记录` : "暂无本次日志"}</span></summary>
+        <SyncLogPanel
+          title="导入日志"
+          logs={logs}
+          filteredLogs={filteredLogs}
+          stats={stats}
+          filter={filter}
+          isRunning={operationRunning}
+          autoScroll={autoScroll}
+          onFilterChange={setFilter}
+          onLogScroll={handleLogScroll}
+          onResumeAutoScroll={resumeAutoScroll}
+          onClearLogs={() => {
+            clearLogSession("import");
+            resetLogScroll();
+          }}
+          logContainerRef={logContainerRef}
+          logEndRef={logEndRef}
+        />
+      </details>
+    </aside>
+  );
 
   return (
     <main className="import-main">
       <div className="import-workspace" data-stage={stage}>
-        <section className="import-operation-panel" aria-label="导入与同步设置">
-          <ImportPageTabs
-            activeTab={activeTab}
+        <section className="import-operation-panel" aria-label="导入订阅设置">
+          <ImportOpmlPanel
+            file={file}
             disabled={operationRunning}
-            onChange={setActiveTab}
-          />
-
-          <div
-            className="import-operation-content"
-            role="tabpanel"
-            id={`import-tabpanel-${activeTab}`}
-            aria-labelledby={`import-tab-${activeTab}`}
-            tabIndex={0}
-          >
-            {activeTab === "import" && (
-              <ImportOpmlPanel
-                file={file}
-                disabled={operationRunning}
-                importing={importing}
-                preview={preview}
-                previewLoading={previewLoading}
-                previewError={previewError}
-                canSubmitImport={canSubmitImport}
-                confirmedUrls={confirmedUrls}
-                lastTask={lastTask}
-                taskEntries={taskEntries}
-                latestTaskError={latestTaskError}
-                hasNewPreview={Boolean(freshPreview)}
-                liveProgress={liveProgress?.current !== undefined && liveProgress.total !== undefined ? { current: liveProgress.current, total: liveProgress.total } : undefined}
-                onFileChange={handleFileChange}
-                onImport={handleImport}
-                onToggleConfirmed={toggleConfirmed}
-                onConfirmAllPending={confirmAllPending}
-                onRetry={requestRetryConfirmation}
-                onRetryPreview={retryPreview}
-                onRetryLatestTask={() => {
-                  void refreshLatestTask();
-                }}
-                countRetryableEntries={countRetryableEntries}
-              />
-            )}
-
-            {activeTab === "sync" && (
-              <>
-                <SyncMetadataPanel
-                  disabled={operationRunning}
-                  syncing={syncing}
-                  onSync={handleSync}
-                />
-                <SyncBatchTaskPanel refreshKey={syncing ? 1 : 0} />
-                <BackfillPanel />
-              </>
-            )}
-          </div>
-        </section>
-
-        <aside className="import-log-column" aria-label="操作日志">
-          <details className="import-log-disclosure" open={syncing}>
-            <summary>详细日志<span>{logs.length > 0 ? `${logs.length} 条记录` : "暂无本次日志"}</span></summary>
-          <SyncLogPanel
-            title={logPanelMode === "import" ? "导入日志" : "同步日志"}
-            logs={logs}
-            filteredLogs={filteredLogs}
-            stats={stats}
-            filter={filter}
-            isRunning={operationRunning}
-            autoScroll={autoScroll}
-            onFilterChange={setFilter}
-            onLogScroll={handleLogScroll}
-            onResumeAutoScroll={resumeAutoScroll}
-            onClearLogs={() => {
-              clearLogSession(activeTab);
-              resetLogScroll();
+            importing={importing}
+            preview={preview}
+            previewLoading={previewLoading}
+            previewError={previewError}
+            canSubmitImport={canSubmitImport}
+            confirmedUrls={confirmedUrls}
+            lastTask={lastTask}
+            taskEntries={taskEntries}
+            latestTaskError={latestTaskError}
+            hasNewPreview={Boolean(freshPreview)}
+            liveProgress={liveProgress?.current !== undefined && liveProgress.total !== undefined ? { current: liveProgress.current, total: liveProgress.total } : undefined}
+            onFileChange={handleFileChange}
+            onImport={handleImport}
+            onToggleConfirmed={toggleConfirmed}
+            onConfirmAllPending={confirmAllPending}
+            onRetry={requestRetryConfirmation}
+            onRetryPreview={retryPreview}
+            onRetryLatestTask={() => {
+              void refreshLatestTask();
             }}
-            logContainerRef={logContainerRef}
-            logEndRef={logEndRef}
+            countRetryableEntries={countRetryableEntries}
           />
-          </details>
-        </aside>
+        </section>
+        {logPanel}
       </div>
       {retryConfirmation && lastTask && lastTask.id === retryConfirmation.taskId && (
         <ImportRetryConfirmationDialog
@@ -212,19 +171,11 @@ function ImportPageContent({ initialTab }: { initialTab: ImportTab }) {
   );
 }
 
-// Wrapper component with PageLayout
-export default function ImportPageClient({ initialTab = "import" }: { initialTab?: ImportTab }) {
+// M1 外壳：标题行由 ManagementShell 承担，不再有全宽重复「管理」标题条。
+export default function ImportPageClient() {
   return (
-    <PageLayout
-      rootClassName="editorial-page-shell rhythm-page-shell"
-      className="import-page"
-      toolbar={{
-        title: "管理",
-        className: "editorial-page-toolbar",
-      }}
-    >
-      <ManagementNav current="/import" />
-      <ImportPageContent initialTab={initialTab} />
-    </PageLayout>
+    <ManagementShell current="/import" title="导入订阅" className="import-page">
+      <ImportPageContent />
+    </ManagementShell>
   );
 }
