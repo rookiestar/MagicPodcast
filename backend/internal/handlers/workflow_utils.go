@@ -396,6 +396,59 @@ func workflowReportResponse(report *models.Report) gin.H {
 
 // ========== 批量查询优化函数 ==========
 
+// workflowRecentRunsLimit 列表页「最近执行」条返回的每次上限（#698）。
+const workflowRecentRunsLimit = 7
+
+// getBatchRecentRuns 单次查询返回每个工作流最近至多 limit 次执行摘要（新→旧）。
+// 使用窗口函数按 workflow_id 分组取各组前 limit 条，读取次数不随工作流行数
+// 增长；命中 idx_jobs_workflow_created 索引。同秒并列的 created_at 以 id 倒序
+// 作为稳定的次级排序，避免相同时间戳时记录串序（#698）。
+func (h *WorkflowHandler) getBatchRecentRuns(workflowIDs []uint, limit int) (map[uint][]dto.WorkflowRecentRun, error) {
+	result := make(map[uint][]dto.WorkflowRecentRun)
+	if len(workflowIDs) == 0 {
+		return result, nil
+	}
+
+	type recentRunRow struct {
+		ID          uint
+		WorkflowID  uint
+		Status      models.JobStatus
+		CreatedAt   time.Time
+		TriggeredBy string
+		ErrorCount  int
+	}
+
+	var rows []recentRunRow
+	err := database.GetDB().Raw(`
+		SELECT id, workflow_id, status, created_at, triggered_by, error_count
+		FROM (
+			SELECT id, workflow_id, status, created_at, triggered_by, error_count,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY workflow_id
+			           ORDER BY created_at DESC, id DESC
+			       ) AS run_rank
+			FROM jobs
+			WHERE deleted_at IS NULL AND workflow_id IN ?
+		) AS recent_runs
+		WHERE run_rank <= ?
+		ORDER BY workflow_id, created_at DESC, id DESC
+	`, workflowIDs, limit).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	for _, row := range rows {
+		result[row.WorkflowID] = append(result[row.WorkflowID], dto.WorkflowRecentRun{
+			ID:          row.ID,
+			Status:      row.Status,
+			CreatedAt:   row.CreatedAt,
+			TriggeredBy: row.TriggeredBy,
+			ErrorCount:  row.ErrorCount,
+		})
+	}
+	return result, nil
+}
+
 // getBatchReports 批量获取 Job 的 Report（优化 N+1 查询）
 func (h *WorkflowHandler) getBatchReports(jobIDs []uint, includeLongFields bool) map[uint]*models.Report {
 	db := database.GetDB()

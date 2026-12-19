@@ -1,9 +1,9 @@
 "use client";
-import { IconPlayerPlay, IconFileText, IconChevronDown, IconRefresh } from "@tabler/icons-react";
+import { IconPlayerPlay, IconChevronDown } from "@tabler/icons-react";
 import styles from "./WorkflowDetail.module.css";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import WorkflowActionMenu from "@/components/workflows/WorkflowActionMenu";
-import JobExecutionDetails from "@/components/workflows/JobExecutionDetails";
+import WorkflowJobsPanel from "@/components/workflows/WorkflowJobsPanel";
 import { formatWorkflowSchedule } from "@/components/workflows/workflowFormConstants";
 
 import { Suspense, useCallback, useEffect, useMemo, useState, useRef } from "react";
@@ -12,12 +12,9 @@ import { closeTo, navigate, positiveID, singleParam, updateQuery, useLocationHre
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { podcastApi } from "@/lib/api";
-import { workflowApi } from "@/lib/api/workflow";
 import { schedulerApi } from "@/lib/api/scheduler";
-import { toast } from "@/lib/toast";
-import { useWorkflow, useWorkflowJobs } from "@/hooks/useWorkflowSWR";
+import { useWorkflow } from "@/hooks/useWorkflowSWR";
 import { useWorkflowActions } from "@/hooks/useWorkflowActions";
-import { useJobExpansion } from "@/hooks/useJobExpansion";
 import { getPodcastCoverSource } from "@/lib/imageProxy";
 import { prefetchWorkflowJobsSummary } from "@/lib/prefetch";
 import type { Podcast } from "@/types";
@@ -46,11 +43,6 @@ function parseTab(value: string | null | undefined): TabType {
 // 动态导入大型模态框组件，减少首屏 bundle 大小
 const WorkflowFormModal = dynamic(
   () => import("@/components/workflows/WorkflowFormModal"),
-  { ssr: false }
-);
-
-const ReportModal = dynamic(
-  () => import("@/components/workflows/ReportModal"),
   { ssr: false }
 );
 
@@ -115,16 +107,6 @@ function WorkflowDetailContent() {
   const jobsPage = positiveID(singleParam(query,"page")) ?? 1;
   const setJobsPage = (page: number) => updateQuery({tab:"jobs",page:page === 1 ? null : String(page),job:null});
 
-  // 执行历史只在进入对应标签时加载，避免详情首屏被历史数据拖慢
-  const {
-    jobs,
-    pagination,
-    isLoading: jobsLoading,
-    isError: jobsError,
-    mutate: mutateJobs,
-  } = useWorkflowJobs(id, jobsPage, 10, activeTab === "jobs");
-  const [compensationErrorJobId, setCompensationErrorJobId] = useState<number | null>(null);
-
   const [overviewPodcasts, setOverviewPodcasts] = useState<Podcast[]>([]);
   const [configPodcasts, setConfigPodcasts] = useState<Podcast[]>([]);
   const [isLoadingOverviewPodcasts, setIsLoadingOverviewPodcasts] =
@@ -153,11 +135,6 @@ function WorkflowDetailContent() {
 
   const requestedJobId = id ? reportModalJobId ?? positiveID(singleParam(query,"job")) : null;
   const selectJob = useCallback((jobId: number | null) => { updateQuery({tab:"jobs",job:jobId ? String(jobId) : null}); }, []);
-  const { selectedJobId, jobDetails, loadingJobId, fetchJobDetail, error:jobReadError, retryRead } = useJobExpansion(id, requestedJobId, selectJob);
-  const selectedJobCandidate = requestedJobId ? jobDetails[requestedJobId] : undefined;
-  const selectedJob = selectedJobCandidate?.workflow_id === id ? selectedJobCandidate : undefined;
-  const visibleJobs = selectedJob && !jobs.some((job)=>job.id===selectedJob.id) ? [selectedJob,...jobs] : jobs;
-  const expandedJobDetails = selectedJobId == null ? undefined : jobDetails[selectedJobId];
   const invalidJobAddress = Boolean((reportSegment && !reportModalJobId) || (query.has("job") && !positiveID(singleParam(query,"job"))));
 
   // 移动端更多菜单状态
@@ -262,40 +239,7 @@ function WorkflowDetailContent() {
     };
   }, [activeTab, scopePodcastIds, workflow?.scope_type]);
 
-  // 活动任务（含报告生成阶段）保持轮询，直到进入真实终态。
-  useEffect(() => {
-    if (activeTab !== "jobs") {
-      return;
-    }
-
-    const hasRunningJob = jobs.some((job) =>
-      ["pending", "running", "finalizing"].includes(job.status),
-    );
-
-    if (!hasRunningJob) {
-      return;
-    }
-
-    // 每3秒刷新一次Job列表
-    const interval = setInterval(() => {
-      mutateJobs();
-    }, 3000);
-
-    return () => clearInterval(interval);
-  }, [activeTab, jobs, mutateJobs]);
-
-  // Jobs 分页切换
-  const handleJobsPageChange = (newPage: number) => {
-    setJobsPage(newPage);
-  };
-
-  // 格式化token数量
-  const formatTokenCount = (tokens: number): string => {
-    if (tokens === 0) return "0";
-    if (tokens < 1000) return tokens.toString();
-    if (tokens < 1000000) return `${(tokens / 1000).toFixed(1)}K`;
-    return `${(tokens / 1000000).toFixed(1)}M`;
-  };
+  // 活动任务轮询、执行历史渲染与报告模态已内聚到 WorkflowJobsPanel（#698）。
 
   // 初始加载中：渲染骨架屏，避免空白
   if (workflowLoading) {
@@ -669,178 +613,18 @@ function WorkflowDetailContent() {
             </div>
           )}
 
-          {(jobReadError || invalidJobAddress) && <div role="alert">{invalidJobAddress ? "执行地址无效。" : jobReadError}{!invalidJobAddress && <button onClick={retryRead}>重试读取执行</button>}</div>}
-          {requestedJobId && loadingJobId === requestedJobId && !visibleJobs.some((job)=>job.id===requestedJobId) && <p role="status">正在定位执行记录…</p>}
           {activeTab === "jobs" && (
-            <div>
-              <h2 className="sr-only">执行历史</h2>
-              {jobsLoading && visibleJobs.length === 0 ? (
-                <div className="text-center py-8 text-slate-500 dark:text-slate-400">
-                  正在加载执行历史...
-                </div>
-              ) : jobsError && visibleJobs.length === 0 ? (
-                <div
-                  className="text-center py-8"
-                  data-testid="jobs-load-error"
-                >
-                  <p className="text-red-600 dark:text-red-400 mb-3">
-                    执行历史加载失败，请重试
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => mutateJobs()}
-                    className="editorial-btn editorial-btn--ghost"
-                  >
-                    重试
-                  </button>
-                </div>
-              ) : visibleJobs.length === 0 ? (
-                <div className="text-center py-8 text-slate-500 dark:text-slate-400">
-                  暂无执行记录
-                </div>
-              ) : (
-                <div className={styles.jobs}>
-                  {visibleJobs.map((job) => (
-                    <div
-                      key={job.id}
-                      className={styles.job}
-                    >
-                      <div className={styles.jobRow}>
-                        <button
-                          type="button"
-                          onClick={() => fetchJobDetail(job.id)}
-                          aria-expanded={selectedJobId === job.id}
-                          aria-controls={selectedJobId === job.id ? `job-details-${job.id}` : undefined}
-                          aria-label="查看执行记录详情"
-                          className={styles.summary}
-                        >
-                          <span className={styles.metadata}>
-                            <time dateTime={job.created_at}>{new Date(job.created_at).toLocaleString("zh-CN")}</time>
-                            <JobStatusBadge status={job.status} />
-                            <span>{job.triggered_by === "cron" ? "定时" : "手动"}</span>
-                            {job.duration != null && <span>耗时 {Math.floor(job.duration / 1000)}秒</span>}
-                            {job.llm_error ? (
-                              <span className={styles.error}>AI摘要失败</span>
-                            ) : job.llm_tokens_used && job.llm_model_used ? (
-                              <span className={styles.ai}>AI: {formatTokenCount(job.llm_tokens_used)} ({job.llm_model_used})</span>
-                            ) : null}
-                          </span>
-                          <span className={styles.metrics}>
-                            <span>处理节目 <strong>{job.podcasts_processed}</strong></span>
-                            <span>发现单集 <strong>{job.episodes_found}</strong></span>
-                            <span>创建单集 <strong>{job.episodes_created}</strong></span>
-                            <span>匹配数 <strong>{job.episodes_matched || 0}</strong></span>
-                            <span className={job.error_count > 0 ? styles.error : undefined}>错误数 <strong>{job.error_count}</strong></span>
-                          </span>
-                        </button>
-                        <div className={styles.actions}>
-                          <button
-                            type="button"
-                            onClick={() => setReportModalJobId(job.id)}
-                            title={job.status === "completed" || job.status === "partial" ? "查看报告" : "暂无可查看的报告"}
-                            disabled={job.status !== "completed" && job.status !== "partial"}
-                            className="editorial-quiet-action"
-                          >
-                            <IconFileText size={16} aria-hidden="true" />
-                            <span className={styles.actionLabel}>{job.status === "completed" || job.status === "partial" ? "报告" : job.status === "running" || job.status === "finalizing" ? "生成中" : job.status === "pending" ? "等待执行" : job.status === "unknown" ? "状态待确认" : "无报告"}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => fetchJobDetail(job.id)}
-                            aria-expanded={selectedJobId === job.id}
-                            aria-controls={selectedJobId === job.id ? `job-details-${job.id}` : undefined}
-                            className="editorial-quiet-action"
-                            title={selectedJobId === job.id ? "收起执行详情" : "展开执行详情"}
-                          >
-                            <IconChevronDown size={16} aria-hidden="true" className={selectedJobId === job.id ? styles.expanded : undefined} />
-                            <span className={styles.actionLabel}>{selectedJobId === job.id ? "收起" : "展开"}</span>
-                          </button>
-                        </div>
-                        {(job.can_compensate || job.status === "partial") && !job.compensated_by_job_id && (
-                          <button
-                            type="button"
-                            aria-describedby={compensationErrorJobId === job.id ? `compensation-error-${job.id}` : undefined}
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              const expected = `RETRY FAILED FEEDS JOB ${job.id}`;
-                              const typed = window.prompt(
-                                `确认仅为 Job #${job.id} 中最终失败的 Feed 启动新的 10 分钟补偿批次？\n请输入：${expected}`,
-                              );
-                              if (typed !== expected) {
-                                return;
-                              }
-                              setCompensationErrorJobId(null);
-                              try {
-                                await workflowApi.compensateFailed(job.id, typed);
-                              } catch (err) {
-                                console.error(err);
-                                setCompensationErrorJobId(job.id);
-                                return;
-                              }
-                              toast.success("已启动「仅重试失败 Feed」补偿批次。");
-                              void mutateJobs();
-                              void mutateWorkflow();
-                            }}
-                            className={`editorial-quiet-action ${styles.compensate}`}
-                          >
-                            <IconRefresh size={16} aria-hidden="true" />仅重试失败 Feed
-                          </button>
-                        )}
-                        {compensationErrorJobId === job.id && (
-                          <p id={`compensation-error-${job.id}`} role="alert" className={`${styles.compensate} ${styles.error}`}>
-                            补偿请求失败，请重试。
-                          </p>
-                        )}
-                      </div>
-
-                      {/* 展开的详细执行记录 */}
-                      {selectedJobId === job.id && (
-                        <div id={`job-details-${job.id}`} className={styles.details}>
-                          {loadingJobId === job.id ? (
-                            <div className="p-4 text-center text-sm text-slate-500 dark:text-slate-400">
-                              加载中...
-                            </div>
-                          ) : expandedJobDetails?.id === job.id ? (
-                            <JobExecutionDetails job={expandedJobDetails} />
-                          ) : (
-                            <div className="p-4 text-center text-sm text-slate-500 dark:text-slate-400">
-                              点击获取详细记录
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* 分页 */}
-              {pagination && pagination.total_pages > 1 && (
-                <div className={styles.pagination}>
-                  <div className="text-sm text-slate-600 dark:text-slate-400">
-                    第 {jobsPage} / {pagination.total_pages} 页
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleJobsPageChange(jobsPage - 1)}
-                      disabled={jobsPage === 1}
-                      className="editorial-quiet-action"
-                    >
-                      上一页
-                    </button>
-                    <button
-                      onClick={() => handleJobsPageChange(jobsPage + 1)}
-                      disabled={jobsPage === pagination.total_pages}
-                      className="editorial-quiet-action"
-                    >
-                      下一页
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
+            <WorkflowJobsPanel
+              workflowId={id}
+              requestedJobId={requestedJobId}
+              selectJob={selectJob}
+              reportJobId={reportModalJobId}
+              setReportJobId={setReportModalJobId}
+              invalidJobAddress={invalidJobAddress}
+              page={jobsPage}
+              onPageChange={setJobsPage}
+            />
           )}
-
           {activeTab === "config" && (
             <div>
               <h2 className="sr-only">
@@ -988,16 +772,6 @@ function WorkflowDetailContent() {
       )}
 
       {/* Report Modal */}
-      {reportModalJobId !== null && selectedJob && !["completed","partial"].includes(selectedJob.status) && <div role="status">该执行尚无可读报告。<JobStatusBadge status={selectedJob.status} /><button onClick={retryRead}>刷新执行状态</button><button onClick={()=>setReportModalJobId(null)}>返回执行历史</button></div>}
-      {reportModalJobId !== null && selectedJob?.workflow_id === id && ["completed","partial"].includes(selectedJob.status) && !jobReadError && (
-
-        <ReportModal
-          isOpen={reportModalJobId !== null}
-          onClose={() => setReportModalJobId(null)}
-          jobId={reportModalJobId}
-          jobStatus={selectedJob.status}
-        />
-      )}
     </PageLayout>
   );
 }

@@ -11,6 +11,8 @@ import { requestTypedConfirmation } from "@/lib/confirmation";
 import { useWorkflows } from "@/hooks/useWorkflowSWR";
 import type { Workflow, WorkflowSortByType } from "@/types";
 import WorkflowActionMenu from "@/components/workflows/WorkflowActionMenu";
+import WorkflowRecentRuns from "@/components/workflows/WorkflowRecentRuns";
+import WorkflowDetailDrawer from "@/components/workflows/WorkflowDetailDrawer";
 import EditorialSortControls from "@/components/layout/EditorialSortControls";
 import ManagementShell from "@/components/layout/ManagementShell";
 import PrefetchLink from "@/components/common/PrefetchLink";
@@ -43,17 +45,91 @@ export default function WorkflowsPage() {
   useEffect(()=>{
     const patch:Record<string,string|null>={};
     if(query.has("sort_by")&&!["updated","execution"].includes(singleParam(query,"sort_by")??""))patch.sort_by=null;
-    if(query.has("dialog")&&!["create","edit"].includes(singleParam(query,"dialog")??""))patch.dialog=null;
+    if(query.has("dialog")&&!["create","edit","detail"].includes(singleParam(query,"dialog")??""))patch.dialog=null;
+    if(query.has("page")&&!positiveID(singleParam(query,"page")))patch.page=null;
     if(Object.keys(patch).length)updateQuery(patch,true);
   },[query]);
+
+  // ===== 详情抽屉（#698）：dialog=detail&workflow=<id>[&job=][&report=] =====
+  const detailRequested = dialog === "detail";
+  const rawDetailId = singleParam(query,"workflow");
+  const rawDetailJob = singleParam(query,"job");
+  const rawDetailReport = singleParam(query,"report");
+  const detailWorkflowId = detailRequested ? positiveID(rawDetailId) : null;
+  const detailJobId = detailRequested ? positiveID(rawDetailJob) : null;
+  const detailReportId = detailRequested ? positiveID(rawDetailReport) : null;
+  const detailAddressInvalid = detailRequested && (
+    Boolean(rawDetailId && !positiveID(rawDetailId)) ||
+    Boolean(rawDetailJob && !detailJobId) ||
+    Boolean(rawDetailReport && !detailReportId)
+  );
+  // 抽屉打开时锁定页面滚动，关闭时恢复（与表单模态一致）。
+  useEffect(() => {
+    if (!detailRequested) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = previousOverflow; };
+  }, [detailRequested]);
+
+  // 地址校验：dialog=detail 必须带有效 workflow；job/report 仅在抽屉内有效。
+  useEffect(() => {
+    if (!detailRequested) return;
+    const patch:Record<string,string|null>={};
+    if (!positiveID(rawDetailId)) patch.dialog = null;
+    if (rawDetailId && !positiveID(rawDetailId)) patch.workflow = null;
+    if (!detailRequested || !positiveID(rawDetailId)) { if (query.has("job")) patch.job = null; if (query.has("report")) patch.report = null; }
+    else {
+      if (rawDetailJob && !detailJobId) patch.job = null;
+      if (rawDetailReport && !detailReportId) patch.report = null;
+    }
+    if (Object.keys(patch).length) updateQuery(patch,true);
+  }, [detailRequested, rawDetailId, rawDetailJob, rawDetailReport, detailJobId, detailReportId, query]);
+
+  // 关闭抽屉：回到原行——去地址参数并后退/替换导航；随后恢复触发元素焦点。
+  const drawerReturn = useRef("/workflows");
+  const closeDetailDrawer = () => {
+    drawerReturn.current = buildParentHref(["dialog","workflow","job","report"]);
+    closeTo(drawerReturn.current);
+  };
+  const closeDetailReport = () => {
+    drawerReturn.current = buildParentHref(["report"]);
+    closeTo(drawerReturn.current);
+  };
+  const selectDetailJob = (jobId: number | null) => {
+    updateQuery({ job: jobId ? String(jobId) : null });
+  };
+
+  // 焦点来源：打开抽屉前给触发元素打标记，关闭后按标记恢复焦点（跨导航重建也能命中）。
+  const focusOriginSeq = useRef(0);
+  const focusOriginValue = useRef<number | null>(null);
+  useEffect(() => {
+    if (detailRequested) return;
+    if (focusOriginValue.current === null) return;
+    const origin = document.querySelector(`[data-focus-origin="${focusOriginValue.current}"]`);
+    (origin as HTMLElement | null)?.focus();
+    focusOriginValue.current = null;
+  }, [detailRequested]);
+
+  const openDetailDrawer = (id: number, event?: React.MouseEvent) => {
+    const opener = event?.currentTarget as HTMLElement | null;
+    if (opener) {
+      const seq = ++focusOriginSeq.current;
+      opener.setAttribute("data-focus-origin", String(seq));
+      focusOriginValue.current = seq;
+    }
+    updateQuery({ dialog: "detail", workflow: String(id), job: null, report: null });
+  };
+
   const [editingWorkflow, setEditingWorkflow] = useState<Workflow | null>(null);
   const [triggeringId, setTriggeringId] = useState<number | null>(null);
+  const listPage = positiveID(singleParam(query,"page")) ?? 1;
   const sortBy: WorkflowSortByType = singleParam(query,"sort_by") === "execution" ? "execution" : "updated";
 
-  // 使用 SWR 获取工作流列表
-  const { workflows, isLoading, isError, mutate } = useWorkflows({
+  // 使用 SWR 获取工作流列表（summary 视图批量附带最近 7 次执行，#698）
+  const { workflows, pagination, recentRunsError, isLoading, isError, mutate } = useWorkflows({
     sort_by: sortBy,
     view: "summary",
+    page: listPage,
   });
   const error = isError ? "加载失败" : null;
 
@@ -108,20 +184,23 @@ export default function WorkflowsPage() {
     navigate(`/workflows/${id}?dialog=edit`);
   };
 
-  const handleDelete = async (id: number) => {
+  // 返回是否已发起删除（取消确认或失败返回 false），抽屉据此决定是否关闭。
+  const handleDelete = async (id: number): Promise<boolean> => {
     const workflow = workflows.find((item) => item.id === id);
     const confirmationText = requestTypedConfirmation({
       action: `删除工作流“${workflow?.name || id}”`,
       impact: "会删除该工作流及其执行入口，此操作不可恢复。",
       phrase: `DELETE WORKFLOW ${id}`,
     });
-    if (!confirmationText) return;
+    if (!confirmationText) return false;
 
     try {
       await workflowApi.delete(id, confirmationText);
       await mutate();
+      return true;
     } catch (err) {
       console.error("Failed to delete workflow:", err);
+      return false;
     }
   };
 
@@ -157,7 +236,7 @@ export default function WorkflowsPage() {
     <ManagementShell
       current="/workflows"
       title="工作流"
-      meta={workflows.length > 0 ? `${workflows.length} 个工作流` : undefined}
+      meta={pagination ? `共 ${pagination.total} 个工作流` : workflows.length > 0 ? `${workflows.length} 个工作流` : undefined}
       className="workflow-page wf-editorial"
       actions={
         <>
@@ -219,17 +298,24 @@ export default function WorkflowsPage() {
                   <EditorialTitle as="h2">{group}<span>{members.length} 个工作流</span></EditorialTitle>
                   <ul>
                     {members.map((workflow) => (
-                      <li key={workflow.id} className="workflow-rhythm-row">
+                      <li key={workflow.id} className="workflow-rhythm-row" data-workflow-row={workflow.id}>
                         <PrefetchLink
                           href={`/workflows/${workflow.id}${sortBy === "updated" ? "" : `?sort_by=${sortBy}`}`}
                           prefetchId={workflow.id}
                           prefetchType="workflow"
                           className="workflow-rhythm-name"
+                          onClick={(e) => { e.preventDefault(); openDetailDrawer(workflow.id, e); }}
                         >
                           <EditorialTitle as="h3">{workflow.name}</EditorialTitle>
                           <p>{getScopeTypeLabel(workflow)}{workflow.description && ` · ${workflow.description}`}</p>
                         </PrefetchLink>
                         <WorkflowStatusBadge isEnabled={workflow.is_enabled} size="sm" />
+                        <WorkflowRecentRuns
+                          workflow={workflow}
+                          runsError={recentRunsError}
+                          onRetry={() => mutate()}
+                          onOpen={(e) => openDetailDrawer(workflow.id, e)}
+                        />
                         <div className="workflow-rhythm-schedule">
                           <span>{formatWorkflowSchedule(workflow.schedule)}</span>
                           <small>下次执行 · {workflow.is_enabled ? formatDateTime(workflow.stats?.next_execution) : "已停用"}</small>
@@ -246,9 +332,56 @@ export default function WorkflowsPage() {
                 </section>
               );
             })}
+
+            {/* 分页：总数与页码可核对（#698） */}
+            {pagination && pagination.total_pages > 1 && (
+              <nav className="workflow-list-pagination" aria-label="工作流分页">
+                <span className="text-sm text-slate-600 dark:text-slate-400">共 {pagination.total} 个 · 第 {pagination.page} / {pagination.total_pages} 页</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="editorial-quiet-action"
+                    onClick={() => updateQuery({ page: listPage - 1 > 1 ? String(listPage - 1) : null })}
+                    disabled={listPage === 1}
+                  >
+                    上一页
+                  </button>
+                  <button
+                    type="button"
+                    className="editorial-quiet-action"
+                    onClick={() => updateQuery({ page: String(listPage + 1) })}
+                    disabled={listPage >= pagination.total_pages}
+                  >
+                    下一页
+                  </button>
+                </div>
+              </nav>
+            )}
           </div>
         )}
       </div>
+
+      {/* 详情抽屉（#698）：列表内打开执行历史与报告，URL 同步可直达 */}
+      <WorkflowDetailDrawer
+        workflowId={detailWorkflowId}
+        requestedJobId={detailReportId ?? detailJobId}
+        selectJob={selectDetailJob}
+        reportJobId={detailReportId}
+        setReportJobId={(jobId) => {
+          if (jobId === null) closeDetailReport();
+          else updateQuery({ report: String(jobId) });
+        }}
+        invalidJobAddress={detailAddressInvalid}
+        onClose={closeDetailDrawer}
+        onEdit={(id) => handleEdit(id)}
+        onToggle={(id) => handleToggle(id)}
+        onDelete={async (id) => {
+          const deleted = await handleDelete(id);
+          if (deleted) closeDetailDrawer();
+        }}
+        onTrigger={(id, event) => handleTrigger(id, event)}
+        triggeringId={triggeringId}
+      />
 
       {/* Create/Edit Workflow Modal */}
       {dialog === "edit" && !routeEditingId && <p role="alert">编辑地址缺少有效的工作流编号。</p>}
@@ -269,4 +402,11 @@ export default function WorkflowsPage() {
       />
     </ManagementShell>
   );
+}
+
+/** 生成去掉指定查询参数后的列表地址（用于 closeTo 的后退/替换目标）。 */
+function buildParentHref(removeKeys: string[]) {
+  const parent = new URLSearchParams(window.location.search);
+  for (const key of removeKeys) parent.delete(key);
+  return `/workflows${parent.size ? `?${parent}` : ""}`;
 }

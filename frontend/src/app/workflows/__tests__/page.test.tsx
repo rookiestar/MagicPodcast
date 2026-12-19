@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Workflow } from "@/types";
 
@@ -26,10 +26,14 @@ vi.mock("@/components/layout/PageLayout", () => ({
 vi.mock("next/dynamic", () => ({ default: () => () => null }));
 
 let workflowsValue: Workflow[] = [];
+let paginationValue: { page: number; page_size: number; total: number; total_pages: number } | undefined = undefined;
+let recentRunsErrorValue = false;
 const mutate = vi.fn();
 vi.mock("@/hooks/useWorkflowSWR", () => ({
   useWorkflows: () => ({
     workflows: workflowsValue,
+    pagination: paginationValue,
+    recentRunsError: recentRunsErrorValue,
     isLoading: false,
     isError: false,
     mutate,
@@ -52,6 +56,22 @@ vi.mock("@/components/ui/StatusBadge", () => ({
 }));
 vi.mock("@/components/workflows/WorkflowActionMenu", () => ({
   default: () => <div data-testid="action-menu" />,
+}));
+vi.mock("@/components/workflows/WorkflowRecentRuns", () => ({
+  default: ({ workflow, runsError, onRetry, onOpen }: any) => (
+    <div data-testid="recent-runs" data-workflow={workflow.id} data-error={runsError ? "true" : "false"}>
+      {runsError && <button onClick={onRetry}>重试读取执行历史</button>}
+      <button onClick={(e) => onOpen?.(e)}>open-runs-{workflow.id}</button>
+    </div>
+  ),
+}));
+vi.mock("@/components/workflows/WorkflowDetailDrawer", () => ({
+  default: ({ workflowId, onClose }: any) =>
+    workflowId === null ? null : (
+      <div data-testid="detail-drawer" data-workflow={workflowId}>
+        <button onClick={onClose}>关闭执行详情</button>
+      </div>
+    ),
 }));
 vi.mock("@/lib/timeUtils", () => ({ formatDateTime: () => "时间" }));
 
@@ -122,5 +142,98 @@ describe("workflows list editorial chrome (#53)", () => {
     expect(screen.getByRole("link", { name: /每日精选/ })).toHaveAttribute("href", "/workflows/1");
     expect(screen.getByRole("button", { name: "执行工作流：每日精选" })).toBeInTheDocument();
     expect(screen.getByTestId("action-menu")).toBeInTheDocument();
+  });
+
+  // ===== #698 详情抽屉：列表内打开、URL 同步、关闭回原行恢复焦点 =====
+  const singleWorkflow = () => [
+    {
+      id: 7,
+      name: "每周精选",
+      description: "",
+      schedule: "0 8 * * 4",
+      scope_type: "all_subscribed",
+      scope_config: {},
+      rules_config: {},
+      is_enabled: true,
+      stats: { total_jobs: 3, total_episodes: 2 },
+    } as unknown as Workflow,
+  ];
+
+  it("点击名称在列表内打开抽屉并同步 URL（可直达语义）", () => {
+    workflowsValue = singleWorkflow();
+    render(<WorkflowsPage />);
+
+    fireEvent.click(screen.getByRole("link", { name: /每周精选/ }));
+
+    expect(window.location.search).toBe("?dialog=detail&workflow=7");
+    expect(screen.getByTestId("detail-drawer")).toHaveAttribute("data-workflow", "7");
+    expect(screen.getByTestId("recent-runs")).toHaveAttribute("data-workflow", "7");
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("点击最近执行条同样打开抽屉；行内执行按钮与更多菜单不触发抽屉", async () => {
+    workflowsValue = singleWorkflow();
+    render(<WorkflowsPage />);
+
+    // 行内「立即执行」与「更多」菜单独立，不连带打开详情。
+    fireEvent.click(screen.getByRole("button", { name: "执行工作流：每周精选" }));
+    fireEvent.click(screen.getByTestId("action-menu"));
+    expect(screen.queryByTestId("detail-drawer")).toBeNull();
+    expect(window.location.search).toBe("");
+
+    fireEvent.click(screen.getByText("open-runs-7"));
+    expect(screen.getByTestId("detail-drawer")).toHaveAttribute("data-workflow", "7");
+
+    // 关闭抽屉：回原行（参数清除），焦点回到触发元素（本次是最近执行条按钮）。
+    fireEvent.click(screen.getByText("关闭执行详情"));
+    await act(async () => {});
+    expect(window.location.search).toBe("");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "open-runs-7" }));
+    expect(screen.queryByTestId("detail-drawer")).toBeNull();
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("批量读取失败时 bars 区局部降级并可重试（列表仍可操作）", () => {
+    workflowsValue = singleWorkflow();
+    recentRunsErrorValue = true;
+    render(<WorkflowsPage />);
+
+    expect(screen.getByTestId("recent-runs")).toHaveAttribute("data-error", "true");
+    fireEvent.click(screen.getByText("重试读取执行历史"));
+    expect(mutate).toHaveBeenCalled();
+    // 列表本身仍可操作：名称、执行按钮仍在。
+    expect(screen.getByRole("button", { name: "执行工作流：每周精选" })).toBeInTheDocument();
+    recentRunsErrorValue = false;
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("总数与分页可核对：总数取自 pagination，翻页写入 page 参数", () => {
+    workflowsValue = singleWorkflow();
+    paginationValue = { page: 1, page_size: 20, total: 23, total_pages: 2 };
+    render(<WorkflowsPage />);
+
+    expect(screen.getByText(/第 1 \/ 2 页/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(window.location.search).toBe("?page=2");
+    window.history.replaceState({}, "", "/");
+    paginationValue = undefined;
+  });
+
+  it("直达地址 ?dialog=detail&workflow=7 直接呈现抽屉", () => {
+    workflowsValue = singleWorkflow();
+    window.history.replaceState({}, "", "/workflows?dialog=detail&workflow=7");
+    render(<WorkflowsPage />);
+
+    expect(screen.getByTestId("detail-drawer")).toHaveAttribute("data-workflow", "7");
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("非法的抽屉地址参数被清理，不渲染抽屉", () => {
+    workflowsValue = singleWorkflow();
+    window.history.replaceState({}, "", "/workflows?dialog=detail&workflow=abc");
+    render(<WorkflowsPage />);
+
+    expect(screen.queryByTestId("detail-drawer")).toBeNull();
+    window.history.replaceState({}, "", "/");
   });
 });

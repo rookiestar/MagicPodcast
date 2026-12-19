@@ -8298,6 +8298,81 @@ textarea.editorial-field {
 .rhythm-page-shell .editorial-page-toolbar { background:#f8f5ed; background-image:none; }
 .workflow-rhythm-row > span { justify-self:start; background:transparent; padding:0; gap:6px; }
 .workflow-rhythm-row > span::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
+
+/* ===== #698 最近七次执行条（bars）与详情抽屉 ===== */
+/* 桌面行新增「最近 7 次执行」列：名称 / 状态 / 最近执行 / 下次执行 / 操作 */
+.workflow-rhythm-row { grid-template-columns:minmax(0,1.3fr) 76px minmax(220px,1fr) 168px 88px; }
+.workflow-rhythm-runs {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px;
+  min-height:44px; min-width:0; padding:2px 0;
+  border:0; background:transparent; text-align:left; cursor:pointer;
+}
+.workflow-rhythm-runs[disabled] { cursor:default; }
+.workflow-runs-bars { display:inline-flex; align-items:flex-end; gap:3px; }
+.workflow-runs-bars i { position:relative; width:5px; height:15px; border-radius:1.5px; background:#759580; }
+/* 异常家族：形状+颜色双重区分——矮条（部分完成）、矮条+叉线（失败）、灰矮条（终止） */
+.workflow-runs-bars i[data-status="partial"] { height:10px; background:#d97037; }
+.workflow-runs-bars i[data-status="failed"] { height:10px; background:#a23b2f; }
+.workflow-runs-bars i[data-status="failed"]::after { content:""; position:absolute; left:-1.5px; right:-1.5px; top:50%; height:1.5px; background:#faf7ef; transform:rotate(-38deg); }
+.workflow-runs-bars i[data-status="cancelled"] { height:10px; background:#a49b8d; }
+/* 进行中：空心描边中高条 + 呼吸 */
+.workflow-runs-bars i[data-active] { height:12px; background:transparent; border:1.5px solid #b65529; animation:workflow-runs-active 1.6s ease-in-out infinite; }
+@keyframes workflow-runs-active { 0%,100% { opacity:1; } 50% { opacity:0.35; } }
+/* 未知状态：灰条 */
+.workflow-runs-bars i[data-status="unknown"] { background:#d7d0c3; }
+.workflow-runs-text { display:inline-flex; flex-direction:column; min-width:0; font:500 13px/1.5 var(--font-body); color:#29251f; }
+.workflow-runs-text small { font:400 12px/1.5 var(--font-body); color:#756c62; }
+.workflow-runs-text[data-tone="warn"] { color:#a3440d; }
+.workflow-runs-text[data-tone="active"] { color:#b65529; }
+.workflow-runs-text[data-tone="ok"] { color:#5c7a68; }
+.workflow-runs-retry { min-height:44px; }
+.workflow-rhythm-runs.is-error .workflow-runs-text { color:#a23b2f; }
+.workflow-rhythm-runs.is-empty { cursor:default; }
+.workflow-rhythm-runs.is-empty .workflow-runs-text { color:#756c62; font-weight:400; }
+.workflow-list-pagination { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 4px 0; }
+
+/* 详情抽屉：桌面右侧 620px，手机全屏；层位低于表单/报告模态（z-60） */
+.workflow-drawer-layer { position:fixed; inset:0; z-index:55; }
+.workflow-drawer-backdrop { position:absolute; inset:0; background:#2a211947; }
+.workflow-drawer { position:absolute; top:0; right:0; bottom:0; width:min(620px,100%); display:flex; flex-direction:column; background:#faf7ef; border-left:1px solid #bfb3a2; box-shadow:-18px 0 50px #3821031f; }
+.workflow-drawer-header { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:12px 20px; border-bottom:1px solid #d8cfc0; }
+.workflow-drawer-heading { display:flex; align-items:center; gap:10px; min-width:0; }
+.workflow-drawer-heading h2 { margin:0; font-size:20px; line-height:1.5; overflow-wrap:anywhere; }
+.workflow-drawer-tools { display:flex; align-items:center; gap:2px; flex:none; }
+.workflow-drawer-tools .workflow-more-panel { top:44px; }
+.workflow-drawer-run { min-height:44px; }
+.workflow-drawer-close { width:44px; height:44px; display:grid; place-items:center; }
+.workflow-drawer-meta { display:flex; flex-wrap:wrap; gap:2px 14px; margin:0; padding:10px 20px; border-bottom:1px solid #d8cfc0; color:#756c62; font:400 13px/1.6 var(--font-body); }
+.workflow-drawer-body { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:14px 20px 20px; }
+.workflow-drawer-loading { padding:36px 0; text-align:center; color:#756c62; font-size:14px; }
+.workflow-drawer-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 20px max(10px,env(safe-area-inset-bottom)); border-top:1px solid #d8cfc0; }
+.workflow-drawer-fullpage { color:#756c62; font-size:13px; min-height:44px; display:inline-flex; align-items:center; }
+.workflow-drawer-fullpage:hover { color:#a84a22; }
+
+@media(max-width:767px) {
+  .workflow-rhythm-row { grid-template-columns:minmax(0,1fr) 88px; }
+  .workflow-rhythm-name { grid-column:1; grid-row:1; }
+  .workflow-rhythm-row > span { grid-column:1; grid-row:4; }
+  .workflow-rhythm-runs { grid-column:1; grid-row:3; }
+  .workflow-runs-text small { display:none; }
+  .workflow-runs-text { flex-direction:row; align-items:baseline; gap:8px; }
+  .workflow-runs-text::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
+  .workflow-runs-bars { display:none; }
+  .workflow-rhythm-schedule { grid-column:1; grid-row:2; font-size:13px; }
+  .workflow-rhythm-actions { grid-column:2; grid-row:1 / span 4; align-self:start; }
+  .workflow-list-pagination { flex-direction:column; align-items:flex-start; gap:6px; }
+  .workflow-drawer { width:100%; border-left:0; }
+  .workflow-drawer-header { padding:10px 12px; }
+  .workflow-drawer-heading h2 { font-size:18px; }
+  .workflow-drawer-meta { padding:8px 12px; }
+  .workflow-drawer-body { padding:12px 12px 16px; }
+  .workflow-drawer-footer { padding:8px 12px max(8px,env(safe-area-inset-bottom)); }
+  .workflow-drawer-run .editorial-btn,
+  .workflow-drawer-run { font-size:14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workflow-runs-bars i[data-active] { animation:none; }
+}
 .import-history { margin-top:22px; border-block:1px solid var(--editorial-rule); }
 .import-history > summary { display:flex; min-height:56px; align-items:center; justify-content:space-between; gap:12px; padding:10px 0; cursor:pointer; list-style:none; }
 .import-history > summary::-webkit-details-marker { display:none; }
