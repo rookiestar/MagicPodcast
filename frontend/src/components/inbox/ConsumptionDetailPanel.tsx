@@ -1323,8 +1323,11 @@ export default function ConsumptionDetailPanel({
               routeState={routeState}
               routeArtifact={routeState?.artifact}
               onRouteArtifactChange={
-                routeState?.tab === "transcript"
-                  ? (artifact, replace) => updateQuery({ tab: "transcript", artifact, ...(artifact !== "transcript" ? { source: null, fragment: null, t: null, panel: null, person: null } : {}) }, replace)
+                routeState?.tab === "transcript" && !leaving
+                  ? (artifact, replace) => {
+                      if (episodeIDFromHref(window.location.pathname) !== item.episode_id) return;
+                      updateQuery({ tab: "transcript", artifact, ...(artifact !== "transcript" ? { source: null, fragment: null, t: null, panel: null, person: null } : {}) }, replace);
+                    }
                   : undefined
               }
               item={item}
