@@ -1,0 +1,44 @@
+[
+ {
+  "name": "s8-good-then-bad-template",
+  "risk": "发布保护",
+  "url": "http://audio666.local/a/base-30.024s.mp3",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-music-tail.txt",
+  "action": "good-then-bad-template",
+  "force": true,
+  "expectNew": {
+   "errorCode": "minutes_section_unparsed",
+   "artifactSwitches": 1,
+   "previousArtifactKept": true,
+   "previousArtifactReadable": true
+  },
+  "note": "未知模板失败保留上一版（is_current 不变且内容可读）；首次成功正常切换"
+ },
+ {
+  "name": "s8-enrichment-timeout",
+  "risk": "发布保护",
+  "url": "http://audio666.local/a/base-30.024s.mp3",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-music-tail.txt",
+  "action": "enrichment-timeout",
+  "stubScenario": {
+   "failRules": [
+    {
+     "op": "note+detail",
+     "mode": "stderr:rate_limited"
+    }
+   ]
+  },
+  "expectNew": {
+   "terminal": "failed",
+   "errorCode": "minutes_enrichment_timeout",
+   "artifactSwitches": 0
+  },
+  "note": "固定 30 分钟窗口：note 读取持续限流（waitable）→ 窗口自 core-ready 起算；起点回拨 29 分钟建模第 29 分钟重启，截止不延长；超时失败且首次无草稿（accelerated simulation）。另实证：minute pending 阶段（核心未就绪）窗口未起算——等待由外部等待超时与尝试预算约束"
+ }
+]

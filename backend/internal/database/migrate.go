@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion = 43
+const CurrentSchemaVersion = 44
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -436,6 +436,40 @@ func migrationRegistry() []Migration {
 				{Operation: SchemaChangeCreateTable, Table: "ai_adjustments"},
 				{Operation: SchemaChangeCreateTable, Table: "ai_routes"},
 				{Operation: SchemaChangeCreateTable, Table: "ai_pauses"},
+			}},
+		},
+		{
+			Version:     44,
+			Name:        "audio-asset-recovery-hints",
+			Description: "Respect server wait hints and record decode-failure history on managed audio (#669).",
+			Apply: func(db *gorm.DB) error {
+				// 音频下载 429/503 的 Retry-After 提示（秒）；0 表示无提示，
+				// 退避仍走既定 2s/8s。测试夹具经 AutoMigrate 可能已建列，
+				// 沿用 HasColumn 守卫保证重放安全（与 job_executions 同法）。
+				if !db.Migrator().HasColumn(&models.EpisodeAudioAsset{}, "RetryAfterSeconds") {
+					if err := db.Exec(`ALTER TABLE episode_audio_assets ADD COLUMN retry_after_seconds integer NOT NULL DEFAULT 0`).Error; err != nil {
+						return err
+					}
+				}
+				// 解码失败历史标记：Claim 会清 error_code，该列独立承载
+				// 「这份内容曾解码失败」事实，供同内容停止判定（不清除）。
+				if !db.Migrator().HasColumn(&models.EpisodeAudioAsset{}, "DecodeFailedAt") {
+					if err := db.Exec(`ALTER TABLE episode_audio_assets ADD COLUMN decode_failed_at datetime`).Error; err != nil {
+						return err
+					}
+				}
+				// 时长可疑历史标记（#670）：两次均可疑即终止，复核流程依赖。
+				if !db.Migrator().HasColumn(&models.EpisodeAudioAsset{}, "DurationFlaggedAt") {
+					if err := db.Exec(`ALTER TABLE episode_audio_assets ADD COLUMN duration_flagged_at datetime`).Error; err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeAddColumn, Table: "episode_audio_assets", Object: "retry_after_seconds"},
+				{Operation: SchemaChangeAddColumn, Table: "episode_audio_assets", Object: "decode_failed_at"},
+				{Operation: SchemaChangeAddColumn, Table: "episode_audio_assets", Object: "duration_flagged_at"},
 			}},
 		},
 		{

@@ -1,0 +1,138 @@
+[
+ {
+  "name": "s5-control-standard",
+  "risk": "R6",
+  "kind": "control",
+  "url": "http://audio666.local/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-standard-short.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "feishuUploads": 1,
+   "transcriptSegments": [
+    "主持人",
+    "嘉宾",
+    "主持人",
+    "主持人"
+   ]
+  },
+  "note": "标准格式对照：逐段一致"
+ },
+ {
+  "name": "s5-missing-blank",
+  "risk": "R6",
+  "url": "http://audio666.local/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-missing-blank-short.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "feishuUploads": 1,
+   "transcriptSegments": [
+    "主持人",
+    "嘉宾",
+    "主持人"
+   ]
+  },
+  "note": "缺空行但边界明确：兼容路径逐段正确识别说话人"
+ },
+ {
+  "name": "s5-single-digit",
+  "risk": "R6",
+  "url": "http://audio666.local/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-single-digit-short.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "feishuUploads": 1,
+   "transcriptSegments": [
+    "主持人",
+    "嘉宾"
+   ]
+  },
+  "note": "单位数时间格式归一识别"
+ },
+ {
+  "name": "s5-body-time",
+  "risk": "R6",
+  "url": "http://audio666.local/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-trailing-time-short.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "feishuUploads": 1,
+   "transcriptSegments": [
+    "主持人",
+    "嘉宾",
+    "主持人"
+   ]
+  },
+  "note": "正文以时间结尾：不误切（时间留在正文）"
+ },
+ {
+  "name": "s5-neg-empty-segment",
+  "risk": "R6",
+  "kind": "negative",
+  "url": "http://audio666.local/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-empty-segment.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "failed",
+   "errorCode": "transcript_timeline_invalid",
+   "artifactSwitches": 0
+  },
+  "note": "空段不发布"
+ },
+ {
+  "name": "s5-neg-nonmonotonic",
+  "risk": "R6",
+  "kind": "negative",
+  "url": "http://audio666.local/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-nonmonotonic.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "failed",
+   "errorCode": "transcript_timeline_invalid",
+   "artifactSwitches": 0
+  },
+  "note": "倒序时间不发布"
+ },
+ {
+  "name": "s5-parse-failure-resync",
+  "risk": "R6",
+  "url": "http://audio666.local/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-standard-short.txt",
+  "action": "resync-after-parse-failure",
+  "stubScenario": {
+   "transcriptFile": "testdata:r6-garbage.txt"
+  },
+  "expectNew": {
+   "firstErrorCode": "transcript_timeline_invalid",
+   "feishuUploads": 1,
+   "minutesCreated": 1,
+   "resyncReadsAtLeast": 2,
+   "note": "首跑上传+建妙记后解析失败；重同步重读同一条妙记，零新增上传/新建"
+  },
+  "note": "解析失败 → 修正排版 → 重新同步重读同一条妙记：零新增上传/新建"
+ }
+]

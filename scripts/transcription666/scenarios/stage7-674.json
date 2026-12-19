@@ -1,0 +1,48 @@
+[
+ {
+  "name": "s7-long-segmented",
+  "risk": "跨段",
+  "longRunning": true,
+  "url": "http://audio666.local/a/long-6.2h.mp3",
+  "declaredDuration": 22320,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "downloads": 1,
+   "feishuUploads": 2,
+   "minutesCreated": 2,
+   "artifactSwitches": 1
+  },
+  "note": "6.2 小时音频（跨 6h 上限）：切 2 段，逐段上传建妙记，合并后整集一次发布"
+ },
+ {
+  "name": "s7-mid-failure-resume",
+  "risk": "跨段",
+  "longRunning": true,
+  "url": "http://audio666.local/a/long-6.2h.mp3",
+  "declaredDuration": 22320,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "start",
+  "stubScenario": {
+   "failRules": [
+    {
+     "op": "drive+upload",
+     "nth": 2,
+     "mode": "stderr:rate_limited"
+    }
+   ]
+  },
+  "expectNew": {
+   "terminal": "completed",
+   "feishuUploads": 3,
+   "minutesCreated": 2,
+   "artifactSwitches": 1
+  },
+  "note": "第 2 段上传首次失败（限流，可证明未写入）→ 按预算自动重试仅重传失败段（第 1 段上传恰 1 次），整集一次发布"
+ }
+]

@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -140,9 +141,26 @@ func main() {
 		routerOptions = append(routerOptions, router.WithBackgroundReadiness(backgroundReady.Load))
 	}
 	if cfg.Processing.Enabled {
-		audioStore, err := processing.NewDiskAudioStore(db, cfg.Processing.AudioRoot)
-		if err != nil {
-			logger.Fatalf("Failed to initialize managed audio: %v", err)
+		var audioStore *processing.DiskAudioStore
+		var err error
+		if isolation := strings.TrimSpace(os.Getenv("MAGICPODCAST_AUDIO_ISOLATION")); isolation != "" {
+			// 仅限隔离验证栈：把真实下载路径指向本机受控音频源（可控替身）。
+			audioStore, err = processing.NewDiskAudioStoreForIsolation(db, cfg.Processing.AudioRoot, isolation,
+				cfg.Processing.AudioSourceCompat,
+				processing.WithAudioAutoRecovery(cfg.Processing.AudioAutoRecovery),
+				processing.WithAudioDurationCheckMode(cfg.Processing.AudioDurationCheckMode))
+			if err != nil {
+				logger.Fatalf("Failed to initialize managed audio isolation: %v", err)
+			}
+			logger.Warnf("音频隔离解析覆盖已启用（仅限隔离验证环境）：MAGICPODCAST_AUDIO_ISOLATION")
+		} else {
+			audioStore, err = processing.NewDiskAudioStore(db, cfg.Processing.AudioRoot,
+				processing.WithAudioSourceCompat(cfg.Processing.AudioSourceCompat),
+				processing.WithAudioAutoRecovery(cfg.Processing.AudioAutoRecovery),
+				processing.WithAudioDurationCheckMode(cfg.Processing.AudioDurationCheckMode))
+			if err != nil {
+				logger.Fatalf("Failed to initialize managed audio: %v", err)
+			}
 		}
 		inputResolver, err := processing.NewManagedAudioInputResolver(
 			audioStore,
@@ -180,12 +198,19 @@ func main() {
 		processingRuntime = runtimeHost
 		trial := airouting.NewLive(db, runtimeHost, cfg.Processing.Runtime.WorkRoot, cfg.Processing.Runtime.HTTPSProxy)
 		routerOptions = append(routerOptions, router.WithTrial(trial))
-		runtimeAdapter, err := processing.NewLocalRuntimeAdapter(
+		var runtimeAdapter processing.RuntimeAdapter
+		localRuntimeAdapter, err := processing.NewLocalRuntimeAdapter(
 			runtimeHost,
 			cfg.Processing.Runtime.WorkRoot,
 		)
 		if err != nil {
 			logger.Fatalf("Failed to initialize processing Runtime adapter: %v", err)
+		}
+		runtimeAdapter = localRuntimeAdapter
+		// #666-#677 隔离栈：整集提炼用确定性替身（生产路径不走此开关）。
+		if strings.TrimSpace(os.Getenv("MAGICPODCAST_RUNTIME_STUB")) != "" {
+			logger.Warnf("整集提炼替身已启用（仅限隔离验证环境）：MAGICPODCAST_RUNTIME_STUB")
+			runtimeAdapter = processing.NewStubRuntimeAdapter()
 		}
 		minutesAdapter, err := processing.NewFeishuMinutesAdapter(
 			cfg.Processing.LarkCLI,
@@ -199,8 +224,9 @@ func main() {
 			},
 		)
 		if err != nil {
-			logger.Fatalf("Failed to initialize Feishu Minutes adapter: %v", err)
+			logger.Fatalf("Failed to initialize Feishu minutes adapter: %v", err)
 		}
+		minutesAdapter = minutesAdapter.WithTranscriptParseCompat(cfg.Processing.TranscriptParseCompat)
 		minutesAdapter.SetSynthesis(runtimeAdapter)
 		minutesAdapter.Trial = trial
 		minutesAdapter.SetAudioPlanner(audioStore.PlanAudioParts)
@@ -241,6 +267,9 @@ func main() {
 		)
 		if err != nil {
 			logger.Fatalf("Failed to initialize processing engine: %v", err)
+		}
+		if cfg.Processing.AudioAutoRecovery {
+			engine = engine.WithAudioAutoRecovery(true)
 		}
 		processingWorker, err = processing.NewWorker(
 			processingService,
