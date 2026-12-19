@@ -50,6 +50,29 @@ export type EntryRow = {
   Cost: number;
   Pending: number;
 };
+// #712 T2：按功能聚合的真实 API token 消耗（服务端从已结算回执汇总）。
+export type UsageState = "none" | "full" | "partial" | "missing";
+export type UsageRow = {
+  Entry: EntryName;
+  Tokens: number;
+  State: UsageState;
+};
+// 页面展示顺序与方案 A 原型一致：单集助手、长节目提炼、人物识别、跨集人物问答。
+export const usageOrder: EntryName[] = [
+  "episode",
+  "synthesis",
+  "identity",
+  "persona",
+];
+// 各功能可用的档位：quick/balanced/deep 供单集助手与跨集问答，
+// identity/synthesis 为对应功能的专用档位（服务端路由同款映射）。
+export const entryProfiles: Record<EntryName, string[]> = {
+  episode: ["quick", "balanced", "deep"],
+  persona: ["quick", "balanced", "deep"],
+  identity: ["identity"],
+  synthesis: ["synthesis"],
+};
+export const thousands = (value: number) => value.toLocaleString("en-US");
 export type Snapshot = {
   Observed: number;
   Expires: number;

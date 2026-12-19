@@ -197,8 +197,8 @@ describe("解锁核对（#710 T1）", () => {
     expect(within(hero).queryByText("$19.84995")).toBeNull();
     expect(within(hero).queryByText("$22.50")).toBeNull();
     expect(within(hero).queryByText(/试点累计占用/)).toBeNull();
-    // 通道控制区折叠在下方（过渡期保留），费用明细默认折叠
-    expect(screen.getByText("人物识别")).toBeTruthy();
+    // 功能用量与过渡通道区都列出功能名
+    expect(screen.getAllByText("人物识别").length).toBeGreaterThanOrEqual(1);
     expect(
       (document.querySelector("details") as HTMLDetailsElement).open,
     ).toBe(false);
