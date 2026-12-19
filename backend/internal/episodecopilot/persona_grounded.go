@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"magicpodcast/internal/contentsearch"
 )
@@ -343,7 +344,10 @@ func quoteUnderSentenceCondition(utterance []rune, quoteStart int) bool {
 // utteranceQuestionAt reports whether the sentence containing the span asks a
 // question rather than asserting a stance.
 func utteranceQuestionAt(utterance []rune, quoteStart, quoteEnd int) bool {
-	sentence := string(utterance[sentenceStart(utterance, quoteStart):sentenceEnd(utterance, quoteEnd)])
+	// quoteEnd is exclusive. Starting at it would borrow the next
+	// sentence's mood when the quotation includes its final punctuation.
+	last := max(quoteStart, quoteEnd-1)
+	sentence := string(utterance[sentenceStart(utterance, quoteStart):sentenceEnd(utterance, last)])
 	if containsAny(sentence, stanceRhetoricalMarkers) {
 		return true
 	}
@@ -377,12 +381,16 @@ func firstPersonQualifiedTime(text, core []rune, start int) bool {
 	return false
 }
 
+// Treat a space before a Chinese scale as typography, not a boundary
+// between two amounts. Never join adjacent numbers or strip the scale.
+var spacedScale = regexp.MustCompile(`([0-9])[ 	　]+([万亿])`)
+
 // numeralRuns extracts maximal Arabic or Chinese numeral runs.
 func numeralRuns(text string) []string {
 	const digits = "0123456789零一二两三四五六七八九十百千万亿"
 	var runs []string
 	current := strings.Builder{}
-	for _, r := range text {
+	for _, r := range spacedScale.ReplaceAllString(text, "${1}${2}") {
 		if strings.ContainsRune(digits, r) {
 			current.WriteRune(r)
 			continue
@@ -453,7 +461,8 @@ func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen 
 		return false
 	}
 	// "赞成加班？我不。" names a stance only to reject it.
-	if stanceNegatedAfter(utterance, quoteEnd) && countNegations(string(claim))%2 == 0 {
+	negatedAfter := stanceNegatedAfter(utterance, quoteEnd)
+	if negatedAfter && countNegations(string(claim))%2 == 0 {
 		return false
 	}
 	// Numbers in the conclusion must match the utterance's own numerals
@@ -470,7 +479,19 @@ func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen 
 		sentenceEnd(utterance, quoteStart) == quoteEnd &&
 		string(utterance[quoteStart:quoteEnd]) == string(claim)
 	if !verbatim && !claimPolarityMatches(utterance, claim, core, coreStart) {
-		return false
+		if negatedAfter || countNegations(string(claim)) != 1 ||
+			countNegations(string(utterance[clauseStart(utterance, coreStart):clauseEnd(utterance, coreStart)])) != 0 {
+			return false
+		}
+		quote := utterance[quoteStart:quoteEnd]
+		if len(core) < stanceSentenceMinRunes {
+			if !shortConditionalDecision(utterance, quoteStart, quoteEnd, claim, core, coreStart) {
+				return false
+			}
+		} else if !sameQuestionSubject(quote, claim, core, coreStart-quoteStart) &&
+			!sameNegatedConclusion(utterance, claim, quoteStart, coreStart+len(core), quoteEnd) {
+			return false
+		}
 	}
 	// A time-qualified first-person stance cannot back a claim that drops the
 	// qualifier.
@@ -486,6 +507,227 @@ func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen 
 func alignedClauses(utterance, claim string) bool {
 	normalize := strings.NewReplacer("那只是", "只限于", "只是", "只限于")
 	return strings.ContainsAny(utterance, "，,；") && normalize.Replace(utterance) == normalize.Replace(claim)
+}
+
+// A short negative decision can tie with the introduction for longest
+// overlap when the speaker's final particle is omitted. For that tie
+// require the whole conditional and decision, not just matching polarity.
+func shortConditionalDecision(text []rune, begin, end int, claim, core []rune, at int) bool {
+	if len(core) < 4 {
+		return false
+	}
+	head, rest, ok := strings.Cut(strings.TrimRight(string(claim), "。"), "，")
+	if !ok || len(head) == 0 {
+		return false
+	}
+	condition, decision, ok := strings.Cut(rest, "，")
+	if !ok || !strings.HasPrefix(condition, "哪怕") {
+		return false
+	}
+	who, n := utf8.DecodeRuneInString(head)
+	if who != '他' && who != '她' || !strings.HasPrefix(decision, string(who)) {
+		return false
+	}
+	intro := "我" + head[n:]
+	start := clauseStart(text, at)
+	if start < begin {
+		return false
+	}
+	stop := clauseEnd(text, at)
+	if stop >= end || strings.TrimSuffix(string(text[start:stop]), "说") != intro {
+		return false
+	}
+	split := clauseEnd(text, stop+1)
+	if split >= end {
+		return false
+	}
+	limit := clauseEnd(text, split+1)
+	if limit > end || strings.Trim(string(text[limit:end]), "。！") != "" || limit < len(text) && strings.ContainsRune("？?", text[limit]) || quoteReportsOthers(text, split+1, text[split+1:limit]) {
+		return false
+	}
+	predicate := strings.TrimPrefix(decision, string(who))
+	if len([]rune(predicate)) < len(core) || strings.TrimRight(string(text[split+1:limit]), "啊呀") != "我"+predicate {
+		return false
+	}
+	// Resolve a shifted time reference only inside a recalled thought.
+	original := string(text[stop+1 : split])
+	if !strings.HasPrefix(original, "哪怕") {
+		return false
+	}
+	object := strings.TrimSuffix(original, "我")
+	if object != original {
+		original = object + string(who)
+	}
+	if strings.Contains(intro, "当时") {
+		original = strings.Replace(original, "现在", "那时", 1)
+	}
+	if original == condition {
+		return true
+	}
+	for _, pronoun := range []string{"他", "她"} {
+		tail, ok := strings.CutPrefix(original, "哪怕"+pronoun)
+		if !ok || len([]rune(tail)) < 3 || !strings.HasSuffix(condition, tail) {
+			continue
+		}
+		actor := strings.TrimSuffix(strings.TrimPrefix(condition, "哪怕"), tail)
+		return actor == "对方" || len([]rune(actor)) >= 2 && strings.Contains(string(text[:start]), actor)
+	}
+	return false
+}
+
+// A reported question can repeat a negative qualifier on its subject
+// ("没有执照的人") in a different clause from the predicate. Comparing the
+// whole report to just the predicate would count that qualifier as a reversal.
+var negativeSubject = regexp.MustCompile(`没有[\p{Han}]{1,8}的人`)
+
+func sameQuestionSubject(quote, claim, core []rune, coreStart int) bool {
+	// Only an intact predicate in a separate clause can qualify. Never
+	// discount a second negation or one added to the predicate itself.
+	if !strings.ContainsAny(string(quote), "？?") ||
+		clauseStart(quote, coreStart) != coreStart || clauseEnd(quote, coreStart) != coreStart+len(core) ||
+		coreStart+len(core) == len(quote) {
+		return false
+	}
+	at := indexRunes(claim, core)
+	if at < 0 || clauseEnd(claim, at) != at+len(core) {
+		return false
+	}
+	before := string(claim[:clauseStart(claim, at)])
+	subject := negativeSubject.FindString(before)
+	source := string(quote[:coreStart])
+	return subject != "" && strings.Contains(source, subject) &&
+		strings.Contains(string(claim), "是否") && strings.Contains(before, "问")
+}
+
+// The longest overlap may describe the setting. Locate the single
+// negation in the report itself, then compare the entire decision against
+// a complete clause inside this quotation, even if the longest overlap
+// is in an explanation after the reported decision.
+func sameNegatedConclusion(text, claim []rune, begin, after, end int) bool {
+	pos := 0
+	for pos < len(claim) && !strings.ContainsRune(stanceNegationMarkers, claim[pos]) {
+		pos++
+	}
+	start, stop := clauseStart(claim, pos), clauseEnd(claim, pos)
+	if stop-start < 5 || (stop < len(claim) && strings.ContainsRune("？?", claim[stop])) {
+		return false
+	}
+	conclusion := string(claim[start:stop])
+	tail := strings.Trim(string(claim[stop:]), "。！. ，,")
+	prefix := string(claim[:start])
+	for i := begin; i < end; i++ {
+		if !strings.ContainsRune(stanceClauseDelimiters, text[i]) {
+			continue
+		}
+		limit := clauseEnd(text, i+1)
+		if limit > end || (limit < len(text) && strings.ContainsRune("？?", text[limit])) {
+			continue
+		}
+		clause := strings.TrimSuffix(strings.TrimSuffix(string(text[i+1:limit]), "啊"), "呀")
+		if countNegations(clause) != 1 || (tail != "" && !quotedExplanation(text[limit:end], tail)) {
+			continue
+		}
+		context := string(text[sentenceStart(text, i):i])
+		if strings.Contains(context, "哪怕") && !strings.Contains(prefix, "哪怕") ||
+			quoteUnderSentenceCondition(text, i+1) && !containsAny(prefix, stanceConditionalKeep) {
+			continue
+		}
+		if i >= after && start > 0 && speakerConclusion(clause, conclusion) &&
+			!quoteReportsOthers(text, i+1, text[i+1:limit]) {
+			return true
+		}
+		if matchesReportedDecision(clause, string(claim[:stop]), text[begin:i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// A comma between the speech verb and its complement is optional.
+// Require both the attribution and a shared description of the speaker;
+// the explanation alone cannot establish who expressed the judgment.
+func matchesReportedDecision(clause, report string, context []rune) bool {
+	lead, decision, ok := strings.Cut(clause, "说")
+	attribution := strings.TrimPrefix(lead, "都在")
+	if !ok || countNegations(lead) != 0 || len([]rune(attribution)) < 2 {
+		return false
+	}
+	speaker, rest, ok := strings.Cut(report, attribution)
+	if !ok {
+		return false
+	}
+	shared := longestSharedSpan([]rune(speaker), context)
+	if shared.end-shared.start < stanceSentenceMinRunes {
+		return false
+	}
+	rest = strings.TrimLeft(strings.TrimPrefix(rest, "说"), " ，,：:")
+	if rest == decision {
+		return true
+	}
+	action, ok := strings.CutPrefix(decision, "当时")
+	if !ok || !strings.HasSuffix(rest, action) {
+		return false
+	}
+	when := strings.TrimSuffix(rest, action)
+	for _, marker := range []string{"那时候", "那会儿"} {
+		if period, ok := strings.CutSuffix(when, marker); ok && period != "" && strings.Contains(string(context), period+"的") {
+			return true
+		}
+	}
+	return false
+}
+
+var spokenFiller = regexp.MustCompile(`^(其实|确实|是|在|些|啊什么|了)`)
+
+// A trailing explanation must be traceable to one subsequent clause.
+// Only skip conversational filler; a subsequence match alone could drop
+// a condition or turn a possibility into a fact.
+func quotedExplanation(rest []rune, tail string) bool {
+	if strings.ContainsAny(tail, stanceClauseDelimiters) {
+		return false
+	}
+	if strings.HasPrefix(tail, "那时") {
+		tail = "当时" + strings.TrimPrefix(tail, "那时")
+	}
+	tail = strings.ReplaceAll(strings.ReplaceAll(tail, "去做", "做"), "了", "")
+	for _, part := range strings.FieldsFunc(string(rest), func(r rune) bool { return strings.ContainsRune(stanceClauseDelimiters, r) }) {
+		span := longestSharedSpan([]rune(tail), []rune(part))
+		if span.end-span.start < 5 {
+			continue
+		}
+		remaining := tail
+		part = strings.ReplaceAll(strings.TrimPrefix(part, "但"), "去做", "做")
+		for part != "" && remaining != "" {
+			r, n := utf8.DecodeRuneInString(part)
+			if next, ok := strings.CutPrefix(remaining, string(r)); ok {
+				part, remaining = part[n:], next
+				continue
+			}
+			filler := spokenFiller.FindString(part)
+			if filler == "" {
+				break
+			}
+			part = part[len(filler):]
+		}
+		if remaining == "" && (part == "" || (part == "情" && strings.HasSuffix(tail, "事"))) {
+			return true
+		}
+	}
+	return false
+}
+
+// Only a speaker's own first person can shift to a third-person report.
+// Keep the full predicate, including adverbs and the object.
+func speakerConclusion(clause, conclusion string) bool {
+	if clause == conclusion {
+		return true
+	}
+	for _, subject := range []string{"他", "她"} {
+		if predicate, ok := strings.CutPrefix(conclusion, subject); ok {
+			return (len([]rune(predicate)) >= 5 && predicate == clause) || "我"+predicate == clause
+		}
+	}
+	return false
 }
 
 // claimPolarityMatches compares the conclusion's polarity with the utterance
@@ -562,6 +804,31 @@ func indexRunes(haystack, needle []rune) int {
 	return -1
 }
 
+// A speaker's “你能…吗？” can be reported as “你能不能…？”.
+// The longest exact span starts at the second 能, so scanBack sees
+// the interrogative 不 just before it. Require the same subject and
+// modal in two direct questions, never a negative assertion.
+func repeatedQuestionModal(source, claim []rune, at, start, length int) bool {
+	if start < 3 || at < 1 || claim[start-1] != '不' || claim[start-2] != claim[start] ||
+		!strings.ContainsRune("能会", claim[start]) {
+		return false
+	}
+	// Only the modal and the trailing question particle may differ.
+	// In particular, 可能不能 is not a repeated modal.
+	prefix := string(claim[:start-2])
+	before := string(source[:at])
+	sameSubject := false
+	for _, pronoun := range []string{"你", "我", "他", "她", "它", "你们", "我们", "他们", "她们", "它们"} {
+		if strings.HasSuffix(prefix, pronoun) && strings.HasSuffix(before, pronoun) {
+			sameSubject = true
+			break
+		}
+	}
+	tail := string(source[at+length : sentenceEnd(source, at+length)])
+	end := strings.TrimSpace(string(claim[start+length:]))
+	return sameSubject && (tail == "吗？" || tail == "吗?") && (end == "？" || end == "?")
+}
+
 // sentenceGroundedInSource is the streaming counterpart: a cited sentence
 // must keep the cited utterance's polarity on the shared verbatim span and
 // must not fabricate numbers or drop the utterance's time qualifier. Every
@@ -596,6 +863,9 @@ func sentenceGroundedInSource(utterance, sentence string) bool {
 			utteranceNegations++
 		}
 		polarity := (sentenceNegations%2 == 0) == (utteranceNegations%2 == 0)
+		if !polarity && sentenceNegations == 1 && utteranceNegations == 0 {
+			polarity = repeatedQuestionModal(utteranceRunes, sentenceRunes, at, shared.start, len(core))
+		}
 		droppedTime := utteranceTime != "" && sentenceTime == "" &&
 			containsAny(string(core), stanceStanceVerbs)
 		if polarity && !droppedTime {
@@ -646,6 +916,7 @@ func citationMayFollow(rest []rune) bool {
 // reaches the reader, instead of being published and retracted later.
 // Uncited sentences and labeled 【推演】 stay out of deterministic reach.
 type personaStanceGate struct {
+	finding *LibraryFinding
 	hits    []contentsearch.Hit
 	pending []rune
 }
@@ -721,36 +992,45 @@ func withoutPublicationPrefix(h contentsearch.Hit, s string) string {
 	return s
 }
 
+// An explicit publication label describes the episode, not a date the
+// speaker claimed. Check it against each cited episode, independently of
+// all numbers (including dates) in the assertion itself.
+var publicationLabel = regexp.MustCompile(`^\s*【发布于([0-9]{4}-[0-9]{2}-[0-9]{2})】`)
+
 func (g *personaStanceGate) verifySentence(sentence string) string {
 	if strings.Contains(sentence, personaInferenceMark) {
 		return sentence
 	}
 	bare := stanceCitationPattern.ReplaceAllString(sentence, "")
-	for _, match := range stanceLibraryCitation.FindAllStringSubmatch(sentence, -1) {
+	label := publicationLabel.FindStringSubmatch(bare)
+	if label != nil {
+		bare = bare[len(label[0]):]
+	}
+	citations := stanceLibraryCitation.FindAllStringSubmatch(sentence, -1)
+	for _, match := range citations {
 		n, err := strconv.Atoi(match[1])
 		if err != nil || n < 1 || n > len(g.hits) {
 			continue
 		}
 		// Every cited utterance must support the sentence; one contradiction
 		// withholds it even when another citation happens to agree.
-		if !sentenceGroundedInSource(g.hits[n-1].Text, withoutPublicationPrefix(g.hits[n-1], bare)) {
-			if strings.HasSuffix(sentence, "\n") {
-				return personaWithheldNotice + "\n"
+		if (label != nil && label[1] != g.hits[n-1].PublishedAt) || !sentenceGroundedInSource(g.hits[n-1].Text, withoutPublicationPrefix(g.hits[n-1], bare)) {
+			replacement := personaWithheldNotice
+			// Never release the failed rewrite. An independently checked
+			// preview can stand in for it only at its own dated citation.
+			if f := g.finding; f != nil && f.Source == n && len(citations) == 1 &&
+				label != nil && label[1] == g.hits[n-1].PublishedAt &&
+				f.Text != "" && stripModelControlledLinks(f.Text) == f.Text &&
+				sentenceGroundedInSource(g.hits[n-1].Text, f.Text) {
+				g.finding = nil
+				replacement = label[0] + f.Text + " " + match[0]
 			}
-			return personaWithheldNotice
+			if strings.HasSuffix(sentence, "\n") {
+				return replacement + "\n"
+			}
+			return replacement
 		}
 	}
 	// Uncited sentences are outside deterministic reach and stay released.
 	return sentence
-}
-
-func comparisonCitationsComplete(text string, hits []contentsearch.Hit) bool {
-	episodes := map[uint]bool{}
-	for _, m := range stanceLibraryCitation.FindAllStringSubmatch(text, -1) {
-		n, err := strconv.Atoi(m[1])
-		if err == nil && n > 0 && n <= len(hits) {
-			episodes[hits[n-1].EpisodeID] = true
-		}
-	}
-	return len(episodes) >= 2
 }

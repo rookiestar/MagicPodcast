@@ -403,3 +403,30 @@ func TestPythonHostRejectsIncompatibleProtocolFrames(t *testing.T) {
 		})
 	}
 }
+
+func TestAssistantOverlapsProfileCheckButStillRequiresAuthentication(t *testing.T) {
+	for _, unauthorized := range []bool{false, true} {
+		env := map[string]string{"FAKE_CODEX_OVERLAP_PREFLIGHT": "1"}
+		if unauthorized {
+			env["FAKE_CODEX_UNAUTH"] = "1"
+		}
+		host, root := newFakeSDKHostForProfiles(t, env)
+		dir := newExecutionDir(t, root, "parallel-checks-")
+		job, err := host.CreateExecution(context.Background(), ExecutionRequest{
+			Kind: ExecutionKindAssistant, WorkingDirectory: dir, ModelProfile: ModelProfileID("balanced"),
+			Prompt:          "Summarize the evidence.",
+			ToolRestriction: &ToolRestriction{Allowed: []ToolCapability{}},
+		})
+		if unauthorized {
+			require.Error(t, err)
+			require.Equal(t, "authentication_failed", ErrorCode(err))
+			require.NoFileExists(t, filepath.Join(dir, "fake-turn-params.json"))
+			continue
+		}
+		require.NoError(t, err)
+		events, err := host.SubscribeExecution(context.Background(), job.ID)
+		require.NoError(t, err)
+		_ = collectEvents(events)
+		require.NotEmpty(t, observedTurnParameters(t, dir).Model)
+	}
+}

@@ -1,0 +1,9 @@
+#!/bin/bash
+# pre-commit 密钥扫描：阻止真实密钥进入提交历史。
+# 绕过方式（仅紧急）：MAGICPODCAST_SKIP_SECRET_SCAN=1 git commit ...，并须在提交说明写明原因。
+set -u
+
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+scanner="$root/scripts/security/scan-secrets.sh"
+[ -x "$scanner" ] || scanner="bash $root/scripts/security/scan-secrets.sh"
+exec $scanner --staged

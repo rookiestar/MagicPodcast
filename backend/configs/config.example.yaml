@@ -171,8 +171,11 @@ llm:
   enabled: true
   # API提供商
   provider: "deepseek"
-  # API密钥（建议使用环境变量 MAGICPODCAST_LLM_API_KEY）
-  api_key: "YOUR_DEEPSEEK_API_KEY_HERE"
+  # API密钥：保持为空。生产由 scripts/load-api-keys.sh 从
+  # ~/.config/magicpodcast/llm-api-key (0600) 注入环境变量 MAGICPODCAST_LLM_API_KEY；
+  # 开发/隔离栈用 MAGICPODCAST_API_KEY_FILE 指向独立密钥文件。
+  # 严禁把真实密钥写入本文件或任何被提交的文件（提交前有密钥扫描拦截）。
+  api_key: ""
   # API Base URL
   base_url: "https://api.deepseek.com"
   # 默认模型

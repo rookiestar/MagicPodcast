@@ -394,3 +394,11 @@ func TestSearchReportsCandidateCountsOnlyWhenTruncated(t *testing.T) {
 	require.Zero(t, full.Coverage.CandidatesExamined)
 	require.Zero(t, full.Coverage.CandidatesSelected)
 }
+
+func TestComparisonInitialEpisodesDoNotExpandScope(t *testing.T) {
+	c := ComparisonCorpus{personID: 42, documents: []Hit{{EpisodeID: 2}}}
+	with := c.WithInitialEpisodes([]Hit{{}, {EpisodeID: 2}, {EpisodeID: 2}, {EpisodeID: 4}, {EpisodeID: 3}})
+	require.Equal(t, []uint{2, 4}, with.initialEpisodes)
+	require.Equal(t, c.Locations(), with.Locations())
+	require.Empty(t, c.initialEpisodes)
+}

@@ -109,13 +109,21 @@ func TestStructuredDowngrade(t *testing.T) {
 		}
 		return nil
 	}
-	for _, s := range []string{"{}", `{"unexpected":1}`, "["} {
+	for _, s := range []string{"{}", `{"unexpected":1}`, "[", "[]"} {
 		out, e := mock(t, 200, fmt.Sprintf(done, "gpt-6.1-terra", "default", s), nil).Run(context.Background(), r, 64, func(string) error { t.Fatal("structured leak"); return nil })
 		require.False(t, out.Usage.Fast)
 		if s == "{}" {
 			require.NoError(t, e)
 		} else {
 			require.ErrorIs(t, e, ErrIncomplete)
+			if s == "[" {
+				require.Equal(t, codexruntime.ErrorStructuredParse, codexruntime.StructuredFailureCode(e))
+				require.EqualError(t, e, ErrIncomplete.Error())
+			}
+			if s == "[]" {
+				require.Equal(t, codexruntime.ErrorStructuredShape, codexruntime.StructuredFailureCode(e))
+				require.EqualError(t, e, ErrIncomplete.Error())
+			}
 			require.Empty(t, out.Data)
 		}
 	}
