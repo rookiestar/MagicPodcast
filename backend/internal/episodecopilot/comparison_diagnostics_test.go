@@ -347,3 +347,32 @@ func TestMixedHintsKeepIndependentLocalRanksAfterDifferentLead(t *testing.T) {
 		}
 	}
 }
+
+func TestComparisonFullSupportStillAdmitsMissingSides(t *testing.T) {
+	type hit = contentsearch.Hit
+	var original []hit
+	var supported []int
+	for i := range 10 {
+		original = append(original, hit{EpisodeID: 1, Text: string(rune('a' + i))})
+		supported = append(supported, i+1)
+	}
+	a, b := hit{EpisodeID: 2, Text: "第二期"}, hit{EpisodeID: 3, Text: "第三期"}
+	plan := comparisonPlan{Supported: supported, Missing: []contentsearch.ComparisonSide{{Episode: 2}}}
+	for _, target := range []uint{2, 0} {
+		plan.Missing[0].Episode = target
+		for _, side := range [][]hit{nil, {original[0]}, {original[0], a}} {
+			out := mergeComparisonHits(original, plan, [][]hit{side}, 10, 3)
+			if len(side) < 2 {
+				require.Equal(t, original, out)
+				continue
+			}
+			require.Len(t, out, 10)
+			require.Equal(t, original[:9], out[:9])
+			require.Equal(t, a, out[9])
+		}
+	}
+	plan.Missing = []contentsearch.ComparisonSide{{Episode: 2}, {Episode: 3}}
+	out := mergeComparisonHits(original, plan, [][]hit{{b, a}, {b}}, 10, 3)
+	require.Equal(t, original[:8], out[:8])
+	require.Equal(t, []hit{a, b}, out[8:])
+}

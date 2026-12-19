@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"sort"
 	"strconv"
@@ -171,6 +172,33 @@ func mergeComparisonHits(original []contentsearch.Hit, plan comparisonPlan, side
 		if n > 0 && n <= len(original) {
 			add(original[n-1])
 		}
+	}
+	// A selection-based plan can cite every initial passage for one
+	// side. Under pressure, displace only as many trailing passages as
+	// there are distinct new answers, at most one per missing side.
+	if len(out) > 0 && len(out)+len(sides) >= limit && quota > 0 {
+		taken := maps.Clone(seen)
+		var reserved []contentsearch.Hit
+		for i, side := range sides {
+			target := plan.Missing[i].Episode
+			for _, h := range side {
+				if target != 0 && h.EpisodeID != target {
+					continue
+				}
+				key := comparisonIdentity(h)
+				if _, ok := taken[key]; ok {
+					continue
+				}
+				taken[key] = h.EpisodeID
+				reserved = append(reserved, h)
+				break
+			}
+		}
+		if len(out)+len(reserved) >= limit {
+			reserved = reserved[:min(len(reserved), limit-1)]
+			return append(out[:limit-len(reserved)], reserved...)
+		}
+
 	}
 	// Reserve in rounds. Skip duplicates without spending a turn, and
 	// count already supported words only for their own episode.
