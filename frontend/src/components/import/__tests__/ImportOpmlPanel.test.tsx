@@ -569,11 +569,29 @@ describe("#699 上次任务事实栏与时效", () => {
     expect(facts).toHaveTextContent("来源声明");
     expect(facts).toHaveTextContent("4 条");
     expect(facts).toHaveTextContent("订阅保存");
+    // 订阅保存 = 新增/更新（含已关联）2 + 未变化 0 + 待同步（订阅已保存）1 = 3，
+    // 不等于 processed（4 条含冲突等已核对未保存项）。
+    expect(facts).toHaveTextContent("3 条");
     expect(facts).toHaveTextContent("本地实际收录");
-    expect(facts).toHaveTextContent("3 档");
+    // merged 是 success 的子集（后端同时计入），不得相加：2 + 0 = 2 档。
+    expect(facts).toHaveTextContent("2 档");
     expect(facts).toHaveTextContent("待处理");
     expect(facts).toHaveTextContent("2 条");
     expect(screen.getByText(/结束于/)).toBeDefined();
+  });
+
+  it("does not double count merged entries into the stored total (#704 review)", () => {
+    const mergedHeavy: ImportTask = {
+      ...completedTask,
+      success_count: 2,
+      merged_count: 2,
+      unchanged_count: 1,
+      pending_count: 0,
+    };
+    renderPanel(false, { lastTask: mergedHeavy });
+    const facts = screen.getByTestId("import-task-facts");
+    // 全部成功均为关联合并时，本地实际收录 = success 2 + unchanged 1 = 3 档（非 5）。
+    expect(facts).toHaveTextContent("3 档");
   });
 
   it("formats relative ages without inventing times for future or invalid values", () => {

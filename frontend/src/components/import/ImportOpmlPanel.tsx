@@ -152,8 +152,13 @@ const IMPORT_TASK_STATUS_LABELS: Record<ImportTask["status"], string> = {
 // TaskFacts 把一次任务的四个关键口径分开呈现（#699 AC5）：来源声明数、
 // 订阅保存进度、本地实际收录与待处理分布，避免挤成一行计数文本。
 function TaskFacts({ task }: { task: ImportTask }) {
-  const locallyPresent =
-    task.success_count + task.merged_count + task.unchanged_count;
+  // 口径与后端 opml_import.go 一致：merged 是 success 的子集（success 同时
+  // 计入 new/updated/merged），不得与 merged 相加；pending 表示订阅已保存、
+  // 仅 RSS 暂不可达；processed 是全部已核对条目（含失败/跳过），不能当作
+  // 「已保存订阅」展示（#704 评审）。
+  const locallyPresent = task.success_count + task.unchanged_count;
+  const savedCount =
+    task.success_count + task.unchanged_count + task.pending_count;
   const outstanding =
     task.pending_count + task.conflict_count + task.failed_count;
   const facts = [
@@ -164,18 +169,18 @@ function TaskFacts({ task }: { task: ImportTask }) {
     },
     {
       term: "订阅保存",
-      value: `${task.processed} 条`,
-      note: `已核对并保存订阅关系，其中未变化 ${task.unchanged_count} 条`,
+      value: `${savedCount} 条`,
+      note: `已核对并保存订阅关系；其中待同步（RSS 暂不可达）${task.pending_count} 条、未变化 ${task.unchanged_count} 条`,
     },
     {
       term: "本地实际收录",
       value: `${locallyPresent} 档`,
-      note: `新增/更新 ${task.success_count} · 已关联 ${task.merged_count}`,
+      note: `新增/更新（含已关联 ${task.merged_count}）${task.success_count} · 未变化 ${task.unchanged_count}`,
     },
     {
       term: "待处理",
       value: `${outstanding} 条`,
-      note: `待同步 ${task.pending_count} · 冲突 ${task.conflict_count} · 失败 ${task.failed_count}`,
+      note: `待同步 ${task.pending_count} · 冲突/已删除 ${task.conflict_count} · 失败 ${task.failed_count}`,
     },
   ];
   return (
