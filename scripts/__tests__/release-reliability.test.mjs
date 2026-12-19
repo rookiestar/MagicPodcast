@@ -543,3 +543,35 @@ test('diagnostic unreachable service leaves version and profile comparisons unkn
   assert.equal(report.health.reachable, false);
   for (const key of ['release_matches', 'frontend_matches', 'production_profile', 'schema_matches', 'status_ok']) assert.equal(report.health[key], null);
 });
+
+test('approval watcher only reads the specified production deployment', async t => {
+  const dir = await temp(t);
+  await writeFile(path.join(dir, 'gh'), `#!/bin/bash
+case "$2" in
+  'repos/{owner}/{repo}/actions/runs/42') echo "$STATE" ;;
+  'repos/{owner}/{repo}/actions/runs/42/pending_deployments')
+    echo '[{"environment":{"name":"production","id":7},"current_user_can_approve":false}]' ;;
+  *) exit 3 ;;
+esac
+`, { mode: 0o755 });
+  const watch = STATE => run('bash', [path.join(scripts, 'production-wait-approval.sh'), '42'],
+    { env: { ...process.env, PATH: dir + ':' + process.env.PATH, STATE } });
+  assert.equal((await watch('completed')).code, 1);
+  const waiting = await watch('waiting');
+  assert.equal(waiting.code, 0);
+  assert.deepEqual(JSON.parse(waiting.stdout), {environment: 7, current_user_can_approve: false});
+});
+
+test('unverified upload tool cannot run even after a failed cache repair', async t => {
+  const dir = await temp(t);
+  const cache = path.join(dir, 'Library/Caches/MagicPodcast/actions');
+  await mkdir(cache, {recursive: true});
+  const script = path.join(scripts, 'production-upload-tool.sh');
+  const revision = (await readFile(script, 'utf8')).match(/^revision=(\w+)/m)[1];
+  await writeFile(path.join(cache, 'upload-' + revision + '.tgz'), 'corrupted');
+  await writeFile(path.join(dir, 'curl'), '#!/bin/bash\ntouch attempted\n', {mode: 0o755});
+  const result = await run('bash', [script], {cwd: dir, env: {...process.env, HOME: dir, PATH: dir + ':' + process.env.PATH}});
+  assert.notEqual(result.code, 0);
+  assert.ok(existsSync(path.join(dir, 'attempted')));
+  assert.ok(!existsSync(path.join(dir, '.release-upload')));
+});

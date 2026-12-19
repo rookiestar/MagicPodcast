@@ -1,11 +1,46 @@
 import { defineConfig } from 'vitest/config'
+import { BaseSequencer, type TestSpecification } from 'vitest/node'
 import react from '@vitejs/plugin-react'
 import path from 'path'
+
+// Keep the two longest suites apart and put the next few on the third
+// runner. Unlisted files still use Vitest's deterministic partition.
+const heavyGroups = [
+  ['InboxPageClient.test.tsx', 'EpisodeProcessingPanel.test.tsx'],
+  ['TranscriptPeople.test.tsx', 'EpisodeCopilotPanel.test.tsx'],
+  ['ConsumptionDetailPanel.test.tsx', 'SearchEpisodeReturn.test.tsx', 'EpisodeCopilotChat.userflow.test.tsx'],
+]
+
+function heavyGroup(file: TestSpecification) {
+  return heavyGroups.findIndex(group => group.includes(path.basename(file.moduleId)))
+}
+
+class ReleaseSequencer extends BaseSequencer {
+  async shard(files: TestSpecification[]) {
+    const shard = this.ctx.config.shard
+    if (!shard || shard.count !== heavyGroups.length) return super.shard(files)
+    const rest = await super.shard(files.filter(file => heavyGroup(file) < 0))
+    return [...files.filter(file => heavyGroup(file) === shard.index - 1), ...rest]
+  }
+
+  async sort(files: TestSpecification[]) {
+    const sorted = await super.sort(files)
+    const shard = this.ctx.config.shard
+    if (!shard || shard.count !== heavyGroups.length) return sorted
+    const group = heavyGroups[shard.index - 1]
+    const priority = (file: TestSpecification) => {
+      const index = group.indexOf(path.basename(file.moduleId))
+      return index < 0 ? group.length : index
+    }
+    return sorted.sort((a, b) => priority(a) - priority(b))
+  }
+}
 
 export default defineConfig({
   plugins: [react()],
   test: {
     globals: true,
+    sequence: { sequencer: ReleaseSequencer },
     environment: 'happy-dom', // 使用 happy-dom 替代 jsdom
     setupFiles: ['./vitest.setup.ts'],
     // CI 并行负载下重 DOM 用例（多段顺序 waitFor）总耗时常超默认 5s

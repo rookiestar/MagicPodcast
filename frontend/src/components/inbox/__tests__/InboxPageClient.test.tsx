@@ -1924,7 +1924,7 @@ describe("InboxPageClient", () => {
     selectionSpy.mockRestore();
   }, 12000);
 
-  it("renders rich Feishu intelligent minutes and jumps chapters in the transcript", async () => {
+  async function openRichFeishuMinutes() {
     const completedRun: ProcessingRun = {
       id: 247,
       episode_id: inboxItem.episode_id,
@@ -2072,9 +2072,13 @@ describe("InboxPageClient", () => {
       () => expect(summaryTab).toHaveAttribute("aria-selected", "true"),
       { timeout: 5000 },
     );
+    return { dialog, summaryTab, nativeArtifact };
+  }
+
+  it("renders rich Feishu summary and restores focus after previewing the board", async () => {
+    const { dialog, summaryTab, nativeArtifact } = await openRichFeishuMinutes();
     const detailScroll = dialog.querySelector<HTMLElement>("[data-detail-scroll]")!;
     detailScroll.scrollTop = 164;
-    const minutesTab = within(dialog).getByRole("tab", { name: "纪要" });
     expect(summaryTab).toHaveAttribute("aria-selected", "true");
     expect(within(dialog).getByRole("heading", { name: "总结" })).toBeVisible();
     expect(
@@ -2210,7 +2214,14 @@ describe("InboxPageClient", () => {
     expect(
       within(dialog).getByRole("button", { name: /放大查看画板/ }),
     ).toHaveFocus();
+    const minutesTab = within(dialog).getByRole("tab", { name: "纪要" });
+    fireEvent.click(minutesTab);
+    expect(minutesTab).toHaveAttribute("aria-selected", "true");
+  }, 12000);
 
+  it("renders rich Feishu minutes and jumps chapters in the transcript", async () => {
+    const { dialog, summaryTab } = await openRichFeishuMinutes();
+    const minutesTab = within(dialog).getByRole("tab", { name: "纪要" });
     fireEvent.click(minutesTab);
     expect(minutesTab).toHaveAttribute("aria-selected", "true");
     expect(

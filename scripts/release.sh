@@ -366,6 +366,15 @@ build_release() {
     return 1
   fi
   rm -rf "$frontend_dist" || return 1
+  # Only seed TypeScript metadata. Bundles and asset prefixes are release-specific.
+  local source_id="${MAGICPODCAST_CACHE_SOURCE_ID:-}" type_cache
+  if [[ "$source_id" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    type_cache="$RELEASE_ROOT/$source_id/frontend.next/cache/.tsbuildinfo"
+    if [ -f "$type_cache" ] && [ ! -L "$type_cache" ] &&
+      mkdir -p "$frontend_dist/cache" && cp "$type_cache" "$frontend_dist/cache/.tsbuildinfo"; then
+      log INFO "typescript cache seeded release=$release_id"
+    fi
+  fi
   if [ "${MAGICPODCAST_RELEASE_PARALLEL_BUILD:-false}" = true ]; then
     (trap - EXIT; build_backend "$stage" "$release_id") &
     backend_job=$!

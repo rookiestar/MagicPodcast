@@ -1361,3 +1361,20 @@ test("an early recovery is not successful merely because start returned zero", a
   assert.ok(reports.some(r => r.phase === 'rollback' && r.outcome === 'failed'));
   assert.equal(reports.some(r => r.phase === 'rollback' && r.outcome === 'success'), false);
 });
+
+test("a parallel build seeds only type metadata and keeps the active version untouched", async (t) => {
+  const fixture = await createReleaseFixture(t);
+  const cache = path.join(fixture.releaseRoot, "prior/frontend.next/cache");
+  await mkdir(cache, { recursive: true });
+  await writeFile(path.join(cache, ".tsbuildinfo"), "previous");
+  await writeFile(path.join(cache, "not-reusable"), "private");
+  const result = await run("/bin/bash", [releaseScript, "--prepare"], {
+    env: { ...fixture.env, MAGICPODCAST_CACHE_SOURCE_ID: "prior", MAGICPODCAST_RELEASE_PARALLEL_BUILD: "true" },
+  });
+  assert.equal(result.code, 0, result.stderr);
+  const stage = result.stdout.match(/^prepared_stage=(.+)$/m)[1];
+  const seeded = path.join(stage, "frontend.next/cache");
+  assert.deepEqual(await readdir(seeded), [".tsbuildinfo"]);
+  await writeFile(path.join(seeded, ".tsbuildinfo"), "new");
+  assert.equal(await readFile(path.join(cache, ".tsbuildinfo"), "utf8"), "previous");
+});
