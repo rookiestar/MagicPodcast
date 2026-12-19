@@ -5,6 +5,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/sqlite-readonly.sh"
 
 usage() {
   cat <<'EOF'
@@ -305,8 +306,8 @@ if [ "$ACTION" = deploy ]; then
   case "$gate_expected" in
     ''|*[!0-9]*) printf 'migration gate: no migration manifest in target tree; skipped\n' ;;
     *)
-      gate_db="$PROJECT_DIR/backend/data/magicpodcast.db"
-      gate_current="$("${SQLITE_BIN:-sqlite3}" "file:$gate_db?mode=ro" 'SELECT COALESCE(MAX(version), 0) FROM schema_migrations;' 2>/dev/null)" \
+      gate_db="${MAGICPODCAST_RELEASE_DATABASE_PATH:-${MAGICPODCAST_DATABASE_PATH:-$PROJECT_DIR/backend/data/magicpodcast.db}}"
+      gate_current="$(sqlite_readonly "$gate_db" 'SELECT COALESCE(MAX(version), 0) FROM schema_migrations;' 2>/dev/null)" \
         || gate_current=""
       case "$gate_current" in
         ''|*[!0-9]*) printf 'migration gate: production schema unreadable; skipped (backend enforces at startup)\n' ;;
