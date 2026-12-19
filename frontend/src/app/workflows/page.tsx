@@ -16,6 +16,8 @@ import WorkflowRecentRuns from "@/components/workflows/WorkflowRecentRuns";
 import WorkflowDetailDrawer from "@/components/workflows/WorkflowDetailDrawer";
 import EditorialSortControls from "@/components/layout/EditorialSortControls";
 import ManagementShell from "@/components/layout/ManagementShell";
+import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
+import WorkflowListSkeleton from "./WorkflowListSkeleton";
 import PrefetchLink from "@/components/common/PrefetchLink";
 import { formatDateTime } from "@/lib/timeUtils";
 import { IconLoader2, IconPlayerPlay } from "@tabler/icons-react";
@@ -131,6 +133,7 @@ export default function WorkflowsPage() {
     view: "summary",
     page: listPage,
   });
+  const listHintReady = useEditorialLoadingHint(isLoading && !isError);
   const error = isError ? "加载失败" : null;
 
   useEffect(() => {
@@ -236,7 +239,19 @@ export default function WorkflowsPage() {
     <ManagementShell
       current="/workflows"
       title="工作流"
-      meta={pagination ? `${pagination.total} 个` : workflows.length > 0 ? `${workflows.length} 个工作流` : undefined}
+      meta={(() => {
+        if (isLoading && !error) {
+          // #714：数量未知时在信息位约 1s 后补「正在读取…」，不虚构数量。
+          return listHintReady ? (
+            <span className="workflow-meta-hint" role="status">
+              正在读取…
+            </span>
+          ) : (
+            "\u00A0"
+          );
+        }
+        return pagination ? `${pagination.total} 个` : workflows.length > 0 ? `${workflows.length} 个工作流` : undefined;
+      })()}
       className="workflow-page wf-editorial"
       actions={
         <>
@@ -269,7 +284,10 @@ export default function WorkflowsPage() {
           </div>
         )}
 
-        {/* Loading State - loading.tsx 已处理，此处不再重复显示骨架屏 */}
+        {/* Loading State：客户端读取（或读取失败前的等待）期间沿用
+            分组卡与真实列表列的版式；数量、分组名、执行状态等未知内容
+            以短线示意，不预填。 */}
+        {!error && isLoading && workflows.length === 0 && <WorkflowListSkeleton />}
 
         {/* Empty State - 只在非加载状态且无数据时显示 */}
         {!error && !isLoading && workflows.length === 0 && (

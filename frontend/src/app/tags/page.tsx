@@ -8,6 +8,8 @@ import { tagApi, podcastApi } from "@/lib/api";
 import { inlineApiErrorConfig } from "@/lib/api/client";
 import { usePodcast, usePodcastTags } from "@/hooks/usePodcastSWR";
 import { useTags } from "@/hooks/useTagSWR";
+import { useEditorialLoadingStage } from "@/hooks/useEditorialLoadingStage";
+import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
 import { getPodcastCoverSource } from "@/lib/imageProxy";
 import PodcastCover from "@/components/podcasts/PodcastCover";
 import TagInput from "@/components/tags/TagInput";
@@ -235,9 +237,9 @@ function TagsPageContent({
       {podcastId && (
         <div className="tag-podcast-preview">
           {podcastLoading ? (
-            <div className="flex items-center justify-center py-10">
-              <div className="tag-state-spinner" />
-            </div>
+            <p className="tag-podcast-preview-pending" role="status">
+              正在读取节目…
+            </p>
           ) : podcastError ? (
             <div className="editorial-state is-error">
               <p>{podcastError}</p>
@@ -306,11 +308,8 @@ function TagsPageContent({
       {!error && (
         <>
           {isLoading ? (
-            <div className="editorial-state">
-              <div className="tag-state-spinner" />
-              <p>加载中...</p>
-            </div>
-          ) : !isLoading && tags.length === 0 ? (
+            <TagsGridSkeleton />
+          ) : tags.length === 0 ? (
             <div className="editorial-state">
               <h3>还没有创建任何标签</h3>
               <p>为节目添加标签，便于分类与检索。</p>
@@ -509,8 +508,18 @@ export default function TagsPage() {
   const setSortMode = (sort: SortMode) => updateQuery({sort_by: sort});
 
   // 使用 SWR 获取标签列表（用于工具栏显示数量）
-  const { tags, isLoading: tagsLoading, mutate } = useTags();
-  const tagCountLabel = !tagsLoading && tags.length > 0 ? `共 ${tags.length} 个标签` : undefined;
+  const { tags, isLoading: tagsLoading, isError: tagsError, mutate } = useTags();
+  // #714：读取期间在数量位预留并约 1s 后补「正在读取标签…」，数据到达
+  // 后同一信息位换成真实数量；读取失败时该位留空、由列表区反馈。
+  const tagsPending = tagsLoading && !tagsError;
+  const { hintReady: tagsHintReady } = useEditorialLoadingStage(tagsPending);
+  const tagCountLabel = tagsPending
+    ? tagsHintReady
+      ? <EditorialLoadingHint>正在读取标签…</EditorialLoadingHint>
+      : "\u00A0"
+    : !tagsError && tags.length > 0
+      ? `共 ${tags.length} 个标签`
+      : undefined;
 
   const handleDeleteTag = async (id: number) => {
     setDeletingTagIds((current) => new Set(current).add(id));
@@ -646,14 +655,7 @@ export default function TagsPage() {
       {dialog === "edit" && !requestedTag && <p role="alert">标签地址无效，无法定位。</p>}
       {editError && <p role="alert">{editError}<button onClick={() => setEditRetry((value) => value + 1)}>重试读取标签</button></p>}
       {requestedTag && !editModalTag && !editError && <p role="status">正在读取标签…</p>}
-      <Suspense
-        fallback={
-          <div className="editorial-state">
-            <div className="tag-state-spinner" />
-            <p>加载中...</p>
-          </div>
-        }
-      >
+      <Suspense fallback={<TagsGridSkeleton />}>
         <TagsPageContent
           showCreateModal={showCreateModal}
           setShowCreateModal={setShowCreateModal}
@@ -668,5 +670,24 @@ export default function TagsPage() {
         />
       </Suspense>
     </PageLayout>
+  );
+}
+
+
+// #714：标签列表等待骨架——沿用完成态的列数与行距（auto-fit 列、
+// 52px 行高、底部细线），仅以浅色圆点与名称短线示意；数量与自定义
+// 颜色以真实数据为准。装饰占位不可交互、读屏跳过。
+export function TagsGridSkeleton() {
+  const widths = ["72px", "96px", "64px", "112px", "80px", "96px", "72px", "120px",
+    "88px", "72px", "104px", "64px", "96px", "80px"];
+  return (
+    <div className="tag-grid is-skeleton" aria-hidden="true">
+      {widths.map((width, index) => (
+        <span key={index} className="tag-card is-skeleton">
+          <span className="editorial-skeleton-note is-tag-dot" />
+          <span className="editorial-skeleton-note is-tag-name" style={{ width }} />
+        </span>
+      ))}
+    </div>
   );
 }
