@@ -150,7 +150,7 @@ function withStageStarted(
 function withStageEnded(
   state: CopilotRunState,
   id: EpisodeCopilotStage,
-  status: Extract<StageStatus, "done" | "failed" | "cancelled">,
+  status: Extract<StageStatus, "done" | "failed" | "cancelled" | "skipped">,
   now: number,
 ): CopilotRunState {
   const index = stageIndex(state, id);
@@ -299,6 +299,8 @@ export function applyStreamEvent(
       next = withStageEnded(next, stageId, "done", receivedAt);
     } else if (activity.state === "failed") {
       next = withStageEnded(next, stageId, "failed", receivedAt);
+    } else if (activity.state === "skipped") {
+      next = withStageEnded(next, stageId, "skipped", receivedAt);
     }
   } else if (stageId !== "read_context") {
     // Forwarded runtime activities prove the stage is doing real work; the

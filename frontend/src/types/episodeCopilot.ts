@@ -89,7 +89,8 @@ export type EpisodeCopilotActivityState =
   | "started"
   | "updated"
   | "completed"
-  | "failed";
+  | "failed"
+  | "skipped";
 
 /**
  * One sanitized execution activity. Activities update in place by stable

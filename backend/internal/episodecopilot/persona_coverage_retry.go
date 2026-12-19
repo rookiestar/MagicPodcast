@@ -7,6 +7,7 @@ import (
 )
 
 type coverageDecision struct {
+	reason     string
 	sufficient bool
 	answer     string
 	err        error

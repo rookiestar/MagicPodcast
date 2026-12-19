@@ -215,6 +215,7 @@ func decodeIdentitySuggestions(raw json.RawMessage, sources EpisodeSources) ([]S
 			p.Role = RoleUnknown
 		}
 
+		verifyRole(&p, sources.ShowNotes)
 		orders := []int{}
 		seen := map[int]bool{}
 		if p.Status == StatusConfirmed {

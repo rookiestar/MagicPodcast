@@ -4,6 +4,7 @@ import { formatPlaybackTime } from "@/lib/episodeDisplay";
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -256,6 +257,7 @@ export default function EpisodeCopilotPanel({
   answerRef.current = answer;
   evidenceRef.current = evidence;
   const copyTimer = useRef<number | null>(null);
+  const fastHintId = useId();
   const conversationRef = useRef<HTMLDivElement | null>(null);
   const currentAnswerRef = useRef<HTMLDivElement | null>(null);
   const answerScrollPosition = useRef<number | "reader" | null>(null);
@@ -506,7 +508,7 @@ export default function EpisodeCopilotPanel({
     const element = conversationRef.current;
     if (!element) return;
     const answerBlock = currentAnswerRef.current;
-    if (answerBlock && retryRequest.current?.target_person_id) {
+    if (answerBlock) {
       // Keep the response readable when its citation list arrives in one frame.
       // Once the reader scrolls, let them choose their place for the rest of this turn.
       if (answerScrollPosition.current === "reader" ||
@@ -1369,10 +1371,10 @@ export default function EpisodeCopilotPanel({
               ) : null}
               {fastAvailable && (
                 <label className={styles.copilotFast}>
-                  <input type="checkbox" aria-label="Fast 加速" disabled={isActive}
+                  <input type="checkbox" aria-label="Fast 加速" aria-describedby={fastHintId} disabled={isActive}
                     checked={fast} onChange={event => setFastTier(event.target.checked && currentTier ? currentTier : null)} />
                   Fast 加速
-                  <span>用量更高，切换档位后关闭</span>
+                  <span id={fastHintId}>API 单价约为标准的 2 倍，订阅按账户规则计量。切档后关闭。</span>
                 </label>
               )}
               <div className={styles.copilotComposerControls}>

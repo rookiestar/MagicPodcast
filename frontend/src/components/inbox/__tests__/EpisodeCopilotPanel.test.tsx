@@ -198,6 +198,7 @@ describe("EpisodeCopilotPanel", () => {
     });
     render(<EpisodeCopilotPanel item={item} />);
     const checkbox = await screen.findByRole("checkbox", {name:"Fast 加速"});
+    expect(checkbox).toHaveAccessibleDescription(/API 单价约为标准的 2 倍，订阅按账户规则计量。切档后关闭/);
     expect(checkbox).not.toBeChecked();
     await chooseProfile(new RegExp("^"+from+"："));
     fireEvent.click(checkbox);
@@ -231,6 +232,26 @@ describe("EpisodeCopilotPanel", () => {
     fireEvent.change(screen.getByRole("textbox",{name:"向单集助手提问"}),{target:{value:"这集怎么看？"}});
     fireEvent.keyDown(screen.getByRole("textbox",{name:"向单集助手提问"}),{key:"Enter"});
     expect(copilotMocks.ask).not.toHaveBeenCalled();
+  });
+
+  it("keeps ordinary answer text in view when the sources arrive", async () => {
+    const { container } = render(<EpisodeCopilotPanel item={item} />);
+    const submit = await screen.findByRole("button", { name: "用三句话总结这期节目" });
+    const conversation = container.querySelector<HTMLElement>('[class*="copilotConversation"]')!;
+    Object.defineProperty(conversation, "scrollHeight", { get: () => 1200 });
+    Object.defineProperty(conversation, "clientHeight", { get: () => 400 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        const top = this.className.toString().includes("copilotAnswer")
+          ? 180 - conversation.scrollTop
+          : 0;
+        return new DOMRect(0, top, 320, 80);
+      },
+    );
+
+    fireEvent.click(submit);
+    await screen.findByText("权限应按次收窄。");
+    expect(conversation.scrollTop).toBe(168);
   });
 
   it("welcomes with quick questions and submits one exactly once as an ordinary question", async () => {
