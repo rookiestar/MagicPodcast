@@ -20,7 +20,28 @@ jobs:
     name: Release script checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      release_selected: ${{ steps.release-selection.outputs.selected }}
     steps:
+      - name: Check whether this main commit was selected for release
+        id: release-selection
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          matching_prs="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --paginate --slurp)"
+          selected="$(jq -r --arg sha "$GITHUB_SHA" '
+            flatten(1) | any(
+              .merged_at != null and .base.ref == "main" and .merge_commit_sha == $sha
+              and any(.labels[]; .name == "production-release")
+            )
+          ' <<< "$matching_prs")"
+          printf 'selected=%s\n' "$selected" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
@@ -30,16 +51,8 @@ jobs:
       - name: Verify release scripts in isolation
         run: bash scripts/check-release-scripts.sh
 
-  backend-checks:
-    name: ${{ matrix.check.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        check:
-          - name: Run Go tests
-            command: go test ./...
-          - name: Run go vet
-            command: go vet ./...
+  backend:
+    name: Backend tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -56,20 +69,24 @@ jobs:
           cache: true
           cache-dependency-path: backend/go.sum
 
-      - name: ${{ matrix.check.name }}
-        run: ${{ matrix.check.command }}
-
-  backend:
-    name: Backend tests
-    needs: backend-checks
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Require Go tests and static checks
-        env:
-          BACKEND_CHECKS_RESULT: ${{ needs.backend-checks.result }}
-        run: test "$BACKEND_CHECKS_RESULT" = "success"
+      - name: Run Go tests and static checks in parallel
+        run: |
+          set -euo pipefail
+          (
+            started=$SECONDS
+            vet_status=0
+            go vet -p 2 ./... || vet_status=$?
+            printf 'go_vet duration_seconds=%s status=%s\n' "$((SECONDS - started))" "$vet_status"
+            exit "$vet_status"
+          ) &
+          vet_pid=$!
+          started=$SECONDS
+          test_status=0
+          go test ./... || test_status=$?
+          printf 'go_test duration_seconds=%s status=%s\n' "$((SECONDS - started))" "$test_status"
+          vet_status=0
+          wait "$vet_pid" || vet_status=$?
+          test "$test_status" = 0 && test "$vet_status" = 0
 
   frontend-tests:
     name: Frontend tests (${{ matrix.shard }}/3)
@@ -92,8 +109,9 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      # The mandatory frontend build job runs the install audit for this lockfile.
       - name: Install dependencies
-        run: npm ci --prefer-offline
+        run: npm ci --prefer-offline --no-audit
 
       - name: Run frontend tests
         run: npm run test:run -- --shard=${{ matrix.shard }}/3
@@ -150,9 +168,12 @@ jobs:
 
   request-release:
     name: Send selected release to approval
-    needs: [backend, frontend]
+    needs: [backend, frontend, release-scripts]
     continue-on-error: true
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Empty selection means the early lookup failed. Retry here before sending.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 && needs.release-scripts.outputs.release_selected != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -165,10 +186,6 @@ jobs:
       - name: Request approval for the selected main commit
         run: |
           set -euo pipefail
-          if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
-            echo "For a re-run, request production approval from Production deploy."
-            exit 0
-          fi
           matching_prs="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --paginate --slurp)"
           if ! jq -e --arg sha "$GITHUB_SHA" '
             flatten(1) | any(

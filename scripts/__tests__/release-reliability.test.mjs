@@ -148,41 +148,56 @@ test('post-deploy observation checks the original process and four requests ever
   });
 });
 
-test('CI sends only the selected merged commit for approval, once per CI run', async t => {
+test('CI screens unselected commits early and rechecks eligible releases before requesting approval', async t => {
   const directory = await temp(t);
   const workflow = await readFile(path.join(root, '.github/workflows/ci.yml'), 'utf8');
-  const command = workflow.split('name: Request approval for the selected main commit')[1]
-    .split('run: |\n')[1];
+  const releaseJob = workflow.split('  request-release:\n')[1];
+  const selection = workflow.split('name: Check whether this main commit was selected for release')[1]
+    .split('run: |\n')[1].split('      - uses:')[0];
+  const dispatch = releaseJob.split('run: |\n')[1];
+  assert.match(releaseJob, /needs: \[backend, frontend, release-scripts\]/);
+  assert.match(releaseJob, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(releaseJob, /github\.run_attempt == 1 && needs\.release-scripts\.outputs\.release_selected != 'false'/);
   const calls = path.join(directory, 'dispatches');
+  const output = path.join(directory, 'selection');
   await writeFile(path.join(directory, 'gh'), [
     '#!/bin/bash',
-    'if [ "$1" = api ]; then printf "%s\\n" "$FIXTURE_PRS"; else printf "%s\\n" "$*" >> "$FIXTURE_CALLS"; fi',
+    'if [ "$1" = api ]; then [ "$FIXTURE_LOOKUP_FAILS" != 1 ] && printf "%s\\n" "$FIXTURE_PRS";',
+    'else printf "%s\\n" "$*" >> "$FIXTURE_CALLS"; fi',
     '',
   ].join('\n'), { mode: 0o755 });
   const pr = { merged_at: '2026-12-12T12:00:00Z', base: { ref: 'main' }, merge_commit_sha: observationSha,
     labels: [{ name: 'production-release' }] };
-  for (const [pull, attempt, shouldDispatch] of [
-    [pr, '1', true],
-    [{ ...pr, labels: [] }, '1', false],
-    [{ ...pr, base: { ref: 'other' } }, '1', false],
-    [{ ...pr, merged_at: null }, '1', false],
-    [{ ...pr, merge_commit_sha: 'b'.repeat(40) }, '1', false],
-    [pr, '2', false],
+  for (const [pull, selected] of [
+    [pr, true],
+    [{ ...pr, labels: [] }, false],
+    [{ ...pr, base: { ref: 'other' } }, false],
+    [{ ...pr, merged_at: null }, false],
+    [{ ...pr, merge_commit_sha: 'b'.repeat(40) }, false],
   ]) {
     await writeFile(calls, '');
-    const result = await run('bash', ['-c', command], {
-      env: {
-        ...process.env, PATH: directory + ':' + process.env.PATH,
-        FIXTURE_PRS: JSON.stringify([[pull]]), FIXTURE_CALLS: calls,
-        GITHUB_RUN_ATTEMPT: attempt, GITHUB_REPOSITORY: 'test/repo', GITHUB_SHA: observationSha,
-      },
-    });
+    await writeFile(output, '');
+    const environment = {
+      ...process.env, PATH: directory + ':' + process.env.PATH,
+      FIXTURE_PRS: JSON.stringify([[pull]]), FIXTURE_CALLS: calls,
+      GITHUB_OUTPUT: output, GITHUB_REPOSITORY: 'test/repo', GITHUB_SHA: observationSha,
+    };
+    assert.equal((await run('bash', ['-c', selection], { env: environment })).code, 0);
+    assert.equal(await readFile(output, 'utf8'), `selected=${selected}\n`);
+    assert.equal(await readFile(calls, 'utf8'), '');
+    const result = await run('bash', ['-c', dispatch], { env: environment });
     assert.equal(result.code, 0, result.stderr);
-    const dispatched = await readFile(calls, 'utf8');
-    assert.equal(dispatched, shouldDispatch
+    assert.equal(await readFile(calls, 'utf8'), selected
       ? `workflow run production-deploy.yml --repo test/repo --ref main -f commit_sha=${observationSha}\n`
       : '');
   }
+  await writeFile(output, '');
+  const failedLookup = await run('bash', ['-c', selection], { env: {
+    ...process.env, PATH: directory + ':' + process.env.PATH, GITHUB_OUTPUT: output,
+    GITHUB_REPOSITORY: 'test/repo', GITHUB_SHA: observationSha, FIXTURE_LOOKUP_FAILS: '1',
+  }});
+  assert.notEqual(failedLookup.code, 0);
+  assert.equal(await readFile(output, 'utf8'), '', 'an unavailable lookup must allow the final gate to retry');
 });
 
 test('the observation job reads from the original deploy attempt on the same runner', async t => {
@@ -576,22 +591,35 @@ test('unverified upload tool cannot run even after a failed cache repair', async
   assert.ok(!existsSync(path.join(dir, '.release-upload')));
 });
 
-test('the required backend check blocks release when tests or static checks are unsuccessful', async () => {
+test('the required backend check runs both commands concurrently and propagates either failure', async t => {
+  const directory = await temp(t);
   const workflow = await readFile(path.join(root, '.github/workflows/ci.yml'), 'utf8');
-  const matrix = workflow.split('  backend-checks:\n')[1].split('\n  backend:\n')[0];
-  assert.match(matrix, /command: go test \.\/\.\.\./);
-  assert.match(matrix, /command: go vet \.\/\.\.\./);
-  const gate = workflow.split('  backend:\n')[1].split('\n  frontend-tests:\n')[0];
-  assert.match(gate, /name: Backend tests/);
-  assert.match(gate, /needs: backend-checks/);
-  assert.match(gate, /if: \$\{\{ always\(\) \}\}/);
-  assert.match(gate, /BACKEND_CHECKS_RESULT: \$\{\{ needs\.backend-checks\.result \}\}/);
-  const command = gate.match(/^        run: (.+)$/m)[1];
-  for (const result of ['success', 'failure', 'cancelled', 'skipped', '']) {
-    const gateResult = await run('bash', ['-c', command], {
-      env: { ...process.env, BACKEND_CHECKS_RESULT: result },
+  const backend = workflow.split('  backend:\n')[1].split('  frontend-tests:\n')[0];
+  assert.match(backend, /name: Backend tests/);
+  assert.doesNotMatch(backend, /continue-on-error/);
+  const command = backend.split('name: Run Go tests and static checks in parallel')[1].split('run: |\n')[1];
+  await writeFile(path.join(directory, 'go'), [
+    '#!/bin/bash',
+    'case "$*" in',
+    '  "vet -p 2 ./...") mine=vet; other=test; status="$FIXTURE_VET_STATUS" ;;',
+    '  "test ./...") mine=test; other=vet; status="$FIXTURE_TEST_STATUS" ;;',
+    '  *) exit 5 ;;',
+    'esac',
+    'touch "$mine.start"',
+    'for ((i=0; i<100; i++)); do [ -f "$other.start" ] && break; sleep 0.01; done',
+    '[ -f "$other.start" ] || exit 6',
+    'touch "$mine.done"',
+    'exit "$status"',
+  ].join('\n'), { mode: 0o755 });
+  for (const [testStatus, vetStatus] of [['0', '0'], ['1', '0'], ['0', '1'], ['1', '1']]) {
+    const scenario = await mkdtemp(path.join(directory, 'checks-'));
+    const result = await run('bash', ['-c', command], {
+      cwd: scenario,
+      env: { ...process.env, PATH: directory + ':' + process.env.PATH,
+        FIXTURE_TEST_STATUS: testStatus, FIXTURE_VET_STATUS: vetStatus },
     });
-    assert.equal(gateResult.code, result === 'success' ? 0 : 1);
+    assert.equal(result.code, testStatus === '0' && vetStatus === '0' ? 0 : 1, result.stderr);
+    assert.ok(existsSync(path.join(scenario, 'test.done')));
+    assert.ok(existsSync(path.join(scenario, 'vet.done')));
   }
-  assert.match(workflow.split('  request-release:\n')[1], /needs: \[backend, frontend\]/);
 });
