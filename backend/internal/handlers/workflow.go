@@ -183,7 +183,7 @@ func (h *WorkflowHandler) List(c *gin.Context) {
 	}
 	resp := gin.H{
 		"success": true,
-		"data":   data,
+		"data":    data,
 	}
 	// 读取失败的响应不写入缓存，也禁止浏览器缓存：前端局部重试同 URL
 	// 必须真正回源重新读取，否则 max-age 内重试会命中降级响应（#698）。
