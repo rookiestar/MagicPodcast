@@ -14,6 +14,7 @@ import useSWR from "swr";
 import Link from "next/link";
 import { positiveID, singleParam, useLocationHref } from "@/lib/navigation";
 import DiscoveryDesk from "@/components/discovery/DiscoveryDesk";
+import DiscoveryPageSkeleton from "@/components/discovery/DiscoveryPageSkeleton";
 import DiscoveryFocusSummary from "@/components/discovery/DiscoveryFocusSummary";
 import WorkflowReportWorkbench, { HomepageReportLoading, type InitialRequestedReport } from "@/components/discovery/WorkflowReportWorkbench";
 import { SimplePageLayout } from "@/components/layout/PageLayout";
@@ -46,9 +47,6 @@ interface DiscoveryPageClientProps {
   initialHref?: string;
   headingFontClassName?: string;
 }
-
-const SKELETON_ROWS = [0, 1, 2, 3, 4];
-
 
 function legacyStateFromConsumption(
   state: DiscoveryConsumptionResponse,
@@ -120,99 +118,6 @@ function DiscoveryReports({
       loading={!data && !failed}
       onRetry={() => void mutate()}
     />
-  );
-}
-
-function DiscoveryPageSkeleton({
-  failed,
-  onRetry,
-  reportContent,
-  focusContent,
-}: {
-  failed: boolean;
-  onRetry: () => void;
-  reportContent?: ReactNode;
-  focusContent?: ReactNode;
-}) {
-  return (
-    <main
-      className="discovery-desk discovery-unified-layout discovery-page-skeleton"
-      aria-label="正在读取工作流最近更新"
-      aria-busy={!failed}
-    >
-      <p className="sr-only" aria-live="polite">
-        {failed
-          ? "最近更新暂时无法读取，可以重新尝试。"
-          : "正在后台读取工作流最近更新。"}
-      </p>
-
-      <aside className="discovery-sidebar" aria-label="Discovery 导航与筛选">
-        <div className="discovery-workbench-copy editorial-title-group">
-          <h1 className="editorial-section-title">Discovery</h1>
-          <span className="discovery-source-label">最近更新 · 14 天</span>
-        </div>
-        <Link
-          href="/collections"
-          prefetch={false}
-          className="discovery-collections-entry"
-          aria-label="Curated Lists"
-        >
-          <span>Curated Lists</span>
-        </Link>
-        <div className="discovery-status-filters" aria-hidden="true">
-          {["全部", "未读", "未收集"].map((label) => (
-            <span key={label}>
-              {label}
-              <strong>—</strong>
-            </span>
-          ))}
-        </div>
-        <section
-          className="discovery-focus-rail"
-          aria-label="Focus 快捷区域"
-        >
-          {focusContent}
-        </section>
-      </aside>
-
-      <section className="discovery-stream">
-        {reportContent}
-        {failed && (
-          <div className="discovery-load-notice is-error" role="alert">
-            <span>
-              <strong data-editorial-display-text="true">
-                最近更新暂时无法读取
-              </strong>
-              <small>连接多次未成功，页面其他功能仍可继续使用。</small>
-            </span>
-            <button type="button" onClick={onRetry}>
-              重新尝试
-            </button>
-          </div>
-        )}
-
-        <section className="discovery-loading-list" aria-hidden="true">
-          <div className="discovery-loading-header">
-            <span className="discovery-skeleton-block discovery-skeleton-heading" />
-            <span className="discovery-skeleton-block discovery-skeleton-count" />
-          </div>
-          <div className="discovery-loading-workspace">
-            {SKELETON_ROWS.map((row) => (
-              <div className="discovery-loading-row" key={row}>
-                <span className="discovery-skeleton-block discovery-skeleton-index" />
-                <span className="discovery-skeleton-block discovery-skeleton-cover" />
-                <span className="discovery-loading-copy">
-                  <span className="discovery-skeleton-block is-short" />
-                  <span className="discovery-skeleton-block is-title" />
-                  <span className="discovery-skeleton-block is-body" />
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      </section>
-
-    </main>
   );
 }
 

@@ -9,19 +9,48 @@ interface PodcastTagFilterProps {
   selectedTagIds: number[];
   hasMoreTags: boolean;
   showAllTags: boolean;
+  /** 标签列表尚未到达（首次读取）。按默认折叠布局预留位置。 */
+  pending?: boolean;
   onTagToggle: (tagId: number | null) => void;
   onShowAllTagsChange: (showAllTags: boolean) => void;
 }
+
+// 预留占位芯片：数量与宽度接近默认折叠行的真实疏密（换行由 CSS 决定）。
+const PENDING_TAG_WIDTHS = [86, 87, 88];
 
 export default function PodcastTagFilter({
   displayTags,
   selectedTagIds,
   hasMoreTags,
   showAllTags,
+  pending = false,
   onTagToggle,
   onShowAllTagsChange,
 }: PodcastTagFilterProps) {
   const listId = useId();
+
+  if (pending) {
+    return (
+      <section className="podcast-library-filters is-pending" aria-label="标签筛选">
+        <span className="podcast-library-filter-label">标签</span>
+        <div className="podcast-library-filter-list" aria-hidden="true">
+          {PENDING_TAG_WIDTHS.map((width, index) => (
+            <span
+              key={index}
+              className="podcast-library-filter-tag is-skeleton"
+            >
+              <span className="podcast-library-filter-chip">
+                <span
+                  className="editorial-skeleton-note"
+                  style={{ width }}
+                />
+              </span>
+            </span>
+          ))}
+        </div>
+      </section>
+    );
+  }
 
   if (displayTags.length === 0) {
     return null;

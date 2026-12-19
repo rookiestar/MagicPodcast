@@ -24,6 +24,8 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { closeTo, positiveID, singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
+import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
+import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
 import EpisodeLink from "@/components/episodes/EpisodeLink";
 import { OriginalEpisodeActions } from "@/components/common/OriginalEpisodeActions";
 import MarkdownViewer from "@/components/workflows/MarkdownViewer";
@@ -169,14 +171,79 @@ const noReports: HomepageReport[] = [];
 const reportNotFound = "报告不存在或尚未发布。";
 const reportUnavailable = "报告读取失败，请重试。";
 
+// #714：报告等待态与完成态同一版式。折叠态（手机）预留标题与操作行，
+// 桌面另预留报告开头（标题行与首批单集行），正文按真实长度自然接续。
+// 约持续 1s 后在操作行位置补「正在读取报告…」，不新增一行挤动正文。
 export function HomepageReportLoading() {
+  const hintReady = useEditorialLoadingHint(true);
   return (
     <section
-      className="workflow-report-workbench is-loading"
+      className="workflow-report-workbench is-loading is-skeleton"
       aria-label="正在读取精选报告"
       aria-busy="true"
+      data-mobile-expanded="false"
     >
-      <p role="status">正在读取精选报告…</p>
+      <header className="workflow-report-header">
+        <div className="workflow-report-header-copy editorial-title-group">
+          <p className="workflow-report-kicker">CURATED REPORTS</p>
+          <h2 className="editorial-section-title">精选报告</h2>
+        </div>
+        {/* 操作位沿用真实按钮的盒模型与分组（静态、不可交互），折行
+            行为与完成态一致；提示占用「展开报告」的位置，不新增一行。
+            桌面提示与手机提示互斥显示（display:none 侧对读屏不可见）。 */}
+        <div className="workflow-report-header-actions">
+          {hintReady ? (
+            <>
+              <EditorialLoadingHint className="workflow-report-skeleton-hint is-desktop-hint">
+                正在读取报告…
+              </EditorialLoadingHint>
+              <span className="workflow-report-mobile-toggle is-mock is-mobile-hint" aria-hidden="true">
+                <EditorialLoadingHint announce={false}>正在读取…</EditorialLoadingHint>
+              </span>
+            </>
+          ) : (
+            <span className="workflow-report-mobile-toggle is-mock" aria-hidden="true">
+              <span className="editorial-skeleton-note" style={{ width: 72 }} />
+            </span>
+          )}
+          <span className="workflow-report-history-actions is-mock" aria-hidden="true">
+            <span className="editorial-quiet-action workflow-report-history-trigger">
+              <IconHistory size={18} aria-hidden />
+              往期
+            </span>
+            <span className="workflow-report-switchers">
+              <span className="editorial-quiet-action editorial-quiet-action--icon">
+                <IconChevronLeft size={20} aria-hidden />
+              </span>
+              <span className="workflow-report-position">— / —</span>
+              <span className="editorial-quiet-action editorial-quiet-action--icon">
+                <IconChevronRight size={20} aria-hidden />
+              </span>
+            </span>
+          </span>
+        </div>
+      </header>
+      <div className="workflow-report-preview workflow-report-skeleton-preview" aria-hidden="true">
+        <div className="workflow-report-title">
+          <span className="editorial-skeleton-line workflow-report-skeleton-title" />
+          <span className="editorial-skeleton-note workflow-report-skeleton-meta" />
+        </div>
+        <div className="workflow-report-episodes">
+          {[0, 1].map((row) => (
+            <div className="workflow-report-skeleton-episode" key={row}>
+              <div className="workflow-report-skeleton-episode-copy">
+                <span className="editorial-skeleton-note is-wide" />
+                <span className="editorial-skeleton-line" />
+              </div>
+              <span className="discovery-list-cover is-skeleton" />
+            </div>
+          ))}
+        </div>
+        <div className="workflow-report-body workflow-report-skeleton-body">
+          <span className="editorial-skeleton-note" style={{ width: "94%" }} />
+          <span className="editorial-skeleton-note" style={{ width: "62%" }} />
+        </div>
+      </div>
     </section>
   );
 }
