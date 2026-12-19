@@ -189,6 +189,7 @@ func TestControllerRejectsUnsafeBackendCommandBeforeSwitch(t *testing.T) {
 }
 
 func TestControllerStateCommitFailureRestoresRunningFixture(t *testing.T) {
+	t.Parallel()
 	projectDir, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	require.NoError(t, err)
 	home := t.TempDir()
@@ -239,6 +240,7 @@ func TestControllerStateCommitFailureRestoresRunningFixture(t *testing.T) {
 }
 
 func TestSnapshotStartFailureRestoresRunningFixture(t *testing.T) {
+	t.Parallel()
 	projectDir, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	require.NoError(t, err)
 	home := t.TempDir()
@@ -289,6 +291,7 @@ func TestSnapshotStartFailureRestoresRunningFixture(t *testing.T) {
 }
 
 func TestControllerPortConflictDoesNotPublishProfileState(t *testing.T) {
+	t.Parallel()
 	projectDir, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	require.NoError(t, err)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -546,6 +549,7 @@ func TestControllerRejectsChangingManagedPortWhileStateExists(t *testing.T) {
 }
 
 func TestControllerReplacesPriorSchemaProfileState(t *testing.T) {
+	t.Parallel()
 	projectDir, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	require.NoError(t, err)
 	home := t.TempDir()

@@ -30,8 +30,16 @@ jobs:
       - name: Verify release scripts in isolation
         run: bash scripts/check-release-scripts.sh
 
-  backend:
-    name: Backend tests
+  backend-checks:
+    name: ${{ matrix.check.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - name: Run Go tests
+            command: go test ./...
+          - name: Run go vet
+            command: go vet ./...
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -48,11 +56,20 @@ jobs:
           cache: true
           cache-dependency-path: backend/go.sum
 
-      - name: Run Go tests
-        run: go test ./...
+      - name: ${{ matrix.check.name }}
+        run: ${{ matrix.check.command }}
 
-      - name: Run go vet
-        run: go vet ./...
+  backend:
+    name: Backend tests
+    needs: backend-checks
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require Go tests and static checks
+        env:
+          BACKEND_CHECKS_RESULT: ${{ needs.backend-checks.result }}
+        run: test "$BACKEND_CHECKS_RESULT" = "success"
 
   frontend-tests:
     name: Frontend tests (${{ matrix.shard }}/3)
