@@ -95,9 +95,11 @@ export default function SyncBatchTaskPanel({ refreshKey = 0 }: { refreshKey?: nu
       setPhase("ready");
       setLoadError(null);
     } catch (error) {
-      // 保留已有任务数据（慢请求/瞬时失败不闪空面板），只标记错误态。
+      // 保留已有任务数据（慢请求/瞬时失败不闪空面板），但失败一律进入
+      // 错误态：无任务时不得继续伪装成「尚无同步批量任务」而隐藏重试
+      // 入口（#705 评审）。404=尚无任务由 latest() 以成功路径返回，不经此处。
       setLoadError(error instanceof Error ? error.message : "查询同步任务失败");
-      setPhase((current) => (current === "loading" ? "error" : current));
+      setPhase("error");
     }
   }, []);
 

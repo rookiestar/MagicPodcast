@@ -53,6 +53,21 @@ describe("SyncBatchTaskPanel（最近同步任务）", () => {
     expect(screen.queryByRole("button", { name: "重试" })).not.toBeInTheDocument();
   });
 
+  it("enters error state on a later failed refresh after 404 no-task (#705 review)", async () => {
+    // 首次 404 = 无任务（ready）；同步开始后 refreshKey 触发的再次查询
+    // 真实失败时，必须显示错误与重试，不得停留在「尚无同步批量任务」。
+    latestMock.mockResolvedValue(null);
+    const view = render(<SyncBatchTaskPanel refreshKey={0} />);
+    await screen.findByTestId("sync-batch-empty");
+
+    latestMock.mockRejectedValue(new Error("查询同步任务失败"));
+    view.rerender(<SyncBatchTaskPanel refreshKey={1} />);
+
+    await screen.findByRole("alert");
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+    expect(screen.queryByTestId("sync-batch-empty")).not.toBeInTheDocument();
+  });
+
   it("shows a load error with retry when the latest query fails", async () => {
     latestMock.mockRejectedValue(new Error("查询同步任务失败"));
     render(<SyncBatchTaskPanel />);
