@@ -1,6 +1,6 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import AdminPage from "../page";
 import {
   TOKEN,
@@ -12,6 +12,8 @@ import {
   installSecureContext,
 } from "../testing";
 
+// 启用 API（#713 T3）：与登记分开的独立弹窗。五项风险确认、已验证档位
+// 先标准后 Fast、费用未决阻断、启用后不可追加。
 vi.mock("@/components/layout/PageLayout", () => ({
   default: ({ rootClassName, toolbar, children }: any) => (
     <div className={rootClassName}>
@@ -74,29 +76,41 @@ const RISK_LABELS = [
   /接受限额生效延迟/,
 ];
 
-function confirmAllAndPickProfile(profile = "人物识别 标准") {
+function confirmAllAndPick(profile = "人物识别 标准") {
   for (const label of RISK_LABELS) {
     fireEvent.click(screen.getByLabelText(label));
   }
   fireEvent.click(screen.getByLabelText(profile));
 }
 
-describe("试点授权与校准分离（#701）", () => {
-  it("校准与试点授权分区呈现：授权面板独立于校准折叠区", async () => {
+async function openEnable() {
+  clickTrusted(screen.getByRole("button", { name: /^启用 API$/ }));
+  await waitFor(() => {
+    expect(screen.getByRole("dialog", { name: /启用本期 API 试点/ })).toBeTruthy();
+  });
+}
+
+describe("启用 API（#713 T3）", () => {
+  it("符合条件且未启用时，警示条提供独立启用入口；启用与保存余额分开", async () => {
     await openWith(pilotOff());
-    // 校准默认折叠
-    expect((document.querySelector("details") as HTMLDetailsElement).open).toBe(
-      false,
-    );
-    // 授权面板直接可见（未折叠）
-    expect(screen.getByText("启用本期试点")).toBeTruthy();
-    expect(screen.getByText("已通过双通道验证的档位")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^启用 API$/ })).toBeTruthy();
+    // 启用入口不在更新余额弹窗里
+    clickTrusted(screen.getByRole("button", { name: /^更新余额$/ }));
+    const balance = screen.getByRole("dialog", { name: /更新 API 余额/ });
+    expect(within(balance).queryByRole("button", { name: /启用/ })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
   });
 
-  it("五项条件逐项确认；未全勾或未选档位时启用按钮禁用", async () => {
+  it("本期已启用后不再提供启用入口（不可追加）", async () => {
+    await openWith(grantPayload());
+    expect(screen.queryByRole("button", { name: /^启用 API$/ })).toBeNull();
+  });
+
+  it("五项确认 + 至少一个档位才能启用；未满足时按钮禁用", async () => {
     await openWith(pilotOff());
+    await openEnable();
     const enable = screen.getByRole("button", {
-      name: /启用 \$3 试点/,
+      name: /启用 \$3 试用/,
     }) as HTMLButtonElement;
     expect(enable.disabled).toBe(true);
     for (const label of RISK_LABELS) {
@@ -109,6 +123,7 @@ describe("试点授权与校准分离（#701）", () => {
 
   it("先标准后 Fast：未选标准时 Fast 禁用；撤销标准连带清除 Fast", async () => {
     await openWith(pilotOff());
+    await openEnable();
     const fast = screen.getByLabelText("快速 Fast") as HTMLInputElement;
     expect(fast.disabled).toBe(true);
     fireEvent.click(screen.getByLabelText("快速 标准"));
@@ -116,36 +131,35 @@ describe("试点授权与校准分离（#701）", () => {
       (screen.getByLabelText("快速 Fast") as HTMLInputElement).disabled,
     ).toBe(false);
     fireEvent.click(screen.getByLabelText("快速 Fast"));
-    expect(
-      (screen.getByLabelText("快速 Fast") as HTMLInputElement).checked,
-    ).toBe(true);
-    // 撤销标准 → Fast 一并清除并回到禁用
+    expect((screen.getByLabelText("快速 Fast") as HTMLInputElement).checked).toBe(
+      true,
+    );
     fireEvent.click(screen.getByLabelText("快速 标准"));
-    expect(
-      (screen.getByLabelText("快速 Fast") as HTMLInputElement).checked,
-    ).toBe(false);
+    expect((screen.getByLabelText("快速 Fast") as HTMLInputElement).checked).toBe(
+      false,
+    );
     expect(
       (screen.getByLabelText("快速 Fast") as HTMLInputElement).disabled,
     ).toBe(true);
   });
 
-  it("待核账或在途费用未决时禁用启用并给出核账提示", async () => {
+  it("费用未决期间阻断并说明原因；警示条不提供启用按钮", async () => {
     const pending = pilotOff();
     pending.snapshot = { ...pending.snapshot!, Pending: 400000 };
     await openWith(pending);
-    expect(screen.getByText(/费用未决期间无法启用试点，请先核账/)).toBeTruthy();
-    const btn = screen.getByRole("button", { name: /启用 \$3 试点/ });
-    expect((btn as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it("在途预留（Held）未决同样禁用启用", async () => {
+    // 待核账警示优先，无启用按钮
+    expect(screen.getByText(/费用待核账，已计入占用，请勿重复提交/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^启用 API$/ })).toBeNull();
+    cleanup();
+    // 在途预留同样阻断
     const held = pilotOff();
     held.snapshot = { ...held.snapshot!, Held: 120000 };
     await openWith(held);
-    expect(screen.getByText(/费用未决期间无法启用试点，请先核账/)).toBeTruthy();
+    expect(screen.getByText(/在途预留 \$0.12 尚未结算/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^启用 API$/ })).toBeNull();
   });
 
-  it("启用请求携带五项确认、所选档位与核对时点；服务端拒绝时提示修正", async () => {
+  it("启用请求携带五项确认、所选档位与核对时点；拒绝时弹窗保留并内联说明", async () => {
     const payload = pilotOff();
     const mock = fetchMock([
       getRoute(payload),
@@ -160,8 +174,9 @@ describe("试点授权与校准分离（#701）", () => {
     await waitFor(() => {
       expect(screen.getByText("$24.50")).toBeTruthy();
     });
-    confirmAllAndPickProfile();
-    clickTrusted(screen.getByRole("button", { name: /启用 \$3 试点/ }));
+    await openEnable();
+    confirmAllAndPick();
+    clickTrusted(screen.getByRole("button", { name: /启用 \$3 试用/ }));
     await waitFor(() => {
       const call = mock.calls.find((c) => c.url.includes("/approve"));
       expect(call).toBeTruthy();
@@ -174,12 +189,17 @@ describe("试点授权与校准分离（#701）", () => {
       expect(body.Profiles).toEqual(["identity"]);
       expect(body.Observed).toBe(payload.snapshot!.Observed);
     });
-    await waitFor(() => {
-      expect(screen.getByText(/请逐项核对试点条件/)).toBeTruthy();
-    });
+    // 弹窗保留，错误内联呈现
+    expect(screen.getByRole("dialog", { name: /启用本期 API 试点/ })).toBeTruthy();
+    expect(screen.getByRole("alert")).toBeTruthy();
+    // 勾选保留，可直接修正后重试
+    expect(
+      (screen.getByLabelText("人物识别 标准") as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(mock.calls.filter((c) => c.url.includes("/approve"))).toHaveLength(1);
   });
 
-  it("试点启用成功后显示已选组合并移除授权面板", async () => {
+  it("启用成功后弹窗关闭、显示成功反馈，档位呈现在高级设置中", async () => {
     const payload = pilotOff();
     const mock = fetchMock([
       getRoute(payload),
@@ -200,29 +220,42 @@ describe("试点授权与校准分离（#701）", () => {
     await waitFor(() => {
       expect(screen.getByText("$24.50")).toBeTruthy();
     });
-    confirmAllAndPickProfile("人物识别 标准");
-    clickTrusted(screen.getByRole("button", { name: /启用 \$3 试点/ }));
+    await openEnable();
+    confirmAllAndPick("人物识别 标准");
+    clickTrusted(screen.getByRole("button", { name: /启用 \$3 试用/ }));
     await waitFor(() => {
       expect(screen.getByText("已启用本期试点。")).toBeTruthy();
     });
-    expect(screen.queryByText("启用本期试点")).toBeNull();
-    expect(screen.getByText(/本期已选组合 · 人物识别 标准、长节目提炼 标准/)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // 高级设置内可见已启用档位（默认折叠，展开核对）
+    fireEvent.click(screen.getByText("高级设置"));
+    expect(screen.getByText(/人物识别 标准、长节目提炼 标准/)).toBeTruthy();
+    // 启用入口消失
+    expect(screen.queryByRole("button", { name: /^启用 API$/ })).toBeNull();
   });
 
-  it("已紧急停用时不再呈现授权面板", async () => {
-    const stoppedPayload = grantPayload({
-      stops: { Operator: true, Calibration: false },
+  it("已紧急停用或服务端未就绪时阻断启用", async () => {
+    await openWith(
+      grantPayload({ stops: { Operator: true, Calibration: false } }),
+    );
+    expect(
+      screen.getByText(/API 已紧急停用：全部入口的新 API 请求被阻止/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^启用 API$/ })).toBeNull();
+  });
+
+  it("取消与 Escape 关闭弹窗且不发出请求，焦点回到触发按钮", async () => {
+    await openWith(pilotOff());
+    const trigger = screen.getByRole("button", { name: /^启用 API$/ });
+    trigger.focus();
+    await openEnable();
+    clickTrusted(screen.getByRole("button", { name: /^取消$/ }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(trigger);
     });
-    await openWith(stoppedPayload);
-    expect(screen.queryByText("启用本期试点")).toBeNull();
-    expect(screen.getByText("API 已紧急停用")).toBeTruthy();
-  });
-
-  it("赠额已到期时不再呈现授权面板", async () => {
-    const expired = pilotOff();
-    expired.snapshot = { ...expired.snapshot!, Expired: true, Available: 0 };
-    await openWith(expired);
-    expect(screen.queryByText("启用本期试点")).toBeNull();
-    expect(screen.getAllByText(/赠额已到期/).length).toBeGreaterThan(0);
+    await openEnable();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

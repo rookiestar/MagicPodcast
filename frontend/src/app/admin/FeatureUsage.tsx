@@ -26,7 +26,8 @@ import { ChevronIcon } from "./GrantIcons";
 // 功能用量（#712 T2）：固定四个功能，对照真实 API token 消耗与已结算
 // API 成本。桌面四列（功能/当前方式/API token 消耗/API 成本）数值右对齐；
 // 手机左侧名称与方式、右侧成本与 token 数。整行打开详情；订阅调用次数
-// 不在本页统计。限制与紧急停用操作在高级设置/详情中提供（T3 接入）。
+// 不在本页统计。详情内提供「限制为仅订阅」（与紧急停用分开确认，
+// 同一弹层内切换确认步骤，不嵌套弹窗）。
 
 const entryIcons: Record<EntryName, typeof IconUsers> = {
   episode: IconMessageCircle,
@@ -44,14 +45,23 @@ export default function FeatureUsage({
   speeds,
   profiles,
   pilotActive,
+  stopped,
+  stopping,
+  busy,
+  onRestrict,
 }: {
   entries: EntryRow[];
   usage: UsageRow[];
   speeds: Speed[];
   profiles: string[];
   pilotActive: boolean;
+  stopped: boolean;
+  stopping: boolean;
+  busy: "read" | "approve" | "calibrate" | null;
+  onRestrict: (entry: EntryName) => void;
 }) {
   const [detail, setDetail] = useState<EntryName | null>(null);
+  const [restrictStep, setRestrictStep] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
 
@@ -71,6 +81,7 @@ export default function FeatureUsage({
 
   const closeDetail = () => {
     setDetail(null);
+    setRestrictStep(false);
     triggerRef.current?.focus();
   };
 
@@ -253,18 +264,65 @@ export default function FeatureUsage({
             <p className={styles.detailNote}>
               统计不含订阅调用次数；成本仅含已结算 API 费用（美元），不含预留与待核账。
             </p>
-            <div className={styles.dialogActions}>
-              <button
-                ref={cancelRef}
-                type="button"
-                className="editorial-btn"
-                onClick={(event) => {
-                  if (event.isTrusted) closeDetail();
-                }}
-              >
-                关闭
-              </button>
-            </div>
+            {!restrictStep ? (
+              <div className={styles.dialogActions}>
+                <button
+                  ref={cancelRef}
+                  type="button"
+                  className="editorial-btn"
+                  onClick={(event) => {
+                    if (event.isTrusted) closeDetail();
+                  }}
+                >
+                  关闭
+                </button>
+                {detailRow && !detailRow.Restricted && !stopped && (
+                  <button
+                    type="button"
+                    className="editorial-btn editorial-btn--danger"
+                    disabled={stopping || !!busy}
+                    onClick={(event) => {
+                      if (!event.isTrusted) return;
+                      setRestrictStep(true);
+                    }}
+                  >
+                    限制为仅订阅
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div>
+                <p role="alert" className={styles.balanceError}>
+                  只影响「{names[detail]}
+                  」。订阅不可用时，此功能将暂停处理。此页无法解除限制。
+                </p>
+                <div className={styles.dialogActions}>
+                  <button
+                    type="button"
+                    className="editorial-btn"
+                    onClick={(event) => {
+                      if (!event.isTrusted) return;
+                      setRestrictStep(false);
+                    }}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="editorial-btn editorial-btn--danger"
+                    disabled={stopping || !!busy}
+                    onClick={(event) => {
+                      if (!event.isTrusted) return;
+                      setRestrictStep(false);
+                      closeDetail();
+                      onRestrict(detail);
+                    }}
+                  >
+                    确认限制
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
