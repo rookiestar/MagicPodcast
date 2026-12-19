@@ -31,6 +31,24 @@ jobs:
       deploy_sha: ${{ steps.validate.outputs.deploy_sha }}
       short_sha: ${{ steps.validate.outputs.short_sha }}
     steps:
+      - name: Reject duplicate queued deploys
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          others="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/production-deploy.yml/runs?per_page=50" \
+            --jq '[.workflow_runs[] | select(.id != '"$GITHUB_RUN_ID"' and .status != "completed")]')"
+          count="$(jq 'length' <<<"$others")"
+          if [ "$count" -gt 0 ]; then
+            {
+              printf '%s\n' "$others" | jq -r '.[] | "- run \(.id) [\(.status)] \(.created_at) \(.display_title)"'
+              echo
+              echo "本次派发已被拒绝。等上面的 run 完成或取消它们后再派发，避免并发部署互相挤占维护窗口。"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::error::已有 $count 个未完成的 Production deploy run，本次派发被拒绝。"
+            exit 1
+          fi
+          echo "deploy queue: no other pending deploy runs"
       - name: Require main SHA and green CI
         id: validate
         env:
