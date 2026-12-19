@@ -5,9 +5,10 @@ import path from 'path'
 
 // Spread the slow inbox and transcript suites across the three CI runners.
 const heavyGroups = [
-  ['TranscriptPeople.test.tsx', 'ConsumptionDetailTranscript.test.tsx', 'EpisodeProcessingPanel.test.tsx'],
-  ['InboxPageClient.test.tsx', 'TranscriptPeopleRange.test.tsx', 'EpisodeCopilotChat.userflow.test.tsx'],
-  ['InboxPageTranscription.test.tsx', 'ConsumptionDetailPanel.test.tsx', 'EpisodeCopilotPanel.test.tsx', 'SearchEpisodeReturn.test.tsx'],
+  ['InboxPageTranscription.test.tsx', 'TranscriptPeopleRange.test.tsx', 'EpisodeCopilotPanel.test.tsx'],
+  ['TranscriptPeople.test.tsx', 'InboxPageClient.test.tsx', 'SearchEpisodeReturn.test.tsx'],
+  ['ConsumptionDetailPanel.test.tsx', 'InboxPageDrag.test.tsx', 'EpisodeCopilotChat.userflow.test.tsx',
+    'EpisodeProcessingPanel.test.tsx', 'ConsumptionDetailTranscript.test.tsx'],
 ]
 
 function heavyGroup(file: TestSpecification) {
