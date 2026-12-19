@@ -39,9 +39,16 @@ export default function EnableDialog({
 }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
 
+  // 初始聚焦只在弹窗打开时执行一次：勾选档位或确认项会更新父组件状态，
+  // 焦点不得被抢回底部按钮，否则键盘用户无法连续勾选（评审 P2 修复）。
   useEffect(() => {
     if (!open) return;
     cancelRef.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
