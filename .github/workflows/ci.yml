@@ -75,7 +75,8 @@ jobs:
           (
             started=$SECONDS
             vet_status=0
-            go vet -p 2 ./... || vet_status=$?
+            # Keep static analysis from crowding the Go compiler and integration tests.
+            nice -n 10 env GOMAXPROCS=2 go vet -p 1 ./... || vet_status=$?
             printf 'go_vet duration_seconds=%s status=%s\n' "$((SECONDS - started))" "$vet_status"
             exit "$vet_status"
           ) &

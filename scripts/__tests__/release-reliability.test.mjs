@@ -601,7 +601,7 @@ test('the required backend check runs both commands concurrently and propagates 
   await writeFile(path.join(directory, 'go'), [
     '#!/bin/bash',
     'case "$*" in',
-    '  "vet -p 2 ./...") mine=vet; other=test; status="$FIXTURE_VET_STATUS" ;;',
+    '  "vet -p 1 ./...") mine=vet; other=test; status="$FIXTURE_VET_STATUS" ;;',
     '  "test ./...") mine=test; other=vet; status="$FIXTURE_TEST_STATUS" ;;',
     '  *) exit 5 ;;',
     'esac',
