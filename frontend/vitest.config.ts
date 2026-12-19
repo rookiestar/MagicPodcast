@@ -3,12 +3,11 @@ import { BaseSequencer, type TestSpecification } from 'vitest/node'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
-// Keep the two longest suites apart and put the next few on the third
-// runner. Unlisted files still use Vitest's deterministic partition.
+// Spread the slow inbox and transcript suites across the three CI runners.
 const heavyGroups = [
-  ['InboxPageClient.test.tsx', 'EpisodeProcessingPanel.test.tsx'],
-  ['TranscriptPeople.test.tsx', 'EpisodeCopilotPanel.test.tsx'],
-  ['ConsumptionDetailPanel.test.tsx', 'SearchEpisodeReturn.test.tsx', 'EpisodeCopilotChat.userflow.test.tsx'],
+  ['TranscriptPeople.test.tsx', 'ConsumptionDetailTranscript.test.tsx', 'EpisodeProcessingPanel.test.tsx'],
+  ['InboxPageClient.test.tsx', 'TranscriptPeopleRange.test.tsx', 'EpisodeCopilotChat.userflow.test.tsx'],
+  ['InboxPageTranscription.test.tsx', 'ConsumptionDetailPanel.test.tsx', 'EpisodeCopilotPanel.test.tsx', 'SearchEpisodeReturn.test.tsx'],
 ]
 
 function heavyGroup(file: TestSpecification) {
