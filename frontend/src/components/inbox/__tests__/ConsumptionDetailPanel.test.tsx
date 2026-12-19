@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ConsumptionDetailPanel from "../ConsumptionDetailPanel";
+import { parseEpisodeRoute } from "@/lib/navigation";
 import { CompletionUndoProvider } from "../CompletionUndoProvider";
 import type { ConsumptionItem } from "@/types/consumption";
 import type {
@@ -1144,6 +1145,30 @@ describe("ConsumptionDetailPanel", () => {
           Promise.resolve(kind === "transcript" ? transcriptContent : minutes),
       );
     }
+
+    it("keeps the list address intact when transcript data finishes after leaving", async () => {
+      window.history.replaceState({}, "", "/episodes/201?tab=transcript");
+      mockTranscriptFlow();
+      let resolveRuns!: (runs: ProcessingRun[]) => void;
+      apiMocks.listEpisodeRuns.mockImplementation(() => new Promise((resolve) => { resolveRuns = resolve; }));
+      const props = {
+        item,
+        isQueueBusy: false,
+        onClose: vi.fn(),
+        onItemChange: vi.fn(),
+        onMove: vi.fn(),
+        routeState: parseEpisodeRoute("/episodes/201?tab=transcript"),
+      };
+      const view = render(<ConsumptionDetailPanel {...props} />);
+      await waitFor(() => expect(apiMocks.listEpisodeRuns).toHaveBeenCalled());
+      window.history.replaceState({}, "", "/discovery?filter=unread");
+      view.rerender(<ConsumptionDetailPanel {...props} leaving />);
+      await act(async () => { resolveRuns([focusRun]); });
+      await waitFor(() => expect(apiMocks.getRun).toHaveBeenCalled());
+      await waitFor(() => expect(apiMocks.getArtifactContent).toHaveBeenCalled());
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(window.location.pathname + window.location.search).toBe("/discovery?filter=unread");
+    });
 
     async function openTranscriptArea() {
       const dialog = screen.getByRole("main", { name: item.episode_title });

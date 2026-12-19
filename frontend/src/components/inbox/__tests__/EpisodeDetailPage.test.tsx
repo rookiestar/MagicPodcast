@@ -98,6 +98,22 @@ describe("independent episode page", () => {
     expect(mocks.replace).toHaveBeenCalledWith("/discovery?filter=unread&page=2");
   });
 
+  it.each(["/inbox", "/discovery?page=2", "/podcasts/7", "/search?q=abc"])(
+    "keeps the current tab visible until %s replaces the episode page",
+    async (target) => {
+      mocks.getItem.mockResolvedValue(item(42));
+      render(<EpisodeDetailPage />);
+      const panel = await screen.findByRole("region", { name: "单集内容" });
+      act(() => {
+        window.history.replaceState({}, "", target);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      expect(screen.queryByText("单集地址无效。")).not.toBeInTheDocument();
+      expect(panel).toBeInTheDocument();
+      expect(panel).toHaveTextContent("单集 42 · notes");
+    },
+  );
+
   it("never fetches a guessed ID for an invalid resource address", async () => {
     window.history.replaceState({}, "", "/episodes/42bad");
     render(<EpisodeDetailPage />);

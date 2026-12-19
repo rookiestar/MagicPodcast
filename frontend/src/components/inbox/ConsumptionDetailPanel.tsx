@@ -69,6 +69,7 @@ interface ConsumptionDetailPanelProps {
   readFailure?: string;
   onRetryRead?: () => void;
   routeState?: EpisodeRoute;
+  leaving?: boolean;
   item: ConsumptionItem;
   isQueueBusy: boolean;
   queueMoveFailure?: ReactNode;
@@ -716,6 +717,7 @@ export default function ConsumptionDetailPanel({
   onRejectedCopilotProfileID,
   onOpenSourceEpisode,
   routeState,
+  leaving,
   readFailure,
   onRetryRead,
 }: ConsumptionDetailPanelProps) {
@@ -1099,6 +1101,7 @@ export default function ConsumptionDetailPanel({
   return (
     <main
       ref={pageRef}
+      inert={leaving}
       tabIndex={-1}
       className={styles.episodePage}
       aria-labelledby={
@@ -1320,8 +1323,11 @@ export default function ConsumptionDetailPanel({
               routeState={routeState}
               routeArtifact={routeState?.artifact}
               onRouteArtifactChange={
-                routeState?.tab === "transcript"
-                  ? (artifact, replace) => updateQuery({ tab: "transcript", artifact, ...(artifact !== "transcript" ? { source: null, fragment: null, t: null, panel: null, person: null } : {}) }, replace)
+                routeState?.tab === "transcript" && !leaving
+                  ? (artifact, replace) => {
+                      if (episodeIDFromHref(window.location.pathname) !== item.episode_id) return;
+                      updateQuery({ tab: "transcript", artifact, ...(artifact !== "transcript" ? { source: null, fragment: null, t: null, panel: null, person: null } : {}) }, replace);
+                    }
                   : undefined
               }
               item={item}
