@@ -761,7 +761,6 @@ export default function DiscoveryDesk({
 
       <section className="discovery-stream">
         {reportContent}
-        {noticeContent}
         <section className="discovery-list-section" aria-label="工作流最近更新">
           <header className="discovery-section-heading">
             <div>
@@ -770,6 +769,7 @@ export default function DiscoveryDesk({
             </div>
             <span>按工作流同步时间 · 最近 14 天</span>
           </header>
+          {noticeContent}
 
           {decisionError && !selected && (
             <p className="discovery-decision-error" role="alert">

@@ -36,44 +36,43 @@ function Skeleton({
 }
 
 // ============ 播客卡片骨架屏 ============
+// #714：与完成态卡片共用同一套 DOM 与类名（.podcast-library-card），
+// 断点样式由 CSS 决定——SSR 首帧即呈现手机横排 / 桌面网格，不再换版。
+// 骨架静态无动画；装饰占位不可聚焦，读屏跳过。
 
 interface PodcastCardSkeletonProps {
-  isMobile?: boolean;
+  /** 卡片序号，用于在有限范围内变化短线长度，避免整屏等长。 */
+  index?: number;
 }
 
-export function PodcastCardSkeleton({ isMobile = false }: PodcastCardSkeletonProps) {
-  if (isMobile) {
-    return (
-      <div className="flex flex-row gap-3 p-3 bg-white dark:bg-slate-800 rounded-xl shadow-md animate-pulse">
-        <Skeleton variant="rounded" width={64} height={64} />
-        <div className="flex-1 space-y-2">
-          <Skeleton variant="text" className="w-3/4 h-4" />
-          <Skeleton variant="text" className="w-1/2 h-3" />
-          <Skeleton variant="text" className="w-full h-3" />
-        </div>
-      </div>
-    );
-  }
+const CARD_TITLE_WIDTHS = ["62%", "74%", "56%"];
+const CARD_DESC_WIDTHS = ["94%", "88%"];
 
+export function PodcastCardSkeleton({ index = 0 }: PodcastCardSkeletonProps) {
   return (
-    <div className="flex flex-col h-full bg-white dark:bg-slate-800 rounded-xl shadow-md overflow-hidden animate-pulse">
-      {/* 封面 */}
-      <Skeleton variant="rectangular" className="w-full pt-[100%]" />
-
-      {/* 内容区 */}
-      <div className="flex-1 flex flex-col gap-2 p-4">
-        <Skeleton variant="text" className="w-3/4 h-5" />
-        <Skeleton variant="text" className="w-1/2 h-3" />
-        <Skeleton variant="text" className="w-full h-3" />
-        <Skeleton variant="text" className="w-2/3 h-3" />
-
-        {/* 标签占位 */}
-        <div className="flex gap-1.5 mt-auto pt-2">
-          <Skeleton variant="rounded" className="w-14 h-5" />
-          <Skeleton variant="rounded" className="w-16 h-5" />
+    <article className="podcast-library-card is-mobile is-skeleton" aria-hidden="true">
+      <div className="podcast-library-card-cover" />
+      <div className="podcast-library-card-copy">
+        <span
+          className="editorial-skeleton-line is-card-title"
+          style={{ width: CARD_TITLE_WIDTHS[index % CARD_TITLE_WIDTHS.length] }}
+        />
+        <span className="editorial-skeleton-note is-card-author" style={{ width: "46%" }} />
+        <span
+          className="editorial-skeleton-note is-card-desc"
+          style={{ width: CARD_DESC_WIDTHS[index % CARD_DESC_WIDTHS.length] }}
+        />
+        <span className="editorial-skeleton-note is-card-desc is-short" />
+        <div className="podcast-library-card-skeleton-tags">
+          <span className="editorial-skeleton-chip" style={{ width: index % 2 === 0 ? 64 : 52 }} />
+          <span className="editorial-skeleton-chip" style={{ width: 44 }} />
+        </div>
+        <div className="podcast-library-card-footer">
+          <span className="editorial-skeleton-note" style={{ width: 52 }} />
+          <span className="editorial-skeleton-note" style={{ width: 44 }} />
         </div>
       </div>
-    </div>
+    </article>
   );
 }
 

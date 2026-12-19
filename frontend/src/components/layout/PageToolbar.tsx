@@ -34,10 +34,10 @@ export interface PageToolbarProps {
   /** 页面标题 */
   title?: React.ReactNode;
   prepareTitle?: boolean;
-  /** 页面描述 */
-  description?: string;
-  /** 移动端标题下方的轻量描述 */
-  mobileDescription?: string;
+  /** 页面描述；等待期间可传入占位或「正在读取…」提示节点 */
+  description?: React.ReactNode;
+  /** 移动端标题下方的轻量描述；等待期间可传入占位或提示节点 */
+  mobileDescription?: React.ReactNode;
   /** 右侧操作按钮 */
   actions?: ActionButton[];
   /** 自定义左侧内容（替代面包屑和标题） */

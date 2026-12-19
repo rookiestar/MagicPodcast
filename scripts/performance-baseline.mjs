@@ -433,5 +433,6 @@ async function main() {
 
 main().catch((error) => {
   console.error(`Baseline stopped: ${error.code ?? error.name}`);
+  console.error(error.stack);
   process.exitCode = 1;
 });
