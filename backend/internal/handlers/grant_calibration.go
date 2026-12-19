@@ -179,6 +179,11 @@ func (a *grantAdmin) handle(c *gin.Context) {
 		fail(503, "ledger")
 		return
 	}
+	usage, err := a.ledger.Usage(ctx)
+	if err != nil {
+		fail(503, "ledger")
+		return
+	}
 	ready := a.ledger.TrialKey != ""
-	c.JSON(200, gin.H{"snapshot": snapshot, "configured": ready, "speeds": speeds, "profiles": profiles, "pilot": ready && len(profiles) > 0, "stops": stops, "entries": entries})
+	c.JSON(200, gin.H{"snapshot": snapshot, "configured": ready, "speeds": speeds, "profiles": profiles, "pilot": ready && len(profiles) > 0, "stops": stops, "entries": entries, "usage": usage})
 }

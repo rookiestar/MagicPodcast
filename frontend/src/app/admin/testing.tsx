@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
-import type { Speed, EntryRow, Snapshot } from "./model";
+import type { Speed, EntryRow, Snapshot, UsageRow } from "./model";
 
 // 管理页赠额区测试夹具：隔离数据，无真实请求。
 
@@ -99,6 +99,15 @@ export const speeds: Speed[] = [
   },
 ];
 
+// token 统计与方案 A 原型同量级：episode 126,840 / synthesis 84,320 /
+// identity 41,280 / persona 无 API 调用（订阅通道）。
+export const usage: UsageRow[] = [
+  { Entry: "episode", Tokens: 126840, State: "full" },
+  { Entry: "synthesis", Tokens: 84320, State: "partial" },
+  { Entry: "identity", Tokens: 41280, State: "full" },
+  { Entry: "persona", Tokens: 0, State: "none" },
+];
+
 export function grantPayload(overrides: Record<string, unknown> = {}) {
   return {
     configured: true,
@@ -108,6 +117,7 @@ export function grantPayload(overrides: Record<string, unknown> = {}) {
     stops: { Operator: false, Calibration: false },
     snapshot: snapshot,
     entries,
+    usage,
     ...overrides,
   };
 }

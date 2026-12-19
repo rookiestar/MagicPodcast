@@ -8,6 +8,7 @@ import {
   type EntryRow,
   type Snapshot,
   type Speed,
+  type UsageRow,
   TRIAL_LIMIT,
   amountValid,
   errors,
@@ -19,6 +20,7 @@ import { LockIcon, ChevronIcon } from "./GrantIcons";
 import LockedPanel from "./LockedPanel";
 import UsageOverview from "./UsageOverview";
 import BalanceDialog from "./BalanceDialog";
+import FeatureUsage from "./FeatureUsage";
 import StatusLines, { type Alert } from "./StatusLines";
 import LedgerDetails from "./LedgerDetails";
 import PilotApproval from "./PilotApproval";
@@ -31,6 +33,7 @@ export default function AdminPage() {
   const [expiry, setExpiry] = useState("");
   const [balanceError, setBalanceError] = useState("");
   const [speeds, setSpeeds] = useState<Speed[]>([]);
+  const [usage, setUsage] = useState<UsageRow[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [entries, setEntries] = useState<EntryRow[]>([]);
   const [grant, setGrant] = useState<Snapshot | null>(null);
@@ -75,6 +78,7 @@ export default function AdminPage() {
     setSpeeds([]);
     setSelected([]);
     setEntries([]);
+    setUsage([]);
     setConfirmed({});
     setPilot(false);
     setStopped(false);
@@ -262,6 +266,7 @@ export default function AdminPage() {
       if (data.stops?.Operator) setStopped(true);
       setUnverified(!!data.stops?.Calibration);
       setEntries(data.entries ?? []);
+      setUsage(data.usage ?? []);
       setSelected(data.profiles ?? []);
       setSpeeds(data.speeds ?? []);
       setEditing(false);
@@ -498,6 +503,13 @@ export default function AdminPage() {
             )}
             <UsageOverview grant={grant} expired={!!expired} apiActive={!!pilotActive} />
             <StatusLines status="" stopError={stopError} alerts={secondaryAlerts} />
+            <FeatureUsage
+              entries={entries}
+              usage={usage}
+              speeds={speeds}
+              profiles={selected}
+              pilotActive={!!pilotActive}
+            />
             <details className={styles.details}>
               <summary>费用明细<ChevronIcon className={styles.chevron} /></summary>
               <LedgerDetails
