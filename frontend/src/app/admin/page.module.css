@@ -28,35 +28,6 @@
   flex-wrap: wrap;
 }
 
-/* ---- 通用表面卡 ---- */
-.surface {
-  background: var(--editorial-surface, #fffaf2);
-  border-radius: 10px;
-  padding: 24px 26px;
-  margin-top: 20px;
-}
-.surfaceHead {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.surfaceHead h3 {
-  margin: 0;
-}
-.headIcon {
-  color: #99613e;
-}
-.surfaceLead,
-.surface p {
-  font-size: 14px;
-  line-height: 1.7;
-  color: var(--editorial-muted, #6f6559);
-  max-width: 640px;
-  overflow-wrap: anywhere;
-}
-.surfaceLead {
-  margin: 10px 0 16px;
-}
 /* ---- 锁定/首次登记卡片（方案 A lockbox） ---- */
 .lockbox {
   max-width: 580px;
@@ -329,6 +300,127 @@
   overflow-wrap: anywhere;
 }
 
+/* ---- 高级设置（#713 T3）：默认折叠的费用明细与安全控制 ---- */
+.advanced {
+  margin-top: 20px;
+  border-top: 1px solid var(--editorial-rule, #d8cfc0);
+}
+.advanced summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  list-style: none;
+  min-height: 60px;
+  cursor: pointer;
+  color: var(--editorial-ink, #28231e);
+}
+.advanced summary::-webkit-details-marker {
+  display: none;
+}
+.advanced summary:focus-visible {
+  outline: 2px solid var(--editorial-focus, #1768d0);
+  outline-offset: 2px;
+}
+.advanced summary b {
+  font-weight: 600;
+}
+.advancedSub {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--editorial-muted, #6f6559);
+}
+.advanced summary svg:first-child {
+  flex: none;
+  color: #77563b;
+}
+.advanced[open] > summary .chevron {
+  transform: rotate(180deg);
+}
+.advancedBody {
+  padding: 2px 0 14px;
+}
+.advancedRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--editorial-rule, #d8cfc0);
+  padding: 14px 0;
+}
+.advancedRow > div {
+  flex: 1;
+  min-width: 240px;
+}
+.advancedRow b {
+  font-size: 14px;
+}
+.advancedRow button {
+  flex: none;
+  min-height: 44px;
+  white-space: nowrap;
+}
+.advancedLine {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.7;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.advancedNote {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--editorial-muted, #6f6559);
+  max-width: 640px;
+  overflow-wrap: anywhere;
+}
+.stopLine {
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #923610;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.emergencyIcon {
+  color: currentColor;
+}
+.enableGroupTitle {
+  font-size: 14px;
+}
+/* 启用弹窗的确认与档位列表 */
+.checkList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.checkRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 4px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.checkRow:hover {
+  background: rgba(238, 231, 219, 0.6);
+}
+.checkRow input[type="checkbox"] {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.25rem;
+  appearance: auto;
+}
+.checkRow span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* ---- 警示条：异常状态优先展示原因与下一步 ---- */
 .warnBar {
   display: flex;
@@ -475,31 +567,6 @@
   color: var(--editorial-muted, #6f6559);
 }
 
-/* ---- dl 明细 ---- */
-.ledger {
-  margin: 18px 0 0;
-  border-bottom: 1px solid var(--editorial-rule, #d8cfc0);
-}
-.ledger div {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  border-top: 1px solid var(--editorial-rule, #d8cfc0);
-  padding: 13px 0;
-}
-.ledger dt {
-  font-size: 14px;
-  color: var(--editorial-muted, #6f6559);
-}
-.ledger dd {
-  font-size: 15px;
-  margin: 0;
-  overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
-}
-
 /* ---- 折叠区（校准） ---- */
 .calibration {
   border-bottom: 1px solid var(--editorial-rule, #d8cfc0);
@@ -612,289 +679,6 @@
   overflow-wrap: anywhere;
 }
 
-/* ---- 通道控制 ---- */
-.channels {
-  margin-top: 26px;
-  padding-top: 8px;
-}
-.channelsHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.channelsHead h3 {
-  margin: 0;
-}
-.channels > p {
-  font-size: 14px;
-  line-height: 1.7;
-  color: var(--editorial-muted, #6f6559);
-  max-width: 640px;
-  overflow-wrap: anywhere;
-  margin: 8px 0 0;
-}
-.pill,
-.pillOk,
-.pillDanger {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: #efe9de;
-  color: var(--editorial-muted, #6f6559);
-  white-space: nowrap;
-}
-.pillOk {
-  background: #e9efe6;
-  color: #4a6b57;
-}
-.pillDanger {
-  background: #f6e8e4;
-  color: #9d2d20;
-}
-.dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: currentColor;
-}
-.meter {
-  height: 6px;
-  border-radius: 6px;
-  background: #e2dacb;
-  overflow: hidden;
-  margin: 16px 0 8px;
-}
-.meter i {
-  display: block;
-  height: 100%;
-  min-width: 2px;
-  transition: width 200ms ease;
-}
-.meterOk {
-  background: #60836b;
-}
-.meterWarn {
-  background: #d97338;
-}
-.meterCaption {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  font-size: 13px;
-  color: var(--editorial-muted, #6f6559);
-}
-.meterCaption strong {
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
-}
-.meterHint {
-  font-size: 13px;
-}
-.pilotLine {
-  margin: 12px 0 0;
-  font-size: 14px;
-  line-height: 1.7;
-  color: var(--editorial-muted, #6f6559);
-  overflow-wrap: anywhere;
-}
-
-/* ---- 试点授权 ---- */
-.approval {
-  display: grid;
-  gap: 12px;
-  margin-top: 18px;
-  padding: 18px;
-  border: 1px solid var(--editorial-rule, #d8cfc0);
-  border-radius: 10px;
-  background: var(--editorial-surface, #fffaf2);
-  font-size: 14px;
-  line-height: 1.6;
-}
-.approval > p {
-  margin: 0;
-  color: var(--editorial-muted, #6f6559);
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-.approvalTitle {
-  margin: 0;
-}
-.approvalSub {
-  margin: 4px 0 0;
-  font-size: 14px;
-}
-.checkList,
-.profileList {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 2px;
-}
-.checkRow {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  min-height: 44px;
-  padding: 6px 4px;
-  cursor: pointer;
-  border-radius: 6px;
-}
-.checkRow:hover {
-  background: rgba(238, 231, 219, 0.6);
-}
-.checkRow input[type="checkbox"] {
-  flex: none;
-  width: 1rem;
-  height: 1rem;
-  margin-top: 0.25rem;
-  appearance: auto;
-}
-.checkRow span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.approval button {
-  justify-self: start;
-  min-height: 44px;
-}
-
-/* ---- 四入口明细 ---- */
-.entryList {
-  margin-top: 18px;
-  border-top: 1px solid var(--editorial-rule, #d8cfc0);
-}
-.entryItem {
-  border-bottom: 1px solid var(--editorial-rule, #d8cfc0);
-}
-.entryItem summary {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  list-style: none;
-  min-height: 54px;
-  cursor: pointer;
-  padding: 4px 0;
-}
-.entryItem summary::-webkit-details-marker {
-  display: none;
-}
-.entryItem summary:focus-visible {
-  outline: 2px solid var(--editorial-focus, #1768d0);
-  outline-offset: 2px;
-}
-.entryName {
-  font-weight: 500;
-  flex: none;
-}
-.entryCounts {
-  flex: 1;
-  min-width: 0;
-  text-align: right;
-  font-size: 13px;
-  color: var(--editorial-muted, #6f6559);
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-  display: inline-flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.entryBadge {
-  font-style: normal;
-  font-size: 12px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #e9efe6;
-  color: #4a6b57;
-}
-.entryBody {
-  padding: 2px 0 18px;
-  display: grid;
-  gap: 6px;
-  font-size: 14px;
-  line-height: 1.7;
-  color: var(--editorial-muted, #6f6559);
-}
-.entryBody p {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.speedLine {
-  font-variant-numeric: tabular-nums;
-}
-.entryAction {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-top: 8px;
-}
-.entryAction button {
-  min-height: 44px;
-}
-.entryAction small {
-  flex: 1;
-  min-width: 160px;
-  font-size: 13px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-.entryFoot {
-  margin: 12px 0 0;
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--editorial-muted, #6f6559);
-  overflow-wrap: anywhere;
-}
-
-/* ---- 紧急控制 ---- */
-.emergency {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin-top: 26px;
-  padding: 18px 0;
-  border-top: 1px solid var(--editorial-rule, #d8cfc0);
-}
-.emergency > div {
-  flex: 1;
-  min-width: 220px;
-}
-.emergency p {
-  margin: 8px 0 0;
-  font-size: 14px;
-  line-height: 1.7;
-  color: var(--editorial-muted, #6f6559);
-  max-width: 640px;
-  overflow-wrap: anywhere;
-}
-.emergencyTitle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 16px;
-}
-.emergencyIcon {
-  color: #9d2d20;
-}
-.emergency button {
-  min-height: 44px;
-  white-space: nowrap;
-}
-
 /* ---- 确认弹层 ---- */
 .dialogBackdrop {
   position: fixed;
@@ -951,9 +735,6 @@
 
 /* ---- 窄屏 ---- */
 @media (max-width: 768px) {
-  .surface {
-    padding: 18px 16px;
-  }
   /* 功能用量：手机左侧名称与方式，右侧成本与 token 数，无横向滚动 */
   .usageTable {
     padding: 0 12px;
@@ -1026,17 +807,7 @@
   .balanceDialog {
     padding: 18px;
   }
-  .emergency {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .emergency > button {
-    align-self: flex-end;
-  }
   .titleRow {
     padding-bottom: 12px;
   }
 }
-
-.emergency > button { border-color: transparent; background: transparent; }
-.emergency > button:hover { background: #f6e7dc; }
