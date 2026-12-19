@@ -33,14 +33,23 @@ import styles from "./InboxPage.module.css";
 export default function EpisodeDetailPage() {
   const router = useRouter();
   const href = useLocationHref();
-  const route = parseEpisodeRoute(href);
+  // History can point at the list before Next replaces this page. Keep the
+  // last episode tab on screen, but stop its requests and URL updates.
+  const episodeHrefNow = href.startsWith("/episodes/") ? href : "";
+  const [lastEpisodeHref, setLastEpisodeHref] = useState(episodeHrefNow);
+  if (episodeHrefNow && episodeHrefNow !== lastEpisodeHref) {
+    setLastEpisodeHref(episodeHrefNow);
+  }
+  const leaving = Boolean(href && !episodeHrefNow);
+  const route = parseEpisodeRoute(episodeHrefNow);
+  const visibleRoute = leaving ? parseEpisodeRoute(lastEpisodeHref) : route;
   const episodeParams = new URL(
-    href || "/episodes",
+    episodeHrefNow || "/episodes",
     "http://navigation.local",
   ).searchParams;
   const markReadRequested = singleParam(episodeParams, "mark_read") === "1";
   useEffect(() => attachEpisodeOrigin(route.id), [route.id]);
-  useEffect(() => { if (href.startsWith("/episodes/")) normalizeEpisodeQuery(); }, [href]);
+  useEffect(() => { if (episodeHrefNow) normalizeEpisodeQuery(); }, [episodeHrefNow]);
   useEffect(() => {
     if (!route.id || !markReadRequested) return;
     let active = true;
@@ -69,7 +78,7 @@ export default function EpisodeDetailPage() {
     null,
   );
   useEffect(() => {
-    if (!href) return;
+    if (!episodeHrefNow) return;
     if (!route.id) {
       setError("单集地址无效。");
       return;
@@ -94,7 +103,7 @@ export default function EpisodeDetailPage() {
     };
     // Queries only change the view; preserve unsaved inputs and loaded content.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [route.id, retry, Boolean(href)]);
+  }, [route.id, retry, Boolean(episodeHrefNow)]);
 
   useEffect(() => subscribeToUndo(async ({ episodeId, restoredItem }) => {
     if (route.id !== episodeId) return;
@@ -177,10 +186,11 @@ export default function EpisodeDetailPage() {
   };
   return (
     <PageLayout toolbar={false} rootClassName={styles.shell} className={styles.layout} maxWidth={false}>
-      {item && item.episode_id === route.id && !error ? (
+      {item && item.episode_id === visibleRoute.id && !error ? (
         <ConsumptionDetailPanel
           item={item}
-          routeState={route}
+          routeState={visibleRoute}
+          leaving={leaving}
           isQueueBusy={busy}
           queueMoveFailure={moveError}
           onClose={close}
