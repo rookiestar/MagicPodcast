@@ -302,6 +302,10 @@ if [ "$ACTION" = deploy ]; then
       ''|*[!0-9]*) fail "无法从目标 commit 读取迁移版本（backend/internal/database/migrate.go 无 Version 声明）" ;;
     esac
     gate_db="$PROJECT_DIR/backend/data/magicpodcast.db"
+    if [ ! -f "$gate_db" ]; then
+      # 环境尚无生产库（如隔离测试夹具）：无可比较对象，跳过；后端自身会兜底校验。
+      printf 'migration gate: production database not present; skipped\n'
+    else
     gate_current="$("${SQLITE_BIN:-sqlite3}" "file:$gate_db?mode=ro" 'SELECT COALESCE(MAX(version), 0) FROM schema_migrations;' 2>/dev/null)" \
       || gate_current=""
     case "$gate_current" in
@@ -311,6 +315,7 @@ if [ "$ACTION" = deploy ]; then
       fail "目标 commit 需要迁移 $((gate_current + 1))..$gate_expected，生产库当前 schema=$gate_current。请先按流程运行 scripts/migrate-db.sh（需要已验证备份与维护窗口），或改派不含这些迁移的 commit。"
     fi
     printf 'migration gate: target schema %s <= production schema %s\n' "$gate_expected" "$gate_current"
+    fi
   else
     printf 'migration gate: no migration manifest in target tree; skipped\n'
   fi
