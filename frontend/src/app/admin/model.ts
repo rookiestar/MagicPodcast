@@ -76,6 +76,20 @@ export const date = (ms: number) =>
     timeZoneName: "short",
   });
 
+// 额度总览的两段式读数：大号日期 + 小号时间（设备本地时区）。
+const pad = (value: number) => String(value).padStart(2, "0");
+export const dayLabel = (ms: number) => {
+  const d = new Date(ms);
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+};
+export const timeLabel = (ms: number) => {
+  const d = new Date(ms);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+// 短戳（如「12/19 09:30」）用于「……更新」这类次要信息。
+export const stampLabel = (ms: number) =>
+  `${dayLabel(ms).slice(5)} ${timeLabel(ms)}`;
+
 export const timeZoneLabel = () => {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const offset = -new Date().getTimezoneOffset() / 60;

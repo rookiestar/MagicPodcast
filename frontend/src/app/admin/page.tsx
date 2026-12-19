@@ -15,12 +15,12 @@ import {
   optionName,
   usd,
 } from "./model";
-import { LockIcon, PencilIcon, ChevronIcon } from "./GrantIcons";
+import { LockIcon, ChevronIcon } from "./GrantIcons";
 import LockedPanel from "./LockedPanel";
-import MetricsSplit from "./MetricsSplit";
-import StatusLines from "./StatusLines";
+import UsageOverview from "./UsageOverview";
+import BalanceDialog from "./BalanceDialog";
+import StatusLines, { type Alert } from "./StatusLines";
 import LedgerDetails from "./LedgerDetails";
-import CalibrationSection from "./CalibrationSection";
 import PilotApproval from "./PilotApproval";
 import EntryList from "./EntryList";
 import EmergencyControl from "./EmergencyControl";
@@ -29,6 +29,7 @@ export default function AdminPage() {
   const [editing, setEditing] = useState(false);
   const [amount, setAmount] = useState("");
   const [expiry, setExpiry] = useState("");
+  const [balanceError, setBalanceError] = useState("");
   const [speeds, setSpeeds] = useState<Speed[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [entries, setEntries] = useState<EntryRow[]>([]);
@@ -49,10 +50,10 @@ export default function AdminPage() {
   const [now, setNow] = useState(0);
   const key = useRef<HTMLInputElement>(null);
   const active = useRef<AbortController | null>(null);
+  const balanceBtn = useRef<HTMLButtonElement>(null);
   // 请求代次：锁定/切离/改口令清空账本时自增，使迟到的响应不再回填状态
   // （#703 评审：清空必须同时取消并失效在途请求）。
   const generation = useRef(0);
-  const calibrationRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     // Only update local age indicators. No background reads or renewal.
@@ -70,6 +71,7 @@ export default function AdminPage() {
     setEditing(false);
     setAmount("");
     setExpiry("");
+    setBalanceError("");
     setSpeeds([]);
     setSelected([]);
     setEntries([]);
@@ -111,6 +113,8 @@ export default function AdminPage() {
     (grant.Stale || (!grant.Manual && now - grant.Observed > 43200000));
   const cutoff = grant?.Manual && grant.Expires - now <= 86550000;
   const blocked = cutoff || expired || stale || grant?.Frozen;
+  // 无记录或已到期时可以录入新一期（到期时间可编辑）。
+  const renewing = !grant || !!expired;
   const pilotActive =
     loaded &&
     pilot &&
@@ -174,8 +178,18 @@ export default function AdminPage() {
     if (calibrate) {
       const expires = new Date(expiry);
       if (!amountValid(amount) || !(expires.getTime() > Date.now())) {
-        setStatus(errors.invalid);
+        setBalanceError(errors.invalid);
         return;
+      }
+      // 本期只能确认或下调余额：调高在提交前就被拒绝，输入保留以便修正。
+      if (!renewing && grant) {
+        const [whole, part = ""] = amount.split(".");
+        const micro = Number(whole + (part + "000000").slice(0, 6));
+        if (micro > grant.Remaining) {
+          setUnverified(true);
+          setBalanceError(errors.unverified);
+          return;
+        }
       }
       body = JSON.stringify({
         remaining: amount,
@@ -221,13 +235,24 @@ export default function AdminPage() {
       if (gen !== generation.current) return;
       if (!result.ok) {
         if (calibrate && result.status >= 500) {
+          // 结果未知：先重新读取账本，不自动重发保存。
           setUnknown(true);
-          setStatus("无法确认校准结果，请先核对账本。");
+          closeBalance();
           return;
         }
-        if (calibrate) setUnverified(data.error === "unverified");
-        if (result.status === 403) clearLedger();
-        setStatus(errors[data.error] ?? "未能确认结果，请查看项目账本。");
+        if (result.status === 403) {
+          clearLedger();
+          setStatus(errors.forbidden);
+          return;
+        }
+        if (calibrate) {
+          setUnverified(data.error === "unverified");
+          setBalanceError(
+            errors[data.error] ?? "未能确认结果，请核对输入后重试。",
+          );
+        } else {
+          setStatus(errors[data.error] ?? "未能确认结果，请查看项目账本。");
+        }
         return;
       }
       setUnknown(false);
@@ -240,6 +265,7 @@ export default function AdminPage() {
       setSelected(data.profiles ?? []);
       setSpeeds(data.speeds ?? []);
       setEditing(false);
+      setBalanceError("");
       setAmount("");
       setExpiry("");
       setGrant(data.snapshot);
@@ -249,15 +275,19 @@ export default function AdminPage() {
         approve
           ? "已启用本期试点。"
           : calibrate
-            ? "手填记录已保存到项目账本。"
+            ? "余额已记录，累计用量保持不变。保存不会自动启用 API。"
             : data.snapshot
-              ? "已读取项目账本。"
-              : "账本尚无校准记录，可使用手动校准录入本期账目。",
+              ? ""
+              : "",
       );
     } catch {
       // 被锁定/切离中止的请求静默丢弃，不覆盖已清空的状态。
       if (gen !== generation.current) return;
-      if (calibrate) setUnknown(true);
+      if (calibrate) {
+        setUnknown(true);
+        closeBalance();
+        return;
+      }
       setStatus("无法确认结果，请查看项目账本。不会自动重试。");
     } finally {
       if (active.current === controller) {
@@ -266,85 +296,96 @@ export default function AdminPage() {
       }
     }
   }
-  const pilotStatus = !loaded
-    ? "试点状态待查看"
-    : pilot &&
-        !blocked &&
-        !stopped &&
-        grant?.Available &&
-        grant.PilotUsed < 3000000
-      ? "API 优先 · 订阅兜底"
-      : "API 试点已暂停";
 
-  const alerts: { tone: "alert" | "warn" | "info"; text: string }[] = [];
-  if (unknown) alerts.push({tone: "warn", text: "校准结果待核对。当前显示上次读取的余额，请重新读取账本后再操作。"});
-  else if (unverified)
-    alerts.push({
-      tone: "warn",
-      text: "上次校准未通过：本期内只能确认或下调余额，不能增加余额或更改到期时间。原账目已保留，请修正输入后重试。",
-    });
-  if (grant?.Pending)
-    alerts.push({
-      tone: "warn",
-      text: `待核账费用 ${usd(grant.Pending)} 继续占用预算，结果未知请先核账，不会自动重发。`,
-    });
-  if (grant?.Warning && !blocked)
-    alerts.push({ tone: "warn", text: "本期预算占用已达 80% 或以上。" });
-  if (grant?.Held)
-    alerts.push({
-      tone: "info",
-      text: `在途预留 ${usd(grant.Held)} 尚未结算，保留至结算完成。`,
-    });
-  if (blocked)
-    alerts.push({
-      tone: "alert",
-      text:
-        (expired
-          ? "赠额已到期"
-          : cutoff
-            ? "距到期不足 24 小时及单次请求预留时间"
-            : stale
-              ? "校准已超过 12 小时"
-              : "账本已冻结") + "，暂停新增支出。",
-    });
-  if (stopped)
-    alerts.push({
-      tone: "alert",
-      text: "API 已紧急停用：影响全部入口的新 API 请求；在途费用仍会保留并正常结算；校准、刷新、换期都不会解除停用。",
-    });
-  const restrictedCount = entries.filter((row) => row.Restricted).length;
-  if (restrictedCount)
-    alerts.push({
-      tone: "info",
-      text: `${restrictedCount} 个入口已限制为仅订阅：订阅不可用时该入口停止处理，此页无法解除限制。`,
-    });
-  if (loaded && !configured)
-    alerts.push({
-      tone: "alert",
-      text: "服务端尚未就绪，请核对专用项目密钥与订阅服务。",
-    });
-
-  function toggleCalibration() {
-    if (busy || unknown) return false;
-    const next = !editing;
-    setEditing(next);
+  // 打开登记/更新弹窗：无记录或已到期时录入新一期；本期不可改期。
+  function openBalance() {
+    if (busy || unknown) return;
     setAmount("");
     const end = grant && !expired ? new Date(grant.Expires) : null;
     setExpiry(
       end
-        ? new Date(
-            end.getTime() - end.getTimezoneOffset() * 60000,
-          )
+        ? new Date(end.getTime() - end.getTimezoneOffset() * 60000)
             .toISOString()
             .slice(0, 19)
         : "",
     );
+    setBalanceError("");
     setStatus("");
-    return next;
+    setEditing(true);
   }
+
+  function closeBalance() {
+    setEditing(false);
+    setBalanceError("");
+    // 焦点回到标题行的触发按钮，完成弹窗的键盘往返。
+    requestAnimationFrame(() => balanceBtn.current?.focus());
+  }
+
+  const secondaryAlerts: Alert[] = [];
+  if (unverified && !unknown)
+    secondaryAlerts.push({
+      tone: "warn",
+      text: "上次保存未通过：本期内只能确认或下调余额，不能增加余额或更改到期时间。原账目已保留，请修正输入后重试。",
+    });
+  if (grant?.Held)
+    secondaryAlerts.push({
+      tone: "info",
+      text: `在途预留 ${usd(grant.Held)} 尚未结算，保留至结算完成。`,
+    });
+  if (grant?.Warning && !blocked)
+    secondaryAlerts.push({ tone: "warn", text: "本期预算占用已达 80% 或以上。" });
+  const restrictedCount = entries.filter((row) => row.Restricted).length;
+  if (restrictedCount)
+    secondaryAlerts.push({
+      tone: "info",
+      text: `${restrictedCount} 个入口已限制为仅订阅：订阅不可用时该入口停止处理，此页无法解除限制。`,
+    });
+
+  // 警示条：异常状态优先给出原因与影响；正常时不出现。
+  let warning: { text: string; reread?: boolean } | null = null;
+  if (unknown) {
+    warning = {
+      text: "无法确认上次保存或读取的结果。请重新读取账本核对后再操作；不会自动重试。",
+      reread: true,
+    };
+  } else if (grant?.Pending) {
+    warning = {
+      text: `有 ${usd(grant.Pending)} 费用待核账，已计入占用，请勿重复提交。`,
+    };
+  } else if (stopped) {
+    warning = {
+      text: "API 已紧急停用：全部入口的新 API 请求被阻止，已发出的请求仍会正常结算。刷新、更新余额或换期都不会解除停用。",
+    };
+  } else if (blocked) {
+    warning = {
+      text:
+        (expired
+          ? "赠额已到期"
+          : cutoff
+            ? "额度将在 24 小时内到期"
+            : stale
+              ? "上次核对已超过 12 小时"
+              : "账本已冻结") + "，已改用 Codex 订阅，暂停新增 API 支出。",
+    };
+  } else if (loaded && !configured) {
+    warning = {
+      text: "服务端尚未就绪：请核对专用项目密钥与订阅服务，恢复前相关任务继续使用 Codex 订阅。",
+    };
+  } else if (loaded && !pilot) {
+    warning = {
+      text: "尚未启用 API，目前使用 Codex 订阅。登记余额不会自动启用，需单独确认启用。",
+    };
+  } else if (grant && !pilotActive) {
+    warning = {
+      text:
+        grant.PilotUsed >= TRIAL_LIMIT
+          ? "已达到本期 $3 试用累计上限，已改用 Codex 订阅；换期不重置累计占用。"
+          : "扣除安全预留后项目预算不足，已改用 Codex 订阅。",
+    };
+  }
+
   const titleActions = loaded ? (
     <div className={styles.titleActions}>
-
       <button
         type="button"
         className="editorial-btn editorial-btn--ghost"
@@ -355,36 +396,27 @@ export default function AdminPage() {
         <LockIcon />
         锁定
       </button>
-      <button
-        type="button"
-        className="editorial-btn editorial-btn--primary"
-        aria-expanded={editing}
-        aria-controls="manual-calibration"
-        disabled={!!busy || unknown}
-        onClick={(event) => {
-          if (!event.isTrusted) return;
-          const next = toggleCalibration();
-          if (next)
-            requestAnimationFrame(() =>
-              calibrationRef.current?.scrollIntoView({
-                behavior: "smooth",
-                block: "nearest",
-              }),
-            );
-        }}
-      >
-        <PencilIcon />
-        {editing ? "收起校准" : "手动校准"}
-      </button>
+      {grant && (
+        <button
+          ref={balanceBtn}
+          type="button"
+          className="editorial-btn editorial-btn--primary"
+          aria-haspopup="dialog"
+          aria-expanded={editing}
+          disabled={!!busy || unknown}
+          onClick={(event) => {
+            if (!event.isTrusted) return;
+            openBalance();
+          }}
+        >
+          更新余额
+        </button>
+      )}
     </div>
   ) : undefined;
+
   return (
-    <ManagementShell
-      current="/admin"
-      title="OpenAI 赠额"
-      meta={loaded ? pilotStatus : undefined}
-      actions={titleActions}
-    >
+    <ManagementShell current="/admin" title="AI 用量与额度" actions={titleActions}>
       <main className={styles.panel}>
         {/* 口令输入常驻 DOM：解锁后仅视觉隐藏，保证后续操作仍能携带内存中的口令 */}
         <LockedPanel
@@ -397,42 +429,83 @@ export default function AdminPage() {
           }}
           onKeyChange={clearLedger}
         />
-        {loaded && (
+        {loaded && !grant && (
+          <section className={styles.lockbox} aria-label="首次登记 OpenAI API 额度">
+            <h2 className={styles.lockboxTitle}>首次登记 OpenAI API 额度</h2>
+            <p className={styles.lockboxLead}>
+              让单集助手等功能优先使用 OpenAI API
+              额度，额度不足时自动改用 Codex 订阅。
+            </p>
+            <p className={styles.lockboxSub}>
+              请先核对 OpenAI 账户中剩余的赠送额度和到期时间，只计本期 Pro
+              赠送的额度。登记后仍需单独启用 API。
+            </p>
+            <div className={styles.lockboxAction}>
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--primary"
+                disabled={!!busy || unknown}
+                onClick={(event) => {
+                  if (!event.isTrusted) return;
+                  openBalance();
+                }}
+              >
+                登记余额
+              </button>
+            </div>
+            {unknown && (
+              <div className={styles.warnBar}>
+                <span>{warning?.text}</span>
+                <button
+                  type="button"
+                  className="editorial-btn"
+                  disabled={!!busy}
+                  onClick={(event) => {
+                    if (!event.isTrusted) return;
+                    void request(false);
+                  }}
+                >
+                  重新读取账本
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+        {loaded && grant && (
           <>
-            <MetricsSplit
-              grant={grant}
-              blocked={!!blocked}
-              expired={!!expired}
-            />
-            <StatusLines
-              status={status}
-              stopError={stopError}
-              alerts={alerts}
-            />
-            {unknown && <button type="button" className="editorial-btn editorial-btn--primary" disabled={!!busy} onClick={() => void request(false)}>重新读取账本</button>}
+            {status && (
+              <p role="status" className={styles.notice}>
+                {status}
+              </p>
+            )}
+            {warning && (
+              <div className={styles.warnBar}>
+                <span>{warning.text}</span>
+                {warning.reread && (
+                  <button
+                    type="button"
+                    className="editorial-btn"
+                    disabled={!!busy}
+                    onClick={(event) => {
+                      if (!event.isTrusted) return;
+                      void request(false);
+                    }}
+                  >
+                    重新读取账本
+                  </button>
+                )}
+              </div>
+            )}
+            <UsageOverview grant={grant} expired={!!expired} apiActive={!!pilotActive} />
+            <StatusLines status="" stopError={stopError} alerts={secondaryAlerts} />
             <details className={styles.details}>
-              <summary>校准与费用明细<ChevronIcon className={styles.chevron} /></summary>
-            <LedgerDetails
-              grant={grant}
-              blocked={!!blocked}
-              expired={!!expired}
-            />
+              <summary>费用明细<ChevronIcon className={styles.chevron} /></summary>
+              <LedgerDetails
+                grant={grant}
+                blocked={!!blocked}
+                expired={!!expired}
+              />
             </details>
-            <CalibrationSection
-              needsReview={unknown}
-              open={editing}
-              grant={grant}
-              expired={!!expired}
-              busy={busy}
-              amount={amount}
-              expiry={expiry}
-              sectionRef={calibrationRef}
-              onAmount={setAmount}
-              onExpiry={setExpiry}
-              onSubmit={() => {
-                void request(true);
-              }}
-            />
             <section className={styles.channels} aria-label="通道控制">
               <div className={styles.channelsHead}>
                 <h3 className="type-card-title">通道控制</h3>
@@ -528,19 +601,37 @@ export default function AdminPage() {
               />
             </section>
             <p className={styles.footNote}>
-              只保存你填写的余额和到期时间。校准不会访问 OpenAI
-              官方账单、不会自动续期、不会重置支出、不会恢复停用，也不会开启试点。
+              API 余额不会自动同步；精选报告使用 DeepSeek，联网研究使用订阅，
+              均不消耗这笔额度。保存只记录你填写的余额和到期时间：不会自动续期、
+              不会重置支出、不会恢复停用，也不会开启试点。
               管理口令只保存在本页内存中，不进入地址栏、日志或本地存储。
             </p>
           </>
         )}
-        <EmergencyControl
-          stopped={stopped}
-          stopping={stopping}
-          stopError={stopError}
-          onConfirm={() => void stopAPI()}
-        />
+        {loaded && grant && (
+          <EmergencyControl
+            stopped={stopped}
+            stopping={stopping}
+            stopError={stopError}
+            onConfirm={() => void stopAPI()}
+          />
+        )}
       </main>
+      <BalanceDialog
+        open={editing && loaded}
+        renewing={renewing}
+        grant={grant}
+        busy={busy}
+        amount={amount}
+        expiry={expiry}
+        error={balanceError}
+        onAmount={setAmount}
+        onExpiry={setExpiry}
+        onClose={closeBalance}
+        onSubmit={() => {
+          void request(true);
+        }}
+      />
     </ManagementShell>
   );
 }

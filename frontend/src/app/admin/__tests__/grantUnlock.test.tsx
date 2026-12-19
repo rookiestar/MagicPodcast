@@ -1,6 +1,6 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import AdminPage from "../page";
 import {
   TOKEN,
@@ -50,30 +50,48 @@ async function unlock(payload = grantPayload()) {
   fireEvent.change(screen.getByLabelText(/管理口令/), {
     target: { value: TOKEN },
   });
-  clickTrusted(screen.getByRole("button", { name: /查看账本/ }));
+  clickTrusted(screen.getByRole("button", { name: /查看用量/ }));
   await waitFor(() => {
-    expect(screen.getByText("已读取项目账本。")).toBeTruthy();
+    expect(screen.getByText("$24.50")).toBeTruthy();
   });
   return mock;
 }
 
-describe("赠额页锁定态（#701）", () => {
-  it("未解锁时只呈现口令输入与查看账本，不展示账本数值或成排未知值", () => {
+describe("用量页锁定态（#710 T1）", () => {
+  it("未解锁时只呈现用途说明、管理口令与查看入口，不泄露金额或状态", () => {
     render(<AdminPage />);
-    expect(screen.getByText("查看项目账本")).toBeTruthy();
+    expect(screen.getByText("查看 AI 用量与额度")).toBeTruthy();
     expect(screen.getByLabelText(/管理口令/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: /查看账本/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /紧急停用 API/ })).toBeTruthy();
-    // 不出现大号「待查看」或未知明细行
-    expect(screen.queryByText("待查看")).toBeNull();
-    expect(screen.queryByText("上次核对的 Pro 赠额余额")).toBeNull();
+    expect(screen.getByRole("button", { name: /查看用量/ })).toBeTruthy();
+    // 锁定时只有用途说明与管理口令入口：无金额、无到期、无控制区
+    expect(screen.queryByText("$24.50")).toBeNull();
     expect(screen.queryByText("到期时间")).toBeNull();
     expect(screen.queryByText("数据来源")).toBeNull();
     expect(screen.queryByText("通道控制")).toBeNull();
+    expect(screen.queryByRole("button", { name: /紧急停用 API/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /更新余额/ })).toBeNull();
     // 提示不接收 OpenAI 密钥
     const input = screen.getByLabelText(/管理口令/) as HTMLInputElement;
     expect(input.placeholder).toContain("请勿输入 OpenAI 密钥");
     expect(input.type).toBe("password");
+  });
+
+  it("无记录时引导首次登记，而非展示虚构零余额", async () => {
+    const payload = grantPayload({ snapshot: null });
+    const mock = fetchMock([getRoute(payload)]);
+    vi.stubGlobal("fetch", mock.impl);
+    render(<AdminPage />);
+    fireEvent.change(screen.getByLabelText(/管理口令/), {
+      target: { value: TOKEN },
+    });
+    clickTrusted(screen.getByRole("button", { name: /查看用量/ }));
+    await waitFor(() => {
+      expect(screen.getByText("首次登记 OpenAI API 额度")).toBeTruthy();
+    });
+    expect(screen.queryByText("$0.00")).toBeNull();
+    // 登记入口在卡片内，标题行不出现更新余额
+    expect(screen.getByRole("button", { name: /登记余额/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^更新余额$/ })).toBeNull();
   });
 
   it("锁定后迟到的账本响应不得重新展示账本（#703 评审回归）", async () => {
@@ -95,20 +113,19 @@ describe("赠额页锁定态（#701）", () => {
     fireEvent.change(screen.getByLabelText(/管理口令/), {
       target: { value: TOKEN },
     });
-    clickTrusted(screen.getByRole("button", { name: /查看账本/ }));
+    clickTrusted(screen.getByRole("button", { name: /查看用量/ }));
     // 请求在途时变更口令（等价锁定：清空口令与账本，并中止在途请求）。
     fireEvent.change(screen.getByLabelText(/管理口令/), {
       target: { value: TOKEN + "-changed" },
     });
-    expect(screen.queryByText("上次核对的 Pro 赠额余额")).toBeNull();
+    expect(screen.queryByText("$24.50")).toBeNull();
     // 迟到的 200 响应不得回填账本。
     release({ status: 200, body: grantPayload() });
     await waitFor(() => {
       expect(impl.mock.calls.length).toBeGreaterThan(0);
     });
-    expect(screen.queryByText("上次核对的 Pro 赠额余额")).toBeNull();
-    expect(screen.queryByText(/已读取项目账本/)).toBeNull();
-    expect(screen.getByText(/查看项目账本/)).toBeTruthy();
+    expect(screen.queryByText("$24.50")).toBeNull();
+    expect(screen.getByText(/查看 AI 用量与额度/)).toBeTruthy();
   });
 
   it("切离页面后迟到的账本响应不得回填账本（#703 评审回归）", async () => {
@@ -129,7 +146,7 @@ describe("赠额页锁定态（#701）", () => {
     fireEvent.change(screen.getByLabelText(/管理口令/), {
       target: { value: TOKEN },
     });
-    clickTrusted(screen.getByRole("button", { name: /查看账本/ }));
+    clickTrusted(screen.getByRole("button", { name: /查看用量/ }));
     // 请求在途时切离页面（隐藏）。
     hidePage();
     release({ status: 200, body: grantPayload() });
@@ -137,8 +154,7 @@ describe("赠额页锁定态（#701）", () => {
       expect(impl.mock.calls.length).toBeGreaterThan(0);
     });
     showPage();
-    expect(screen.queryByText("上次核对的 Pro 赠额余额")).toBeNull();
-    expect(screen.queryByText(/已读取项目账本/)).toBeNull();
+    expect(screen.queryByText("$24.50")).toBeNull();
   });
 
   it("保留外壳契约：ManagementShell 分区标题行与五区当前分区 (#696 M1)", () => {
@@ -148,7 +164,7 @@ describe("赠额页锁定态（#701）", () => {
     ).toBeTruthy();
     // 全宽重复「管理」标题条取消；分区标题与五区导航由 ManagementShell 承担。
     expect(screen.queryByTestId("toolbar")).toBeNull();
-    expect(screen.getByRole("heading", { name: "OpenAI 赠额" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "AI 用量与额度" })).toBeTruthy();
     const zoneNav = container.querySelector("nav[aria-label='管理分区']");
     expect(
       zoneNav.querySelector("[aria-current='page']").getAttribute("href"),
@@ -156,61 +172,50 @@ describe("赠额页锁定态（#701）", () => {
     expect(
       zoneNav.querySelectorAll("[aria-current='page']"),
     ).toHaveLength(1);
-  });
-
-  it("锁定态无需解锁即可发起紧急停用（受口令权限保护），取消不写入", async () => {
-    const mock = fetchMock([getRoute(grantPayload())]);
-    vi.stubGlobal("fetch", mock.impl);
-    render(<AdminPage />);
-    fireEvent.change(screen.getByLabelText(/管理口令/), {
-      target: { value: TOKEN },
-    });
-    // 取消：不写入
-    clickTrusted(screen.getByRole("button", { name: /紧急停用 API/ }));
-    expect(screen.getByRole("dialog", { name: /确认紧急停用/ })).toBeTruthy();
-    clickTrusted(screen.getByRole("button", { name: /^取消$/ }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(mock.calls.filter((c) => c.url.endsWith("/grant/stop"))).toHaveLength(
-      0,
-    );
-    // 确认：写入 stop
-    clickTrusted(screen.getByRole("button", { name: /紧急停用 API/ }));
-    clickTrusted(screen.getByRole("button", { name: /确认停用/ }));
-    await waitFor(() => {
-      const stop = mock.calls.find((c) => c.url.endsWith("/grant/stop"));
-      expect(stop).toBeTruthy();
-      expect(
-        (stop!.init!.headers as Record<string, string>)[
-          "X-MagicPodcast-Admin"
-        ],
-      ).toBe(TOKEN);
-    });
-    // 仍停留在锁定态，不展示账本
-    expect(screen.getByText("查看项目账本")).toBeTruthy();
+    // 管理目录统一为「AI 用量与额度」
+    expect(screen.getByRole("link", { name: /AI 用量与额度/ })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "OpenAI 赠额" })).toBeNull();
   });
 });
 
-describe("解锁核对（#701）", () => {
-  it("查看账本以口令头真实请求，成功后展示两块大数字与入口明细", async () => {
+describe("解锁核对（#710 T1）", () => {
+  it("查看用量以口令头真实请求，成功后展示额度总览（不含剩余/上限/进度）", async () => {
     const mock = await unlock();
     const call = mock.calls[0];
     expect(call.url).toBe("/api/v1/admin/grant");
     expect(
       (call.init!.headers as Record<string, string>)["X-MagicPodcast-Admin"],
     ).toBe(TOKEN);
-    // 两块大数字
+    // 总览：余额 + 来源标注 + 到期时间
     expect(screen.getByText("$24.50")).toBeTruthy();
-    expect(screen.getByText("$19.84995")).toBeTruthy();
-    // 明细与来源标注
-    expect(screen.getByText("手动填写 · 未经官方核验")).toBeTruthy();
-    // 入口折叠存在（四个入口）
+    expect(screen.getByText("手动记录")).toBeTruthy();
+    // 总览区域内不出现预算剩余、上限或试用占用（只在折叠的费用明细里）
+    const hero = screen.getByRole("region", {
+      name: "OpenAI API 额度与到期时间",
+    });
+    expect(within(hero).getByText("到期时间")).toBeTruthy();
+    expect(within(hero).queryByText("$19.84995")).toBeNull();
+    expect(within(hero).queryByText("$22.50")).toBeNull();
+    expect(within(hero).queryByText(/试点累计占用/)).toBeNull();
+    // 通道控制区折叠在下方（过渡期保留），费用明细默认折叠
     expect(screen.getByText("人物识别")).toBeTruthy();
-    expect(screen.getByText("单集助手")).toBeTruthy();
+    expect(
+      (document.querySelector("details") as HTMLDetailsElement).open,
+    ).toBe(false);
     // 解锁后口令输入仅视觉隐藏（口令仍驻内存），出现锁定按钮
     expect(screen.getByLabelText(/管理口令/).closest("section")).toHaveAttribute(
       "hidden",
     );
     expect(screen.getByRole("button", { name: /锁定/ })).toBeTruthy();
+  });
+
+  it("额度充足且已启用时展示自动切换说明，但不出现警示条", async () => {
+    await unlock();
+    const hero = screen.getByRole("region", {
+      name: "OpenAI API 额度与到期时间",
+    });
+    expect(within(hero).getByText(/自动改用 Codex 订阅/)).toBeTruthy();
+    expect(screen.queryByText(/已改用 Codex 订阅/)).toBeNull();
   });
 
   it("错误口令 403：拒绝、清空账本展示并保留输入供修正", async () => {
@@ -220,14 +225,14 @@ describe("解锁核对（#701）", () => {
     fireEvent.change(screen.getByLabelText(/管理口令/), {
       target: { value: "wrong-token" },
     });
-    clickTrusted(screen.getByRole("button", { name: /查看账本/ }));
+    clickTrusted(screen.getByRole("button", { name: /查看用量/ }));
     await waitFor(() => {
       expect(
         screen.getByText(/管理口令无效，请使用 MagicPodcast 的专用管理口令/),
       ).toBeTruthy();
     });
     // 回到锁定态
-    expect(screen.getByText("查看项目账本")).toBeTruthy();
+    expect(screen.getByText("查看 AI 用量与额度")).toBeTruthy();
     expect(screen.queryByText("$24.50")).toBeNull();
     // 输入保留，便于修正重试
     expect((screen.getByLabelText(/管理口令/) as HTMLInputElement).value).toBe(
@@ -242,7 +247,7 @@ describe("解锁核对（#701）", () => {
     fireEvent.change(screen.getByLabelText(/管理口令/), {
       target: { value: TOKEN },
     });
-    clickTrusted(screen.getByRole("button", { name: /查看账本/ }));
+    clickTrusted(screen.getByRole("button", { name: /查看用量/ }));
     await waitFor(() => {
       expect(screen.getByText(/无法确认结果/)).toBeTruthy();
     });
@@ -256,7 +261,7 @@ describe("解锁核对（#701）", () => {
       target: { value: TOKEN + "-changed" },
     });
     // 回到锁定态，账本内容消失
-    expect(screen.getByText("查看项目账本")).toBeTruthy();
+    expect(screen.getByText("查看 AI 用量与额度")).toBeTruthy();
     expect(screen.queryByText("$24.50")).toBeNull();
     expect(screen.queryByText("通道控制")).toBeNull();
   });
@@ -264,7 +269,7 @@ describe("解锁核对（#701）", () => {
   it("切离页面（hidden）即清空口令与账本，后退恢复后不泄露", async () => {
     await unlock();
     hidePage();
-    expect(screen.getByText("查看项目账本")).toBeTruthy();
+    expect(screen.getByText("查看 AI 用量与额度")).toBeTruthy();
     expect(screen.queryByText("$24.50")).toBeNull();
     // 口令本体一并清空
     const input = screen.getByLabelText(/管理口令/) as HTMLInputElement;
@@ -274,7 +279,7 @@ describe("解锁核对（#701）", () => {
   it("锁定按钮清空口令与账本", async () => {
     await unlock();
     clickTrusted(screen.getByRole("button", { name: /锁定/ }));
-    expect(screen.getByText("查看项目账本")).toBeTruthy();
+    expect(screen.getByText("查看 AI 用量与额度")).toBeTruthy();
     expect(screen.queryByText("$24.50")).toBeNull();
     expect(
       (screen.getByLabelText(/管理口令/) as HTMLInputElement).value,

@@ -47,9 +47,9 @@ async function openWith(payload: Record<string, unknown> = grantPayload()) {
   fireEvent.change(screen.getByLabelText(/管理口令/), {
     target: { value: TOKEN },
   });
-  clickTrusted(screen.getByRole("button", { name: /查看账本/ }));
+  clickTrusted(screen.getByRole("button", { name: /查看用量/ }));
   await waitFor(() => {
-    expect(screen.getByText("已读取项目账本。")).toBeTruthy();
+    expect(screen.getByText("$24.50")).toBeTruthy();
   });
   return mock;
 }
@@ -115,10 +115,10 @@ describe("四入口明细与限制（#701）", () => {
   });
 });
 
-describe("图标与触达（#701）", () => {
+describe("图标与触达（#710 T1）", () => {
   it("所有图标均有 aria-label 名称（锁定态）", () => {
     render(<AdminPage />);
-    for (const label of ["口令保护图标", "密钥图标", "警示图标"]) {
+    for (const label of ["密钥图标"]) {
       expect(
         document.querySelector(`svg[aria-label="${label}"]`),
       ).toBeTruthy();
@@ -127,7 +127,7 @@ describe("图标与触达（#701）", () => {
 
   it("所有图标均有 aria-label 名称（解锁态补齐）", async () => {
     await openWith();
-    for (const label of ["锁定图标", "编辑图标", "警示图标", "展开图标"]) {
+    for (const label of ["锁定图标", "警示图标", "展开图标"]) {
       expect(
         document.querySelector(`svg[aria-label="${label}"]`),
       ).toBeTruthy();
@@ -159,9 +159,11 @@ describe("图标与触达（#701）", () => {
     const { resolve } = require("node:path") as typeof import("node:path");
     const text = readFileSync(resolve(__dirname, "../page.module.css"), "utf8");
     expect(text).toMatch(/\.checkRow[\s\S]{0,200}min-height:\s*44px/);
-    expect(text).toMatch(/\.lockedRow button[\s\S]{0,80}min-height:\s*48px/);
+    expect(text).toMatch(/\.lockboxRow button[\s\S]{0,80}min-height:\s*48px/);
     expect(text).toMatch(/\.entryAction button[\s\S]{0,80}min-height:\s*44px/);
     expect(text).toMatch(/\.emergency button[\s\S]{0,80}min-height:\s*44px/);
     expect(text).toMatch(/\.dialogActions button[\s\S]{0,80}min-height:\s*44px/);
+    expect(text).toMatch(/\.warnBar button[\s\S]{0,80}min-height:\s*44px/);
+    expect(text).toMatch(/\.lockboxAction button[\s\S]{0,80}min-height:\s*44px/);
   });
 });

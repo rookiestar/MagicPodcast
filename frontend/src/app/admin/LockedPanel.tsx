@@ -2,10 +2,10 @@
 
 import { type RefObject } from "react";
 import styles from "./page.module.css";
-import { KeyIcon, ShieldLockIcon } from "./GrantIcons";
+import { KeyIcon } from "./GrantIcons";
 
-// 未解锁初始态：只呈现口令输入与「查看账本」主入口。
-// 不展示任何账本数值、未知占位或试点状态。
+// 锁定初始态（方案 A #710）：只呈现用途说明、管理口令与查看入口。
+// 不展示任何金额、授权状态或旧数据；解锁后卡片整体让位于总览。
 export default function LockedPanel({
   busy,
   keyRef,
@@ -23,20 +23,22 @@ export default function LockedPanel({
 }) {
   return (
     <section
-      className={styles.surface}
-      aria-label="查看项目账本"
+      className={styles.lockbox}
+      aria-label="查看 AI 用量与额度"
       // 解锁后保留在 DOM（口令仍存于该输入的内存值），仅视觉隐藏。
       hidden={!locked}
     >
-      <div className={styles.surfaceHead}>
-        <ShieldLockIcon className={styles.headIcon} />
-        <h3 className="type-card-title">查看项目账本</h3>
-      </div>
-      <p className={styles.surfaceLead}>
-        使用 MagicPodcast 管理口令查看赠额和通道状态。
+      <h2 className={styles.lockboxTitle}>查看 AI 用量与额度</h2>
+      <p className={styles.lockboxLead}>
+        让单集助手、长节目提炼、人物识别与跨集人物问答优先使用 OpenAI API
+        额度；额度不足或临近到期时，自动改用 Codex 订阅。
       </p>
-      <div className={styles.lockedRow}>
-        <label className={styles.lockedField}>
+      <p className={styles.lockboxSub}>
+        输入 MagicPodcast 管理口令查看数据。无需提供 OpenAI
+        密钥，页面也不会代填或保存密钥。
+      </p>
+      <div className={styles.lockboxRow}>
+        <label className={styles.lockboxField}>
           <span>管理口令</span>
           <input
             ref={keyRef}
@@ -58,14 +60,14 @@ export default function LockedPanel({
           }}
         >
           <KeyIcon />
-          {busy === "read" ? "正在读取…" : "查看账本"}
+          {busy === "read" ? "正在读取…" : "查看用量"}
         </button>
       </div>
-      <small className={styles.surfaceNote}>
-        口令不会写入日志或本地存储，离开页面后需重新输入。
+      <small className={styles.lockboxNote}>
+        口令只保存在本页内存中，不进入地址栏、日志或本地存储；离开页面后需重新输入。
       </small>
-      {locked && (
-        <p role="status" className={styles.alert}>
+      {locked && status && (
+        <p role="status" className={styles.lockboxStatus}>
           {status}
         </p>
       )}
