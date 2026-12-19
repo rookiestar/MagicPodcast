@@ -52,10 +52,6 @@ async function unlocked(mock: ReturnType<typeof fetchMock>) {
   });
 }
 
-function calibrationDetails() {
-  return document.querySelector("details") as HTMLDetailsElement;
-}
-
 function submitCalibration() {
   fireEvent.submit(document.querySelector("form")!);
 }
@@ -69,10 +65,9 @@ function futureExpiry() {
 describe("手动校准（#701）", () => {
   it("默认折叠；展开后官方明细仅以 target=_blank 外链主动打开", async () => {
     await unlocked(fetchMock([getRoute(grantPayload())]));
-    // 折叠状态下 details 无 open 属性
-    expect(calibrationDetails().open).toBe(false);
+    expect(screen.queryByRole("link", {name: /官方赠额明细/})).toBeNull();
     clickTrusted(screen.getByRole("button", { name: /手动校准/ }));
-    expect(calibrationDetails().open).toBe(true);
+    expect(screen.getByRole("button", {name: /收起校准/})).toHaveAttribute("aria-expanded", "true");
     const link = screen
       .getByRole("link", { name: /官方赠额明细/ })
       .getAttribute("target");
@@ -80,6 +75,31 @@ describe("手动校准（#701）", () => {
     // 到期输入本期锁定（不可改期）
     const expiry = screen.getByLabelText(/到期时间/) as HTMLInputElement;
     expect(expiry.disabled).toBe(true);
+  });
+
+  it("读账未完成时仍可进入紧急停用确认", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+    render(<AdminPage />);
+    fireEvent.change(screen.getByLabelText(/管理口令/), {target: {value: TOKEN}});
+    clickTrusted(screen.getByRole("button", {name: /查看账本/}));
+    expect(screen.getByRole("button", {name: /正在读取/})).toBeDisabled();
+    clickTrusted(screen.getByRole("button", {name: /紧急停用 API/}));
+    expect(screen.getByRole("button", {name: "确认停用"})).toBeEnabled();
+  });
+
+  it("写入后回读失败时先核对，不声称保留原账目，也不重复提交", async () => {
+    const mock = fetchMock([
+      getRoute(grantPayload()),
+      calibrateRoute(() => ({status: 503, body: {error: "ledger"}})),
+    ]);
+    await unlocked(mock);
+    clickTrusted(screen.getByRole("button", { name: /手动校准/ }));
+    fireEvent.change(screen.getByLabelText(/剩余额度/), {target: {value: "20"}});
+    submitCalibration();
+    await screen.findByRole("button", {name: "重新读取账本"});
+    expect(screen.queryByText(/原账目已保留/)).toBeNull();
+    submitCalibration();
+    expect(mock.calls.filter(c => c.url.includes("calibrate"))).toHaveLength(1);
   });
 
   it("非法精度（超过六位小数）在本地被拒，不发出请求", async () => {

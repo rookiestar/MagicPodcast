@@ -117,6 +117,7 @@ export default function WorkflowJobsPanel({
       <h2 className="sr-only">执行历史</h2>
       {(jobReadError || invalidJobAddress) && <div role="alert">{invalidJobAddress ? "执行地址无效。" : jobReadError}{!invalidJobAddress && <button onClick={retryRead}>重试读取执行</button>}</div>}
       {requestedJobId && loadingJobId === requestedJobId && !visibleJobs.some((job) => job.id === requestedJobId) && <p role="status">正在定位执行记录…</p>}
+      {jobsError && visibleJobs.length > 0 && <p role="alert">更新失败，保留上次记录。<button className="editorial-quiet-action" onClick={() => mutateJobs()}>重试读取历史</button></p>}
       {jobsLoading && visibleJobs.length === 0 ? (
         <div className="text-center py-8 text-slate-500 dark:text-slate-400">
           正在加载执行历史...
@@ -146,6 +147,12 @@ export default function WorkflowJobsPanel({
           {visibleJobs.map((job) => (
             <div
               key={job.id}
+              ref={node => {
+                if (node && requestedJobId === job.id && !node.dataset.located) {
+                  node.dataset.located = "true";
+                  node.scrollIntoView?.({block: "nearest"});
+                } else if (node && requestedJobId !== job.id) delete node.dataset.located;
+              }}
               className={styles.job}
             >
               <div className={styles.jobRow}>
@@ -244,7 +251,7 @@ export default function WorkflowJobsPanel({
       {pagination && pagination.total_pages > 1 && (
         <div className={styles.pagination}>
           <div className="text-sm text-slate-600 dark:text-slate-400">
-            第 {page} / {pagination.total_pages} 页
+            第 {(jobsError || jobsLoading) ? pagination.page ?? page : page} / {pagination.total_pages} 页
           </div>
           <div className="flex items-center gap-2">
             <button

@@ -8891,3 +8891,110 @@ textarea.editorial-field {
     transition: none;
   }
 }
+
+/* 管理工作流与完成历史使用相同的周期分组。 */
+.workflow-page .workflow-content {padding-top:0}
+.workflow-rhythm-group {
+  --columns: minmax(0,1fr) 215px 148px 88px;
+  padding:0 18px;
+  margin-bottom:16px;
+  border:1px solid var(--editorial-rule);
+  border-radius:8px;
+  background:var(--editorial-surface,#fffaf2);
+}
+.workflow-rhythm-group .workflow-rhythm-row,.rhythm-header {
+  display:grid;
+  grid-template-columns:var(--columns);
+  align-items:center;
+  gap:12px;
+  padding:8px 0;
+}
+.rhythm-header {min-height:58px;color:var(--editorial-muted);font-size:12px}
+.rhythm-header h2 {display:flex;align-items:center;gap:10px;margin:0;color:var(--editorial-ink);font-size:20px;font-weight:400}
+.rhythm-header svg {width:32px;height:32px;padding:7px;background:#f3e6d6;border-radius:5px}
+.workflow-rhythm-group:nth-child(2) .rhythm-header svg {background:#e3ece4}
+.rhythm-header h2 span {font:500 13px var(--font-mono);color:var(--editorial-muted)}
+.rhythm-header>span:first-of-type {display:none}
+.rhythm-header>span:last-child {text-align:center}
+.workflow-rhythm-group li:last-child {border-bottom:0}
+.workflow-rhythm-row .workflow-rhythm-name {display:block}
+.workflow-rhythm-name h3 small {font-size:12px;color:var(--editorial-muted)}
+.workflow-runs-bars button {display:grid;align-items:end;padding:0 4px 14px;height:44px;cursor:pointer}
+.workflow-runs-bars button:hover {background:#ede5d8}
+.workflow-runs-bars i {display:block;width:6px}
+.workflow-runs-bars {gap:0}
+.workflow-rhythm-runs button {cursor:pointer;min-height:44px}
+.workflow-rhythm-runs .workflow-runs-text small {display:none}
+.workflow-rhythm-row .workflow-rhythm-schedule {font-size:13px}
+.workflow-rhythm-row .workflow-rhythm-schedule small {display:block;font-size:11px}
+@media(min-width:1180px) {
+  .workflow-rhythm-group {--columns:minmax(0,1fr) 16% 215px 148px 88px}
+  .rhythm-header>span:first-of-type {display:block}
+  .workflow-rhythm-row .workflow-rhythm-name {display:contents}
+  .workflow-rhythm-name p {overflow-wrap:anywhere}
+  .workflow-rhythm-name:focus-visible h3 {outline:2px solid var(--editorial-focus)}
+}
+@media(min-width:768px) and (max-width:1050px){
+  .workflow-rhythm-group {--columns:minmax(0,1fr) 176px 126px 88px}
+  .workflow-rhythm-runs {gap:5px}
+  .workflow-runs-bars button {padding-inline:3px}
+}
+.drawer-tabs {display:flex;gap:24px;border-bottom:1px solid var(--editorial-rule);margin-bottom:10px}
+.drawer-tabs button {min-height:44px;color:var(--editorial-muted);font-size:14px;cursor:pointer}
+.drawer-tabs button[aria-pressed=true] {color:var(--editorial-ink);font-weight:600;border-bottom:2px solid #c4552a}
+.drawer-config {font-size:14px;line-height:2.4;overflow-wrap:anywhere}
+.workflow-drawer .workflow-drawer-footer {justify-content:flex-end}
+.workflow-drawer .workflow-drawer-fullpage {order:-1;margin-right:auto;color:var(--editorial-muted)}
+.workflow-drawer .workflow-drawer-footer .editorial-btn--ghost,.workflow-page .podcast-sort-mobile {border-color:transparent}
+.workflow-form-modal :is(input:not([type=checkbox],[type=radio]),textarea,select,.workflow-cron-presets button) {border-radius:5px;border-color:var(--editorial-rule)}
+.workflow-form-modal > div {border-radius:8px}
+@media(max-width:767px){
+  .workflow-rhythm-group {padding:0 12px;margin-bottom:12px}
+  .rhythm-header {display:flex;min-height:54px}
+  .rhythm-header h2 {font-size:18px}
+  .rhythm-header>span {display:none}
+  .workflow-rhythm-group .workflow-rhythm-row {display:flex;position:relative;align-items:center;flex-wrap:wrap;gap:0 8px;padding:10px 88px 10px 0;min-height:64px}
+  .workflow-rhythm-row .workflow-rhythm-name {display:contents}
+  .workflow-rhythm-name h3 {width:100%;font-size:14px}
+  .workflow-rhythm-name p,.workflow-rhythm-row .workflow-rhythm-schedule,.workflow-rhythm-runs .workflow-runs-text {font-size:12px}
+  .workflow-rhythm-row .workflow-rhythm-schedule {color:var(--editorial-muted)}
+  .workflow-rhythm-row .workflow-rhythm-schedule small,.workflow-runs-text::before {display:none}
+  .workflow-rhythm-row .workflow-rhythm-runs {order:2;min-height:0;padding:0}
+  .workflow-rhythm-runs button {min-height:44px;margin-block:-12px;min-width:44px}
+  .workflow-rhythm-actions {position:absolute;right:0;top:calc(50% - 22px)}
+  .workflow-rhythm-name:focus-visible h3 {outline:2px solid var(--editorial-focus)}
+  .workflow-drawer-heading {flex-wrap:wrap;gap:4px}
+  .workflow-drawer-heading h2 {max-height:81px;overflow:auto}
+  .workflow-drawer-footer .editorial-btn {padding-inline:6px;font-size:12px}
+  .workflow-drawer-footer .workflow-drawer-fullpage {font-size:12px}
+}
+
+.import-page .import-main,.import-page .import-operation-content {padding-top:0}
+.import-page .import-guidance,.import-page .import-workspace,.import-page .import-guidance-copy {max-width:none}
+.import-page .import-guidance-copy {margin:0 0 14px}
+.import-page .import-dropzone,.sync-zone [data-testid="sync-batch-panel"] {background:#fffaf2;border-radius:8px}
+.import-page .import-dropzone {margin-bottom:18px}
+.import-log-disclosure>summary {list-style:none;display:flex;align-items:center;min-height:52px}
+.import-log-disclosure>summary::after {content:"";width:7px;height:7px;border-right:1px solid;border-bottom:1px solid;transform:rotate(45deg);margin:0 6px 0 auto}
+.import-log-disclosure[open]>summary::after {transform:rotate(225deg)}
+.sync-zone .import-guidance[data-task-status] {padding:20px;margin:16px 0}
+.sync-zone [data-task-status=running] [role=progressbar]>div {background:#c4552a}
+.backfill-zone [data-testid=backfill-list] li {border:0;border-bottom:1px solid var(--editorial-rule);border-radius:0;padding-inline:6px}
+.backfill-zone [data-testid=backfill-list] label>span:first-of-type {font-size:14px}
+.backfill-zone [data-testid=backfill-list] label>span>span {background:transparent;font-size:12px}
+.backfill-zone [role=tab][aria-selected=false] {background:transparent}
+@media(max-width:767px) {
+  .backfill-zone [role=tablist] {display:grid;grid-template-columns:repeat(3,1fr);width:100%}
+  .backfill-zone [role=tab] {padding-inline:2px}
+}
+
+.sync-metrics {display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:20px 0;font-size:14px}
+.sync-progress-list li {border-top:1px solid var(--editorial-rule);padding:12px 0}
+.sync-zone [data-task-status] h4 {font-size:var(--type-card-title-size,20px);font-weight:400}
+.sync-zone [data-task-status] .editorial-btn--secondary {border:0;background:var(--editorial-primary)}
+.sync-zone [data-task-status=running] h4+span {background:transparent;color:#98411d}
+@media(max-width:480px) {
+  .sync-zone .import-guidance[data-task-status] {padding:14px}
+  .sync-metrics {font-size:12px}
+  .workflow-rhythm-group .workflow-rhythm-row {column-gap:5px}
+}

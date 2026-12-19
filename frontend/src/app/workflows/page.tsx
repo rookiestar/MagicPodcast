@@ -1,4 +1,5 @@
 "use client";
+import { IconCalendarEvent, IconCalendarWeek, IconCalendarTime } from "@tabler/icons-react";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import { formatWorkflowSchedule } from "@/components/workflows/workflowFormConstants";
 
@@ -16,7 +17,6 @@ import WorkflowDetailDrawer from "@/components/workflows/WorkflowDetailDrawer";
 import EditorialSortControls from "@/components/layout/EditorialSortControls";
 import ManagementShell from "@/components/layout/ManagementShell";
 import PrefetchLink from "@/components/common/PrefetchLink";
-import { WorkflowStatusBadge } from "@/components/ui/StatusBadge";
 import { formatDateTime } from "@/lib/timeUtils";
 import { IconLoader2, IconPlayerPlay } from "@tabler/icons-react";
 
@@ -110,14 +110,14 @@ export default function WorkflowsPage() {
     focusOriginValue.current = null;
   }, [detailRequested]);
 
-  const openDetailDrawer = (id: number, event?: React.MouseEvent) => {
+  const openDetailDrawer = (id: number, event?: React.MouseEvent, jobId?: number) => {
     const opener = event?.currentTarget as HTMLElement | null;
     if (opener) {
       const seq = ++focusOriginSeq.current;
       opener.setAttribute("data-focus-origin", String(seq));
       focusOriginValue.current = seq;
     }
-    updateQuery({ dialog: "detail", workflow: String(id), job: null, report: null });
+    updateQuery({ dialog: "detail", workflow: String(id), job: jobId ? String(jobId) : null, report: null });
   };
 
   const [editingWorkflow, setEditingWorkflow] = useState<Workflow | null>(null);
@@ -226,7 +226,7 @@ export default function WorkflowsPage() {
       workflow.stats.podcast_count !== undefined &&
       workflow.stats.podcast_count > 0
     ) {
-      label += `（${workflow.stats.podcast_count}）`;
+      label = `${label === "指定节目" ? "指定" : label} ${workflow.stats.podcast_count} 档`;
     }
 
     return label;
@@ -236,7 +236,7 @@ export default function WorkflowsPage() {
     <ManagementShell
       current="/workflows"
       title="工作流"
-      meta={pagination ? `共 ${pagination.total} 个工作流` : workflows.length > 0 ? `${workflows.length} 个工作流` : undefined}
+      meta={pagination ? `${pagination.total} 个` : workflows.length > 0 ? `${workflows.length} 个工作流` : undefined}
       className="workflow-page wf-editorial"
       actions={
         <>
@@ -293,9 +293,13 @@ export default function WorkflowsPage() {
                 return (schedule.startsWith("每天 ") ? "每日" : schedule.startsWith("每周") ? "每周" : "其他") === group;
               });
               if (!members.length) return null;
+              const Calendar = group === "每日" ? IconCalendarEvent : group === "每周" ? IconCalendarWeek : IconCalendarTime;
               return (
                 <section className="workflow-rhythm-group" key={group} aria-label={`${group}工作流`}>
-                  <EditorialTitle as="h2">{group}<span>{members.length} 个工作流</span></EditorialTitle>
+                  <div className="rhythm-header">
+                    <EditorialTitle as="h2"><Calendar size={18} aria-hidden="true" />{group}<span>{members.length}</span></EditorialTitle>
+                    <span>节目范围</span><span>最近 7 次执行</span><span>下次执行</span><span>操作</span>
+                  </div>
                   <ul>
                     {members.map((workflow) => (
                       <li key={workflow.id} className="workflow-rhythm-row" data-workflow-row={workflow.id}>
@@ -306,19 +310,22 @@ export default function WorkflowsPage() {
                           className="workflow-rhythm-name"
                           onClick={(e) => { e.preventDefault(); openDetailDrawer(workflow.id, e); }}
                         >
-                          <EditorialTitle as="h3">{workflow.name}</EditorialTitle>
+                          <EditorialTitle as="h3">{workflow.name}{!workflow.is_enabled && <small> · 已停用</small>}</EditorialTitle>
                           <p>{getScopeTypeLabel(workflow)}{workflow.description && ` · ${workflow.description}`}</p>
                         </PrefetchLink>
-                        <WorkflowStatusBadge isEnabled={workflow.is_enabled} size="sm" />
                         <WorkflowRecentRuns
                           workflow={workflow}
                           runsError={recentRunsError}
                           onRetry={() => mutate()}
-                          onOpen={(e) => openDetailDrawer(workflow.id, e)}
+                          onOpen={(e, job) => openDetailDrawer(workflow.id, e, job)}
                         />
                         <div className="workflow-rhythm-schedule">
                           <span>{formatWorkflowSchedule(workflow.schedule)}</span>
-                          <small>下次执行 · {workflow.is_enabled ? formatDateTime(workflow.stats?.next_execution) : "已停用"}</small>
+                          <small title={formatDateTime(workflow.stats?.next_execution)}>
+                            {!workflow.is_enabled ? "已停用" : workflow.stats?.next_execution
+                              ? formatDateTime(workflow.stats.next_execution).split(" ")[0]
+                              : "时间待确认"}
+                          </small>
                         </div>
                         <div className="workflow-rhythm-actions">
                           <button type="button" className="editorial-quiet-action editorial-quiet-action--icon" onClick={(e) => handleTrigger(workflow.id, e)} disabled={triggeringId === workflow.id} aria-label={`执行工作流：${workflow.name}`} title="执行工作流">

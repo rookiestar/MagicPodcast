@@ -210,17 +210,26 @@ export function useImportSyncOperations({
 
   const loadPreview = useCallback(async (selectedFile: File) => {
     const requestId = ++previewRequestRef.current;
-    setPreview(null);
-    setPreviewConsumed(false);
+    const keepSelection = file && preview && !previewConsumed;
+    if (!keepSelection) setFile(selectedFile);
     setPreviewLoading(true);
     setPreviewError(null);
     try {
       const result = await importTasksApi.previewImportOPML(selectedFile);
       if (requestId !== previewRequestRef.current) return;
+      setFile(selectedFile);
+      setPreviewConsumed(false);
+      startLogSession("import");
+      resetLogScroll();
       setPreview(result);
       setConfirmedUrls({});
     } catch (error: unknown) {
       if (requestId !== previewRequestRef.current) return;
+      if (keepSelection) {
+        toast.warning(`「${selectedFile.name}」预览失败，仍保留「${file.name}」及原来的选择。`);
+        return;
+      }
+      setFile(selectedFile);
       setPreview(null);
       const message =
         error instanceof Error && error.message
@@ -230,7 +239,7 @@ export function useImportSyncOperations({
     } finally {
       if (requestId === previewRequestRef.current) setPreviewLoading(false);
     }
-  }, []);
+  }, [file, preview, previewConsumed, startLogSession, resetLogScroll]);
 
   // 预览失败后直接重试当前选中文件的预览，不需要重新选择文件。
   const retryPreview = useCallback(() => {
@@ -256,13 +265,9 @@ export function useImportSyncOperations({
         return;
       }
 
-      setFile(selectedFile);
-      setConfirmedUrls({});
-      startLogSession("import");
-      resetLogScroll();
       void loadPreview(selectedFile);
     },
-    [loadPreview, resetLogScroll, startLogSession],
+    [loadPreview],
   );
 
   const handleFileChange = useCallback(

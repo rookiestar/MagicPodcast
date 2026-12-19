@@ -11,7 +11,7 @@ interface WorkflowActionMenuProps {
     name: string;
   };
   onToggle: (id: number) => void;
-  onEdit: (id: number) => void;
+  onEdit?: (id: number) => void;
   onDelete: (id: number) => void;
 }
 
@@ -43,7 +43,7 @@ export default function WorkflowActionMenu({
   }, [isOpen]);
 
   const handleToggle = () => { setIsOpen(false); onToggle(workflow.id); };
-  const handleEdit = () => { setIsOpen(false); onEdit(workflow.id); };
+  const handleEdit = () => { setIsOpen(false); onEdit?.(workflow.id); };
   const handleDelete = () => { setIsOpen(false); onDelete(workflow.id); };
 
   return (
@@ -58,7 +58,7 @@ export default function WorkflowActionMenu({
       </button>
       {isOpen && (
         <div className="workflow-more-panel" aria-label={`${workflow.name}的操作`}>
-          <button type="button" onClick={handleEdit}><IconEdit size={16} aria-hidden="true" />编辑</button>
+          {onEdit && <button type="button" onClick={handleEdit}><IconEdit size={16} aria-hidden="true" />编辑</button>}
           <button type="button" onClick={handleToggle}>
             {workflow.is_enabled ? <IconPlayerPause size={16} aria-hidden="true" /> : <IconPlayerPlay size={16} aria-hidden="true" />}
             {workflow.is_enabled ? "停用" : "启用"}

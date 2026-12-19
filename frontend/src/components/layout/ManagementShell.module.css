@@ -22,7 +22,7 @@
   padding: 6px 14px 23px;
   font-family: var(--font-display);
   font-weight: var(--font-display-weight, 650);
-  font-size: 24px;
+  font-size: 22px;
   line-height: 1.32;
   color: #171717;
 }
@@ -94,7 +94,7 @@
 }
 
 .title {
-  font-size: 26px;
+  font-size: 22px;
 }
 
 .titleMeta {
@@ -189,7 +189,7 @@
   }
 
   .title {
-    font-size: 22px;
+    font-size: 20px;
   }
 
   .titleActions {
@@ -229,4 +229,13 @@
   .zoneLink {
     transition: none;
   }
+}
+
+
+.layout .zoneNav .zoneLink:not([aria-current]) { color: var(--editorial-muted, #6f6559); }
+.layout .titleRow .title { font-size: var(--type-page-title-size, 22px); margin: 0; }
+@media (max-width: 767px) {
+  .layout { padding-inline: 0; }
+  .layout .titleRow .title { font-size: 20px; }
+  .titleActions :global(.editorial-btn) { padding-inline: 10px; }
 }

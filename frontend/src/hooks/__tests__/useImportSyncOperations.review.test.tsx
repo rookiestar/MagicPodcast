@@ -211,6 +211,14 @@ it("lets a failed preview be retried for the same file without reselecting (#427
   expect(hook.result.current.canSubmitImport).toBe(true);
   expect(previewSpy).toHaveBeenCalledTimes(2);
   expect(previewSpy.mock.calls[1][0].name).toBe("same.opml");
+
+  previewSpy.mockRejectedValueOnce(new Error("损坏的文件"));
+  await act(async () => {
+    hook.result.current.handleFileChange({ target: { files: [opmlFile("bad.opml")] } } as never);
+  });
+  expect(hook.result.current.file?.name).toBe("same.opml");
+  expect(hook.result.current.preview?.entries[0].title).toBe("A");
+  expect(hook.result.current.canSubmitImport).toBe(true);
 });
 
 it("keeps the newest file's preview when an older request settles late (#427 AC3)", async () => {

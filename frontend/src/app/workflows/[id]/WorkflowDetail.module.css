@@ -100,3 +100,9 @@
 @media (prefers-reduced-motion: reduce) {
   .tab, .summary { transition: none; }
 }
+
+:global(.workflow-drawer) .job {background:transparent;border-bottom:1px solid var(--editorial-rule);border-radius:0}
+:global(.workflow-drawer) .jobRow {padding:6px 0;align-items:center}
+:global(.workflow-drawer) .summary[aria-expanded=false] .metrics,
+:global(.workflow-drawer) .summary[aria-expanded=false] .metadata>span:nth-child(n+3):not(.error) {display:none}
+:global(.workflow-drawer) .summary[aria-expanded=true] {padding-block:8px}
