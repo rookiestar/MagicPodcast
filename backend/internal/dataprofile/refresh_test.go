@@ -14,6 +14,7 @@ import (
 )
 
 func TestExportAndRefreshSanitizesAndDoesNotSwitchActiveProfile(t *testing.T) {
+	t.Parallel()
 	projectDir, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	require.NoError(t, err)
 	home := t.TempDir()
@@ -410,6 +411,7 @@ func TestRefreshTransferAdapterFailureDoesNotPublishOrChangeLatest(t *testing.T)
 }
 
 func TestRefreshFailuresKeepActiveAPIAvailableAndLatestUnchanged(t *testing.T) {
+	t.Parallel()
 	projectDir, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	require.NoError(t, err)
 	home := t.TempDir()

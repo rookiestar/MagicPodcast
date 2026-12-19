@@ -575,3 +575,23 @@ test('unverified upload tool cannot run even after a failed cache repair', async
   assert.ok(existsSync(path.join(dir, 'attempted')));
   assert.ok(!existsSync(path.join(dir, '.release-upload')));
 });
+
+test('the required backend check blocks release when tests or static checks are unsuccessful', async () => {
+  const workflow = await readFile(path.join(root, '.github/workflows/ci.yml'), 'utf8');
+  const matrix = workflow.split('  backend-checks:\n')[1].split('\n  backend:\n')[0];
+  assert.match(matrix, /command: go test \.\/\.\.\./);
+  assert.match(matrix, /command: go vet \.\/\.\.\./);
+  const gate = workflow.split('  backend:\n')[1].split('\n  frontend-tests:\n')[0];
+  assert.match(gate, /name: Backend tests/);
+  assert.match(gate, /needs: backend-checks/);
+  assert.match(gate, /if: \$\{\{ always\(\) \}\}/);
+  assert.match(gate, /BACKEND_CHECKS_RESULT: \$\{\{ needs\.backend-checks\.result \}\}/);
+  const command = gate.match(/^        run: (.+)$/m)[1];
+  for (const result of ['success', 'failure', 'cancelled', 'skipped', '']) {
+    const gateResult = await run('bash', ['-c', command], {
+      env: { ...process.env, BACKEND_CHECKS_RESULT: result },
+    });
+    assert.equal(gateResult.code, result === 'success' ? 0 : 1);
+  }
+  assert.match(workflow.split('  request-release:\n')[1], /needs: \[backend, frontend\]/);
+});
