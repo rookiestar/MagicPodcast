@@ -269,8 +269,11 @@ func (c *Client) Run(ctx context.Context, r Input, limit int64, delta func(strin
 			}
 			if structured {
 				var fields map[string]json.RawMessage
+				if !json.Valid([]byte(str)) {
+					return out, codexruntime.WithStructuredFailure(ErrIncomplete, codexruntime.ErrorStructuredParse)
+				}
 				if json.Unmarshal([]byte(str), &fields) != nil || fields == nil {
-					return out, ErrIncomplete
+					return out, codexruntime.WithStructuredFailure(ErrIncomplete, codexruntime.ErrorStructuredShape)
 				}
 				out.Data = json.RawMessage(str)
 			} else {

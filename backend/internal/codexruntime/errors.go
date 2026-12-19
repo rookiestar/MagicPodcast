@@ -47,3 +47,32 @@ func ErrorCode(err error) string {
 	}
 	return ""
 }
+
+// Structured output failures retain their public error and retry semantics.
+// Neither the diagnostic code nor the raw response should reach the reader.
+const (
+	ErrorStructuredParse = "structured_parse_failed"
+	ErrorStructuredShape = "structured_not_object"
+)
+
+type structuredFailure struct {
+	error
+	code string
+}
+
+func (f structuredFailure) Unwrap() error { return f.error }
+
+func WithStructuredFailure(err error, code string) error {
+	if code == ErrorStructuredParse || code == ErrorStructuredShape {
+		return structuredFailure{err, code}
+	}
+	return err
+}
+
+func StructuredFailureCode(err error) string {
+	var f structuredFailure
+	if errors.As(err, &f) {
+		return f.code
+	}
+	return ""
+}

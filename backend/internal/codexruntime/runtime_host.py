@@ -1025,12 +1025,12 @@ def completed_outcome(
         result = json.loads(final_text)
     except json.JSONDecodeError as exc:
         raise HostFailure(
-            "runtime_protocol_error",
+            "structured_parse_failed" if request.kind == "assistant" else "runtime_protocol_error",
             "runtime did not return the required structured result",
         ) from exc
     if not isinstance(result, dict):
         raise HostFailure(
-            "runtime_protocol_error",
+            "structured_not_object" if request.kind == "assistant" else "runtime_protocol_error",
             "runtime structured result is not an object",
         )
     return Outcome(status="completed", result=result)
@@ -1184,9 +1184,15 @@ async def run_sdk(
                 experimental_api=False,
             )
             async with checked_client(
-                openai_codex.AsyncCodex, config, request.model_profile
+                openai_codex.AsyncCodex, config, request.model_profile,
             ) as (client, verified_runtime_version):
+                # Use the verified model from the start instead of opening a
+                # default-model thread and switching on the first turn.
+                thread_options = {}
+                if request.kind == "assistant" and not request.allowed_tools and request.model_profile:
+                    thread_options["model"] = request.model_profile.model
                 thread = await client.thread_start(
+                    **thread_options,
                     approval_mode=openai_codex.ApprovalMode.deny_all,
                     cwd=request.working_directory,
                     developer_instructions=developer_instructions,

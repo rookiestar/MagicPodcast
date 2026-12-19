@@ -13,8 +13,9 @@ import (
 // ComparisonCorpus contains only current utterances approved for the target
 // person in the caller's scope. Episode hints influence ordering, never access.
 type ComparisonCorpus struct {
-	documents []Hit
-	personID  uint
+	initialEpisodes []uint
+	documents       []Hit
+	personID        uint
 }
 
 // ComparisonLocation supplies episode routing metadata without exposing quoted
@@ -32,6 +33,22 @@ func (c ComparisonCorpus) Locations() []ComparisonLocation {
 		out[i] = ComparisonLocation{h.EpisodeID, h.EpisodeTitle, h.SourceVersion, h.StartMS, h.FragmentOrder}
 	}
 	return out
+}
+
+// WithInitialEpisodes preserves at most two leads from the initial pass.
+// These hints never add documents or change the person's authorized scope.
+func (c ComparisonCorpus) WithInitialEpisodes(initial []Hit) ComparisonCorpus {
+	c.initialEpisodes = nil
+	for _, h := range initial {
+		if h.EpisodeID == 0 || len(c.initialEpisodes) > 0 && c.initialEpisodes[0] == h.EpisodeID {
+			continue
+		}
+		c.initialEpisodes = append(c.initialEpisodes, h.EpisodeID)
+		if len(c.initialEpisodes) == 2 {
+			break
+		}
+	}
+	return c
 }
 
 type ComparisonSide struct {
@@ -93,7 +110,7 @@ func (s *Service) ComparisonSources(ctx context.Context, corpus ComparisonCorpus
 		Orders [][]int `json:"orders"`
 		Error  string  `json:"error"`
 	}
-	err := localSearchRPC(ctx, s.semanticSocket, 9*time.Second, map[string]any{"op": "comparison_sources", "passages": docs, "sides": sides}, func(d *json.Decoder) error { return d.Decode(&response) })
+	err := localSearchRPC(ctx, s.semanticSocket, 9*time.Second, map[string]any{"op": "comparison_sources", "passages": docs, "sides": sides, "initial_episodes": corpus.initialEpisodes}, func(d *json.Decoder) error { return d.Decode(&response) })
 	if err != nil {
 		return nil, err
 	}

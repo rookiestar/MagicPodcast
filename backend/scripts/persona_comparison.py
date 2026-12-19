@@ -45,6 +45,11 @@ def comparison_sources(index, database, request, connected):
     lengths = [sum(b.values()) for b in bags]
     avg = max(1, sum(lengths) / len(bags))
     frequency = collections.Counter(w for b in bags for w in b)
+    # Two missing sides have no verified anchor. A catalog hint may refer
+    # to the opposite side. Keep the top initial episodes in contention,
+    # without reserving any of the final ten places for them.
+    leads = (request.get("initial_episodes") or [])[:2] if len(sides) == 2 else []
+    same_episode = len(sides) == 2 and sides[0]["episode"] == sides[1]["episode"]
     result = []
     for side in sides:
         if not connected():
@@ -67,8 +72,20 @@ def comparison_sources(index, database, request, connected):
             for rank, i in enumerate(ranking):
                 fused[i] += weight / (30 + rank)
         order = sorted(range(len(docs)), key=lambda i: -fused[i])
-        local = [i for i in order if docs[i]["episode"] == side["episode"]][:14]
-        chosen = list(dict.fromkeys(local + order))[:20]
+        # Split the original fourteen local places among distinct leads.
+        # A single ambiguous lead must still leave room for other episodes.
+        episodes = list(dict.fromkeys(ep for ep in [side["episode"], *leads] if ep))
+        local = []
+        if episodes:
+            cap = 7 if same_episode or leads else 14
+            per_episode = min(cap, 14 // len(episodes))
+            for episode in episodes:
+                local.extend([i for i in order if docs[i]["episode"] == episode][:per_episode])
+        # Both sides share a nine-second deadline. Leave room for the
+        # second pass, keeping the same local candidates and dropping only
+        # the tail of the global ranking.
+        limit = 16 if leads else 20
+        chosen = list(dict.fromkeys(local + order))[:limit]
         passages = [docs[i]["text"] + " 《" + docs[i]["title"] + "》" for i in chosen]
         if not index.reranker.lock.acquire(timeout=.15):
             raise RPCCodedError("ranker_busy")

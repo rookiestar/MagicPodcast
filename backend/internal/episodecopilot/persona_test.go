@@ -777,9 +777,9 @@ func TestMergeComparisonHitsProtectsOriginalsAndAlternatesAdditionalSources(t *t
 	}
 	lhs := contentsearch.Hit{EpisodeID: 2, SourceVersion: "v1", FragmentOrder: 0}
 	rhs := contentsearch.Hit{EpisodeID: 3, SourceVersion: "v1", FragmentOrder: 0}
-	out := mergeComparisonHits(initial, []int{9, 9, -1, 11}, [][]contentsearch.Hit{{initial[0], lhs}, {rhs, rhs}}, 10)
-	require.Equal(t, []contentsearch.Hit{initial[8], initial[0], initial[1], initial[2], initial[3], initial[4], rhs, lhs, initial[5], initial[6]}, out)
-	require.Equal(t, initial[:3], mergeComparisonHits(initial, nil, nil, 3))
+	out := mergeComparisonHits(initial, comparisonPlan{Supported: []int{9, 9, -1, 11}, Missing: []contentsearch.ComparisonSide{{Episode: 2}, {Episode: 3}}}, [][]contentsearch.Hit{{initial[0], lhs}, {rhs, rhs}}, 10, 3)
+	require.Equal(t, []contentsearch.Hit{initial[8], lhs, rhs, initial[0], initial[1], initial[2], initial[3], initial[4], initial[5], initial[6]}, out)
+	require.Equal(t, initial[:3], mergeComparisonHits(initial, comparisonPlan{}, nil, 3, 3))
 }
 
 func TestCatalogCoverageRequiresExplicitVerdictAndTwoDifferentEpisodes(t *testing.T) {

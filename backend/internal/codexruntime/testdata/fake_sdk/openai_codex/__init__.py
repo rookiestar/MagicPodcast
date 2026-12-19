@@ -75,6 +75,7 @@ class CodexConfig:
 class AsyncCodex:
     def __init__(self, config):
         self.config = config
+        self.catalog_started = asyncio.Event()
         self.metadata = SimpleNamespace(
             serverInfo=SimpleNamespace(
                 version=os.environ.get(
@@ -95,6 +96,8 @@ class AsyncCodex:
 
     async def account(self, *, refresh_token=False):
         assert refresh_token is False
+        if os.environ.get("FAKE_CODEX_OVERLAP_PREFLIGHT"):
+            await asyncio.wait_for(self.catalog_started.wait(), timeout=0.5)
         authenticated = os.environ.get("FAKE_CODEX_UNAUTH") != "1"
         return SimpleNamespace(
             requires_openai_auth=True,
@@ -102,6 +105,7 @@ class AsyncCodex:
         )
 
     async def models(self, *, include_hidden=False):
+        self.catalog_started.set()
         assert include_hidden is False
         if os.environ.pop("FAKE_CODEX_PARTIAL_FIRST", ""):
             return SimpleNamespace(data=[])
@@ -115,7 +119,10 @@ class AsyncCodex:
         developer_instructions,
         ephemeral,
         sandbox,
+        model=None,
     ):
+        if os.environ.get("FAKE_CODEX_OVERLAP_PREFLIGHT") == "1":
+            assert model == "gpt-6.2-sol", "expected verified model at thread startup"
         assert approval_mode == ApprovalMode.deny_all
         assert cwd == self.config.cwd
         assert developer_instructions
