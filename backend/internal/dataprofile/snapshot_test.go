@@ -261,6 +261,7 @@ func TestResolveSnapshotRejectsSymlinkEscape(t *testing.T) {
 }
 
 func TestControllerSwitchesFixtureSnapshotFixtureAndPreservesBaseline(t *testing.T) {
+	t.Parallel()
 	projectDir, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	require.NoError(t, err)
 	home := t.TempDir()
@@ -510,6 +511,7 @@ func getPodcastListBody(t *testing.T, port int) string {
 }
 
 func TestSnapshotFailureDoesNotReplaceRunningFixture(t *testing.T) {
+	t.Parallel()
 	projectDir, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	require.NoError(t, err)
 	home := t.TempDir()
