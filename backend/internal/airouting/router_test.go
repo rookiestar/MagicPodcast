@@ -430,3 +430,82 @@ func TestSynthesisReservationExample(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 240000, amount)
 }
+
+func TestUnsentFallbackAndOutstandingCharge(t *testing.T) {
+	r, s := setup(t)
+	r.API = reply(api.ErrTransport)
+	_, err := r.Run(ctx, s)
+	require.ErrorIs(t, err, ErrPending)
+	_, err = r.Run(ctx, s)
+	require.ErrorIs(t, err, aibudget.ErrConflict)
+	before, err := r.Ledger.Balance(ctx, "g")
+	require.NoError(t, err)
+	require.Positive(t, before.Pending)
+	s.ID = "new-question"
+	r.API = reply(api.ErrNotSent)
+	out, err := r.Run(ctx, s)
+	require.NoError(t, err)
+	require.Equal(t, "not_sent", out.Reason)
+	require.Equal(t, "subscription", out.Channel)
+	_, err = r.Run(ctx, s)
+	require.ErrorIs(t, err, aibudget.ErrConflict)
+	after, err := r.Ledger.Balance(ctx, "g")
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	s.ID = "another-question"
+	r.API = reply(nil)
+	out, err = r.Run(ctx, s)
+	require.NoError(t, err)
+	require.Equal(t, "api", out.Channel)
+}
+
+func TestMissingReceiptIsNotOrdinaryRetry(t *testing.T) {
+	r, s := setup(t)
+	r.API = reply(api.ErrIncomplete)
+	_, err := r.Run(ctx, s)
+	require.ErrorIs(t, err, ErrPending)
+	s.ID = "partial"
+	var text string
+	s.Delta = func(v string) error { text += v; return nil }
+	r.API = func(_ context.Context, _ api.Input, _ int64, d func(string) error) (api.Result, error) {
+		require.NoError(t, d("valid paragraph"))
+		return api.Result{}, api.ErrIncomplete
+	}
+	_, err = r.Run(ctx, s)
+	require.ErrorIs(t, err, ErrPending)
+	require.Equal(t, "valid paragraph", text)
+	b, err := r.Ledger.Balance(ctx, "g")
+	require.NoError(t, err)
+	require.EqualValues(t, 200000, b.Pending)
+}
+
+func TestEpisodeCoverageDoesNotReserveAPIGrant(t *testing.T) {
+	r, s := setup(t)
+	r.API = func(context.Context, api.Input, int64, func(string) error) (api.Result, error) {
+		t.Fatal("local evidence check used API")
+		return api.Result{}, nil
+	}
+	task := Task{ID: "question", Grant: s.Grant, Dispatch: r.Run, Authorized: s.Input.Authorized,
+		InputBound: func(codexruntime.ExecutionRequest) int64 { return s.InputLimit }}
+	require.Empty(t, r.Policy(s).Check(r.now(), r.Ledger, s, "api"))
+	_, err := task.Execute(ctx, EpisodeCoverageStep, s.Input.ExecutionRequest, *s.Input.Selection, false, s.OutputLimit, nil)
+	require.NoError(t, err)
+	var count int64
+	require.NoError(t, r.Ledger.DB.Table("ai_attempts").Count(&count).Error)
+	require.Zero(t, count)
+}
+
+func TestOptionalEpisodeCoverageDoesNotRejectFastAPISelection(t *testing.T) {
+	r, step := setup(t)
+	r.Subscription = nil
+	sel := *step.Input.Selection
+	require.True(t, sel.Fast)
+	task, ok := FromContext(r.Bind(ctx, "question", step.Grant, step.Input.Authorized,
+		func(codexruntime.ExecutionRequest) int64 { return step.InputLimit }))
+	require.True(t, ok)
+	require.True(t, task.Available(sel))
+	_, err := task.Execute(ctx, EpisodeCoverageStep, step.Input.ExecutionRequest, sel, false, step.OutputLimit, nil)
+	require.ErrorIs(t, err, ErrPaused)
+	_, err = task.Execute(ctx, "answer", step.Input.ExecutionRequest, sel, false, step.OutputLimit, nil)
+	require.NoError(t, err)
+}

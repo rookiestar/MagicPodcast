@@ -35,6 +35,7 @@ type Router struct {
 }
 type Step struct {
 	pilotChannel            string
+	subscriptionOnly        bool
 	Persona                 bool
 	ID                      string
 	Grant                   string
@@ -57,6 +58,15 @@ func (r *Router) now() time.Time {
 }
 
 func classify(err error) (reason, scope string, switchOK, rejected bool) {
+	if errors.Is(err, openairesponses.ErrNotSent) {
+		return "not_sent", "", true, true
+	}
+	if errors.Is(err, openairesponses.ErrIncomplete) {
+		return "incomplete", "", false, false
+	}
+	if errors.Is(err, openairesponses.ErrRefused) {
+		return "refused", "", false, false
+	}
 	var f *openairesponses.Failure
 	if errors.As(err, &f) {
 		switch f.Status {
@@ -120,7 +130,7 @@ func (r *Router) record(probe bool, reason, scope, grant, model string, wait tim
 		return nil
 	}
 	until := int64(0)
-	if reason == "temporary" {
+	if reason == "temporary" || reason == "not_sent" {
 		r.failures++
 		if r.failures < 3 && !probe {
 			return nil
@@ -209,7 +219,7 @@ func (r *Router) Run(ctx context.Context, s Step) (out Outcome, err error) {
 		}
 	}()
 	out.Reason = r.Policy(s).Check(r.now(), r.Ledger, s, "api")
-	if r.API == nil {
+	if r.API == nil || s.subscriptionOnly {
 		out.Reason = "disabled"
 	}
 	if s.pilotChannel != "subscription" && out.Reason == "" {
@@ -241,7 +251,9 @@ func (r *Router) Run(ctx context.Context, s Step) (out Outcome, err error) {
 		return out, ErrPaused
 	}
 	if r.Subscription == nil || r.Policy(s).Check(r.now(), r.Ledger, s, "subscription") != "" {
-		if sel.Fast {
+		// An optional subscription-only check cannot decide availability
+		// for the separately authorized answer step.
+		if sel.Fast && !s.subscriptionOnly {
 			return out, ErrFast
 		}
 		return out, ErrPaused
@@ -340,7 +352,7 @@ func (r *Router) attempt(ctx context.Context, s Step, id, model string, delta fu
 	if retry {
 		return true, nil
 	}
-	if reason == "temporary" || callErr == nil && result.Usage == nil {
+	if result.Usage == nil && !rejected && !errors.Is(callErr, context.Canceled) {
 		return false, ErrPending
 	}
 	return false, callErr

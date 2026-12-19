@@ -22,11 +22,12 @@ func balancedScopeLoader() *fakeContextLoader {
 	}
 }
 
-func TestServiceDefaultsLegacyRequestsToBalancedOnBothExecutions(
+func TestServiceDefaultsLegacyRequestsToBalancedAcrossExecutions(
 	t *testing.T,
 ) {
 	loader := balancedScopeLoader()
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{result: json.RawMessage(`{
 			"resources":[],
 			"conflicts":[],
@@ -52,7 +53,7 @@ func TestServiceDefaultsLegacyRequestsToBalancedOnBothExecutions(
 	}
 
 	requests := runtime.Requests()
-	require.Len(t, requests, 2)
+	require.Len(t, requests, 3)
 	require.Equal(
 		t,
 		codexruntime.ModelProfileID("balanced"),
@@ -72,6 +73,7 @@ func TestServiceDefaultsLegacyRequestsToBalancedOnBothExecutions(
 func TestServiceAcceptsExplicitBalancedProfile(t *testing.T) {
 	loader := balancedScopeLoader()
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{result: json.RawMessage(`{
 			"resources":[],
 			"conflicts":[],
@@ -95,7 +97,7 @@ func TestServiceAcceptsExplicitBalancedProfile(t *testing.T) {
 	}
 
 	requests := runtime.Requests()
-	require.Len(t, requests, 2)
+	require.Len(t, requests, 3)
 	for _, request := range requests {
 		require.Equal(
 			t,
@@ -157,12 +159,13 @@ func TestServiceScopeExposesAllThreeTiersAndDefault(t *testing.T) {
 	require.Equal(t, "Standard", byID["deep"].ServiceTierName)
 }
 
-func TestServiceAppliesQuickAndDeepProfilesToBothExecutions(
+func TestServiceAppliesQuickAndDeepProfilesAcrossExecutions(
 	t *testing.T,
 ) {
 	for _, profileID := range []string{"quick", "deep"} {
 		loader := balancedScopeLoader()
 		runtime := newFakeRuntime(
+			episodeQuoteMiss,
 			fakeExecution{result: json.RawMessage(`{
 				"resources":[],
 				"conflicts":[],
@@ -186,7 +189,7 @@ func TestServiceAppliesQuickAndDeepProfilesToBothExecutions(
 		}
 
 		requests := runtime.Requests()
-		require.Len(t, requests, 2, "profile %s", profileID)
+		require.Len(t, requests, 3, "profile %s", profileID)
 		for _, request := range requests {
 			require.Equal(
 				t,
@@ -202,6 +205,7 @@ func TestServiceAbortsWhenProfileUnavailableOnResearchPhase(
 ) {
 	loader := balancedScopeLoader()
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{
 			status:    codexruntime.StatusFailed,
 			errorCode: codexruntime.ErrorProfileUnavailable,
@@ -234,12 +238,13 @@ func TestServiceAbortsWhenProfileUnavailableOnResearchPhase(
 		}
 	}
 	require.True(t, sawFailure)
-	require.Len(t, runtime.Requests(), 1, "answer phase must not run")
+	require.Len(t, runtime.Requests(), 2, "answer phase must not run")
 }
 
 func TestServiceKeepsProfileWhenPublicResearchFails(t *testing.T) {
 	loader := balancedScopeLoader()
 	runtime := newFakeRuntime(
+		episodeQuoteMiss,
 		fakeExecution{status: codexruntime.StatusFailed},
 		fakeExecution{
 			deltas: []string{"按单集内容 [Show Notes L1-L1] 回答。"},

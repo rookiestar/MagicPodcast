@@ -9,10 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"magicpodcast/internal/aibudget"
@@ -32,6 +35,12 @@ func NewScoped(key, org, project, proxy string) (*Client, error) {
 		}
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.Proxy = http.ProxyURL(u)
+		tr.OnProxyConnectResponse = func(_ context.Context, _ *url.URL, _ *http.Request, res *http.Response) error {
+			if res.StatusCode != http.StatusOK {
+				return errTunnelRejected
+			}
+			return nil
+		}
 		c.http.Transport = tr
 	}
 	return c, nil
@@ -63,6 +72,11 @@ func (f *Failure) Error() string { return "OpenAI request failed: " + f.Code }
 var ErrInvalid = errors.New("invalid response configuration")
 var ErrIncomplete = errors.New("incomplete model response")
 var ErrRefused = errors.New("model refusal")
+var errTunnelRejected = errors.New("proxy tunnel rejected")
+
+// ErrNotSent is only for a positively identified pre-dispatch failure.
+// Absence of a response or a trace event alone does not prove non-delivery.
+var ErrNotSent = errors.New("API connection failed before dispatch")
 var ErrTransport = errors.New("API connection unavailable")
 
 type response struct {
@@ -135,10 +149,20 @@ func (c *Client) Run(ctx context.Context, r Input, limit int64, delta func(strin
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
+	var connected atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	}))
 	res, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
+		}
+		// Never refund a prior attempt if a reused connection was replaced.
+		var op *net.OpError
+		connectFailed := errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
+		if !connected.Load() && !errors.Is(err, context.DeadlineExceeded) && (connectFailed || errors.Is(err, errTunnelRejected)) {
+			return out, ErrNotSent
 		}
 		return out, ErrTransport
 	}
@@ -158,6 +182,7 @@ func (c *Client) Run(ctx context.Context, r Input, limit int64, delta func(strin
 	scan := bufio.NewScanner(io.LimitReader(res.Body, 32<<20))
 	scan.Buffer(nil, 8<<20)
 	var streamed strings.Builder
+	refused := false
 	for scan.Scan() {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
@@ -183,6 +208,9 @@ func (c *Client) Run(ctx context.Context, r Input, limit int64, delta func(strin
 				r.AnalysisProgress(ev.Item.ID, ev.Type == "response.output_item.added")
 			}
 		case "response.output_text.delta":
+			if refused {
+				continue
+			}
 			if ev.Delta != "" && r.OutputProgress != nil {
 				r.OutputProgress()
 			}
@@ -193,7 +221,9 @@ func (c *Client) Run(ctx context.Context, r Input, limit int64, delta func(strin
 				}
 			}
 		case "response.refusal.delta", "response.refusal.done":
-			return out, ErrRefused
+			// The terminal event can still carry a billable receipt. Drain the
+			// same bounded stream without publishing any more output.
+			refused = true
 		case "error":
 			return out, &Failure{Code: safeCode(ev.Code)}
 		case "response.failed", "response.incomplete", "response.completed":
@@ -208,6 +238,9 @@ func (c *Client) Run(ctx context.Context, r Input, limit int64, delta func(strin
 					out.Usage.WriteKnown = true
 					out.Usage.Write = *u.Details.Write
 				}
+			}
+			if refused {
+				return out, ErrRefused
 			}
 			if ev.Type != "response.completed" || v.Status != "completed" || out.Usage == nil || out.Usage.Fast && !r.Selection.Fast {
 				return out, ErrIncomplete
@@ -252,6 +285,9 @@ func (c *Client) Run(ctx context.Context, r Input, limit int64, delta func(strin
 	}
 	if ctx.Err() != nil {
 		return out, ctx.Err()
+	}
+	if refused {
+		return out, ErrRefused
 	}
 	return out, ErrIncomplete
 }

@@ -226,7 +226,13 @@ func rankCandidates(ctx context.Context, rows []searchRow, request Request, sock
 	}
 	var slowPreview func() error
 	if request.Mode == Hybrid && len(lexical) > 0 && preview != nil {
-		slowPreview = func() error { return preview(lexical[0]) }
+		if canPreviewAnchoredTranscript(request, lexical, tokens) {
+			if err := preview(lexical[0]); err != nil {
+				return nil, err
+			}
+		} else {
+			slowPreview = func() error { return preview(lexical[0]) }
+		}
 	}
 	reply, err := awaitSemantic(ctx, func(fetchCtx context.Context) semanticReply {
 		result, err := semanticScores(fetchCtx, socket, query, keys, request.CompareEpisodes)
@@ -333,6 +339,27 @@ func rankCandidates(ctx context.Context, rows []searchRow, request Request, sock
 	}
 	sortCandidates(out)
 	return out, nil
+}
+
+// Preview a clear keyword lead from the current episode while semantic
+// ranking is still pending. The caller verifies the passage before it is
+// published. This does not change the passages or order used for the answer.
+func canPreviewAnchoredTranscript(request Request, lexical []candidate, tokens []string) bool {
+	if request.CompareEpisodes || request.QueryContext != "" || request.AnchorEpisodeID == 0 ||
+		request.Filter.PersonID == nil || request.Filter.SourceKind != SourceTranscript {
+		return false
+	}
+	top := lexical[0]
+	if top.row.EpisodeID != request.AnchorEpisodeID || top.row.PersonID == nil ||
+		*top.row.PersonID != *request.Filter.PersonID || top.row.AttributionStatus != "confirmed" {
+		return false
+	}
+	if len(lexical) == 1 {
+		return true
+	}
+	// More than one match calls for at least two matching tokens and a
+	// lead in lexical score. The usual date tie-break cannot qualify.
+	return top.score > lexical[1].score && overlapScore(tokens, strings.Fields(top.row.Tokens)) >= 4
 }
 
 func sortCandidates(items []candidate) {
