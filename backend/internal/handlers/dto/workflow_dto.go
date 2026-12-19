@@ -6,6 +6,16 @@ import (
 	"magicpodcast/internal/models"
 )
 
+// WorkflowRecentRun 列表页「最近七次执行」条的单条摘要（#698）。
+// 只携带标识、时间与状态等轻量元数据，不加载报告正文，避免列表响应膨胀。
+type WorkflowRecentRun struct {
+	ID          uint             `json:"id"`
+	Status      models.JobStatus `json:"status"`
+	CreatedAt   time.Time        `json:"created_at"`
+	TriggeredBy string           `json:"triggered_by"`
+	ErrorCount  int              `json:"error_count"`
+}
+
 // WorkflowResponse Workflow 响应结构
 type WorkflowResponse struct {
 	ID                uint                     `json:"id"`
@@ -22,6 +32,10 @@ type WorkflowResponse struct {
 	UpdatedAt         time.Time                `json:"updated_at"`
 	LastJob           *JobResponse             `json:"last_job,omitempty"`
 	Stats             *WorkflowStats           `json:"stats,omitempty"`
+	// RecentRuns 最近至多 7 次执行摘要（新→旧），仅 view=summary 列表附带（#698）。
+	// 旧客户端不读取该字段，兼容既有响应；读取失败时整条省略并由列表级
+	// recent_runs_error 提示，不阻塞列表本身。
+	RecentRuns []WorkflowRecentRun `json:"recent_runs,omitempty"`
 }
 
 // WorkflowStats 工作流统计信息

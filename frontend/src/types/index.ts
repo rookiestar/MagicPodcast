@@ -262,6 +262,15 @@ export interface Report {
   report_stats?: import("@/lib/reportStats").ReportStats;
 }
 
+/** 列表页「最近七次执行」条的单条摘要（#698，view=summary 附带，新→旧）。 */
+export interface WorkflowRecentRun {
+  id: number;
+  status: JobStatus;
+  created_at: string;
+  triggered_by: string;
+  error_count: number;
+}
+
 export interface Workflow {
   id: number;
   name: string;
@@ -277,6 +286,8 @@ export interface Workflow {
   updated_at: string;
   last_job?: Job;
   stats?: WorkflowStats;
+  /** 最近至多 7 次执行摘要（新→旧）；无记录时缺省，读取失败时缺省并伴随列表级 recent_runs_error。 */
+  recent_runs?: WorkflowRecentRun[];
 }
 
 interface WorkflowStats {
@@ -404,6 +415,8 @@ export interface WorkflowsResponse {
     total: number;
     total_pages: number;
   };
+  /** 批量读取最近执行失败时为 true：列表仍可用，bars 区局部展示错误并重试（#698）。 */
+  recent_runs_error?: boolean;
 }
 
 export interface JobsResponse {

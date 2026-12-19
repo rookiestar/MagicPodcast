@@ -40,13 +40,14 @@ func NewWorkflowHandler(executor *workflow.Executor, scheduler *scheduler.Schedu
 
 // List 获取工作流列表
 // @Summary 获取工作流列表
-// @Description 获取所有工作流，支持排序和分页
+// @Description 获取所有工作流，支持排序和分页；view=summary 时每条附带最近至多 7 次执行摘要 recent_runs（#698），读取失败时以 data.recent_runs_error 标记
 // @Tags Workflows
 // @Accept json
 // @Produce json
 // @Param sort_by query string false "排序方式: updated(最近更新，默认), execution(下次执行时间)"
 // @Param page query int false "页码（默认1）"
 // @Param page_size query int false "每页数量（默认20）"
+// @Param view query string false "视图模式: full(默认) 或 summary（附带 recent_runs）"
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/workflows [get]
 func (h *WorkflowHandler) List(c *gin.Context) {
@@ -150,19 +151,44 @@ func (h *WorkflowHandler) List(c *gin.Context) {
 		}
 	}
 
-	resp := gin.H{
-		"success": true,
-		"data": gin.H{
-			"workflows": response,
-			"pagination": gin.H{
-				"page":        page,
-				"page_size":   pageSize,
-				"total":       total,
-				"total_pages": (total + int64(pageSize) - 1) / int64(pageSize),
-			},
+	// 7. summary 视图附带每条工作流最近至多 7 次执行摘要（#698）。
+	// 一次批量查询完成；读取失败不阻塞列表，降级为 recent_runs_error 标记，
+	// 由前端在「最近执行」区域局部展示错误并重试。
+	recentRunsError := false
+	if summaryView {
+		runsMap, err := h.getBatchRecentRuns(workflowIDs, workflowRecentRunsLimit)
+		if err != nil {
+			logger.Warnf("[Workflow] 批量读取最近执行失败: %v", err)
+			recentRunsError = true
+		} else {
+			for i := range response {
+				if runs := runsMap[response[i].ID]; len(runs) > 0 {
+					response[i].RecentRuns = runs
+				}
+			}
+		}
+	}
+
+	data := gin.H{
+		"workflows": response,
+		"pagination": gin.H{
+			"page":        page,
+			"page_size":   pageSize,
+			"total":       total,
+			"total_pages": (total + int64(pageSize) - 1) / int64(pageSize),
 		},
 	}
-	memCache.SetWithTTL(cacheKey, resp, 2*time.Minute)
+	if recentRunsError {
+		data["recent_runs_error"] = true
+	}
+	resp := gin.H{
+		"success": true,
+		"data":   data,
+	}
+	// 读取失败的响应不写入缓存，保证前端重试能真正重新读取（#698）。
+	if !recentRunsError {
+		memCache.SetWithTTL(cacheKey, resp, 2*time.Minute)
+	}
 	setPrivateCache(c, 60)
 	c.JSON(http.StatusOK, resp)
 }

@@ -34,6 +34,8 @@ export function useWorkflows(params: UseWorkflowsParams = {}) {
   return {
     workflows: data?.workflows ?? [],
     pagination: data?.pagination,
+    // 最近执行批量读取失败：列表本身仍可用，bars 区局部降级（#698）。
+    recentRunsError: data?.recent_runs_error ?? false,
     isLoading,
     isError: !!error,
     error,
