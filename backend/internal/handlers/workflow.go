@@ -185,11 +185,13 @@ func (h *WorkflowHandler) List(c *gin.Context) {
 		"success": true,
 		"data":   data,
 	}
-	// 读取失败的响应不写入缓存，保证前端重试能真正重新读取（#698）。
-	if !recentRunsError {
-		memCache.SetWithTTL(cacheKey, resp, 2*time.Minute)
+	// 读取失败的响应不写入缓存，也禁止浏览器缓存：前端局部重试同 URL
+	// 必须真正回源重新读取，否则 max-age 内重试会命中降级响应（#698）。
+	if recentRunsError {
+		c.Header("Cache-Control", "no-store")
+	} else {
+		setPrivateCache(c, 60)
 	}
-	setPrivateCache(c, 60)
 	c.JSON(http.StatusOK, resp)
 }
 

@@ -82,6 +82,15 @@ func getWorkflowList(t *testing.T, router *gin.Engine, query string) recentRunsL
 	return body
 }
 
+// cacheControlOf 请求一次并返回 Cache-Control 头，用于核对降级响应禁缓存（#698）。
+func cacheControlOf(t *testing.T, router *gin.Engine, query string) string {
+	t.Helper()
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/workflows"+query, nil))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	return response.Header().Get("Cache-Control")
+}
+
 func seedWorkflow(t *testing.T, db *gorm.DB, name string, enabled bool) uint {
 	t.Helper()
 	workflow := models.Workflow{Name: name, Schedule: "0 0 7 * * *", ScopeType: models.ScopeTypeAllSubscribed, IsEnabled: enabled}
@@ -139,6 +148,8 @@ func TestWorkflowListSummaryAttachesRecentRuns(t *testing.T) {
 	body := getWorkflowList(t, router, "?view=summary&sort_by=updated")
 	assert.False(t, body.Data.RecentRunsError, "正常读取不应出现 recent_runs_error")
 	assert.EqualValues(t, 4, body.Data.Pagination.Total)
+	assert.Equal(t, "private, max-age=60, stale-while-revalidate=300", cacheControlOf(t, router, "?view=summary&sort_by=updated"),
+		"成功响应沿用短窗私有缓存")
 
 	byName := map[string]recentRunsWorkflow{}
 	for _, workflow := range body.Data.Workflows {
@@ -240,6 +251,9 @@ func TestWorkflowListSurvivesRecentRunsReadFailure(t *testing.T) {
 	assert.True(t, body.Data.RecentRunsError, "读取失败应标记 recent_runs_error")
 	assert.Len(t, body.Data.Workflows, 1, "列表本身仍可用")
 	assert.Nil(t, body.Data.Workflows[0].RecentRuns)
+	// 降级响应禁用 HTTP 缓存：前端局部重试同 URL 必须真正回源（#698 评审 P2）。
+	assert.Equal(t, "no-store", cacheControlOf(t, router, "?view=summary"),
+		"recent_runs_error 响应必须 no-store")
 
 	// 修复表结构后重试：因为失败响应未缓存，重试不应再命中缓存的失败响应
 	// （表重建后历史数据已清空，recent_runs 为空但读取成功）。

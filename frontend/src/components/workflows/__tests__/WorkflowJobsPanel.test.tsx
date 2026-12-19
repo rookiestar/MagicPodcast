@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Job } from "@/types";
 
@@ -113,5 +113,35 @@ describe("WorkflowJobsPanel (#698)", () => {
     // 报告状态条由真实 ReportModal 承载；此处 mock 下验证面板把地址转发出去。
     const actions = screen.getAllByRole("button").map((button) => button.textContent);
     expect(actions.join()).toContain("报告");
+  });
+
+  // #698 评审 P2：分页回调必须把页码交给调用方（抽屉维护独立页码）。
+  it("多页历史渲染分页器并把翻页回调交给调用方", () => {
+    jobsValue = Array.from({ length: 10 }, (_, i) => job(20 + i, 5));
+    jobsPagination = { page: 1, total: 12, total_pages: 2, page_size: 10 };
+    const onPageChange = vi.fn();
+    const props = {
+      workflowId: 5,
+      requestedJobId: null,
+      selectJob: () => {},
+      reportJobId: null,
+      setReportJobId: () => {},
+      onPageChange,
+    };
+    const { rerender } = render(<WorkflowJobsPanel {...props} page={1} />);
+
+    expect(screen.getByText(/第 1 \/ 2 页/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(onPageChange).toHaveBeenCalledWith(2);
+
+    // 翻到第 2 页后「上一页」应回调 1（钳制下界，不产生 0 页）。
+    rerender(<WorkflowJobsPanel {...props} page={2} />);
+    expect(screen.getByText(/第 2 \/ 2 页/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+    expect(onPageChange).toHaveBeenCalledWith(1);
+    expect(onPageChange).not.toHaveBeenCalledWith(0);
+    // 已在最后一页，再点「下一页」回调被钳制在 2。
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(onPageChange).toHaveBeenCalledWith(2);
   });
 });

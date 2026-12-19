@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Workflow } from "@/types";
 
@@ -14,6 +14,11 @@ vi.mock("@/hooks/useWorkflowSWR", () => ({
   }),
 }));
 
+const swrMutate = vi.fn().mockResolvedValue(undefined);
+vi.mock("swr", () => ({
+  useSWRConfig: () => ({ mutate: swrMutate }),
+}));
+
 vi.mock("@/components/workflows/WorkflowJobsPanel", () => ({
   default: (props: any) => (
     <div
@@ -21,8 +26,13 @@ vi.mock("@/components/workflows/WorkflowJobsPanel", () => ({
       data-workflow={props.workflowId}
       data-report={props.reportJobId ?? "closed"}
       data-job={props.requestedJobId ?? "none"}
+      data-page={props.page ?? "none"}
       data-invalid={props.invalidJobAddress ? "true" : "false"}
-    />
+    >
+      <button onClick={() => props.onPageChange?.((props.page ?? 1) + 1)}>
+        jobs-next-{props.page ?? "none"}
+      </button>
+    </div>
   ),
 }));
 
@@ -120,5 +130,56 @@ describe("WorkflowDetailDrawer (#698)", () => {
     expect(onToggle).toHaveBeenCalledWith(5);
     fireEvent.click(screen.getByText("edit-5"));
     expect(onEdit).toHaveBeenCalledWith(5);
+  });
+
+  // ===== #698 评审 P2：抽屉分页与执行刷新 =====
+  it("执行历史页码为抽屉独立状态：翻页生效、切换工作流回到第一页", async () => {
+    workflowValue = baseWorkflow;
+    const props = {
+      requestedJobId: null,
+      selectJob: () => {},
+      reportJobId: null,
+      setReportJobId: () => {},
+      invalidJobAddress: false,
+      onClose: () => {},
+      onEdit: () => {},
+      onToggle: () => {},
+      onDelete: () => {},
+      onTrigger: () => {},
+      triggeringId: null,
+    };
+    const { rerender } = render(<WorkflowDetailDrawer workflowId={5} {...props} />);
+
+    expect(screen.getByTestId("jobs-panel")).toHaveAttribute("data-page", "1");
+    fireEvent.click(screen.getByText("jobs-next-1"));
+    await act(async () => {});
+    expect(screen.getByTestId("jobs-panel")).toHaveAttribute("data-page", "2");
+
+    // 切换工作流：页码回到第一页，面板拿到新工作流上下文。
+    workflowValue = { ...baseWorkflow, id: 7, name: "另一条工作流" } as unknown as Workflow;
+    rerender(<WorkflowDetailDrawer workflowId={7} {...props} />);
+    await act(async () => {});
+    expect(screen.getByTestId("jobs-panel")).toHaveAttribute("data-workflow", "7");
+    expect(screen.getByTestId("jobs-panel")).toHaveAttribute("data-page", "1");
+  });
+
+  it("立即执行成功后按工作流过滤刷新执行历史缓存，新运行进入面板轮询", async () => {
+    workflowValue = baseWorkflow;
+    swrMutate.mockClear();
+    const onTrigger = vi.fn().mockResolvedValue(undefined);
+    render(<WorkflowDetailDrawer workflowId={5} requestedJobId={null} selectJob={() => {}} reportJobId={null} setReportJobId={() => {}} onClose={() => {}} onEdit={() => {}} onToggle={() => {}} onDelete={() => {}} onTrigger={onTrigger} triggeringId={null} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /立即执行/ }));
+    await act(async () => {});
+
+    expect(onTrigger).toHaveBeenCalledWith(5, expect.anything());
+    expect(swrMutate).toHaveBeenCalledTimes(1);
+    const filter = swrMutate.mock.calls[0][0] as (key: unknown) => boolean;
+    expect(filter("/api/v1/workflows/5/jobs?page=1&page_size=10&view=summary")).toBe(true);
+    expect(filter("/api/v1/workflows/5/jobs?page=2&page_size=10&view=summary")).toBe(true);
+    expect(filter("/api/v1/workflows/9/jobs?page=1&page_size=10&view=summary")).toBe(false);
+    expect(filter("/api/v1/workflows?view=summary&page_size=20")).toBe(false);
+    // 过滤器不影响工作流详情键
+    expect(filter("/api/v1/workflows/5")).toBe(false);
   });
 });

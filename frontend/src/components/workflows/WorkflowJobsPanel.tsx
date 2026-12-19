@@ -248,14 +248,14 @@ export default function WorkflowJobsPanel({
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => onPageChange?.(page - 1)}
+              onClick={() => onPageChange?.(Math.max(1, page - 1))}
               disabled={page === 1}
               className="editorial-quiet-action"
             >
               上一页
             </button>
             <button
-              onClick={() => onPageChange?.(page + 1)}
+              onClick={() => onPageChange?.(Math.min(pagination.total_pages, page + 1))}
               disabled={page === pagination.total_pages}
               className="editorial-quiet-action"
             >

@@ -9,8 +9,9 @@ import { WorkflowStatusBadge } from "@/components/ui/StatusBadge";
 import { formatWorkflowSchedule } from "./workflowFormConstants";
 import { IconPlayerPlay, IconLoader2, IconX } from "@tabler/icons-react";
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useSWRConfig } from "swr";
 import { useWorkflow } from "@/hooks/useWorkflowSWR";
 import type { WorkflowScopeType } from "@/types";
 
@@ -29,7 +30,7 @@ interface WorkflowDetailDrawerProps {
   onEdit: (id: number) => void;
   onToggle: (id: number) => void;
   onDelete: (id: number) => void;
-  onTrigger: (id: number, event: React.MouseEvent) => void;
+  onTrigger: (id: number, event: React.MouseEvent) => unknown;
   triggeringId: number | null;
 }
 
@@ -55,6 +56,30 @@ export default function WorkflowDetailDrawer({
 }: WorkflowDetailDrawerProps) {
   const { workflow, isLoading, isError, mutate } = useWorkflow(workflowId ?? null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  // 抽屉内独立的执行历史页码：不占用底层列表的 ?page=，切换工作流时回到第一页。
+  const [jobsPage, setJobsPage] = useState(1);
+  useEffect(() => { setJobsPage(1); }, [workflowId]);
+
+  const { mutate: mutateAnyKey } = useSWRConfig();
+  // 「立即执行」成功后显式刷新该工作流的执行历史缓存：已挂载面板的
+  // useWorkflowJobs 缓存不会自行失效，新启动的运行必须靠这次刷新进入
+  // 列表，随后由面板的活动任务轮询接管直到终态（#698 评审 P2）。
+  const refreshWorkflowJobs = useCallback(() => {
+    if (workflowId === null) return;
+    void mutateAnyKey(
+      (key) => typeof key === "string" && key.startsWith(`/api/v1/workflows/${workflowId}/jobs?`),
+      undefined,
+      { revalidate: true },
+    );
+  }, [mutateAnyKey, workflowId]);
+
+  const handleDrawerTrigger = useCallback(
+    async (id: number, event: React.MouseEvent) => {
+      await onTrigger(id, event);
+      refreshWorkflowJobs();
+    },
+    [onTrigger, refreshWorkflowJobs],
+  );
 
   // 打开时焦点进入抽屉，Escape 仅关最上层（报告模态自行拦截并阻止冒泡）。
   useEffect(() => {
@@ -96,7 +121,7 @@ export default function WorkflowDetailDrawer({
               <button
                 type="button"
                 className={`editorial-btn editorial-btn--primary workflow-drawer-run`}
-                onClick={(event) => onTrigger(workflow.id, event)}
+                onClick={(event) => void handleDrawerTrigger(workflow.id, event)}
                 disabled={triggeringId === workflow.id}
                 title="执行工作流"
               >
@@ -152,6 +177,8 @@ export default function WorkflowDetailDrawer({
               reportJobId={reportJobId}
               setReportJobId={setReportJobId}
               invalidJobAddress={invalidJobAddress}
+              page={jobsPage}
+              onPageChange={setJobsPage}
             />
           ) : (
             <div className="editorial-state">
