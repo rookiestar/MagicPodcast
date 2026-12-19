@@ -411,6 +411,11 @@ func (h *ImageHandler) serveRemoteImage(c *gin.Context, parsedURL *url.URL, clie
 
 	// 单飞合并相同 URL 的并发请求；有界信号量把上游抓取总量控制在固定范围。
 	entry, failure, transport := h.singleflight.do(cacheKey, func() (imageCacheEntry, *imageProxyError, bool) {
+		// Another fetch can finish between the first lookup and joining
+		// the flight. Publish successful results before releasing waiters.
+		if cached, ok := h.cache.get(cacheKey); ok {
+			return cached, nil, false
+		}
 		select {
 		case h.sem <- struct{}{}:
 			defer func() { <-h.sem }()
@@ -418,16 +423,18 @@ func (h *ImageHandler) serveRemoteImage(c *gin.Context, parsedURL *url.URL, clie
 			return imageCacheEntry{}, nil, true
 		}
 		ctx := c.Request.Context()
-		if fallback == nil {
-			return h.fetchImage(ctx, client, parsedURL)
+		if fallback != nil {
+			// Both requests share the existing time and concurrency limits.
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, imageFetchTimeout)
+			defer cancel()
 		}
-
-		// Both requests share the existing time and concurrency limits.
-		ctx, cancel := context.WithTimeout(ctx, imageFetchTimeout)
-		defer cancel()
 		entry, failure, transport := h.fetchImage(ctx, client, parsedURL)
-		if (failure != nil || transport) && ctx.Err() == nil {
-			return h.fetchImage(ctx, client, fallback)
+		if fallback != nil && (failure != nil || transport) && ctx.Err() == nil {
+			entry, failure, transport = h.fetchImage(ctx, client, fallback)
+		}
+		if failure == nil && !transport {
+			h.cache.put(cacheKey, entry)
 		}
 		return entry, failure, transport
 	})
@@ -444,7 +451,6 @@ func (h *ImageHandler) serveRemoteImage(c *gin.Context, parsedURL *url.URL, clie
 		return
 	}
 
-	h.cache.put(cacheKey, entry)
 	h.serveImage(c, entry, imageURL, false)
 }
 
