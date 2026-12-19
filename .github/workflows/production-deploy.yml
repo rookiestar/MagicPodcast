@@ -17,20 +17,51 @@ permissions:
   actions: read
   contents: read
 
-concurrency:
-  group: magicpodcast-production
-  cancel-in-progress: false
-  queue: max
-
 jobs:
   preflight:
     name: Validate release candidate
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # 准入检查（取代旧排队派单）必须在并发锁之外执行：锁内排队的新派单
+    # 永远到不了这里。实际生产操作互斥由 deploy 任务的并发锁承担。
+    permissions:
+      actions: write
+      contents: read
     outputs:
       deploy_sha: ${{ steps.validate.outputs.deploy_sha }}
       short_sha: ${{ steps.validate.outputs.short_sha }}
     steps:
+      - name: Supersede older queued deploys (last-dispatch-wins)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mine="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at')"
+          others="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/production-deploy.yml/runs?per_page=50" \
+            --jq '[.workflow_runs[] | select(.id != '"$GITHUB_RUN_ID"' and .status != "completed")]')"
+          canceled=""
+          while IFS= read -r row; do
+            [ -n "$row" ] || continue
+            id="$(jq -r '.id' <<<"$row")"
+            status="$(jq -r '.status' <<<"$row")"
+            created="$(jq -r '.created_at' <<<"$row")"
+            title="$(jq -r '.display_title' <<<"$row")"
+            if [ "$status" = "in_progress" ]; then
+              echo "::error::已有进行中的部署 run $id；等它完成或先取消它，再派发本次部署。"
+              exit 1
+            fi
+            if [[ "$created" < "$mine" || "$created" == "$mine" ]]; then
+              gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" >/dev/null
+              canceled="$canceled\n- run $id [$status] $created $title（已由本次派发取代并取消）"
+            else
+              echo "::error::存在更新的排队部署 run $id（$created $title）；按「后派发生效」规则由它执行。如需本次部署，请先取消 run $id。"
+              exit 1
+            fi
+          done < <(jq -c '.[]' <<<"$others")
+          if [ -n "$canceled" ]; then
+            printf '本次派发取代并取消的旧排队 run:\n%b\n' "$canceled" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "deploy queue: admitted (last-dispatch-wins)"
       - name: Require main SHA and green CI
         id: validate
         env:
@@ -109,6 +140,10 @@ jobs:
   deploy:
     name: Deploy ${{ needs.preflight.outputs.short_sha }} on production Mac mini
     needs: preflight
+    # 生产操作互斥：同一时刻只允许一个部署在维护窗口内执行。
+    concurrency:
+      group: magicpodcast-production-deploy
+      cancel-in-progress: false
     runs-on: [self-hosted, macos, magicpodcast-production]
     outputs:
       observation_dir: ${{ steps.baseline.outputs.directory }}
