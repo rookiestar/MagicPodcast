@@ -3,28 +3,36 @@ import { BaseSequencer, type TestSpecification } from 'vitest/node'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
-// Start the longest UI suites on separate workers. Vitest still partitions
-// every other file, including new tests and renamed suites.
-const slowSuites = [
-  'InboxPageClient.test.tsx',
-  'TranscriptPeople.test.tsx',
-  'ConsumptionDetailPanel.test.tsx',
+// Keep the two longest suites apart and put the next few on the third
+// runner. Unlisted files still use Vitest's deterministic partition.
+const heavyGroups = [
+  ['InboxPageClient.test.tsx', 'EpisodeProcessingPanel.test.tsx'],
+  ['TranscriptPeople.test.tsx', 'EpisodeCopilotPanel.test.tsx'],
+  ['ConsumptionDetailPanel.test.tsx', 'SearchEpisodeReturn.test.tsx', 'EpisodeCopilotChat.userflow.test.tsx'],
 ]
+
+function heavyGroup(file: TestSpecification) {
+  return heavyGroups.findIndex(group => group.includes(path.basename(file.moduleId)))
+}
 
 class ReleaseSequencer extends BaseSequencer {
   async shard(files: TestSpecification[]) {
     const shard = this.ctx.config.shard
-    if (!shard) return files
-    const rank = (file: TestSpecification) => slowSuites.indexOf(path.basename(file.moduleId))
-    const rest = await super.shard(files.filter(file => rank(file) < 0))
-    return [...files.filter(file => rank(file) >= 0 && rank(file) % shard.count === shard.index - 1), ...rest]
+    if (!shard || shard.count !== heavyGroups.length) return super.shard(files)
+    const rest = await super.shard(files.filter(file => heavyGroup(file) < 0))
+    return [...files.filter(file => heavyGroup(file) === shard.index - 1), ...rest]
   }
 
   async sort(files: TestSpecification[]) {
     const sorted = await super.sort(files)
-    if (!this.ctx.config.shard) return sorted
-    const priority = (file: TestSpecification) => Number(slowSuites.includes(path.basename(file.moduleId)))
-    return sorted.sort((a, b) => priority(b) - priority(a))
+    const shard = this.ctx.config.shard
+    if (!shard || shard.count !== heavyGroups.length) return sorted
+    const group = heavyGroups[shard.index - 1]
+    const priority = (file: TestSpecification) => {
+      const index = group.indexOf(path.basename(file.moduleId))
+      return index < 0 ? group.length : index
+    }
+    return sorted.sort((a, b) => priority(a) - priority(b))
   }
 }
 
