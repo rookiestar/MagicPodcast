@@ -1,5 +1,5 @@
 import PageLayout from "@/components/layout/PageLayout";
-import { TagsGridSkeleton } from "./page";
+import { TagsGridSkeleton } from "./TagsGridSkeleton";
 
 // #714：标签管理路由级等待骨架与页面本体同一版式——真实标题、
 // 数量位占位、新建/多选/排序位，列表按真实列数与行距预留。
