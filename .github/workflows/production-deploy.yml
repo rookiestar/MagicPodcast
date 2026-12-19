@@ -11,7 +11,7 @@ on:
       parallel_build:
         description: Build frontend and backend together on the production Mac mini
         type: boolean
-        default: false
+        default: true
 
 permissions:
   actions: read
@@ -186,6 +186,12 @@ jobs:
           path: release-workflow
           persist-credentials: false
 
+      - name: Prepare verified diagnostics uploader
+        id: uploader
+        env:
+          WORKFLOW_TOOLS: ${{ needs.preflight.outputs.deploy_sha == github.sha && '.' || 'release-workflow' }}
+        run: bash "$WORKFLOW_TOOLS/scripts/production-upload-tool.sh"
+
       - name: Deploy fixed SHA
         env:
           MAGICPODCAST_DIAGNOSTICS_DIR: ${{ vars.MAGICPODCAST_PRODUCTION_DIR }}/.magicpodcast-releases/diagnostics/actions-${{ github.run_id }}-${{ github.run_attempt }}
@@ -239,8 +245,8 @@ jobs:
       - name: Preserve release diagnostics
         id: diagnostics
         continue-on-error: true
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v7
+        if: ${{ always() && steps.uploader.outcome == 'success' }}
+        uses: ./.release-upload
         with:
           name: release-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ vars.MAGICPODCAST_PRODUCTION_DIR }}/.magicpodcast-releases/diagnostics/actions-${{ github.run_id }}-${{ github.run_attempt }}/*.json

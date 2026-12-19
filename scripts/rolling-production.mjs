@@ -493,7 +493,11 @@ async function buildCandidate(active) {
   const slot = slots.find(item => item.frontendPort !== active.frontendPort);
   const { stdout } = await exec(join(projectDir, 'scripts', 'release.sh'), ['--prepare'], {
     cwd: projectDir, timeout: 600000, maxBuffer: 1024 * 1024,
-    env: { ...process.env, BACKEND_URL: origin(slot.backendPort), MAGICPODCAST_RELEASE_BACKEND_PORT: String(slot.backendPort) },
+    env: {
+      ...process.env, BACKEND_URL: origin(slot.backendPort),
+      MAGICPODCAST_RELEASE_BACKEND_PORT: String(slot.backendPort),
+      MAGICPODCAST_CACHE_SOURCE_ID: active.releaseId,
+    },
   });
   const prepared = stdout.match(/^prepared_stage=(.+)$/m)?.[1];
   if (!prepared) throw new Error('Release preparation did not return a verified stage');
