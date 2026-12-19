@@ -1183,8 +1183,8 @@ test("managed production workflow keeps the shared maintenance lock through rele
   assert.doesNotMatch(workflow, /upload-artifact@v4|gh run download/);
   assert.match(ciWorkflow, /production-release/);
   assert.match(ciWorkflow, /gh workflow run production-deploy\.yml.*commit_sha=\$GITHUB_SHA/);
-  assert.match(ciWorkflow, /shard: \[1, 2\]/);
-  assert.match(ciWorkflow, /npm run test:run -- --shard=\$\{\{ matrix\.shard \}\}\/2/);
+  assert.match(ciWorkflow, /shard: \[1, 2, 3\]/);
+  assert.match(ciWorkflow, /npm run test:run -- --shard=\$\{\{ matrix\.shard \}\}\/3/);
   assert.match(ciWorkflow, /name: Frontend checks/);
   const rollbackStep = rollbackWorkflow
     .split(/\n      - name: /)

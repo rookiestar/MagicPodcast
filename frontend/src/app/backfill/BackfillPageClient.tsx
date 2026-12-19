@@ -1,7 +1,8 @@
 "use client";
 
-// #696 方案 A：历史补录独立分区（M1 拆分）。面向主动选择的已有节目，
-// 默认零选择；筛选、预览、取消都不写入。#700 将按票深化本分区交互。
+// #696 方案 A：历史补录独立分区（M1 拆分）。#700 深化：初始零选择、
+// 六类筛选 + 搜索 + 跨筛选选择 + 常驻选择栏 + 预览弹层确认；
+// 筛选、预览、取消都不写入。
 
 import ManagementShell from "@/components/layout/ManagementShell";
 import BackfillPanel from "@/components/import/BackfillPanel";

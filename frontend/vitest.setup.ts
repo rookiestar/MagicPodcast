@@ -1,6 +1,12 @@
 import React from 'react'
 import { vi } from 'vitest'
 import '@testing-library/jest-dom'
+import { configure } from '@testing-library/react'
+
+// CI 并行负载下重 DOM 用例的异步渲染常超过默认 1000ms（2026-12-19 管理
+// 页专项期间 SearchEpisodeReturn/InboxPageClient 反复抖动）。放宽全局
+// findBy*/waitFor 余量：仍等待真实 DOM 状态，只是给慢环境更多时间。
+configure({ asyncUtilTimeout: 5000 })
 
 // Mock Next.js router
 vi.mock('next/navigation', () => ({

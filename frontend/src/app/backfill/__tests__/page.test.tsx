@@ -43,8 +43,8 @@ describe("BackfillPage（历史补录分区）", () => {
 
     await screen.findByRole("tab", { name: /全部 1/ });
     expect(screen.getByRole("tab", { name: /未同步/ })).toBeInTheDocument();
-    // 默认零选择：补录按钮禁用，不发起写入。
-    expect(screen.getByRole("button", { name: /补录选中 0 档/ })).toBeDisabled();
+    // 默认零选择：预览补录按钮禁用，不发起写入。
+    expect(screen.getByRole("button", { name: /预览补录/ })).toBeDisabled();
     expect(previewMock).toHaveBeenCalledTimes(1);
   });
 

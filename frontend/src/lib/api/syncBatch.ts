@@ -1,4 +1,4 @@
-import { api } from "./client";
+import { api, inlineApiErrorConfig } from "./client";
 
 // #603 T5：持久同步批量任务的客户端。启动入口（POST /sync/subscriptions）
 // 快速返回任务标识；这里负责查询最近批次、逐档进度与取消/重试。
@@ -58,9 +58,13 @@ function unwrapTask(payload: unknown): SyncBatchTask {
 }
 
 export const syncBatchApi = {
+  // #700：「尚无同步批量任务」（404）是首次进入 /sync 的常态，不是错误。
+  // 错误呈现改为 inline：命中 404 时静默返回 null（视为无任务）；
+  // 其余失败照常抛出，由面板区分「无任务」与「读取失败」（后者给重试），
+  // 不再触发全局「网络错误」toast。
   latest: async (): Promise<SyncBatchTask | null> => {
     try {
-      const response = await api.get("/api/v1/sync/batch/latest");
+      const response = await api.get("/api/v1/sync/batch/latest", inlineApiErrorConfig);
       return unwrapTask(response.data);
     } catch (error) {
       if (isNotFound(error)) return null;
@@ -115,6 +119,14 @@ export interface BackfillStartResult {
   created: number;
   reused: number;
   rejected: number;
+  // #700：逐档结果明细（旧后端可能不返回，保持可选向后兼容）。
+  // outcome：created 新建 / reused 复用进行中任务 / not_found 已取消关注
+  // / error 启动失败。
+  results?: Array<{
+    podcast_id: number;
+    outcome: "created" | "reused" | "not_found" | "error";
+    task_id?: number;
+  }>;
 }
 
 export const backfillApi = {
@@ -136,6 +148,7 @@ export const backfillApi = {
       created: body?.data?.created ?? 0,
       reused: body?.data?.reused ?? 0,
       rejected: body?.data?.rejected ?? 0,
+      results: body?.data?.results,
     };
   },
 };

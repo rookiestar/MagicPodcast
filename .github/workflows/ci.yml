@@ -55,12 +55,12 @@ jobs:
         run: go vet ./...
 
   frontend-tests:
-    name: Frontend tests (${{ matrix.shard }}/2)
+    name: Frontend tests (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     defaults:
       run:
         working-directory: frontend
@@ -79,7 +79,7 @@ jobs:
         run: npm ci --prefer-offline
 
       - name: Run frontend tests
-        run: npm run test:run -- --shard=${{ matrix.shard }}/2
+        run: npm run test:run -- --shard=${{ matrix.shard }}/3
 
   frontend-build:
     name: Frontend build
