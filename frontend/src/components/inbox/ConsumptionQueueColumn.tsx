@@ -56,7 +56,7 @@ import styles from "./InboxPage.module.css";
 interface ConsumptionQueueColumnProps {
   queue: ConsumptionQueue;
   items: ConsumptionItem[];
-  count: number;
+  count: number | null;
   transcriptOnly: boolean;
   historyHref: string;
   emptyAction: ReactNode;
@@ -638,6 +638,7 @@ export default function ConsumptionQueueColumn({
     <section
       className={`${styles.queueColumn} ${styles[`queue_${queue}`]}`}
       aria-labelledby={`consumption-queue-${queue}`}
+      aria-busy={isLoading && items.length === 0 ? true : undefined}
       data-queue={queue}
       id={`queue-panel-${queue}`}
     >
@@ -659,8 +660,15 @@ export default function ConsumptionQueueColumn({
               完成历史
             </Link>
           )}
-          <span className={styles.queueCount} aria-label={`${count} 项${transcriptOnly ? "已转写" : ""}`}>
-            {queue === "focus" && !transcriptOnly ? `${count} / ${focusLimit}` : count}
+          <span
+            className={styles.queueCount}
+            aria-label={count == null ? "数量待确认" : `${count} 项${transcriptOnly ? "已转写" : ""}`}
+          >
+            {count == null
+              ? "—"
+              : queue === "focus" && !transcriptOnly
+                ? `${count} / ${focusLimit}`
+                : count}
           </span>
         </div>
       </header>
@@ -690,11 +698,10 @@ export default function ConsumptionQueueColumn({
         </div>
       )}
       {isLoading && items.length === 0 ? (
-        <div className={styles.queueLoading} role="status">
-          <span />
-          <span />
-          <span />
-          正在加载 {presentation.label}…
+        <div className={styles.queueItems} aria-hidden="true">
+          {[0, 1, 2].map((index) => (
+            <QueueCardSkeleton key={index} />
+          ))}
         </div>
       ) : items.length === 0 && !error ? (
         <div
@@ -738,5 +745,28 @@ export default function ConsumptionQueueColumn({
         </p>
       )}
     </section>
+  );
+}
+
+
+// #714：队列卡片等待骨架——与 ConsumptionCard 同结构（封面、播客行、
+// 标题、元信息、状态脚注），静态短线示意未知内容；数量与状态以真实
+// 数据为准。提示由页面级单一节点负责，不在每列重复播报。
+function QueueCardSkeleton() {
+  return (
+    <article className={`${styles.card} ${styles.cardSkeleton}`}>
+      <span className={styles.cardMain}>
+        <span className={styles.coverFrameSkeleton} />
+        <span className={styles.cardCopy}>
+          <span className="editorial-skeleton-note is-queue-podcast" />
+          <span className="editorial-skeleton-line is-queue-title" />
+          <span className="editorial-skeleton-note is-queue-meta" />
+        </span>
+      </span>
+      <span className={styles.cardFooter}>
+        <span className="editorial-skeleton-note is-queue-status" />
+        <span className="editorial-skeleton-note is-queue-action" />
+      </span>
+    </article>
   );
 }

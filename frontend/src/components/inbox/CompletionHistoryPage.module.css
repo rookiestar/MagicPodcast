@@ -156,11 +156,30 @@
 }
 
 .loadingRow {
+  /* #714：静态等待行——浅色洗底 + 标题/说明两级短线，不做循环动效。 */
   height: 62px;
   border-bottom: 1px solid var(--rule);
   background: linear-gradient(90deg, #28231e06, #28231e10, #28231e06);
-  background-size: 200% 100%;
-  animation: historyPulse 1.1s ease-in-out infinite;
+}
+
+.loadingRow::before {
+  content: "";
+  display: block;
+  width: 42%;
+  height: 13px;
+  margin: 14px 0 0 16px;
+  border-radius: 3px;
+  background: var(--editorial-skeleton-strong);
+}
+
+.loadingRow::after {
+  content: "";
+  display: block;
+  width: 68%;
+  height: 8px;
+  margin: 8px 0 0 16px;
+  border-radius: 3px;
+  background: var(--editorial-skeleton-soft);
 }
 
 .groupHeader {
@@ -423,10 +442,6 @@
   border: 0;
 }
 
-@keyframes historyPulse {
-  from { background-position: 200% 0; }
-  to { background-position: -200% 0; }
-}
 
 @media (max-width: 767px) {
   .page {

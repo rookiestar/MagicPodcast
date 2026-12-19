@@ -52,6 +52,8 @@ import type { EpisodeCopilotProfileID } from "@/types/episodeCopilot";
 import ConsumptionDetailPanel from "./ConsumptionDetailPanel";
 import { useCompletionUndo } from "./CompletionUndoProvider";
 import ConsumptionQueueColumn from "./ConsumptionQueueColumn";
+import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
+import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
 import FocusLimitDialog from "./FocusLimitDialog";
 import {
   queueCollisionDetection,
@@ -1271,11 +1273,21 @@ export default function InboxPageClient() {
       const state = queues[queue];
       const transcribed = state.items.filter((item) => item.has_transcript);
       const items = transcriptOnly ? transcribed : state.items;
-      const count = transcriptOnly || queue === "done"
-        ? items.length
-        : (summary?.counts[queue] ?? items.length);
+      // #714：首批读取期间数量未知——显示「—」而不是把空列表当成 0；
+      // 已有数据或总数同步后沿用原口径（总数优先，退回已加载条数）。
+      const countKnown = state.items.length > 0 || state.revision !== null ||
+        (queue !== "done" && !transcriptOnly && summary != null);
+      const count = countKnown
+        ? (transcriptOnly || queue === "done"
+          ? items.length
+          : (summary?.counts[queue] ?? items.length))
+        : null;
       return { queue, state, items, count, transcribedCount: transcribed.length };
     }), [queues, summary, transcriptOnly]);
+  const anyQueueLoading = CONSUMPTION_QUEUES.some(
+    (queue) => queues[queue].isLoading && queues[queue].items.length === 0 && !queues[queue].error,
+  );
+  const queueHintReady = useEditorialLoadingHint(anyQueueLoading);
   const transcribedCount = queueViews.every(({ state }) => state.revision !== null && !state.error)
     ? queueViews.reduce((total, view) => total + view.transcribedCount, 0)
     : null;
@@ -1343,6 +1355,11 @@ export default function InboxPageClient() {
             disabled={activeDrag !== null}
             onChange={transcript => updateQuery({ transcript }, true)}
           />
+          {anyQueueLoading && queueHintReady && (
+            <span className={styles.queueGlobalHint} role="status">
+              <EditorialLoadingHint>正在读取队列…</EditorialLoadingHint>
+            </span>
+          )}
         </div>
         <nav className={styles.mobileQueueNav} aria-label="行动队列切换">
           {queueViews.map(({ queue, count }) => (
@@ -1355,7 +1372,7 @@ export default function InboxPageClient() {
               onClick={() => selectMobileQueue(queue)}
             >
               <span>{QUEUE_PRESENTATION[queue].label}</span>
-              <small>{count}</small>
+              <small>{count == null ? "—" : count}</small>
             </button>
           ))}
         </nav>
