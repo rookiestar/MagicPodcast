@@ -5,6 +5,8 @@ import { IconFileImport } from "@tabler/icons-react";
 import Link from "next/link";
 import { useTags } from "@/hooks/useTagSWR";
 import { usePodcastListInfinite } from "@/hooks/usePodcastSWR";
+import { useEditorialLoadingStage } from "@/hooks/useEditorialLoadingStage";
+import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
 import { positiveID, singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
 import { useUrlState } from "@/hooks/useUrlState";
 import PageLayout from "@/components/layout/PageLayout";
@@ -95,7 +97,7 @@ export default function PodcastsContent({ headingFontClassName = "", initialPage
     [sortBy, selectedTagIds],
   );
 
-  const { tags: allTags } = useTags();
+  const { tags: allTags, isLoading: tagsLoading } = useTags();
   const tags = getPodcastTagsWithPodcasts(allTags);
 
   const {
@@ -189,6 +191,19 @@ export default function PodcastsContent({ headingFontClassName = "", initialPage
   );
   const errorMessage = getPodcastListErrorMessage(error);
 
+  // #714：首次读取期间在描述位预留一行，约 1 秒后补「正在读取节目…」；
+  // 数据到齐后同一信息位直接换成真实数量，标题与首行封面不因此移动。
+  const firstLoadWaiting = isLoading && podcasts.length === 0 && !isError;
+  const { hintReady: firstLoadHintReady } = useEditorialLoadingStage(
+    firstLoadWaiting,
+    `${subscriptionFilter}:${sortBy}:${selectedTagIds.join(",")}`,
+  );
+  const toolbarDescription = firstLoadWaiting
+    ? firstLoadHintReady
+      ? <EditorialLoadingHint>正在读取节目…</EditorialLoadingHint>
+      : "\u00A0"
+    : listDescription;
+
   return (
     <PageLayout
       rootClassName={`editorial-page-shell podcast-library-shell ${headingFontClassName}`}
@@ -196,8 +211,8 @@ export default function PodcastsContent({ headingFontClassName = "", initialPage
       onSearchClick={openSearch}
       toolbar={{
         title: "我的播客",
-        description: listDescription,
-        mobileDescription: listDescription,
+        description: toolbarDescription,
+        mobileDescription: toolbarDescription,
         rightContent: (
           <div className="podcast-toolbar-actions">
             <div
@@ -246,6 +261,7 @@ export default function PodcastsContent({ headingFontClassName = "", initialPage
         selectedTagIds={selectedTagIds}
         hasMoreTags={hasMoreTags}
         showAllTags={showAllTags}
+        pending={tagsLoading}
         onTagToggle={handleTagToggle}
         onShowAllTagsChange={setShowAllTags}
       />

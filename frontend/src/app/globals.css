@@ -17,6 +17,11 @@
     --editorial-field-focus: #594f43;
     --editorial-focus: #1768d0;
     --editorial-paper-wash: linear-gradient(rgba(248, 245, 237, 0.8), rgba(248, 245, 237, 0.8));
+    /* #714 加载体验：骨架两级沙色与封面占位底色（静态，不随动效变化）。 */
+    --editorial-skeleton-strong: #e2d3ba;
+    --editorial-skeleton-soft: #ebe1cd;
+    --editorial-skeleton-cover: #e7dbc6;
+    --editorial-skeleton-ring: rgba(186, 169, 141, 0.32);
     --page-gutter: 16px;
     --app-navbar-offset: 0px;
     --app-mobile-nav-height: 60px;
@@ -341,6 +346,26 @@
   .podcast-library-filter-actions svg {
     width: 16px;
     height: 16px;
+  }
+
+  /* #714：标签未到达时按默认折叠布局预留一行标签的位置（与当前
+     验收数据集的折叠高度相符）；标签到达后原位补齐，确认无标签或
+     标签折行增减时按真实内容收回/撑开（另测场景）。 */
+  .podcast-library-filters.is-pending .podcast-library-filter-list {
+    min-height: 44px;
+  }
+
+  .podcast-library-filter-tag.is-skeleton {
+    pointer-events: none;
+  }
+
+  .podcast-library-filter-tag.is-skeleton .podcast-library-filter-chip {
+    border-color: var(--editorial-rule);
+  }
+
+  .podcast-library-filter-tag.is-skeleton .editorial-skeleton-note {
+    height: 9px;
+    background: var(--editorial-skeleton-soft);
   }
 
   .podcast-sort-desktop {
@@ -677,6 +702,85 @@
 
   .podcast-library-card-mobile-meta {
     display: none;
+  }
+
+  /* #714：等待中的播客卡片骨架与完成态共用同一套 DOM 与几何。
+     is-skeleton 只负责：去指针、填充沙色占位、桌面大封面加极淡唱片纹。 */
+  .podcast-library-card.is-skeleton {
+    pointer-events: none;
+    cursor: default;
+  }
+
+  .podcast-library-card.is-skeleton .podcast-library-card-cover {
+    background: var(--editorial-skeleton-cover);
+  }
+
+  @media (min-width: 768px) {
+    .podcast-library-card.is-skeleton .podcast-library-card-cover {
+      background:
+        radial-gradient(circle at 50% 50%, var(--editorial-skeleton-ring) 0 7px, transparent 8px),
+        repeating-radial-gradient(
+          circle at 50% 50%,
+          transparent 0 12px,
+          var(--editorial-skeleton-ring) 12px 14px,
+          transparent 14px 27px
+        ),
+        var(--editorial-skeleton-cover);
+    }
+  }
+
+  .podcast-library-card.is-skeleton .podcast-library-card-copy {
+    justify-content: flex-start;
+  }
+
+  /* 行内各短线用外边距补足真实文字的行盒高度，使骨架行高与完成态一致。 */
+  .podcast-library-card.is-skeleton .editorial-skeleton-line.is-card-title {
+    height: 14px;
+    width: min(64%, 210px);
+    margin: 3px 0;
+  }
+
+  .podcast-library-card.is-skeleton .editorial-skeleton-note.is-card-author {
+    width: 46%;
+    margin: 4px 0;
+  }
+
+  .podcast-library-card.is-skeleton .editorial-skeleton-note.is-card-desc {
+    width: 94%;
+    margin: 6px 0;
+  }
+
+  .podcast-library-card.is-skeleton .editorial-skeleton-note.is-card-desc.is-short {
+    width: 62%;
+  }
+
+  .podcast-library-card-skeleton-tags {
+    display: flex;
+    gap: 6px;
+    margin-top: auto;
+    padding-top: 6px;
+  }
+
+  .podcast-library-card-skeleton-tags .editorial-skeleton-chip {
+    height: 22px;
+    border-radius: 4px;
+    background: var(--editorial-skeleton-soft);
+  }
+
+  .podcast-library-card.is-skeleton .podcast-library-card-footer {
+    border-top-color: var(--editorial-skeleton-soft);
+    color: transparent;
+  }
+
+  .podcast-library-card.is-skeleton .podcast-library-card-footer .editorial-skeleton-note {
+    width: 52px;
+  }
+
+  /* 手机骨架行数收在首屏内；桌面保持两行卡片网格。 */
+  @media (max-width: 639px) {
+    .podcast-library-skeleton-grid > :nth-child(n + 6) {
+      display: none;
+    }
   }
 
   .podcast-detail-content {
@@ -2662,6 +2766,14 @@
     background: rgba(239, 229, 211, 0.94);
   }
 
+  .discovery-list-section > .discovery-refresh-notice {
+    width: auto;
+    min-height: 0;
+    gap: 10px;
+    padding: 6px 12px;
+    white-space: nowrap;
+  }
+
   .discovery-refresh-notice.is-stale,
   .discovery-load-notice.is-error {
     color: #7c2d22;
@@ -3613,137 +3725,67 @@
     min-height: calc(100vh - 64px);
   }
 
-  .discovery-loading-header {
-    min-height: 62px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 20px;
-    border-bottom: 3px solid #171717;
-  }
-
-  .discovery-loading-workspace {
-    display: grid;
-    grid-template-columns: minmax(320px, 3fr) minmax(400px, 2fr);
-    gap: 18px;
-    margin-top: 18px;
-  }
-
-  .discovery-loading-list,
-  .discovery-loading-preview {
-    border: 1px solid #8c8275;
-    background: rgba(247, 241, 229, 0.82);
-  }
-
-  .discovery-loading-list {
-    padding: 16px;
-  }
-
-  .discovery-loading-preview {
-    display: grid;
-    align-content: start;
-    gap: 16px;
-    padding: 20px;
-  }
-
-  .discovery-loading-row,
-  .discovery-loading-preview-title {
-    display: grid;
-    align-items: center;
-    gap: 14px;
-  }
-
-  .discovery-loading-row {
-    grid-template-columns: 24px 68px minmax(0, 1fr);
-    min-height: 112px;
-    border-bottom: 1px solid #d2c8ba;
-  }
-
-  .discovery-loading-preview-title {
-    grid-template-columns: 88px minmax(0, 1fr);
-    padding: 14px 0;
-    border-block: 1px solid #d2c8ba;
-  }
-
-  .discovery-loading-copy {
-    display: grid;
-    gap: 9px;
-  }
-
+  /* #714：等待期间沿用完成态的列表结构，仅用浅色轮廓示意未知内容。
+     骨架静态、不循环扫光；同一版式贯穿等待与完成两个阶段。 */
   .discovery-skeleton-block {
     min-height: 12px;
     display: block;
-    background: linear-gradient(
-      90deg,
-      rgba(185, 173, 156, 0.46) 20%,
-      rgba(222, 211, 193, 0.8) 50%,
-      rgba(185, 173, 156, 0.46) 80%
-    );
-    background-size: 220% 100%;
-    animation: discovery-skeleton-shift 1.8s ease-in-out infinite;
+    border-radius: 3px;
+    background: var(--editorial-skeleton-strong);
   }
 
-  .discovery-skeleton-heading {
-    width: 150px;
-    min-height: 28px;
+  .discovery-candidate-card.is-skeleton,
+  .discovery-candidate.is-skeleton {
+    pointer-events: none;
   }
 
-  .discovery-skeleton-count {
-    width: 88px;
-    min-height: 42px;
+  .discovery-candidate.is-skeleton {
+    cursor: default;
+    background: transparent;
+    box-shadow: none;
   }
 
-  .discovery-skeleton-section {
-    width: 96px;
-    min-height: 18px;
-    margin-bottom: 10px;
+  .discovery-candidate.is-skeleton .discovery-list-cover {
+    background: var(--editorial-skeleton-cover);
+    box-shadow: none;
   }
 
-  .discovery-skeleton-index {
+  .discovery-candidate.is-skeleton .discovery-index .editorial-skeleton-note {
     width: 20px;
   }
 
-  .discovery-skeleton-cover {
-    width: 68px;
-    min-height: 68px;
+  .discovery-candidate-copy.is-skeleton {
+    display: grid;
+    align-content: center;
+    gap: 9px;
+    min-width: 0;
   }
 
-  .discovery-loading-preview .discovery-skeleton-cover {
-    width: 88px;
-    min-height: 88px;
+  .discovery-candidate-copy.is-skeleton .editorial-skeleton-line {
+    width: min(72%, 320px);
   }
 
-  .discovery-skeleton-block.is-short {
-    width: 34%;
+  .discovery-candidate-copy.is-skeleton .editorial-skeleton-note.is-wide {
+    width: min(92%, 420px);
   }
 
-  .discovery-skeleton-block.is-title {
-    width: 82%;
-    min-height: 20px;
+  .discovery-candidate-copy.is-skeleton .editorial-skeleton-note.is-half {
+    width: min(48%, 240px);
   }
 
-  .discovery-skeleton-block.is-body {
-    width: 100%;
+  .discovery-candidate-state.is-skeleton {
+    display: grid;
+    align-content: center;
+    justify-items: end;
+    gap: 8px;
   }
 
-  .discovery-skeleton-block.is-narrow {
-    width: 68%;
+  .discovery-candidate-state.is-skeleton .editorial-skeleton-note {
+    width: 20px;
   }
 
-  @keyframes discovery-skeleton-shift {
-    0% {
-      background-position: 100% 0;
-    }
-    100% {
-      background-position: -100% 0;
-    }
-  }
 
   @media (prefers-reduced-motion: reduce) {
-    .discovery-skeleton-block {
-      animation: none;
-    }
-
     .workflow-report-mobile-toggle svg {
       transition: none;
     }
@@ -3757,27 +3799,18 @@
       margin-inline: 16px;
     }
 
+    .discovery-list-section > .discovery-refresh-notice {
+      width: auto;
+      max-width: calc(100% - 20px);
+      margin-inline: 0;
+      white-space: normal;
+    }
+
     .discovery-refresh-notice button,
     .discovery-load-notice button {
       min-height: 44px;
     }
 
-    .discovery-loading-header {
-      min-height: 52px;
-    }
-
-    .discovery-loading-workspace {
-      display: block;
-      margin-top: 14px;
-    }
-
-    .discovery-loading-list {
-      display: none;
-    }
-
-    .discovery-loading-preview {
-      min-height: 420px;
-    }
 
     .discovery-desk {
       padding: 18px 16px 92px;
@@ -4761,6 +4794,62 @@ textarea.editorial-field {
 
 .editorial-loading-toolbar-main {
   flex: 1 1 260px;
+}
+
+/* ==== #714 加载体验：静态骨架基元与延迟提示 ==== */
+/* 标题短线 11–14px、说明短线 7–8px；宽度由使用处按终态疏密指定。
+   装饰占位：不可聚焦、不响应指针，读屏跳过（组件侧 aria-hidden）。 */
+.editorial-skeleton-line,
+.editorial-skeleton-note {
+  display: block;
+  flex: none;
+  border-radius: 3px;
+}
+
+.editorial-skeleton-line {
+  height: 13px;
+  background: var(--editorial-skeleton-strong);
+}
+
+.editorial-skeleton-note {
+  height: 8px;
+  background: var(--editorial-skeleton-soft);
+}
+
+.editorial-skeleton-cover {
+  display: block;
+  background: var(--editorial-skeleton-cover);
+}
+
+/* 延迟提示：小橙色声波 + 简短说明，出现在既有信息位。
+   文字按基线参与行盒（与真实文本同基线、同矩形），声波在行盒内
+   垂直居中——提示出现与替换都不改变所在行的高度与基线。 */
+.editorial-loading-hint {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: inherit;
+  white-space: nowrap;
+}
+
+.editorial-loading-wave {
+  width: 13px;
+  height: 11px;
+  flex: none;
+  align-self: center;
+  fill: #e96321;
+}
+
+/* 服务端直出的等待骨架：说明约 1s 后淡入（一次性显隐，非循环动效）。 */
+.editorial-loading-hint--deferred {
+  opacity: 0;
+  animation: editorial-hint-deferred-reveal 1ms linear 1s both;
+}
+
+@keyframes editorial-hint-deferred-reveal {
+  to {
+    opacity: 1;
+  }
 }
 
 .editorial-loading-block {
@@ -6770,6 +6859,83 @@ textarea.editorial-field {
   box-shadow: none;
 }
 
+/* #714：报告等待态与完成态同一版式——折叠态预留标题与操作行，
+   桌面（≥768）另预留报告开头，篇幅随后按真实长度自然撑开。 */
+.discovery-stream > .workflow-report-workbench.is-skeleton {
+  pointer-events: none;
+}
+
+.discovery-stream .workflow-report-workbench.is-skeleton .is-mock {
+  pointer-events: none;
+}
+
+/* 提示的两端互斥：桌面提示放在操作行开头，手机提示占用
+   「展开报告」的盒位（宽度与真实按钮一致，折行行为同步）。 */
+.discovery-stream .workflow-report-skeleton-hint.is-desktop-hint {
+  color: #5f574e;
+  font: 500 13px/1.55 var(--font-body);
+}
+
+@media (max-width: 900px) {
+  .discovery-stream .workflow-report-skeleton-hint.is-desktop-hint {
+    display: none;
+  }
+}
+
+.discovery-stream .workflow-report-workbench.is-skeleton .workflow-report-header-actions {
+  min-height: 44px;
+}
+
+.discovery-stream .workflow-report-workbench.is-skeleton .editorial-loading-hint {
+  color: #5f574e;
+  font: 500 13px/1.55 var(--font-body);
+}
+
+.workflow-report-workbench.is-skeleton .workflow-report-skeleton-title {
+  height: 28px;
+  width: min(52%, 300px);
+  margin: 10px 0 10px;
+}
+
+.workflow-report-workbench.is-skeleton .workflow-report-skeleton-meta {
+  width: min(38%, 220px);
+  margin: 8px 0 6px;
+}
+
+.workflow-report-workbench.is-skeleton .workflow-report-skeleton-body {
+  display: grid;
+  gap: 12px;
+  padding: 14px 0 2px;
+}
+
+.workflow-report-workbench.is-skeleton .workflow-report-skeleton-episode {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  gap: 12px;
+  align-items: center;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--editorial-rule);
+}
+
+.workflow-report-workbench.is-skeleton .workflow-report-skeleton-episode .discovery-list-cover.is-skeleton {
+  width: 54px;
+  height: 54px;
+}
+
+.workflow-report-workbench.is-skeleton .workflow-report-skeleton-episode-copy {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.workflow-report-workbench.is-skeleton .workflow-report-skeleton-episode-copy .editorial-skeleton-line {
+  width: min(66%, 360px);
+}
+
+.workflow-report-workbench.is-skeleton .workflow-report-skeleton-episode-copy .editorial-skeleton-note.is-wide {
+  width: min(88%, 480px);
+}
+
 .workflow-report-continue {
   --editorial-quiet-ink: #98411d;
   margin: 4px 0 0 -8px;
@@ -6779,7 +6945,22 @@ textarea.editorial-field {
   transform: rotate(180deg);
 }
 
-.discovery-stream > .discovery-refresh-notice,
+/* #714：刷新轻提示改为列表区右上角的浮动胶囊，出现与消失不再
+   挤动「最近更新」标题与列表（关键位置不因提示位移）。 */
+.discovery-list-section > .discovery-refresh-notice {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 3;
+  width: auto;
+  max-width: min(92%, 560px);
+  margin: 0;
+  padding: 6px 12px;
+  border: 1px solid #b7ad9f;
+  border-radius: 4px;
+  box-shadow: 0 3px 14px rgba(23, 23, 23, 0.14);
+}
+
 .discovery-stream > .discovery-load-notice {
   width: 100%;
   margin: -16px 0 0;
@@ -6788,6 +6969,7 @@ textarea.editorial-field {
 
 .discovery-list-section {
   min-width: 0;
+  position: relative;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -7222,24 +7404,6 @@ textarea.editorial-field {
   display: none;
 }
 
-.discovery-page-skeleton .discovery-loading-list {
-  padding: 0 14px 16px;
-}
-
-.discovery-page-skeleton .discovery-loading-header {
-  min-height: 68px;
-  border-bottom: 2px solid #171717;
-}
-
-.discovery-page-skeleton .discovery-loading-workspace {
-  display: block;
-  margin-top: 0;
-}
-
-.discovery-page-skeleton .discovery-loading-row {
-  grid-template-columns: 24px 68px minmax(0, 1fr);
-}
-
 @media (max-width: 1100px) and (min-width: 901px) {
   .discovery-desk.discovery-unified-layout {
     gap: 22px;
@@ -7353,6 +7517,12 @@ textarea.editorial-field {
   .discovery-stream
     > .workflow-report-workbench[data-mobile-expanded="false"]
     .workflow-report-preview {
+    display: none;
+  }
+
+  .discovery-stream
+    > .workflow-report-workbench.is-skeleton
+    .workflow-report-skeleton-preview {
     display: none;
   }
 
@@ -7518,17 +7688,6 @@ textarea.editorial-field {
     border: 0;
   }
 
-  .discovery-page-skeleton .discovery-loading-list {
-    display: block;
-  }
-
-  .discovery-page-skeleton .discovery-loading-row {
-    grid-template-columns: 58px minmax(0, 1fr);
-  }
-
-  .discovery-page-skeleton .discovery-skeleton-index {
-    display: none;
-  }
 }
 
 @media (max-width: 360px) {

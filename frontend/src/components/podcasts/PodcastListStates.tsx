@@ -24,16 +24,21 @@ export function PodcastListErrorState({
 }
 
 interface PodcastListLoadingGridProps {
-  isMobile: boolean;
+  isMobile?: boolean;
 }
 
+// #714：等待期间沿用完成态的网格与卡片几何；手机上超出首屏的占位行
+// 由 CSS 收起（.podcast-library-skeleton-grid），避免铺满整页。
 export function PodcastListLoadingGrid({
   isMobile,
 }: PodcastListLoadingGridProps) {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 md:gap-4 lg:gap-6">
+    <div
+      className="podcast-library-skeleton-grid grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 md:gap-4 lg:gap-6"
+      aria-hidden="true"
+    >
       {Array.from({ length: 10 }).map((_, index) => (
-        <PodcastCardSkeleton key={index} isMobile={isMobile} />
+        <PodcastCardSkeleton key={index} index={index} />
       ))}
     </div>
   );
