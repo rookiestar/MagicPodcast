@@ -16,7 +16,7 @@
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "jsx": "preserve",
+    "jsx": "react-jsx",
     "incremental": true,
     "plugins": [
       {
@@ -44,7 +44,8 @@
     ".next-release-20260712T123309Z-177cc7e-94802/types/**/*.ts",
     ".next-release-20260712T134313Z-177cc7e-9029/types/**/*.ts",
     ".next-release-20260712T153056Z-177cc7e-41481/types/**/*.ts",
-    ".next-release-20260712T153056Z-177cc7e-41481/dev/types/**/*.ts"
+    ".next-release-20260712T153056Z-177cc7e-41481/dev/types/**/*.ts",
+    ".next/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

@@ -34,6 +34,7 @@ func normalizeMinutesSummary(raw string) (string, error) {
 
 func normalizeTranscript(
 	raw string,
+	parseCompat bool,
 ) (string, []TranscriptSegment, error) {
 	text := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
 	if text == "" {
@@ -43,13 +44,14 @@ func normalizeTranscript(
 			false,
 		)
 	}
-	segments, err := parseTranscriptSegments(text)
+	segments, err := parseTranscriptSegments(text, parseCompat)
 	if err != nil {
-		return "", nil, NewAdapterError(
-			transcriptTimelineInvalidCode,
-			"Feishu transcript timestamps could not be parsed; inspect the Minute transcript format",
-			false,
-		)
+		message := "Feishu transcript timestamps could not be parsed; inspect the Minute transcript format"
+		if parseCompat {
+			message = "Feishu transcript 排版无法明确区分（逐字稿时间轴解析失败）；" +
+				"可从已有妙记重新同步，排版修正后即可读取，不会重复上传。"
+		}
+		return "", nil, NewAdapterError(transcriptTimelineInvalidCode, message, false)
 	}
 	if !strings.HasPrefix(text, "#") {
 		text = "# 逐字稿\n\n" + text
@@ -57,7 +59,7 @@ func normalizeTranscript(
 	return text + "\n", segments, nil
 }
 
-func parseTranscriptSegments(raw string) ([]TranscriptSegment, error) {
+func parseTranscriptSegments(raw string, parseCompat bool) ([]TranscriptSegment, error) {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	segments := make([]TranscriptSegment, 0)
 	var (
@@ -87,11 +89,25 @@ func parseTranscriptSegments(raw string) ([]TranscriptSegment, error) {
 		return nil
 	}
 
+	// matchHeader 统一头部匹配：严格模式只认补零格式；兼容模式先归一已知
+	// 变体（单位数时/分），命中后按同一规则处理。
+	matchHeader := func(trimmed string) []string {
+		if match := transcriptSegmentHeaderPattern.FindStringSubmatch(trimmed); len(match) == 3 {
+			return match
+		}
+		if !parseCompat {
+			return nil
+		}
+		if match := transcriptSegmentHeaderCompatPattern.FindStringSubmatch(trimmed); len(match) == 3 {
+			normalized := normalizeClockVariant(match[2])
+			return []string{trimmed, strings.TrimSpace(match[1]), normalized}
+		}
+		return nil
+	}
+
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		match := transcriptSegmentHeaderPattern.FindStringSubmatch(trimmed)
-		// Minutes separates speaker blocks with a blank line. Restricting
-		// headers to block boundaries keeps spoken lines ending in times intact.
+		match := matchHeader(trimmed)
 		if len(match) == 3 && (speaker == "" || previousLineBlank) {
 			if speaker == "" && !validTranscriptPreamble(preamble) {
 				return nil, fmt.Errorf("transcript preamble is invalid")
@@ -112,6 +128,33 @@ func parseTranscriptSegments(raw string) ([]TranscriptSegment, error) {
 			previousLineBlank = false
 			continue
 		}
+		// #672 兼容路径：缺空行但边界明确可读——行形似头部、当前块已有正文、
+		// 候选是短名称且与当前不同、时间严格递增，才允许无空行开新块。
+		// 形似头部但同名（缺空行的同名续块）或名称像正文且时间不前进：
+		// 前者无法归属说话人（歧义，停止发布）；后者按正文处理（安全侧，
+		// 与旧行为一致，不误切）。
+		if len(match) == 3 && parseCompat && speaker != "" && len(body) > 0 {
+			candidate := strings.TrimSpace(match[1])
+			parsedStart, parseErr := parseRelativeTimestampMS(match[2])
+			if candidate == speaker {
+				return nil, fmt.Errorf(
+					"transcript line %d repeats speaker %q without a blank line; attribution is ambiguous",
+					len(segments)+1, candidate,
+				)
+			}
+			if parseErr == nil &&
+				looksLikeSpeakerName(candidate) &&
+				parsedStart > startMS {
+				if err := flush(); err != nil {
+					return nil, err
+				}
+				speaker = candidate
+				startMS = parsedStart
+				body = body[:0]
+				previousLineBlank = false
+				continue
+			}
+		}
 		if speaker == "" {
 			preamble = append(preamble, line)
 			previousLineBlank = trimmed == ""
@@ -127,6 +170,65 @@ func parseTranscriptSegments(raw string) ([]TranscriptSegment, error) {
 		return nil, fmt.Errorf("transcript has no timestamped segments")
 	}
 	return segments, nil
+}
+
+// maxCompatHeaderSpeakerRunes 限制「无空行新块」的说话人长度：真实姓名远短
+// 于正文句子。另需当前块已有正文（刚换块后的首行时间结尾是正文特征）。
+//
+// looksLikeSpeakerName 的判据（#672 评审修正）：真实说话人名称不含句读，
+// 也不以常见句首词开头——防止把「我们约在 00:30」这类以时间结尾的正文句
+// 误判为新说话人区块。
+
+var compatSpeakerStopPrefixes = []string{
+	"我们", "他们", "她们", "那么", "所以", "但是", "然后", "如果",
+	"现在", "这个", "那个", "明天", "今天", "昨天", "比如", "其实",
+	"不过", "而且", "接着", "最后", "首先", "另外", "就是", "还有",
+}
+
+// looksLikeSpeakerName 判定候选是否像真实说话人名称。
+func looksLikeSpeakerName(candidate string) bool {
+	if candidate == "" || len([]rune(candidate)) > maxCompatHeaderSpeakerRunes {
+		return false
+	}
+	for _, r := range candidate {
+		switch {
+		case r == '，' || r == '。' || r == '！' || r == '？' || r == '；' ||
+			r == '：' || r == '、' || r == '「' || r == '」' || r == '（' || r == '）':
+			return false
+		case r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z':
+			// 英文字母允许（如 "Alex Chen"）。
+			return false
+		}
+	}
+	for _, prefix := range compatSpeakerStopPrefixes {
+		if strings.HasPrefix(candidate, prefix) {
+			return false
+		}
+	}
+	return true
+}
+const maxCompatHeaderSpeakerRunes = 30
+
+// transcriptSegmentHeaderCompatPattern 兼容单位数时/分的已知变体
+// （如 "0:32"、"1:02:03"），正文行不受影响（时间必须在行尾）。
+var transcriptSegmentHeaderCompatPattern = regexp.MustCompile(
+	`^(.+?)\s+((?:\d{1,3}:)?\d{1,2}:\d{1,2}(?:\.\d{1,9})?)$`,
+)
+
+// normalizeClockVariant 把单位数时段补零为标准补零格式。
+func normalizeClockVariant(value string) string {
+	parts := strings.SplitN(value, ".", 2)
+	clock := strings.Split(parts[0], ":")
+	for i := range clock {
+		if len(clock[i]) == 1 {
+			clock[i] = "0" + clock[i]
+		}
+	}
+	normalized := strings.Join(clock, ":")
+	if len(parts) == 2 {
+		normalized += "." + parts[1]
+	}
+	return normalized
 }
 
 func validTranscriptPreamble(lines []string) bool {

@@ -1,0 +1,36 @@
+[
+ {
+  "name": "s6-control-music-tail",
+  "risk": "R6",
+  "kind": "control",
+  "url": "http://audio666.local/a/base-30.024s.mp3",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-music-tail.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "completed",
+   "feishuUploads": 1
+  },
+  "note": "16388 对照：末段起点距片尾较远（22s 片尾余量，音乐/静音特征）——不因时间差单独拒绝"
+ },
+ {
+  "name": "s6-beyond-audio-blocked",
+  "risk": "R6",
+  "kind": "negative",
+  "url": "http://audio666.local/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-beyond-audio.txt",
+  "action": "start",
+  "expectNew": {
+   "terminal": "failed",
+   "errorCode": "transcript_timeline_out_of_range",
+   "feishuUploads": 1,
+   "artifactSwitches": 0
+  },
+  "note": "15:00 时间戳超出 10s 音频：阻止发布（基线时照常发布——风险本体）"
+ }
+]

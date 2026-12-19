@@ -1,0 +1,113 @@
+[
+ {
+  "name": "d1-strict-ct-none",
+  "risk": "回退-R1",
+  "url": "http://audio666.local/a/base-30.024s.mp3?ct=none",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-music-tail.txt",
+  "action": "start",
+  "expectOld": {
+   "terminal": "failed",
+   "errorCode": "audio_content_type_invalid",
+   "downloads": 1,
+   "feishuUploads": 0
+  },
+  "note": "回退后：来源兼容关闭 → 缺 Content-Type 恢复严格拒绝（R1 旧行为）"
+ },
+ {
+  "name": "d2-strict-noext",
+  "risk": "回退-R2",
+  "url": "http://audio666.local/a/noext-normal-10s",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-standard-short.txt",
+  "action": "start",
+  "expectOld": {
+   "enqueueRejected": true,
+   "errorCode": "audio_format_unsupported",
+   "downloads": 0,
+   "feishuUploads": 0
+  },
+  "note": "回退后：无后缀地址恢复入队即拒（R2 旧行为）"
+ },
+ {
+  "name": "d3-strict-decodefail",
+  "risk": "回退-R4",
+  "url": "http://audio666.local/a/random-bytes.mp3",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard-short.txt",
+  "action": "start",
+  "expectOld": {
+   "terminal": "failed",
+   "errorCode": "audio_decode_failed",
+   "downloads": 1,
+   "feishuUploads": 0
+  },
+  "note": "回退后：解码失败不自动重取（缓存保留，downloads=1）"
+ },
+ {
+  "name": "d4-strict-missing-blank",
+  "risk": "回退-R6",
+  "url": "http://audio666.local/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-missing-blank-short.txt",
+  "action": "start",
+  "expectOld": {
+   "terminal": "completed",
+   "feishuUploads": 1,
+   "transcriptSegments": [
+    "主持人"
+   ]
+  },
+  "note": "回退后：解析兼容关闭 → 缺空行合并为单段（旧行为，说话人归并）"
+ },
+ {
+  "name": "d5-integrity-kept",
+  "risk": "回退-完整性",
+  "url": "http://audio666.local/a/normal-10s.m4a",
+  "declaredDuration": 10,
+  "enclosureType": "audio/mp4",
+  "queue": "focus",
+  "transcript": "r6-beyond-audio.txt",
+  "action": "start",
+  "expectOld": {
+   "terminal": "failed",
+   "errorCode": "transcript_timeline_out_of_range",
+   "feishuUploads": 1,
+   "artifactSwitches": 0
+  },
+  "note": "回退后完整性保护保留：时间轴越界仍阻止发布（不随兼容开关关闭）"
+ },
+ {
+  "name": "d6-unknown-result-kept",
+  "risk": "回退-未知结果",
+  "url": "http://audio666.local/a/base-30.024s.mp3",
+  "declaredDuration": 30,
+  "enclosureType": "audio/mpeg",
+  "queue": "focus",
+  "transcript": "r6-standard.txt",
+  "action": "cancel-while-writing",
+  "stubScenario": {
+   "failRules": [
+    {
+     "op": "drive+upload",
+     "nth": 1,
+     "mode": "hang:30"
+    }
+   ]
+  },
+  "expectOld": {
+   "terminal": "failed",
+   "errorCode": "lark_drive_result_unknown",
+   "feishuWritesCompleted": 0
+  },
+  "note": "回退后未知结果保护保留：上传挂起期间取消 → fail-closed result_unknown，零已确认写入"
+ }
+]
