@@ -1,11 +1,13 @@
 package airouting
 
 import (
+	"strings"
+	"testing"
+	"time"
+
 	"github.com/stretchr/testify/require"
 	"magicpodcast/internal/aibudget"
 	"magicpodcast/internal/codexruntime"
-	"testing"
-	"time"
 )
 
 func TestControlledTrial(t *testing.T) {
@@ -101,4 +103,22 @@ func TestControlledTrial(t *testing.T) {
 	r.Ledger.TrialKey = "rotated"
 	_, ok = FromContext(live.Bind(ctx, "rotated"))
 	require.False(t, ok)
+}
+
+func TestValidGrantKeyShape(t *testing.T) {
+	cases := map[string]bool{
+		"sk-proj-" + strings.Repeat("a", 150): true,
+		"sk-svcacct-" + strings.Repeat("b", 150): true,
+		"sk-proj-short":                          false,
+		"sk-svcacct-short":                       false,
+		"sk-None-" + strings.Repeat("c", 150):    false,
+		"sk-" + strings.Repeat("d", 150):         false,
+		"":                                       false,
+		"sk-proj-" + strings.Repeat("a", 40) + " bad": false,
+	}
+	for key, want := range cases {
+		if got := validGrantKeyShape(key); got != want {
+			t.Fatalf("validGrantKeyShape(%q) = %v, want %v", key[:16]+"…", got, want)
+		}
+	}
 }

@@ -22,6 +22,16 @@ type Live struct {
 	WorkRoot string
 }
 
+// validGrantKeyShape 报告赠额密钥的形态是否可接受：项目密钥（sk-proj-）与
+// 服务账号密钥（sk-svcacct-）均为项目作用域，花费限额跟随 GRANT_* 指向的
+// 项目；其余 sk- 形态（含遗留 org key）、过短或含空白的值一律拒绝。
+func validGrantKeyShape(key string) bool {
+	if !strings.HasPrefix(key, "sk-proj-") && !strings.HasPrefix(key, "sk-svcacct-") {
+		return false
+	}
+	return len(key) >= 30 && !strings.ContainsAny(key, " \r\n\t")
+}
+
 func projectKey() string {
 	if key, ok := os.LookupEnv("MAGICPODCAST_GRANT_API_KEY"); ok {
 		return strings.TrimSpace(key)
@@ -48,7 +58,7 @@ func NewLive(db *gorm.DB, runtime codexruntime.Runtime, root, proxy string) *Liv
 		return nil
 	}
 	key := projectKey()
-	if !strings.HasPrefix(key, "sk-proj-") || len(key) < 30 || strings.ContainsAny(key, " \r\n\t") {
+	if !validGrantKeyShape(key) {
 		return nil
 	}
 	l.TrialKey = fmt.Sprintf("%x", sha256.Sum256([]byte("trial-v2\x00"+l.Org+"\x00"+l.Project+"\x00"+key)))
