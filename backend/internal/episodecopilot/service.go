@@ -353,6 +353,9 @@ func (s *Service) run(
 			}
 			return nil
 		}
+		var release func()
+		ctx, release = s.prepareComparison(ctx, request)
+		defer release()
 		var retrieved personaLibrary
 		retrieved, librarySufficient, librarySearchError = s.searchLibrary(ctx, request, personaPerson, publishEvidence)
 		library, comparisonAnswer = retrieved.Result, retrieved.preparedAnswer
@@ -434,34 +437,42 @@ func (s *Service) run(
 			ModelProfile: codexruntime.ModelProfileID(request.ProfileID), ToolRestriction: &codexruntime.ToolRestriction{Allowed: []codexruntime.ToolCapability{}}}
 	}
 	var pending codexruntime.ExecutionID
-	var starting chan codexruntime.ExecutionID
+	var created time.Time
+	type draftStartResult struct {
+		acquired bool
+		snapshot codexruntime.ExecutionSnapshot
+		err      error
+	}
+	var starting chan draftStartResult
+	var draftErr error
 	var stopStartup context.CancelFunc
+	var acquired bool
 	if eligibleDraft {
-		select {
-		case s.comparisonDraft <- struct{}{}:
-			defer func() { <-s.comparisonDraft }()
-			// CreateExecution waits until the runtime is ready. Start both
-			// preflights together, keeping all output private until coverage
-			// passes. Only the owner consumes or cancels the returned ID.
-			draftCtx, cancel := context.WithCancel(ctx)
-			stopStartup = cancel
-			defer cancel()
-			starting = make(chan codexruntime.ExecutionID, 1)
-			draft := answerRequest(researchResult{Limitations: []string{libraryOnlyLimitation}}, true)
-			go func(ready chan<- codexruntime.ExecutionID) {
-				first, err := s.runtime.CreateExecution(draftCtx, draft)
-				if err != nil {
-					ready <- ""
-					return
-				}
-				ready <- first.ID
-			}(starting)
-		default: // Another reader already has an overlapping answer.
-		}
+		draftCtx, cancel := context.WithCancel(ctx)
+		stopStartup = cancel
+		defer cancel()
+		// discardDraft joins the starter before the owner releases its slot.
+		defer func() {
+			if acquired {
+				<-s.comparisonDraft
+			}
+		}()
+		starting = make(chan draftStartResult, 1)
+		draft := answerRequest(researchResult{Limitations: []string{libraryOnlyLimitation}}, true)
+		go func(ready chan<- draftStartResult) {
+			if !s.acquireComparisonDraft(draftCtx) {
+				ready <- draftStartResult{}
+				return
+			}
+			first, err := s.startExecution(draftCtx, "draft", draft)
+			ready <- draftStartResult{snapshot: first, err: err, acquired: true}
+		}(starting)
 	}
 	joinDraft := func() {
 		if starting != nil {
-			pending = <-starting
+			start := <-starting
+			acquired = start.acquired
+			pending, created, draftErr = start.snapshot.ID, start.snapshot.CreatedAt, start.err
 			starting = nil
 		}
 	}
@@ -474,6 +485,8 @@ func (s *Service) run(
 			s.cancelExecution(pending)
 			pending = ""
 		}
+		// A later web answer is a different request with new evidence.
+		draftErr = nil
 	}
 	defer discardDraft()
 	var preparedAnswer string
@@ -808,12 +821,13 @@ func (s *Service) run(
 		}
 	} else {
 		joinDraft()
-		execution := pending
-		var err error
-		if execution == "" && !routed(ctx) {
+		// A failed preflight is not an unused draft slot. Never resubmit
+		// the same answer after joining a failed or ambiguous startup.
+		execution, err := pending, draftErr
+		if err == nil && execution == "" && !routed(ctx) {
 			var started codexruntime.ExecutionSnapshot
-			started, err = s.runtime.CreateExecution(ctx, answerRequest(research, librarySufficient))
-			execution = started.ID
+			started, err = s.startExecution(ctx, "answer", answerRequest(research, librarySufficient))
+			execution, created = started.ID, started.CreatedAt
 		}
 		if err != nil {
 			code, message, retryable := classifyRuntimeError(err)
@@ -855,7 +869,7 @@ func (s *Service) run(
 		if routed(ctx) {
 			final, deltas, err = s.execute(ctx, "answer", answerRequest(research, librarySufficient), writeModelDelta, onAnswerEvent)
 		} else {
-			final, deltas, err = s.consumeExecution(ctx, execution, writeModelDelta, onAnswerEvent)
+			final, deltas, err = s.consumeExecution(ctx, "answer", created, execution, writeModelDelta, onAnswerEvent)
 		}
 
 		if err != nil {
@@ -1159,11 +1173,11 @@ func (s *Service) execute(
 		raw, err := q.task.Execute(ctx, name, request, q.selection, q.persona, limit, delta)
 		return codexruntime.ExecutionSnapshot{Result: raw}, deltas, err
 	}
-	snapshot, err := s.runtime.CreateExecution(ctx, request)
+	snapshot, err := s.startExecution(ctx, name, request)
 	if err != nil {
 		return codexruntime.ExecutionSnapshot{}, 0, err
 	}
-	return s.consumeExecution(ctx, snapshot.ID, onDelta, onEvent)
+	return s.consumeExecution(ctx, name, snapshot.CreatedAt, snapshot.ID, onDelta, onEvent)
 }
 
 func (s *Service) cancelExecution(id codexruntime.ExecutionID) {
@@ -1172,14 +1186,17 @@ func (s *Service) cancelExecution(id codexruntime.ExecutionID) {
 	_, _ = s.runtime.CancelExecution(cancelCtx, id)
 }
 
-func (s *Service) consumeExecution(ctx context.Context, id codexruntime.ExecutionID, onDelta func(string) bool, onEvent func(codexruntime.Event) bool) (codexruntime.ExecutionSnapshot, int, error) {
+func (s *Service) consumeExecution(ctx context.Context, step string, created time.Time, id codexruntime.ExecutionID, onDelta func(string) bool, onEvent func(codexruntime.Event) bool) (codexruntime.ExecutionSnapshot, int, error) {
 	stream, err := s.runtime.SubscribeExecution(ctx, id)
 	if err != nil {
 		s.cancelExecution(id)
 		return codexruntime.ExecutionSnapshot{}, 0, err
 	}
 	deltas := 0
+	var timing modelTiming
+	defer timing.log(step, created)
 	for event := range stream {
+		timing.observe(event)
 		if onEvent != nil && !onEvent(event) {
 			s.cancelExecution(id)
 			return codexruntime.ExecutionSnapshot{}, deltas, ctx.Err()

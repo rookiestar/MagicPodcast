@@ -147,6 +147,7 @@ type managedExecution struct {
 	handoffPending  bool
 	handoffUntil    time.Time
 
+	prepared    chan struct{}
 	started     chan struct{}
 	terminal    chan struct{}
 	nativeAck   chan struct{}
@@ -300,7 +301,14 @@ func (h *ProcessHost) CreateExecution(
 	ctx context.Context,
 	request ExecutionRequest,
 ) (ExecutionSnapshot, error) {
-	profile, workingDirectory, err := h.validateExecutionRequest(request)
+	return h.createExecution(ctx, request, nil)
+}
+
+func (h *ProcessHost) createExecution(ctx context.Context, request ExecutionRequest, input <-chan ExecutionRequest) (ExecutionSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return ExecutionSnapshot{}, err
+	}
+	profile, workingDirectory, err := h.validateExecutionRequest(request, input != nil)
 	if err != nil {
 		return ExecutionSnapshot{}, err
 	}
@@ -331,6 +339,12 @@ func (h *ProcessHost) CreateExecution(
 		Sandbox:          profile.Sandbox,
 		AllowedTools:     append([]ToolCapability{}, profile.AllowedTools...),
 		ModelProfile:     modelProfile,
+	}
+	if input != nil {
+		if profile.Sandbox != SandboxReadOnly || len(profile.AllowedTools) > 0 || modelProfile == nil {
+			return ExecutionSnapshot{}, newRuntimeError(ErrorCapabilityDenied, "assistant preparation requires a restricted profile", false)
+		}
+		frame.Type = "prepare"
 	}
 	encodedFrame, err := json.Marshal(frame)
 	if err != nil || len(encodedFrame)+1 > h.config.MaxFrameBytes {
@@ -418,6 +432,10 @@ func (h *ProcessHost) CreateExecution(
 		cancelDone:  make(chan struct{}),
 	}
 
+	if input != nil {
+		execution.prepared = make(chan struct{})
+	}
+
 	if err := command.Start(); err != nil {
 		closeProcessFiles(
 			stdinReader,
@@ -466,40 +484,63 @@ func (h *ProcessHost) CreateExecution(
 
 	timer := time.NewTimer(h.config.StartupTimeout)
 	defer timer.Stop()
-	writeResult := make(chan error, 1)
-	go func() {
-		writeResult <- h.writeFrame(execution, frame)
-	}()
-	select {
-	case err := <-writeResult:
-		if err == nil {
-			break
+	// Preflight and execution each have a bounded startup. Only the gap
+	// after verified preflight and before the caller supplies a prompt
+	// belongs to retrieval, which is governed by the request context.
+	write := func(command executeFrame) <-chan error {
+		result := make(chan error, 1)
+		go func() { result <- h.writeFrame(execution, command) }()
+		return result
+	}
+	writeResult := write(frame)
+	var prepared, terminal <-chan struct{}
+	var activate <-chan ExecutionRequest
+	if input != nil {
+		terminal = execution.terminal
+	}
+writing:
+	for {
+		select {
+		case err := <-writeResult:
+			if err != nil {
+				h.failExecution(execution, ErrorRuntimeUnavailable, "runtime host could not accept the execution")
+				h.forceStop(execution, syscall.SIGKILL)
+				return ExecutionSnapshot{}, h.snapshotError(execution)
+			}
+			if input == nil {
+				break writing
+			}
+			prepared = execution.prepared
+		case <-prepared:
+			timer.Stop()
+			prepared = nil
+			activate = input
+		case req := <-activate:
+			timer.Reset(h.config.StartupTimeout)
+			input, activate, terminal = nil, nil, nil
+			frame.Type, frame.Prompt, frame.OutputSchema = "execute", req.Prompt, req.OutputSchema
+			writeResult = write(frame)
+		case <-terminal:
+			return ExecutionSnapshot{}, h.snapshotError(execution)
+		case <-ctx.Done():
+			execution.mu.Lock()
+			execution.cancelRequested = true
+			execution.mu.Unlock()
+			h.stopForCancellation(
+				execution,
+				syscall.SIGKILL,
+				CancellationSIGKILL,
+			)
+			return ExecutionSnapshot{}, ctx.Err()
+		case <-timer.C:
+			h.failExecution(
+				execution,
+				ErrorRuntimeUnavailable,
+				"runtime host preflight timed out",
+			)
+			h.forceStop(execution, syscall.SIGKILL)
+			return ExecutionSnapshot{}, h.snapshotError(execution)
 		}
-		h.failExecution(
-			execution,
-			ErrorRuntimeUnavailable,
-			"runtime host could not accept the execution",
-		)
-		h.forceStop(execution, syscall.SIGKILL)
-		return ExecutionSnapshot{}, h.snapshotError(execution)
-	case <-ctx.Done():
-		execution.mu.Lock()
-		execution.cancelRequested = true
-		execution.mu.Unlock()
-		h.stopForCancellation(
-			execution,
-			syscall.SIGKILL,
-			CancellationSIGKILL,
-		)
-		return ExecutionSnapshot{}, ctx.Err()
-	case <-timer.C:
-		h.failExecution(
-			execution,
-			ErrorRuntimeUnavailable,
-			"runtime host preflight timed out",
-		)
-		h.forceStop(execution, syscall.SIGKILL)
-		return ExecutionSnapshot{}, h.snapshotError(execution)
 	}
 
 	select {
@@ -797,7 +838,7 @@ func resolveProtocolProfile(id ModelProfileID, selected *Selection) (*protocolMo
 }
 
 func (h *ProcessHost) validateExecutionRequest(
-	request ExecutionRequest,
+	request ExecutionRequest, preparing bool,
 ) (Profile, string, error) {
 	h.mu.RLock()
 	closed := h.closed
@@ -817,7 +858,7 @@ func (h *ProcessHost) validateExecutionRequest(
 			false,
 		)
 	}
-	if strings.TrimSpace(request.Prompt) == "" ||
+	if (!preparing && strings.TrimSpace(request.Prompt) == "") ||
 		len(request.Prompt) > h.config.MaxPromptBytes {
 		return Profile{}, "", newRuntimeError(
 			ErrorInvalidRequest,
@@ -1024,6 +1065,12 @@ func (h *ProcessHost) acceptFrame(
 	now := time.Now().UTC()
 
 	switch frame.Type {
+	case "prepared":
+		if execution.prepared == nil || frame.Sequence != 1 || execution.snapshot.Status != StatusStarting {
+			h.failExecutionLocked(execution, ErrorProtocol, "runtime preparation frame is invalid")
+			return false
+		}
+		close(execution.prepared)
 	case "ready":
 		if execution.snapshot.Status != StatusStarting ||
 			strings.TrimSpace(frame.RuntimeVersion) == "" {
