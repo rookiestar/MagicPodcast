@@ -1,6 +1,7 @@
 .panel {
   max-width: 680px;
-  margin: clamp(20px, 6vh, 64px) auto 48px;
+  /* #696 方案 A：分区标题行与内容同一起始线，不再水平居中。 */
+  margin: 8px 0 48px;
   color: var(--editorial-ink, #28231e);
 }
 .panel header,

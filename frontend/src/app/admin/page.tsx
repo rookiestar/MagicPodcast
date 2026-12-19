@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import ManagementNav from "@/components/layout/ManagementNav";
-import PageLayout from "@/components/layout/PageLayout";
+import ManagementShell from "@/components/layout/ManagementShell";
 import styles from "./page.module.css";
 
 const names = {
@@ -265,31 +264,18 @@ export default function AdminPage() {
       setBusy(null);
     }
   }
+  const pilotStatus = !loaded
+    ? "试点状态待查看"
+    : pilot &&
+        !blocked &&
+        !stopped &&
+        grant?.Available &&
+        grant.PilotUsed < 3000000
+      ? "API 优先 · 订阅兜底"
+      : "API 试点已暂停";
   return (
-    <PageLayout
-      rootClassName="editorial-page-shell rhythm-page-shell"
-      toolbar={{
-        title: "管理",
-        sticky: false,
-        className: "editorial-page-toolbar",
-      }}
-    >
-      <ManagementNav current="/admin" />
+    <ManagementShell current="/admin" title="OpenAI 赠额" meta={pilotStatus}>
       <main className={styles.panel}>
-        <header>
-          <h2 className="editorial-section-title">OpenAI 赠额</h2>
-          <span>
-            {!loaded
-              ? "试点状态待查看"
-              : pilot &&
-                  !blocked &&
-                  !stopped &&
-                  grant?.Available &&
-                  grant.PilotUsed < 3000000
-                ? "API 优先 · 订阅兜底"
-                : "API 试点已暂停"}
-          </span>
-        </header>
         <div className={styles.controls}>
           <label htmlFor="grant-key">MagicPodcast 管理口令</label>
           <div>
@@ -658,6 +644,6 @@ export default function AdminPage() {
           OpenAI、重置支出或开启试点。
         </p>
       </main>
-    </PageLayout>
+    </ManagementShell>
   );
 }

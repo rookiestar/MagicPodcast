@@ -7,20 +7,22 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import ImportPage from "../ImportPageClient";
+import ImportPageClient from "../ImportPageClient";
 import { syncApi } from "@/lib/api";
 import { importTasksApi, type ImportPreview } from "@/lib/api/importTasks";
 import { toast } from "@/lib/toast";
-import { navigate } from "@/lib/navigation";
 
+// #696 M1：导入订阅独立分区。同步行为见 src/app/sync/__tests__/page.test.tsx，
+// 旧地址 /import?tab=sync 的重定向见 redirect.test.tsx。
 vi.mock("@/components/layout/PageLayout", () => ({
-  default: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  default: ({ children, className }: { children: ReactNode; className?: string }) => (
+    <div className={className}>{children}</div>
+  ),
 }));
 
 vi.mock("@/lib/api", () => ({
   syncApi: {
     importOPMLSSE: vi.fn(),
-    syncPodcastsMetadataSSE: vi.fn(),
   },
 }));
 
@@ -44,7 +46,6 @@ vi.mock("@/lib/toast", () => ({
 
 const memoryStorage = new Map<string, string>();
 const importOPMLSSE = vi.mocked(syncApi.importOPMLSSE);
-const syncPodcastsMetadataSSE = vi.mocked(syncApi.syncPodcastsMetadataSSE);
 const toastWarning = vi.mocked(toast.warning);
 const previewImportOPML = vi.mocked(importTasksApi.previewImportOPML);
 const fetchLatestImportTask = vi.mocked(importTasksApi.fetchLatestImportTask);
@@ -92,16 +93,7 @@ function installLocalStorageMock() {
   });
 }
 
-function deferred<T = void>() {
-  let resolve: (value: T | PromiseLike<T>) => void = () => {};
-  const promise = new Promise<T>((promiseResolve) => {
-    resolve = promiseResolve;
-  });
-
-  return { promise, resolve };
-}
-
-describe("ImportPage", () => {
+describe("ImportPage（导入订阅分区）", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.history.replaceState({}, "", "/import");
@@ -133,16 +125,10 @@ describe("ImportPage", () => {
     previewImportOPML.mockResolvedValue(successfulPreview());
   });
 
-  it("restores URL tabs without starting import or sync", async () => {
-    window.history.replaceState({}, "", "/import?tab=sync");
-    render(<ImportPage />);
-    expect(screen.getByRole("tab", { name: "同步已关注节目" })).toHaveAttribute("aria-selected", "true");
-    fireEvent.click(screen.getByRole("tab", { name: "导入 OPML" }));
-    expect(window.location.search).toBe("?tab=import");
-    act(() => { navigate("/import?tab=sync"); });
-    expect(screen.getByRole("tab", { name: "同步已关注节目" })).toHaveAttribute("aria-selected", "true");
+  it("does not start any import or sync merely by mounting the zone", () => {
+    render(<ImportPageClient />);
     expect(importOPMLSSE).not.toHaveBeenCalled();
-    expect(syncPodcastsMetadataSSE).not.toHaveBeenCalled();
+    expect(previewImportOPML).not.toHaveBeenCalled();
   });
 
   it("confirms interrupted-task retry in the page instead of using window.prompt", async () => {
@@ -178,7 +164,7 @@ describe("ImportPage", () => {
       entries: [],
     });
 
-    render(<ImportPage />);
+    render(<ImportPageClient />);
     const retry = await screen.findByRole("button", { name: "继续未完成条目（1 条）" });
     fireEvent.click(retry);
 
@@ -191,33 +177,23 @@ describe("ImportPage", () => {
     expect(window.prompt).not.toHaveBeenCalled();
   });
 
-  it("uses preview consumption rather than server time and keeps sync layout independent", async () => {
+  it("uses preview consumption rather than server time before enabling the import", async () => {
     fetchLatestImportTask.mockResolvedValue({ success: true, entries: [], task: {
       id: 9, status: "completed", file_name: "old.opml", total: 1, processed: 1,
       success_count: 1, pending_count: 0, conflict_count: 0, merged_count: 0,
       unchanged_count: 0, skipped_count: 0, failed_count: 0, error_message: "",
       started_at: "2099-01-01T00:00:00Z", finished_at: "2099-01-01T00:01:00Z",
     } });
-    const { container } = render(<ImportPage />);
+    const { container } = render(<ImportPageClient />);
     await screen.findByText(/上次导入任务 #9/);
     fireEvent.change(screen.getByLabelText("选择 OPML 文件"), {
       target: { files: [new File(["<opml/>"], "new.opml")] },
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "开始导入" })).toBeEnabled());
     expect(container.querySelector(".import-workspace")).toHaveAttribute("data-stage", "preview");
-    fireEvent.click(screen.getByRole("tab", { name: "同步已关注节目" }));
-    expect(container.querySelector(".import-workspace")).toHaveAttribute("data-stage", "idle");
-    fireEvent.click(screen.getByRole("tab", { name: "导入 OPML" }));
     importOPMLSSE.mockResolvedValue(undefined);
     fireEvent.click(screen.getByRole("button", { name: "开始导入" }));
     await waitFor(() => expect(container.querySelector(".import-workspace")).toHaveAttribute("data-stage", "done"));
-  });
-
-  it("normalizes repeated tabs without dropping unrelated parameters", async () => {
-    window.history.replaceState({}, "", "/import?tab=sync&tab=import&keep=1");
-    render(<ImportPage />);
-    await waitFor(() => expect(window.location.search).toBe("?keep=1"));
-    expect(screen.getByRole("tab", { name: "导入 OPML" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("restores saved logs and derives stats from them", async () => {
@@ -236,7 +212,7 @@ describe("ImportPage", () => {
       ]),
     );
 
-    render(<ImportPage />);
+    render(<ImportPageClient />);
 
     await waitFor(() => {
       expect(screen.getByText("全部 (4)")).toBeInTheDocument();
@@ -247,94 +223,8 @@ describe("ImportPage", () => {
     expect(screen.getByText("无更新 (1)")).toBeInTheDocument();
   });
 
-  it("shows a clear refresh message for interrupted sync state", async () => {
-    localStorage.setItem("syncing", "true");
-
-    render(<ImportPage />);
-
-    await waitFor(() => {
-      expect(
-        screen.getByText("页面已刷新，上次同步状态已丢失"),
-      ).toBeInTheDocument();
-    });
-  });
-
-  it("restores log labels without overriding the URL-selected operation", async () => {
-    window.history.replaceState({}, "", "/import?tab=import");
-    localStorage.setItem("syncLogMode", "sync");
-    localStorage.setItem(
-      "syncLogs",
-      JSON.stringify([
-        {
-          id: "1",
-          type: "success",
-          message: "同步已完成",
-          timestamp: "12:00:00",
-        },
-      ]),
-    );
-
-    render(<ImportPage />);
-
-    await waitFor(() => {
-      expect(
-        screen.getByRole("heading", { name: "同步日志" }),
-      ).toBeInTheDocument();
-    });
-    expect(screen.getByRole("tab", { name: "导入 OPML" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    expect(
-      screen.queryByRole("heading", { name: "导入日志" }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("does not start duplicate sync jobs while one is already running", async () => {
-    const syncRun = deferred();
-    syncPodcastsMetadataSSE.mockReturnValue(syncRun.promise);
-
-    render(<ImportPage />);
-
-    fireEvent.click(screen.getByRole("tab", { name: "同步已关注节目" }));
-    const startButton = screen.getByRole("button", { name: "开始同步" });
-
-    fireEvent.click(startButton);
-    fireEvent.click(startButton);
-
-    expect(syncPodcastsMetadataSSE).toHaveBeenCalledTimes(1);
-
-    syncRun.resolve();
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "开始同步" })).toBeEnabled();
-    });
-  });
-
-  it("persists the active sync marker only while sync is running", async () => {
-    const syncRun = deferred();
-    syncPodcastsMetadataSSE.mockReturnValue(syncRun.promise);
-
-    render(<ImportPage />);
-
-    fireEvent.click(screen.getByRole("tab", { name: "同步已关注节目" }));
-    fireEvent.click(screen.getByRole("button", { name: "开始同步" }));
-
-    await waitFor(() => {
-      expect(localStorage.getItem("syncing")).toBe("true");
-    });
-
-    await act(async () => {
-      syncRun.resolve();
-      await syncRun.promise;
-    });
-
-    await waitFor(() => {
-      expect(localStorage.getItem("syncing")).toBeNull();
-    });
-  });
-
   it("rejects invalid OPML files without changing the selected file", () => {
-    render(<ImportPage />);
+    render(<ImportPageClient />);
 
     const fileInput = document.querySelector(
       'input[type="file"]',
@@ -362,7 +252,7 @@ describe("ImportPage", () => {
       });
     });
 
-    render(<ImportPage />);
+    render(<ImportPageClient />);
 
     const fileInput = document.querySelector(
       'input[type="file"]',
@@ -390,7 +280,7 @@ describe("ImportPage", () => {
       }),
     );
 
-    render(<ImportPage />);
+    render(<ImportPageClient />);
 
     const fileInput = document.querySelector(
       'input[type="file"]',
@@ -424,7 +314,7 @@ describe("ImportPage", () => {
       .mockRejectedValueOnce(new Error("预览服务暂时不可用"))
       .mockResolvedValueOnce(successfulPreview());
 
-    render(<ImportPage />);
+    render(<ImportPageClient />);
 
     const fileInput = document.querySelector(
       'input[type="file"]',
@@ -449,148 +339,6 @@ describe("ImportPage", () => {
     expect(screen.getByRole("button", { name: "开始导入" })).toBeEnabled();
   });
 
-  it("shows sync errors even when the thrown value is not an Error", async () => {
-    const consoleError = vi
-      .spyOn(console, "error")
-      .mockImplementation(() => {});
-    syncPodcastsMetadataSSE.mockRejectedValue("离线");
-
-    try {
-      render(<ImportPage />);
-
-      fireEvent.click(screen.getByRole("tab", { name: "同步已关注节目" }));
-      fireEvent.click(screen.getByRole("button", { name: "开始同步" }));
-
-      await waitFor(() => {
-        expect(screen.getByText("同步失败：离线")).toBeInTheDocument();
-      });
-    } finally {
-      consoleError.mockRestore();
-    }
-  });
-
-  it("shows an error instead of completion when sync stream ends early", async () => {
-    const consoleError = vi
-      .spyOn(console, "error")
-      .mockImplementation(() => {});
-    syncPodcastsMetadataSSE.mockImplementation(async (onProgress) => {
-      onProgress("progress", "已开始同步", 1, 10);
-      throw new Error("同步连接提前结束，未收到完成确认");
-    });
-
-    try {
-      render(<ImportPage />);
-
-      fireEvent.click(screen.getByRole("tab", { name: "同步已关注节目" }));
-      fireEvent.click(screen.getByRole("button", { name: "开始同步" }));
-
-      await waitFor(() => {
-        expect(screen.getByText("已开始同步")).toBeInTheDocument();
-      });
-      await waitFor(() => {
-        expect(
-          screen.getByText("同步失败：同步连接提前结束，未收到完成确认"),
-        ).toBeInTheDocument();
-      });
-      expect(screen.queryByText("同步已完成")).not.toBeInTheDocument();
-    } finally {
-      consoleError.mockRestore();
-    }
-  });
-
-  it("keeps completed sync logs labeled as sync logs after switching tabs", async () => {
-    const syncRun = deferred();
-    syncPodcastsMetadataSSE.mockReturnValue(syncRun.promise);
-
-    render(<ImportPage />);
-
-    fireEvent.click(screen.getByRole("tab", { name: "同步已关注节目" }));
-    fireEvent.click(screen.getByRole("button", { name: "开始同步" }));
-
-    await act(async () => {
-      syncRun.resolve();
-      await syncRun.promise;
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText("同步已完成")).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByRole("tab", { name: "导入 OPML" }));
-
-    expect(
-      screen.getByRole("heading", { name: "同步日志" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("heading", { name: "导入日志" }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("keeps a manually paused log position while new logs arrive", async () => {
-    let pushLog:
-      | ((
-          type: string,
-          message: string,
-          current?: number,
-          total?: number,
-        ) => void)
-      | undefined;
-    const syncRun = deferred();
-
-    syncPodcastsMetadataSSE.mockImplementation((onProgress) => {
-      pushLog = onProgress;
-      onProgress("progress", "第一条日志", 1, 3);
-      onProgress("progress", "第二条日志", 2, 3);
-      return syncRun.promise;
-    });
-
-    render(<ImportPage />);
-
-    fireEvent.click(screen.getByRole("tab", { name: "同步已关注节目" }));
-    fireEvent.click(screen.getByRole("button", { name: "开始同步" }));
-
-    await waitFor(() => {
-      expect(screen.getByText("第一条日志")).toBeInTheDocument();
-    });
-
-    const logContainer = screen.getByLabelText("同步日志内容");
-    Object.defineProperty(logContainer, "clientHeight", {
-      value: 200,
-      configurable: true,
-    });
-    Object.defineProperty(logContainer, "scrollHeight", {
-      value: 800,
-      configurable: true,
-    });
-    Object.defineProperty(logContainer, "scrollTop", {
-      value: 160,
-      writable: true,
-      configurable: true,
-    });
-
-    fireEvent.scroll(logContainer);
-
-    await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: "恢复自动滚动" }),
-      ).toBeInTheDocument();
-    });
-
-    await act(async () => {
-      pushLog?.("progress", "第三条日志", 3, 3);
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText("第三条日志")).toBeInTheDocument();
-    });
-    expect(logContainer.scrollTop).toBe(160);
-
-    await act(async () => {
-      syncRun.resolve();
-      await syncRun.promise;
-    });
-  });
-
   it("clears restored logs and removes the saved copy", async () => {
     localStorage.setItem(
       "syncLogs",
@@ -599,7 +347,7 @@ describe("ImportPage", () => {
       ]),
     );
 
-    render(<ImportPage />);
+    render(<ImportPageClient />);
 
     await waitFor(() => {
       expect(screen.getByText("全部 (1)")).toBeInTheDocument();

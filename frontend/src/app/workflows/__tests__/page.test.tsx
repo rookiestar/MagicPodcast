@@ -69,8 +69,9 @@ describe("workflows list editorial chrome (#53)", () => {
     const { container } = render(<WorkflowsPage />);
 
     expect(container.querySelector(".editorial-page-shell")).toBeTruthy();
-    expect(container.querySelector(".editorial-page-toolbar")).toBeTruthy();
     expect(container.querySelector(".workflow-page")).toBeTruthy();
+    // #696 方案 A：全宽重复「管理」标题条取消，创建与排序移入分区标题行。
+    expect(container.querySelector(".editorial-page-toolbar")).toBeNull();
 
     const createBtn = screen.getByRole("button", { name: "+ 创建工作流" });
     expect(createBtn.className).toContain("editorial-btn--primary");

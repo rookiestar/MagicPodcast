@@ -12,8 +12,7 @@ import { useWorkflows } from "@/hooks/useWorkflowSWR";
 import type { Workflow, WorkflowSortByType } from "@/types";
 import WorkflowActionMenu from "@/components/workflows/WorkflowActionMenu";
 import EditorialSortControls from "@/components/layout/EditorialSortControls";
-import ManagementNav from "@/components/layout/ManagementNav";
-import PageLayout from "@/components/layout/PageLayout";
+import ManagementShell from "@/components/layout/ManagementShell";
 import PrefetchLink from "@/components/common/PrefetchLink";
 import { WorkflowStatusBadge } from "@/components/ui/StatusBadge";
 import { formatDateTime } from "@/lib/timeUtils";
@@ -155,36 +154,31 @@ export default function WorkflowsPage() {
   };
 
   return (
-    <PageLayout
-      rootClassName="editorial-page-shell rhythm-page-shell"
+    <ManagementShell
+      current="/workflows"
+      title="工作流"
+      meta={workflows.length > 0 ? `${workflows.length} 个工作流` : undefined}
       className="workflow-page wf-editorial"
-      toolbar={{
-        title: "管理",
-        description: workflows.length > 0 ? `${workflows.length} 个工作流` : undefined,
-        rightContent: (
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setShowCreateModal(true)}
-              className="editorial-btn editorial-btn--primary"
-            >
-              + 创建工作流
-            </button>
-
-            <EditorialSortControls<WorkflowSortByType>
-              sortBy={sortBy}
-              options={[
-                { label: "最近更新", value: "updated" },
-                { label: "下次执行", value: "execution" },
-              ]}
-              onSortChange={handleSortChange}
-            />
-          </div>
-        ),
-        className: "editorial-page-toolbar",
-      }}
+      actions={
+        <>
+          <EditorialSortControls<WorkflowSortByType>
+            sortBy={sortBy}
+            options={[
+              { label: "最近更新", value: "updated" },
+              { label: "下次执行", value: "execution" },
+            ]}
+            onSortChange={handleSortChange}
+          />
+          <button
+            onClick={() => setShowCreateModal(true)}
+            className="editorial-btn editorial-btn--primary"
+          >
+            + 创建工作流
+          </button>
+        </>
+      }
     >
-      <ManagementNav current="/workflows" />
-      <div className="workflow-content py-6">
+      <div className="workflow-content py-0">
         {/* Error State */}
         {error && (
           <div className="editorial-state is-error">
@@ -273,6 +267,6 @@ export default function WorkflowsPage() {
           setEditingWorkflow(null);
         }}
       />
-    </PageLayout>
+    </ManagementShell>
   );
 }
