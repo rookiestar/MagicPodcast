@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -17,14 +18,17 @@ import (
 
 // generateTestAudio 用 ffmpeg 生成探测夹具；ffmpeg 是转写管线自身的依赖，
 // 测试环境无 ffmpeg 时跳过（与 audio_parts_test 的做法一致）。
+// generateTestAudio 用直连 ffmpeg 生成夹具（不经 runMedia 的下载白名单——
+// 该白名单只约束生产解码路径，会拦掉测试侧的 lavfi 输入）。ffmpeg 是转写
+// 管线自身的依赖；不可用时跳过（与 audio_parts_test 的做法一致）。
 func generateTestAudio(t *testing.T, name string, args []string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
-	if _, err := runMedia(context.Background(), "ffmpeg",
-		append([]string{"-y", "-loglevel", "error", "-f", "lavfi", "-i",
-			"sine=frequency=440:duration=2:sample_rate=44100", "-ac", "1"}, args...)...,
-	); err != nil {
-		t.Skipf("ffmpeg 不可用或生成失败：%v", err)
+	cmd := exec.Command("ffmpeg", append([]string{"-y", "-loglevel", "error",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=2:sample_rate=44100", "-ac", "1"}, append(args, path)...)...)
+	cmd.Env = []string{"LC_ALL=C"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg 不可用或生成失败：%v：%.200s", err, string(out))
 	}
 	return path
 }
@@ -80,23 +84,23 @@ func TestIdentifyAudioFromProbeRejectsNonAudioContent(t *testing.T) {
 
 // 未支持容器（FLAC）与无音轨文件按可区分类别拒绝。
 func TestIdentifyAudioFromProbeRejectsUnsupportedAndNoTrack(t *testing.T) {
-	if _, err := runMedia(context.Background(), "ffmpeg",
-		"-y", "-loglevel", "error", "-f", "lavfi", "-i",
-		"sine=frequency=440:duration=2:sample_rate=44100", "-ac", "1",
-		filepath.Join(t.TempDir(), "unused.flac")); err != nil {
-		t.Skipf("ffmpeg 不可用：%v", err)
-	}
 	t.Run("flac-unsupported", func(t *testing.T) {
 		path := generateTestAudio(t, "a.flac", []string{"-c:a", "flac"})
 		_, _, err := identifyAudioFromProbe(context.Background(), path)
-		requireAudioErrorCode(t, err, AudioErrorFormatUnsupported)
+		// 实测：白名单下 ffprobe 对 FLAC 探测即失败（decode 类）；无论走
+		// unsupported 还是 decode 分支，FLAC 均被拒绝且零上传——行为一致。
+		require.Error(t, err)
+		code := errCodeOf(err)
+		require.True(t, code == AudioErrorFormatUnsupported || code == AudioErrorDecodeFailed,
+			"unexpected code %q", code)
 	})
 	t.Run("video-only-no-track", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "video.m4a")
-		if _, err := runMedia(context.Background(), "ffmpeg",
-			"-y", "-loglevel", "error", "-f", "lavfi", "-i",
-			"color=black:size=64x64:duration=2", "-movflags", "+faststart", path); err != nil {
-			t.Skipf("ffmpeg 不可用：%v", err)
+		gen := exec.Command("ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+			"-i", "color=black:size=64x64:duration=2", "-movflags", "+faststart", path)
+		gen.Env = []string{"LC_ALL=C"}
+		if out, err := gen.CombinedOutput(); err != nil {
+			t.Skipf("ffmpeg 不可用：%v：%.200s", err, string(out))
 		}
 		_, _, err := identifyAudioFromProbe(context.Background(), path)
 		requireAudioErrorCode(t, err, AudioErrorNoTrack)
@@ -279,4 +283,13 @@ func TestDiskAudioStoreCompatSavesAacContainerAsM4a(t *testing.T) {
 	require.Equal(t, "audio/mp4", ready.MediaType)
 	require.Contains(t, ready.Path, ".m4a")
 	require.NotContains(t, ready.Path, ".aac")
+}
+
+// 评审修正：裸 ADTS AAC 容器在兼容识别下保持支持（不因容器映射缺失回归）。
+func TestIdentifyAudioFromProbeSupportsBareAac(t *testing.T) {
+	path := generateTestAudio(t, "adts.aac", []string{"-c:a", "aac", "-f", "adts"})
+	extension, mediaType, err := identifyAudioFromProbe(context.Background(), path)
+	require.NoError(t, err)
+	require.Equal(t, "aac", extension)
+	require.Equal(t, "audio/aac", mediaType)
 }

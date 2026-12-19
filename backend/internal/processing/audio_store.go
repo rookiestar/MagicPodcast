@@ -899,6 +899,9 @@ func (s *DiskAudioStore) Prepare(
 			"duration_seconds": max(0, episode.Duration),
 			"media_type":       mediaType,
 			"extension":        extension,
+			// 内容校验值已换成当前成功内容：旧的解码失败标记不再对应，
+			// 清除以免后续重取同内容被误判为「同内容重复失败」。
+			"decode_failed_at":  nil,
 			"error_code":       "",
 			"error_message":    "",
 			"claim_token":      "",

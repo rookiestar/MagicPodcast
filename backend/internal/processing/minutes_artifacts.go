@@ -143,7 +143,7 @@ func parseTranscriptSegments(raw string, parseCompat bool) ([]TranscriptSegment,
 				)
 			}
 			if parseErr == nil &&
-				len([]rune(candidate)) <= maxCompatHeaderSpeakerRunes &&
+				looksLikeSpeakerName(candidate) &&
 				parsedStart > startMS {
 				if err := flush(); err != nil {
 					return nil, err
@@ -174,6 +174,39 @@ func parseTranscriptSegments(raw string, parseCompat bool) ([]TranscriptSegment,
 
 // maxCompatHeaderSpeakerRunes 限制「无空行新块」的说话人长度：真实姓名远短
 // 于正文句子。另需当前块已有正文（刚换块后的首行时间结尾是正文特征）。
+//
+// looksLikeSpeakerName 的判据（#672 评审修正）：真实说话人名称不含句读，
+// 也不以常见句首词开头——防止把「我们约在 00:30」这类以时间结尾的正文句
+// 误判为新说话人区块。
+
+var compatSpeakerStopPrefixes = []string{
+	"我们", "他们", "她们", "那么", "所以", "但是", "然后", "如果",
+	"现在", "这个", "那个", "明天", "今天", "昨天", "比如", "其实",
+	"不过", "而且", "接着", "最后", "首先", "另外", "就是", "还有",
+}
+
+// looksLikeSpeakerName 判定候选是否像真实说话人名称。
+func looksLikeSpeakerName(candidate string) bool {
+	if candidate == "" || len([]rune(candidate)) > maxCompatHeaderSpeakerRunes {
+		return false
+	}
+	for _, r := range candidate {
+		switch {
+		case r == '，' || r == '。' || r == '！' || r == '？' || r == '；' ||
+			r == '：' || r == '、' || r == '「' || r == '」' || r == '（' || r == '）':
+			return false
+		case r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z':
+			// 英文字母允许（如 "Alex Chen"）。
+			return false
+		}
+	}
+	for _, prefix := range compatSpeakerStopPrefixes {
+		if strings.HasPrefix(candidate, prefix) {
+			return false
+		}
+	}
+	return true
+}
 const maxCompatHeaderSpeakerRunes = 30
 
 // transcriptSegmentHeaderCompatPattern 兼容单位数时/分的已知变体

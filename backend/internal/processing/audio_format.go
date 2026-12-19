@@ -78,6 +78,10 @@ func audioFormatForContainer(formatName string, hasVideo bool) (string, string, 
 			return "mp4", "video/mp4", true
 		}
 		return "m4a", "audio/mp4", true
+	case strings.Contains(name, "aac"):
+		// 裸 ADTS AAC：容器映射回 aac/audio/aac（M4A 内 AAC 已在上方按
+		// MP4 家族落位为 m4a/audio/mp4，不受此分支影响）。
+		return "aac", "audio/aac", true
 	case strings.Contains(name, "wav"), strings.Contains(name, "wave"):
 		return "wav", "audio/wav", true
 	case strings.Contains(name, "ogg"):

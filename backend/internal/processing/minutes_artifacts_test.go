@@ -167,3 +167,21 @@ func TestParseTranscriptSegmentsCompatBodyTimeStaysBody(t *testing.T) {
 	require.Len(t, segments, 1)
 	require.Contains(t, segments[0].Text, "01:30:00")
 }
+
+// #672 评审修正：以时间结尾的正文句（如「我们约在 00:30」）不得被当成
+// 新说话人区块——即使当前块已有正文且时间递增。
+func TestParseTranscriptSegmentsCompatRejectsSentenceLikeSpeaker(t *testing.T) {
+	transcript := `2026-12-18 08:30:00 硅谷观察|3min 12s
+
+张三 00:00
+开场介绍。
+我们约在 00:30
+请准时到场。
+`
+	segments, err := parseTranscriptSegments(transcript, true)
+	require.NoError(t, err)
+	require.Len(t, segments, 1)
+	require.Equal(t, "张三", segments[0].Speaker)
+	require.Contains(t, segments[0].Text, "我们约在 00:30")
+	require.Contains(t, segments[0].Text, "请准时到场。")
+}

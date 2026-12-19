@@ -147,6 +147,7 @@ func main() {
 			// 仅限隔离验证栈：把真实下载路径指向本机受控音频源（可控替身）。
 			audioStore, err = processing.NewDiskAudioStoreForIsolation(db, cfg.Processing.AudioRoot, isolation,
 				cfg.Processing.AudioSourceCompat,
+				processing.WithAudioAutoRecovery(cfg.Processing.AudioAutoRecovery),
 				processing.WithAudioDurationCheckMode(cfg.Processing.AudioDurationCheckMode))
 			if err != nil {
 				logger.Fatalf("Failed to initialize managed audio isolation: %v", err)
@@ -155,6 +156,7 @@ func main() {
 		} else {
 			audioStore, err = processing.NewDiskAudioStore(db, cfg.Processing.AudioRoot,
 				processing.WithAudioSourceCompat(cfg.Processing.AudioSourceCompat),
+				processing.WithAudioAutoRecovery(cfg.Processing.AudioAutoRecovery),
 				processing.WithAudioDurationCheckMode(cfg.Processing.AudioDurationCheckMode))
 			if err != nil {
 				logger.Fatalf("Failed to initialize managed audio: %v", err)
