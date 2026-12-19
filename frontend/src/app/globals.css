@@ -8460,12 +8460,6 @@ textarea.editorial-field {
   pointer-events: none;
 }
 
-.workflow-rhythm-group.is-skeleton .rhythm-header .is-group-name {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
 .workflow-rhythm-group.is-skeleton .rhythm-header .editorial-skeleton-line {
   display: inline-block;
   height: 16px;

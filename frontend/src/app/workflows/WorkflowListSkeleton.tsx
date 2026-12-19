@@ -17,10 +17,12 @@ export default function WorkflowListSkeleton() {
       {GROUPS.map(({ key, icon: Icon, rows }) => (
         <section className="workflow-rhythm-group is-skeleton" key={key}>
           <div className="rhythm-header">
-            <span className="is-group-name">
+            {/* 分组名沿用完成态的 h2 结构：`.rhythm-header>span:first-of-type`
+                的响应式隐藏规则因此同样命中「节目范围」列头。 */}
+            <h2>
               <Icon size={18} aria-hidden="true" />
-              <span className="editorial-skeleton-line" style={{ width: 64 }} />
-            </span>
+              <span className="editorial-skeleton-line" style={{ width: 64 }} aria-hidden="true" />
+            </h2>
             <span className="workflow-rhythm-column-head" aria-hidden="true">
               节目范围
             </span>

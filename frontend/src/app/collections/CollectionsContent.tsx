@@ -148,30 +148,55 @@ export default function CollectionsContent() {
       )}
       {pending ? (
         <ul className="collection-card-list is-skeleton" aria-busy="true">
-          {COLLECTION_SKELETON_ROWS.map((widths, index) => (
-            <li key={index} className="collection-card is-skeleton" aria-hidden="true">
-              <div className="collection-card-covers is-skeleton">
-                {[0, 1, 2, 3].map((cell) => (
-                  <span key={cell} className="editorial-skeleton-cover" />
-                ))}
-              </div>
-              <div className="collection-card-main">
-                {index === 0 && listHintReady ? (
-                  <span className="collection-card-skeleton-hint md:hidden">
-                    <EditorialLoadingHint>正在读取清单…</EditorialLoadingHint>
-                  </span>
-                ) : (
+          {COLLECTION_SKELETON_ROWS.map((widths, index) => {
+            // 首行可访问：读屏提示放在这里（手机端唯一的加载说明），
+            // 其余装饰占位与后续行整体对读屏隐藏。
+            const isFirst = index === 0;
+            return (
+              <li
+                key={index}
+                className="collection-card is-skeleton"
+                aria-hidden={isFirst ? undefined : true}
+              >
+                <div className="collection-card-covers is-skeleton" aria-hidden={isFirst || undefined}>
+                  {[0, 1, 2, 3].map((cell) => (
+                    <span key={cell} className="editorial-skeleton-cover" />
+                  ))}
+                </div>
+                <div className="collection-card-main">
+                  {isFirst ? (
+                    <span className="collection-card-skeleton-hint md:hidden">
+                      {listHintReady ? (
+                        <EditorialLoadingHint>正在读取清单…</EditorialLoadingHint>
+                      ) : (
+                        "\u00A0"
+                      )}
+                    </span>
+                  ) : (
+                    <span
+                      className="editorial-skeleton-line is-collection-title"
+                      style={{ width: widths[0] }}
+                      aria-hidden="true"
+                    />
+                  )}
                   <span
-                    className="editorial-skeleton-line is-collection-title"
-                    style={{ width: widths[0] }}
+                    className="editorial-skeleton-note is-collection-desc"
+                    style={{ width: widths[1] }}
+                    aria-hidden={isFirst || undefined}
                   />
-                )}
-                <span className="editorial-skeleton-note is-collection-desc" style={{ width: widths[1] }} />
-                <span className="editorial-skeleton-note is-collection-meta" style={{ width: widths[2] }} />
-              </div>
-              <span className="editorial-skeleton-note is-collection-date" />
-            </li>
-          ))}
+                  <span
+                    className="editorial-skeleton-note is-collection-meta"
+                    style={{ width: widths[2] }}
+                    aria-hidden={isFirst || undefined}
+                  />
+                </div>
+                <span
+                  className="editorial-skeleton-note is-collection-date"
+                  aria-hidden={isFirst || undefined}
+                />
+              </li>
+            );
+          })}
         </ul>
       ) : failed ? (
         <div className="collection-empty" role="alert">
