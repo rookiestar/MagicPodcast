@@ -76,6 +76,71 @@ describe("赠额页锁定态（#701）", () => {
     expect(input.type).toBe("password");
   });
 
+  it("锁定后迟到的账本响应不得重新展示账本（#703 评审回归）", async () => {
+    // 让账本读取挂起，跨越锁定动作后返回 200。
+    let release: (value: { status: number; body: unknown }) => void = () => {};
+    const hang = new Promise<{ status: number; body: unknown }>((resolve) => {
+      release = resolve;
+    });
+    const impl = vi.fn(async () => {
+      const result = await hang;
+      return {
+        ok: result.status >= 200 && result.status < 300,
+        status: result.status,
+        json: async () => result.body,
+      };
+    });
+    vi.stubGlobal("fetch", impl);
+    render(<AdminPage />);
+    fireEvent.change(screen.getByLabelText(/管理口令/), {
+      target: { value: TOKEN },
+    });
+    clickTrusted(screen.getByRole("button", { name: /查看账本/ }));
+    // 请求在途时变更口令（等价锁定：清空口令与账本，并中止在途请求）。
+    fireEvent.change(screen.getByLabelText(/管理口令/), {
+      target: { value: TOKEN + "-changed" },
+    });
+    expect(screen.queryByText("上次核对的 Pro 赠额余额")).toBeNull();
+    // 迟到的 200 响应不得回填账本。
+    release({ status: 200, body: grantPayload() });
+    await waitFor(() => {
+      expect(impl.mock.calls.length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByText("上次核对的 Pro 赠额余额")).toBeNull();
+    expect(screen.queryByText(/已读取项目账本/)).toBeNull();
+    expect(screen.getByText(/查看项目账本/)).toBeTruthy();
+  });
+
+  it("切离页面后迟到的账本响应不得回填账本（#703 评审回归）", async () => {
+    let release: (value: { status: number; body: unknown }) => void = () => {};
+    const hang = new Promise<{ status: number; body: unknown }>((resolve) => {
+      release = resolve;
+    });
+    const impl = vi.fn(async () => {
+      const result = await hang;
+      return {
+        ok: result.status >= 200 && result.status < 300,
+        status: result.status,
+        json: async () => result.body,
+      };
+    });
+    vi.stubGlobal("fetch", impl);
+    render(<AdminPage />);
+    fireEvent.change(screen.getByLabelText(/管理口令/), {
+      target: { value: TOKEN },
+    });
+    clickTrusted(screen.getByRole("button", { name: /查看账本/ }));
+    // 请求在途时切离页面（隐藏）。
+    hidePage();
+    release({ status: 200, body: grantPayload() });
+    await waitFor(() => {
+      expect(impl.mock.calls.length).toBeGreaterThan(0);
+    });
+    showPage();
+    expect(screen.queryByText("上次核对的 Pro 赠额余额")).toBeNull();
+    expect(screen.queryByText(/已读取项目账本/)).toBeNull();
+  });
+
   it("保留外壳契约：ManagementShell 分区标题行与五区当前分区 (#696 M1)", () => {
     const { container } = render(<AdminPage />);
     expect(

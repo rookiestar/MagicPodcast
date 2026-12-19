@@ -48,6 +48,9 @@ export default function AdminPage() {
   const [now, setNow] = useState(0);
   const key = useRef<HTMLInputElement>(null);
   const active = useRef<AbortController | null>(null);
+  // 请求代次：锁定/切离/改口令清空账本时自增，使迟到的响应不再回填状态
+  // （#703 评审：清空必须同时取消并失效在途请求）。
+  const generation = useRef(0);
   const calibrationRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -61,6 +64,8 @@ export default function AdminPage() {
 
   // 丢弃已解锁内容与未提交授权（保留正在输入的口令，供修正后重试）。
   const clearLedger = useCallback(() => {
+    generation.current += 1;
+    active.current?.abort();
     setEditing(false);
     setAmount("");
     setExpiry("");
@@ -119,6 +124,7 @@ export default function AdminPage() {
     }
     setStopping(true);
     setStopError("");
+    const gen = generation.current;
     try {
       const response = await fetch(
         "/api/v1/admin/grant/" + (entry ? "subscription/" + entry : "stop"),
@@ -132,6 +138,7 @@ export default function AdminPage() {
         },
       );
       const data = await response.json();
+      if (gen !== generation.current) return;
       if (!response.ok || data.stopped !== true) {
         setStopError(errors[data.error] ?? "未能确认停用，请查看账本。");
         return;
@@ -180,6 +187,7 @@ export default function AdminPage() {
         Observed: grant?.Observed,
       });
     const controller = new AbortController();
+    const gen = generation.current;
     active.current = controller;
     setBusy(approve ? "approve" : calibrate ? "calibrate" : "read");
     setStatus(
@@ -208,6 +216,7 @@ export default function AdminPage() {
         },
       );
       const data = await result.json();
+      if (gen !== generation.current) return;
       if (!result.ok) {
         if (calibrate) setUnverified(true);
         if (result.status === 403) clearLedger();
@@ -238,11 +247,15 @@ export default function AdminPage() {
               : "账本尚无校准记录，可使用手动校准录入本期账目。",
       );
     } catch {
+      // 被锁定/切离中止的请求静默丢弃，不覆盖已清空的状态。
+      if (gen !== generation.current) return;
       if (calibrate) setUnverified(true);
       setStatus("无法确认结果，请查看项目账本。不会自动重试。");
     } finally {
-      active.current = null;
-      setBusy(null);
+      if (active.current === controller) {
+        active.current = null;
+        setBusy(null);
+      }
     }
   }
   const pilotStatus = !loaded
