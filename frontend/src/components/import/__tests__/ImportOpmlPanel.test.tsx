@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import ImportOpmlPanel from "../ImportOpmlPanel";
+import ImportOpmlPanel, { formatImportTaskAge } from "../ImportOpmlPanel";
 import SyncLogStats from "../SyncLogStats";
 import { computeSyncStats } from "@/lib/syncLogState";
 import { countRetryableEntries } from "@/hooks/useImportSyncOperations";
@@ -43,7 +43,9 @@ const baseProps = {
   countRetryableEntries,
 };
 
-function renderPanel(disabled: boolean, overrides: Partial<typeof baseProps> = {}) {
+type PanelProps = Parameters<typeof ImportOpmlPanel>[0];
+
+function renderPanel(disabled: boolean, overrides: Partial<PanelProps> = {}) {
   return render(<ImportOpmlPanel {...baseProps} disabled={disabled} {...overrides} />);
 }
 
@@ -443,4 +445,147 @@ describe("import task visual hierarchy", () => {
     expect(screen.getByText(/上次导入记录/)).toBeVisible();
   });
 
+});
+
+describe("#699 拖入与文件选择共用入口", () => {
+  const sampleFile = new File(["<opml/>"], "dropped.opml");
+
+  it("forwards a dropped file through the same change-event validation path", () => {
+    const onFileChange = vi.fn();
+    renderPanel(false, { onFileChange });
+
+    const dropzone = screen.getByTestId("import-dropzone");
+    fireEvent.drop(dropzone, {
+      dataTransfer: { files: [sampleFile], types: ["Files"] },
+    });
+
+    expect(onFileChange).toHaveBeenCalledTimes(1);
+    const event = onFileChange.mock.calls[0][0];
+    expect(event.target.files[0]).toBe(sampleFile);
+  });
+
+  it("prefers the explicit onFileSelect hook when the caller wires it", () => {
+    const onFileChange = vi.fn();
+    const onFileSelect = vi.fn();
+    renderPanel(false, { onFileChange, onFileSelect });
+
+    fireEvent.drop(screen.getByTestId("import-dropzone"), {
+      dataTransfer: { files: [sampleFile], types: ["Files"] },
+    });
+
+    expect(onFileSelect).toHaveBeenCalledWith(sampleFile);
+    expect(onFileChange).not.toHaveBeenCalled();
+  });
+
+  it("ignores drops while an operation disables the panel", () => {
+    const onFileChange = vi.fn();
+    renderPanel(true, { onFileChange });
+
+    const dropzone = screen.getByTestId("import-dropzone");
+    expect(dropzone).toHaveClass("is-disabled");
+    fireEvent.drop(dropzone, {
+      dataTransfer: { files: [sampleFile], types: ["Files"] },
+    });
+    expect(onFileChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("#699 预览指标与占位状态", () => {
+  const preview: ImportPreview = {
+    total: 3,
+    entries: [
+      { xml_url: "https://example.com/a.xml", title: "新节目", kind: "new" },
+      { xml_url: "https://example.com/b.xml", title: "清单节目", kind: "collection" },
+      { xml_url: "not-a-url", title: "无效", kind: "invalid" },
+    ],
+    new_count: 1,
+    existing_count: 0,
+    collection_count: 1,
+    deleted_count: 0,
+    invalid_count: 1,
+    duplicate_merged_count: 0,
+  };
+
+  it("renders the category metrics with the confirmable subtotal", () => {
+    renderPanel(false, { preview });
+
+    expect(screen.getByTestId("import-metric-共计")).toHaveTextContent("3");
+    expect(screen.getByTestId("import-metric-新增")).toHaveTextContent("1");
+    expect(screen.getByTestId("import-metric-需确认")).toHaveTextContent("1");
+    expect(screen.getByTestId("import-metric-无效")).toHaveTextContent("1");
+    // 零值类别不占版面。
+    expect(screen.queryByTestId("import-metric-已删除记录")).toBeNull();
+  });
+
+  it("distinguishes no history from an in-flight or failed read", () => {
+    const { rerender } = render(<ImportOpmlPanel {...baseProps} />);
+    expect(screen.queryByTestId("import-no-task")).toBeNull();
+
+    rerender(<ImportOpmlPanel {...baseProps} latestTaskLoaded />);
+    expect(screen.getByTestId("import-no-task")).toHaveTextContent(/本地还没有导入记录/);
+
+    rerender(<ImportOpmlPanel {...baseProps} latestTaskLoaded latestTaskError />);
+    expect(screen.queryByTestId("import-no-task")).toBeNull();
+  });
+
+  it("explains that a consumed preview cannot be submitted again", () => {
+    renderPanel(false, {
+      file: new File(["<opml/>"], "done.opml"),
+      preview,
+      canSubmitImport: false,
+      previewConsumed: true,
+    });
+
+    expect(screen.getByRole("button", { name: "开始导入" })).toBeDisabled();
+    expect(
+      screen.getByText(/这份文件已完成一次导入；如需再次导入，请重新选择文件完成预览/),
+    ).toBeDefined();
+  });
+});
+
+describe("#699 上次任务事实栏与时效", () => {
+  const completedTask: ImportTask = {
+    id: 7,
+    status: "completed",
+    file_name: "subs.opml",
+    total: 4,
+    processed: 4,
+    success_count: 2,
+    pending_count: 1,
+    conflict_count: 1,
+    merged_count: 1,
+    unchanged_count: 0,
+    skipped_count: 0,
+    failed_count: 0,
+    error_message: "",
+    started_at: "2026-09-14T00:00:00Z",
+    finished_at: "2026-09-14T00:01:00Z",
+  };
+
+  it("breaks declared, saved, stored and outstanding counts apart", () => {
+    renderPanel(false, { lastTask: completedTask });
+
+    const facts = screen.getByTestId("import-task-facts");
+    expect(facts).toHaveTextContent("来源声明");
+    expect(facts).toHaveTextContent("4 条");
+    expect(facts).toHaveTextContent("订阅保存");
+    expect(facts).toHaveTextContent("本地实际收录");
+    expect(facts).toHaveTextContent("3 档");
+    expect(facts).toHaveTextContent("待处理");
+    expect(facts).toHaveTextContent("2 条");
+    expect(screen.getByText(/结束于/)).toBeDefined();
+  });
+
+  it("formats relative ages without inventing times for future or invalid values", () => {
+    const now = Date.parse("2026-12-19T12:00:00Z");
+    expect(formatImportTaskAge("2026-12-19T11:59:40Z", now)).toBe("1 分钟内");
+    expect(formatImportTaskAge("2026-12-19T11:31:00Z", now)).toBe("29 分钟前");
+    expect(formatImportTaskAge("2026-12-19T09:00:00Z", now)).toBe("3 小时前");
+    expect(formatImportTaskAge("2026-12-16T12:00:00Z", now)).toBe("3 天前");
+    expect(formatImportTaskAge("2026-09-20T12:00:00Z", now)).toBe("3 个月前");
+    expect(formatImportTaskAge("2025-12-19T12:00:00Z", now)).toBe("1 年前");
+    expect(formatImportTaskAge("2026-12-19T13:00:00Z", now)).toBe("");
+    expect(formatImportTaskAge("not-a-date", now)).toBe("");
+    expect(formatImportTaskAge(null, now)).toBe("");
+  });
 });

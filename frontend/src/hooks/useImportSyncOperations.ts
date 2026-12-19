@@ -82,6 +82,9 @@ export function useImportSyncOperations({
   const [taskEntries, setTaskEntries] = useState<ImportEntryResult[]>([]);
   // 最近任务读取失败与“没有历史任务”是两种状态：失败时保留最后已知结果。
   const [latestTaskError, setLatestTaskError] = useState(false);
+  // 首次最近任务读取结束（成功或失败）后才允许渲染“没有导入记录”占位，
+  // 避免挂载瞬间把“尚未读取”误报成“无记录”。
+  const [latestTaskLoaded, setLatestTaskLoaded] = useState(false);
   const previewRequestRef = useRef(0);
   const [previewConsumed, setPreviewConsumed] = useState(false);
   const [backgroundTaskId, setBackgroundTaskId] = useState<number | null>(null);
@@ -182,6 +185,7 @@ export function useImportSyncOperations({
       const payload = await importTasksApi.fetchLatestImportTask();
       if (requestId !== taskRequestRef.current) return null;
       setLatestTaskError(false);
+      setLatestTaskLoaded(true);
       setBackgroundTaskId(null);
       setLastTask(payload.task);
       setTaskEntries(payload.entries);
@@ -193,6 +197,7 @@ export function useImportSyncOperations({
       if (requestId !== taskRequestRef.current) return null;
       // 读取失败不是“没有任务”：保留最后已知结果，由界面提供重试读取。
       setLatestTaskError(true);
+      setLatestTaskLoaded(true);
       return null;
     }
   }, [pollTaskUntilSettled, stopTaskPolling]);
@@ -233,11 +238,10 @@ export function useImportSyncOperations({
     void loadPreview(file);
   }, [file, loadPreview]);
 
-  const handleFileChange = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) => {
-      const selectedFile = event.target.files?.[0];
-      // 保留状态中的已选文件，同时让下一次选择同文件也触发 change。
-      event.target.value = "";
+  // selectFile 是文件选择的唯一入口：文件选择框与拖放共用同一校验与状态
+  // 切换，无效文件不替换已选的有效文件（保留原选择并提示）。
+  const selectFile = useCallback(
+    (selectedFile: File | null | undefined) => {
       if (!selectedFile) return;
 
       if (!isValidOpmlFile(selectedFile)) {
@@ -259,6 +263,16 @@ export function useImportSyncOperations({
       void loadPreview(selectedFile);
     },
     [loadPreview, resetLogScroll, startLogSession],
+  );
+
+  const handleFileChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      const selectedFile = event.target.files?.[0];
+      // 保留状态中的已选文件，同时让下一次选择同文件也触发 change。
+      event.target.value = "";
+      selectFile(selectedFile);
+    },
+    [selectFile],
   );
 
   const toggleConfirmed = useCallback((entry: ImportPreviewEntry) => {
@@ -285,10 +299,11 @@ export function useImportSyncOperations({
     setConfirmedUrls(next);
   }, [preview]);
 
-  // 提交约束与按钮展示使用同一条件：必须存在当前文件的一次成功预览。
-  // 预览读取中或失败时不允许进入正式导入，避免提交与核对对象不一致。
+  // 提交约束与按钮展示使用同一条件：必须存在当前文件的一次成功且未消费的
+  // 预览。预览读取中、失败或已被一次导入消费时不允许进入正式导入，避免
+  // 提交与核对对象不一致或同一文件被连点重复提交。
   const canSubmitImport = Boolean(
-    file && preview && !previewLoading && !previewError,
+    file && preview && !previewLoading && !previewError && !previewConsumed,
   );
 
   const handleImport = useCallback(async () => {
@@ -297,7 +312,7 @@ export function useImportSyncOperations({
       return;
     }
     // 处理函数在按钮之外也检查同一状态：直接重复激活不能越过预览约束。
-    if (!preview || previewLoading || previewError) {
+    if (!preview || previewLoading || previewError || previewConsumed) {
       toast.warning("请先完成当前文件的预览核对，再开始导入");
       return;
     }
@@ -376,6 +391,7 @@ export function useImportSyncOperations({
     confirmedUrls,
     file,
     preview,
+    previewConsumed,
     previewError,
     previewLoading,
     refreshLatestTask,
@@ -483,8 +499,10 @@ export function useImportSyncOperations({
     lastTask,
     taskEntries,
     latestTaskError,
+    latestTaskLoaded,
     countRetryableEntries,
     handleFileChange,
+    selectFile,
     handleImport,
     handleSync,
     toggleConfirmed,

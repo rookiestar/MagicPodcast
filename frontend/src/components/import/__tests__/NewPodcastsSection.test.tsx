@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import NewPodcastsSection from "../NewPodcastsSection";
+import NewPodcastsSection, { historySyncProgressLine } from "../NewPodcastsSection";
 import type { ImportNewPodcast } from "@/lib/api/importTasks";
 import * as importTasksModule from "@/lib/api/importTasks";
 import * as workflowModule from "@/lib/api/workflow";
@@ -353,4 +353,42 @@ describe("NewPodcastsSection", () => {
     fireEvent.click(screen.getByRole("button",{name:"取消"}));expect(document.activeElement).toBe(trigger);
   });
 
+});
+
+describe("#699 历史资料进度聚合", () => {
+  it("aggregates history sync states into one summary line", () => {
+    expect(
+      historySyncProgressLine([
+        podcast({ id: 1, history_sync: { task_id: 1, status: "completed", trigger: "import", processed_count: 10, total_known: 10 } }),
+        podcast({ id: 2, history_sync: { task_id: 2, status: "running", trigger: "import", processed_count: 3, total_known: 12 } }),
+        podcast({ id: 3, history_sync: { task_id: 3, status: "queued", trigger: "import", processed_count: 0 } }),
+        podcast({ id: 4, history_sync: { task_id: 4, status: "failed", trigger: "import", processed_count: 0, error_message: "源不可达" } }),
+        podcast({ id: 5, ready: false }),
+        podcast({ id: 6 }),
+      ]),
+    ).toBe("已同步 1 · 同步中 1 · 排队中 1 · 待同步 1 · 同步失败 1");
+  });
+
+  it("returns an empty line when nothing needs reporting", () => {
+    expect(historySyncProgressLine([])).toBe("");
+    expect(historySyncProgressLine(null)).toBe("");
+    // 已就绪但从未启动过历史同步的节目不误报为待同步。
+    expect(historySyncProgressLine([podcast({ id: 1 })])).toBe("");
+  });
+
+  it("shows the progress line inside the batch list", async () => {
+    fetchTaskNewPodcasts.mockResolvedValue({
+      success: true,
+      task_id: 7,
+      total: 2,
+      podcasts: [
+        podcast({ id: 1, ready: false }),
+        podcast({ id: 2, history_sync: { task_id: 9, status: "completed", trigger: "import", processed_count: 5, total_known: 5 } }),
+      ],
+    });
+    await renderSection();
+    expect(screen.getByTestId("import-history-progress")).toHaveTextContent(
+      "历史资料：已同步 1 · 待同步 1",
+    );
+  });
 });

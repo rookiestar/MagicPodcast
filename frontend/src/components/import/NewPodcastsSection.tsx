@@ -42,6 +42,36 @@ function hasActiveHistorySync(
   );
 }
 
+// historySyncProgressLine 把本批节目的历史资料补录进度聚合成一行（#699
+// AC5「历史进度」口径）：无 history_sync 记录的节目按资料就绪状态归入
+// 待同步/不展示，避免把“已就绪但没有补录任务”误报成待处理。
+export function historySyncProgressLine(
+  podcasts: ImportNewPodcast[] | null,
+): string {
+  const counts: Record<string, number> = {};
+  for (const podcast of podcasts ?? []) {
+    const status = podcast.history_sync?.status;
+    if (!status) {
+      if (!podcast.ready) counts["待同步"] = (counts["待同步"] ?? 0) + 1;
+      continue;
+    }
+    const label = getHistorySyncStatusLabel(status);
+    counts[label] = (counts[label] ?? 0) + 1;
+  }
+  const orderedLabels = [
+    "已同步",
+    "同步中",
+    "排队中",
+    "部分同步",
+    "待同步",
+    "同步失败",
+  ];
+  return orderedLabels
+    .filter((label) => (counts[label] ?? 0) > 0)
+    .map((label) => `${label} ${counts[label]}`)
+    .join(" · ");
+}
+
 interface NewPodcastsSectionProps {
   taskId: number;
 }
@@ -206,6 +236,14 @@ export default function NewPodcastsSection({ taskId }: NewPodcastsSectionProps) 
             <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
               本批新增节目（{filtered.length}）
             </p>
+            {(() => {
+              const progress = historySyncProgressLine(podcasts);
+              return progress ? (
+                <p className="import-new-progress" data-testid="import-history-progress" role="status">
+                  历史资料：<strong>{progress}</strong>
+                </p>
+              ) : null;
+            })()}
             <div className="flex flex-wrap items-center gap-2">
               <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
                 <input
