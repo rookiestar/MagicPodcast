@@ -90,7 +90,7 @@ describe("global navigation", () => {
       ["工作流", "/workflows"],
       ["同步节目", "/sync"],
       ["历史补录", "/backfill"],
-      ["OpenAI 赠额", "/admin"],
+      ["AI 用量与额度", "/admin"],
     ] as const) {
       expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", href);
     }

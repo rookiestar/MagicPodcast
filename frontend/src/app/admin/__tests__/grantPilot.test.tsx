@@ -47,9 +47,9 @@ async function openWith(payload: Record<string, unknown>) {
   fireEvent.change(screen.getByLabelText(/管理口令/), {
     target: { value: TOKEN },
   });
-  clickTrusted(screen.getByRole("button", { name: /查看账本/ }));
+  clickTrusted(screen.getByRole("button", { name: /查看用量/ }));
   await waitFor(() => {
-    expect(screen.getByText("已读取项目账本。")).toBeTruthy();
+    expect(screen.getByText("$24.50")).toBeTruthy();
   });
   return mock;
 }
@@ -156,9 +156,9 @@ describe("试点授权与校准分离（#701）", () => {
     fireEvent.change(screen.getByLabelText(/管理口令/), {
       target: { value: TOKEN },
     });
-    clickTrusted(screen.getByRole("button", { name: /查看账本/ }));
+    clickTrusted(screen.getByRole("button", { name: /查看用量/ }));
     await waitFor(() => {
-      expect(screen.getByText("已读取项目账本。")).toBeTruthy();
+      expect(screen.getByText("$24.50")).toBeTruthy();
     });
     confirmAllAndPickProfile();
     clickTrusted(screen.getByRole("button", { name: /启用 \$3 试点/ }));
@@ -196,9 +196,9 @@ describe("试点授权与校准分离（#701）", () => {
     fireEvent.change(screen.getByLabelText(/管理口令/), {
       target: { value: TOKEN },
     });
-    clickTrusted(screen.getByRole("button", { name: /查看账本/ }));
+    clickTrusted(screen.getByRole("button", { name: /查看用量/ }));
     await waitFor(() => {
-      expect(screen.getByText("已读取项目账本。")).toBeTruthy();
+      expect(screen.getByText("$24.50")).toBeTruthy();
     });
     confirmAllAndPickProfile("人物识别 标准");
     clickTrusted(screen.getByRole("button", { name: /启用 \$3 试点/ }));

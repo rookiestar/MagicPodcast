@@ -1,6 +1,6 @@
-/* 管理页 · OpenAI 赠额（#696 M5 / #701）
-   布局参照管理原型 A 定稿：未解锁=口令卡+独立紧急入口；
-   解锁后=并列大数字、平铺状态行、dl 明细、折叠校准、通道控制。 */
+/* 管理页 · AI 用量与额度（#710 方案 A）
+   布局参照定稿原型：未解锁=用途卡片+口令入口；解锁后=额度总览
+   （余额｜到期时间+自动切换说明）、警示条、功能用量与高级设置。 */
 
 .panel {
   width: 100%;
@@ -57,22 +57,53 @@
 .surfaceLead {
   margin: 10px 0 16px;
 }
-.lockedRow {
+/* ---- 锁定/首次登记卡片（方案 A lockbox） ---- */
+.lockbox {
+  max-width: 580px;
+  background: var(--editorial-surface, #fffaf2);
+  border: 1px solid var(--editorial-rule, #d8cfc0);
+  border-radius: 8px;
+  padding: 24px;
+  margin-top: 16px;
+}
+.lockboxTitle {
+  margin: 0;
+  font-family: var(--font-display, var(--font-serif));
+  font-size: 20px;
+  font-weight: var(--font-display-weight, 650);
+  line-height: 1.3;
+}
+.lockboxLead {
+  margin: 10px 0 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--editorial-ink, #28231e);
+  overflow-wrap: anywhere;
+}
+.lockboxSub {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--editorial-muted, #6f6559);
+  overflow-wrap: anywhere;
+}
+.lockboxRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 14px;
   align-items: end;
+  margin-top: 16px;
 }
-.lockedField {
+.lockboxField {
   display: grid;
   gap: 6px;
   font-size: 14px;
   min-width: 0;
 }
-.lockedField span {
+.lockboxField span {
   color: var(--editorial-muted, #6f6559);
 }
-.lockedField input {
+.lockboxField input {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
@@ -82,15 +113,21 @@
   padding: 10px;
   font-size: 16px;
 }
-.lockedField input:focus-visible {
+.lockboxField input:focus-visible {
   outline: 2px solid var(--editorial-field-focus, #594f43);
   outline-offset: 1px;
 }
-.lockedRow button {
+.lockboxRow button {
   min-height: 48px;
   white-space: nowrap;
 }
-.surfaceNote {
+.lockboxAction {
+  margin-top: 16px;
+}
+.lockboxAction button {
+  min-height: 44px;
+}
+.lockboxNote {
   display: block;
   margin-top: 12px;
   font-size: 13px;
@@ -98,45 +135,139 @@
   color: var(--editorial-muted, #6f6559);
   overflow-wrap: anywhere;
 }
-
-/* ---- 解锁后：并列大数字 ---- */
-.metrics {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 44px;
-  background: var(--editorial-surface, #fffaf2);
-  border-radius: 10px;
-  padding: 24px 26px;
-  margin-top: 20px;
+.lockboxStatus {
+  margin: 12px 0 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--editorial-muted, #6f6559);
+  overflow-wrap: anywhere;
 }
-.metric {
+
+/* ---- 状态提示（保存成功等一次性反馈） ---- */
+.notice {
+  margin: 14px 0 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--editorial-positive, #477258);
+  overflow-wrap: anywhere;
+}
+
+/* ---- 警示条：异常状态优先展示原因与下一步 ---- */
+.warnBar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  padding: 12px 16px;
+  border-radius: 6px;
+  background: #f6ead9;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #574d41;
+}
+.warnBar span {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.warnBar button {
+  flex: none;
+  min-height: 44px;
+}
+
+/* ---- 解锁后：额度总览（余额｜到期时间 + 自动切换说明） ---- */
+.hero {
+  background: var(--editorial-surface, #fffaf2);
+  border: 1px solid var(--editorial-rule, #d8cfc0);
+  border-radius: 8px;
+  margin-top: 16px;
+  overflow: hidden;
+}
+.heroGrid {
   display: grid;
-  gap: 6px;
-  align-content: start;
+  grid-template-columns: 43% 57%;
+}
+.heroCell {
+  padding: 24px 28px;
   min-width: 0;
 }
-.metric small {
+.heroCell + .heroCell {
+  border-left: 1px solid var(--editorial-rule, #d8cfc0);
+}
+.heroLabel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-family: var(--font-display, var(--font-serif));
+  font-size: 17px;
+  font-weight: var(--font-display-weight, 650);
+  line-height: 1.3;
+  min-width: 0;
+}
+.heroLabel svg {
+  flex: none;
+  color: #77563b;
+}
+.heroSource {
+  font-family: var(--font-body, inherit);
+  font-style: normal;
+  font-weight: 400;
+  font-size: 13px;
+  color: var(--editorial-muted, #6f6559);
+  white-space: nowrap;
+}
+.heroNum {
+  margin: 10px 0 6px;
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
+  font-size: 35px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -1.5px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.heroNumDate {
+  font-size: 26px;
+  letter-spacing: -1px;
+  line-height: 44px;
+}
+.heroNumSmall {
+  font-family: var(--font-body, inherit);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+  margin-left: 14px;
+  color: var(--editorial-muted, #6f6559);
+  white-space: nowrap;
+}
+.heroMeta {
+  margin: 0;
   font-size: 13px;
   line-height: 1.6;
   color: var(--editorial-muted, #6f6559);
   overflow-wrap: anywhere;
 }
-.big {
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: clamp(28px, 4vw, 36px);
+.heroExpired {
+  color: #923610;
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.5px;
-  line-height: 1.2;
-  overflow-wrap: anywhere;
 }
-.sourceNote {
-  grid-column: 1 / -1;
-  font-size: 13px;
-  color: var(--editorial-muted, #6f6559);
+.heroCallout {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 13px 28px;
   border-top: 1px solid var(--editorial-rule, #d8cfc0);
-  padding-top: 12px;
-  overflow-wrap: anywhere;
+  background: #f6f0e5;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #574d41;
+}
+.heroCallout svg {
+  flex: none;
+  color: #99603f;
 }
 
 /* ---- 状态行与警示（不折叠） ---- */
@@ -226,27 +357,49 @@
 .entryItem[open] > summary .chevron {
   transform: rotate(180deg);
 }
-.manual {
-  display: grid;
-  gap: 16px;
-  padding: 4px 0 20px;
-  border-top: 1px solid var(--editorial-rule, #d8cfc0);
+/* ---- 余额登记/更新弹窗 ---- */
+.balanceDialog {
+  width: min(480px, 100%);
+  max-height: min(90dvh, 720px);
+  overflow: auto;
+  background: var(--editorial-surface, #fffaf2);
+  border-radius: 10px;
+  padding: 24px;
+  box-shadow: 0 18px 50px rgba(40, 35, 30, 0.28);
 }
-.manual p {
-  margin: 12px 0 0;
+.dialogTitle {
+  margin: 0 0 12px;
+  font-family: var(--font-display, var(--font-serif));
+  font-size: 20px;
+  font-weight: var(--font-display-weight, 650);
+  line-height: 1.3;
+}
+.balanceForm {
+  display: grid;
+  gap: 14px;
+}
+.balanceIntro {
+  margin: 0;
   font-size: 14px;
   line-height: 1.7;
   color: var(--editorial-muted, #6f6559);
-  max-width: 640px;
   overflow-wrap: anywhere;
 }
-.manual label {
+.balanceIntro a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.balanceField {
   display: grid;
   gap: 6px;
   font-size: 14px;
   min-width: 0;
 }
-.manual input {
+.balanceField span {
+  color: var(--editorial-ink, #28231e);
+}
+.balanceField input {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
@@ -256,30 +409,30 @@
   border-radius: 6px;
   font-size: 16px;
 }
-.manual input[aria-invalid="true"] {
+.balanceField input[aria-invalid="true"] {
   border-color: #9d2d20;
 }
-.manual input:focus-visible {
+.balanceField input:focus-visible {
   outline: 2px solid var(--editorial-field-focus, #594f43);
   outline-offset: 1px;
 }
-.manual input[disabled] {
+.balanceField input[disabled],
+.balanceField input[aria-disabled="true"] {
   color: var(--editorial-muted, #6f6559);
   background: var(--editorial-canvas, #f8f5ed);
 }
-.manual small {
+.balanceField small {
   font-size: 13px;
   line-height: 1.6;
   color: var(--editorial-muted, #6f6559);
   overflow-wrap: anywhere;
 }
-.manual button {
-  justify-self: start;
-  min-height: 44px;
-}
-.manual a {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+.balanceError {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #a44818;
+  overflow-wrap: anywhere;
 }
 
 /* ---- 通道控制 ---- */
@@ -575,6 +728,10 @@
   padding: 20px;
   background: rgba(40, 35, 30, 0.42);
 }
+/* 显式 display 会覆盖 [hidden] 的 UA 样式：隐藏时必须真正移出渲染树 */
+.dialogBackdrop[hidden] {
+  display: none;
+}
 .dialog {
   width: min(440px, 100%);
   background: var(--editorial-surface, #fffaf2);
@@ -620,24 +777,45 @@
   .surface {
     padding: 18px 16px;
   }
-  .metrics {
+  .heroGrid {
     grid-template-columns: 1fr;
-    gap: 0;
+  }
+  .heroCell {
     padding: 18px 16px;
   }
-  .metric + .metric {
+  .heroCell + .heroCell {
+    border-left: 0;
     border-top: 1px solid var(--editorial-rule, #d8cfc0);
-    padding-top: 16px;
-    margin-top: 16px;
   }
-  .sourceNote {
-    padding-top: 14px;
+  .heroNum {
+    font-size: 30px;
+    margin: 8px 0 4px;
   }
-  .lockedRow {
+  .heroNumDate {
+    font-size: 21px;
+    line-height: 30px;
+  }
+  .heroNumSmall {
+    display: block;
+    margin: 2px 0 0;
+    white-space: normal;
+  }
+  .heroCallout {
+    padding: 12px 16px;
+    font-size: 13px;
+    align-items: flex-start;
+  }
+  .lockbox {
+    padding: 18px 16px;
+  }
+  .lockboxRow {
     grid-template-columns: 1fr;
   }
-  .lockedRow button {
+  .lockboxRow button {
     width: 100%;
+  }
+  .balanceDialog {
+    padding: 18px;
   }
   .emergency {
     flex-direction: column;

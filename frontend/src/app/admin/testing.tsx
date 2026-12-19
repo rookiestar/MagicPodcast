@@ -12,7 +12,8 @@ export const snapshot: Snapshot = {
   Remaining: 24500000,
   Ceiling: 22500000,
   Available: 19849950,
-  Pending: 400000,
+  // 默认无待核账：对应「使用中」健康态；待核账场景在各自用例里显式设置。
+  Pending: 0,
   Held: 0,
   Settled: 2250050,
   PilotUsed: 2228920,

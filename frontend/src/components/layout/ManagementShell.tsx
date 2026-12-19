@@ -1,6 +1,6 @@
 "use client";
 
-// #696 方案 A 管理页外壳：桌面左侧目录（工作流 / 节目维护三项 / OpenAI 赠额），
+// #696 方案 A 管理页外壳：桌面左侧目录（工作流 / 节目维护三项 / AI 用量与额度），
 // 约 925px 及以下转顶部横排，标题与主要操作同排。一次只显示一个当前分区。
 // 本组件只负责导航与标题行，不发起任何请求或写入。
 
@@ -22,12 +22,12 @@ export const MANAGEMENT_ZONES = [
   { href: "/import", label: "导入订阅", icon: IconFileImport },
   { href: "/sync", label: "同步节目", icon: IconRefresh },
   { href: "/backfill", label: "历史补录", icon: IconHistory },
-  { href: "/admin", label: "OpenAI 赠额", icon: IconWallet },
+  { href: "/admin", label: "AI 用量与额度", icon: IconWallet },
 ] as const;
 
 export type ManagementZoneHref = (typeof MANAGEMENT_ZONES)[number]["href"];
 
-/** 桌面目录在这些位置插入细线分组：工作流｜导入/同步/补录｜赠额。 */
+/** 桌面目录在这些位置插入细线分组：工作流｜导入/同步/补录｜用量与额度。 */
 const GROUP_BREAKS: ReadonlyArray<number> = [1, 4];
 
 export function isManagementPath(pathname: string) {
