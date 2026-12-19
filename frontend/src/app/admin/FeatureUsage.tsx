@@ -84,6 +84,16 @@ export default function FeatureUsage({
       (p) => profiles.includes(p) || profiles.includes(p + "-fast"),
     );
 
+  // 统计完整性的文字形态：桌面与手机读数共用同一状态处理，
+  // 缺失显示「暂无数据」、部分缺失带「部分统计」标记，不展示虚构数值。
+  const tokensText = (row: UsageRow | undefined) => {
+    if (!row || row.State === "none") return "0";
+    if (row.State === "missing") return "暂无数据";
+    return row.State === "partial"
+      ? `${thousands(row.Tokens)} · 部分统计`
+      : thousands(row.Tokens);
+  };
+
   const tokensCell = (row: UsageRow | undefined) => {
     if (!row || row.State === "none") return <span className={styles.mono}>0</span>;
     if (row.State === "missing")
@@ -156,7 +166,12 @@ export default function FeatureUsage({
               <span className={`${styles.right} ${styles.usageCostCell}`}>
                 <span className={styles.mono}>{usd(row?.Cost ?? 0)}</span>
                 <span className={styles.usageChannelMini}>
-                  {thousands(usageFor(entry)?.Tokens ?? 0)} tokens
+                  {(() => {
+                    const u = usageFor(entry);
+                    if (!u || u.State === "none") return "0 tokens";
+                    if (u.State === "missing") return "暂无数据";
+                    return `${thousands(u.Tokens)} tokens${u.State === "partial" ? " · 部分统计" : ""}`;
+                  })()}
                 </span>
               </span>
               <span className={styles.usageArrow}>

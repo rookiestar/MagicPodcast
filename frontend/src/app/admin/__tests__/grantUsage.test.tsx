@@ -122,7 +122,15 @@ describe("功能用量列表（#712 T2）", () => {
     });
     await openWith(payload);
     const section = usageSection();
-    expect(within(section).getByText("暂无数据")).toBeTruthy();
+    // 桌面读数与手机读数都如实标注缺失（同一状态处理）
+    expect(within(section).getAllByText("暂无数据").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("手机读数同样携带完整性标记：部分统计不显示为精确总数", async () => {
+    await openWith();
+    const section = usageSection();
+    // synthesis 夹具为 partial：手机读数（cost 单元格内的 mini 文本）带部分统计
+    expect(within(section).getAllByText(/84,320 tokens · 部分统计/).length).toBeGreaterThanOrEqual(1);
   });
 
   it("当前方式体现授权：已启用档位的功能显示 API 优先", async () => {
