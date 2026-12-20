@@ -87,6 +87,19 @@ describe("PodcastDetailContent", () => {
     expect(screen.queryByTestId("podcast-detail")).not.toBeInTheDocument();
   });
 
+  it("keeps the same episode list while retrying only the profile", () => {
+    const onRetryPodcast = vi.fn();
+    const props = { ...baseProps, podcast: null, onRetryPodcast };
+    const { rerender } = render(<PodcastDetailContent {...props} error="资料失败" />);
+    const list = screen.getByTestId("episode-list");
+    screen.getByRole("button", { name: "重试节目资料" }).click();
+    expect(onRetryPodcast).toHaveBeenCalledTimes(1);
+    rerender(<PodcastDetailContent {...props} />);
+    expect(screen.getByTestId("episode-list")).toBe(list);
+    rerender(<PodcastDetailContent {...baseProps} />);
+    expect(screen.getByTestId("episode-list")).toBe(list);
+  });
+
   it("renders detail sections and episode list when podcast is available", () => {
     render(<PodcastDetailContent {...baseProps} />);
 

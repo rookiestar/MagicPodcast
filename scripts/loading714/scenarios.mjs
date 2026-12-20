@@ -2,12 +2,12 @@
 //
 // marks：逐帧采样的关键元素。selectors 依次尝试，第一个命中并可见的元素生效。
 //   text: true 时取元素内首个可见文本矩形（可读判定）。
-// delay：对 /api/v1/ 路径注入延迟（按 pathname includes 匹配）。
+// delay：对 /api/v1/ 路径注入延迟（精确匹配路径，以斜线结尾时按前缀匹配）。
 // blockApi：直接失败对应接口（单区失败场景）。
 // blockAssets：按 URL glob 阻断资源（图片/字体场景）。
 // loadedMark：只在数据到达后渲染的元素，用于确定“完成时刻”。
 // jumpMarks：计算 waiting→loaded 位移的标记。
-// shots：补拍的阶段截图（early=初入 waiting=持续等待 loaded=完成）。
+// shots：本次导航的阶段截图（early=初入 waiting=持续等待 loaded=完成）。
 //
 // 基线（改动前）选择器与改动后选择器并列在 selectors 中，保证同一场景文件
 // 可以前后对照运行。
@@ -104,7 +104,7 @@ export const SCENARIOS = {
         text: true,
         selectors: [".podcast-library-card:not(.is-skeleton) h3"],
       },
-      realTagChip: { text: true, selectors: [".podcast-library-filter-tag .podcast-library-filter-chip span:last-child"] },
+      realTagChip: { text: true, selectors: [".podcast-library-filter-tag[aria-pressed] .podcast-library-filter-chip > span:last-child"] },
     },
   },
 
@@ -239,45 +239,20 @@ export const SCENARIOS = {
 
   // ============ A1：响应时长分级（/podcasts 390 为代表） ============
   // 约 100ms → 直接显示；500ms → 仅有占位；1500ms → 占位加说明。
-  "a1-100": {
-    path: "/podcasts",
+  ...Object.fromEntries([100, 500, 1500].map((ms) => [`a1-${ms}`, {
+    path: "/tags",
     viewport: "390",
-    delay: [{ match: "/api/v1/podcasts", ms: 2600 }, { match: "/api/v1/tags", ms: 2600 }],
-    settleMs: 6400,
-    loadedMark: "firstPodcastTitle",
+    delay: [{ match: "/api/v1/tags", ms }],
+    settleMs: ms + 1200,
+    loadedMark: "firstTag",
+    expectedStages: { skeleton: ms >= 180, hint: ms >= 1000 },
     shots: ["loaded"],
     marks: {
-      firstPodcastTitle: { text: true, selectors: [".podcast-library-card:not(.is-skeleton) h3"] },
-      hint: { text: true, selectors: [".editorial-loading-hint"] },
-      skeleton: { selector: ".podcast-library-card.is-skeleton" },
+      firstTag: { text: true, selector: ".tag-card:not(.is-skeleton) .tag-card-label" },
+      hint: { text: true, selector: ".editorial-loading-hint" },
+      skeleton: { selector: ".tag-card.is-skeleton" },
     },
-  },
-  "a1-500": {
-    path: "/podcasts",
-    viewport: "390",
-    delay: [{ match: "/api/v1/podcasts", ms: 3000 }, { match: "/api/v1/tags", ms: 3000 }],
-    settleMs: 6800,
-    loadedMark: "firstPodcastTitle",
-    shots: ["loaded"],
-    marks: {
-      firstPodcastTitle: { text: true, selectors: [".podcast-library-card:not(.is-skeleton) h3"] },
-      hint: { text: true, selectors: [".editorial-loading-hint"] },
-      skeleton: { selector: ".podcast-library-card.is-skeleton" },
-    },
-  },
-  "a1-1500": {
-    path: "/podcasts",
-    viewport: "390",
-    delay: [{ match: "/api/v1/podcasts", ms: 3600 }, { match: "/api/v1/tags", ms: 3600 }],
-    settleMs: 6200,
-    loadedMark: "firstPodcastTitle",
-    shots: ["loaded"],
-    marks: {
-      firstPodcastTitle: { text: true, selectors: [".podcast-library-card:not(.is-skeleton) h3"] },
-      hint: { text: true, selectors: [".editorial-loading-hint"] },
-      skeleton: { selector: ".podcast-library-card.is-skeleton" },
-    },
-  },
+  }])),
 
   // ============ 视口扫描（A2/A8 证据）：同一场景换视口 ============
   ...Object.fromEntries(["320", "767", "768", "1728"].flatMap((vp) => [
@@ -341,6 +316,7 @@ export const SCENARIOS = {
     path: "/podcasts",
     viewport: "390",
     blockApi: ["/api/v1/tags"],
+    requiredMarks: ["tagError"],
     delay: [{ match: "/api/v1/podcasts", ms: 800 }],
     settleMs: 5000,
     loadedMark: "firstPodcastTitle",
@@ -348,18 +324,21 @@ export const SCENARIOS = {
     marks: {
       firstPodcastTitle: { text: true, selectors: [".podcast-library-card:not(.is-skeleton) h3"] },
       tagFilter: { selector: ".podcast-library-filters" },
+      tagError: { text: true, selector: ".podcast-library-filters [role=alert]" },
       pageTitle: { text: true, selectors: [".page-toolbar-mobile-copy h1", ".page-toolbar h1"] },
     },
   },
   "a5-podcasts-fail": {
     path: "/podcasts",
     viewport: "390",
+    loadedMark: "errorState",
+    requiredMarks: ["tagChip"],
     blockApi: ["/api/v1/podcasts"],
     delay: [{ match: "/api/v1/tags", ms: 600 }],
     settleMs: 5000,
     shots: ["waiting", "loaded"],
     marks: {
-      errorState: { text: true, selectors: [".podcast-library-page [role=\"alert\"]"] },
+      errorState: { text: true, selectors: [".podcast-library-page [role=alert] h3"] },
       tagChip: { text: true, selectors: [".podcast-library-filter-tag:not(.is-skeleton) .podcast-library-filter-chip"] },
       pageTitle: { text: true, selectors: [".page-toolbar-mobile-copy h1", ".page-toolbar h1"] },
     },
@@ -499,10 +478,14 @@ export const SCENARIOS = {
       settleMs: 5200,
       shotTimes: { early: 300, waiting: 1200, waitingLate: 2100, loaded: 3800 },
       loadedMark: "heroTitle",
+      requiredMarks: ["episodesReal"],
+      order: ["heroTitle", "episodesReal"],
+      jumpAfter: { listFirst: "episodesReal" },
       jumpMarks: ["heroTop", "listFirst"],
       shots: ["early", "waiting", "waitingLate", "loaded"],
       marks: {
-        heroTitle: { text: true, selectors: [".podcast-reading-hero h1"] },
+        episodesReal: { selector: ".podcast-episode-list:not(.is-skeleton) #episode-2001" },
+        heroTitle: { text: true, selectors: [".podcast-reading-hero:not(.is-skeleton) h1"] },
         heroTop: { selector: ".podcast-reading-hero" },
         listFirst: {
           selectors: [
@@ -527,7 +510,7 @@ export const SCENARIOS = {
     jumpMarks: ["pendingTop"],
     shots: ["early", "waiting", "loaded"],
     marks: {
-      detailTitle: { text: true, selectors: ["[class*='episodePage'] h1, [class*='detail'] h1, h1"] },
+      detailTitleReal: { text: true, selector: "#consumption-detail-title" },
       pendingTop: { selector: "[class*='episodePage']" },
     },
   },
@@ -544,7 +527,7 @@ export const SCENARIOS = {
     shots: ["early", "waiting", "loaded"],
     marks: {
       detailName: { text: true, selectors: [".editorial-page-toolbar h1"] },
-      detailNameReal: { selector: "[class*='tabs'] button" },
+      detailNameReal: { text: true, selector: ".workflow-detail:has([role=tablist]) h1" },
       panelTop: { selector: ".workflow-detail-skeleton-panel, .workflow-detail [class*='panel']" },
       backLink: { text: true, selectors: [".podcast-detail-back a", ".page-toolbar-desktop a"] },
     },

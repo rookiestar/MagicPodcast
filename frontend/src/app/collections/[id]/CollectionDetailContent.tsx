@@ -113,7 +113,7 @@ export default function CollectionDetailContent({
   }, [selectedItemID, data, filter]);
 
   // #714：等待期间标题位约 1s 后补说明（hook 需无条件调用）。
-  const detailHintReady = useEditorialLoadingHint(isLoading);
+  const detailHintReady = useEditorialLoadingHint(isLoading, collectionID);
 
   const confirmDelete = () => {
     const ack = requestTypedConfirmation({

@@ -17,7 +17,6 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { SCENARIOS } from "./scenarios.mjs";
 
-const require = createRequire(import.meta.url);
 function loadPlaywright() {
   for (const from of [import.meta.url, join(process.cwd(), "package.json")]) {
     try {
@@ -40,16 +39,15 @@ const VIEWPORTS = {
 };
 
 // 逐帧采样器（注入页面）：记录标记元素相对文档的几何位置（含滚动补偿）。
-// mark = { selectors: [...], text?: bool, anchor?: "top"|"bottom" }
+// mark = { selectors: [...], text?: bool }
 function installSampler(marks) {
   const markList = Object.entries(marks).map(([name, mark]) => ({
     name,
     kind: mark.text ? "text" : "rect",
-    anchor: mark.anchor ?? "top",
     selectors: mark.selectors ?? [mark.selector],
   }));
   window.__layoutTrace = { marks: markList.map((m) => m.name), frames: [] };
-  let pending = false;
+  const frames = window.__layoutTrace.frames;
 
   function readTextMark(element) {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -61,7 +59,7 @@ function installSampler(marks) {
       const range = document.createRange();
       range.selectNodeContents(node);
       const rect = [...range.getClientRects()].find((r) =>
-        r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight);
+        r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth);
       if (rect) {
         return {
           top: Math.round((rect.top + scrollY) * 10) / 10,
@@ -72,20 +70,13 @@ function installSampler(marks) {
     return null;
   }
 
-  function sample(now) {
-    pending = false;
-    try {
-    sampleBody(now);
-    } catch {
-      // 单帧采样异常不应中断整条轨迹，下一帧继续。
-    }
-    if (frames.length < 6000 && !window.__layoutTraceStopped && !pending) {
-      pending = true;
-      requestAnimationFrame(sample);
-    }
+  function sample() {
+    if (window.__layoutTraceStopped || frames.length >= 6000) return;
+    sampleBody();
+    requestAnimationFrame(sample);
   }
 
-  function sampleBody(now) {
+  function sampleBody() {
     const frame = {
       t: Math.round(performance.now() * 10) / 10,
       vh: innerHeight,
@@ -97,44 +88,30 @@ function installSampler(marks) {
     for (const mark of markList) {
       let value = null;
       for (const selector of mark.selectors) {
-        if (!selector) continue;
-        let element = null;
-        try {
-          element = document.querySelector(selector);
-        } catch {
-          element = null;
+        for (const element of document.querySelectorAll(selector)) {
+          if (!element.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true })) continue;
+          if (mark.kind === "text") {
+            value = readTextMark(element);
+          } else {
+            const rect = element.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) continue;
+            value = {
+              top: Math.round((rect.top + scrollY) * 10) / 10,
+              left: Math.round(rect.left * 10) / 10,
+              height: Math.round(rect.height * 10) / 10,
+              width: Math.round(rect.width * 10) / 10,
+            };
+          }
+          if (value) break;
         }
-        if (!element) continue;
-        if (mark.kind === "text") {
-          const textValue = readTextMark(element);
-          if (textValue) { value = textValue; break; }
-          continue;
-        }
-        if (!element.checkVisibility?.({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true })) continue;
-        const rect = element.getBoundingClientRect();
-        if (rect.width === 0 && rect.height === 0) continue;
-        value = {
-          top: Math.round((rect.top + scrollY) * 10) / 10,
-          left: Math.round(rect.left * 10) / 10,
-          height: Math.round(rect.height * 10) / 10,
-          width: Math.round(rect.width * 10) / 10,
-        };
-        break;
+        if (value) break;
       }
       frame.marks[mark.name] = value;
     }
-    const frames = window.__layoutTrace.frames;
-    const last = frames[frames.length - 1];
-    if (!last ||
+    const last = frames.at(-1);
+    if (!last || frame.t - last.t >= 200 ||
         JSON.stringify(frame.marks) !== JSON.stringify(last.marks) ||
         last.scrollY !== frame.scrollY || last.vh !== frame.vh) {
-      frames.push(frame);
-    }
-    const lastPushed = frames[frames.length - 1];
-    const heartbeatDue = !lastPushed || frame.t - lastPushed.t >= 200;
-    if (heartbeatDue ||
-        JSON.stringify(frame.marks) !== JSON.stringify(last?.marks) ||
-        last?.scrollY !== frame.scrollY || last?.vh !== frame.vh) {
       frames.push(frame);
     }
   }
@@ -195,31 +172,24 @@ function blockAssets(page, scenario) {
   }
 }
 
-async function captureShots(browser, scenario, viewport, outDir) {
+async function captureShots(page, scenario, outDir) {
   const shots = {};
   const delays = (scenario.delay ?? []).map((r) => r.ms);
   const minDelay = delays.length ? Math.min(...delays) : 600;
   const maxDelay = delays.length ? Math.max(...delays) : 600;
   const times = scenario.shotTimes ?? {};
-  for (const visit of scenario.shots ?? []) {
-    const shotContext = await browser.newContext({
-      viewport,
-      deviceScaleFactor: 2,
-      reducedMotion: scenario.reducedMotion ? "reduce" : "no-preference",
-      locale: "zh-CN",
-    });
-    const shotPage = await shotContext.newPage();
-    blockAssets(shotPage, scenario);
-    const at = times[visit] ?? (visit === "early" ? 140
+  // 在同一次导航上取样，避免把不同响应顺序的截图拼成一次过渡。
+  const schedule = (scenario.shots ?? []).map(visit => ({
+    visit, at: times[visit] ?? (visit === "early" ? 140
       : visit === "waiting" ? Math.max(200, Math.round(minDelay * 0.55))
-      : maxDelay + 900);
-    await shotPage.goto(new URL(scenario.path, scenario.baseUrl).href, { waitUntil: "commit" });
-    await shotPage.waitForTimeout(at);
+      : maxDelay + 900),
+  })).sort((a, b) => a.at - b.at);
+  const start = performance.now();
+  for (const { visit, at } of schedule) {
+    await page.waitForTimeout(Math.max(0, at - (performance.now() - start)));
     const file = join(outDir, `${visit}.png`);
-    await shotPage.screenshot({ path: file });
+    await page.screenshot({ path: file });
     shots[visit] = file;
-    await shotPage.close();
-    await shotContext.close();
   }
   return shots;
 }
@@ -240,73 +210,101 @@ async function main() {
     process.exitCode = 1;
     return;
   }
+  for (const name of [scenario.loadedMark, ...(scenario.requiredMarks ?? []),
+    ...(scenario.jumpMarks ?? []), ...Object.values(scenario.jumpAfter ?? {})]) {
+    if (!scenario.marks[name]) throw Error(`场景未定义标记 ${name}`);
+  }
   scenario.baseUrl = values["base-url"];
   const viewport = VIEWPORTS[scenario.viewport] ?? VIEWPORTS["1440"];
   const outDir = resolve(values["out-dir"], values.scenario);
   mkdirSync(outDir, { recursive: true });
 
   const browser = await chromium.launch();
-  const context = await browser.newContext({
-    viewport,
-    deviceScaleFactor: 2,
-    reducedMotion: scenario.reducedMotion ? "reduce" : "no-preference",
-    locale: "zh-CN",
-  });
-  const page = await context.newPage();
-
-  if (values.throttle === "slow3g") {
-    const cdp = await context.newCDPSession(page);
-    await cdp.send("Network.enable");
-    await cdp.send("Network.emulateNetworkConditions", {
-      offline: false,
-      latency: 180,
-      downloadThroughput: (1.6 * 1024 * 1024) / 8,
-      uploadThroughput: (750 * 1024) / 8,
+  try {
+    const context = await browser.newContext({
+      viewport,
+      deviceScaleFactor: 2,
+      reducedMotion: scenario.reducedMotion ? "reduce" : "no-preference",
+      locale: "zh-CN",
     });
+    const page = await context.newPage();
+
+    if (values.throttle === "slow3g") {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Network.enable");
+      await cdp.send("Network.emulateNetworkConditions", {
+        offline: false,
+        latency: 180,
+        downloadThroughput: (1.6 * 1024 * 1024) / 8,
+        uploadThroughput: (750 * 1024) / 8,
+      });
+    }
+
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    writeDelayConfig(scenario, values["delay-config"]);
+    blockAssets(page, scenario);
+
+    await page.addInitScript(installSampler, scenario.marks);
+    await page.goto(new URL(scenario.path, values["base-url"]).href, { waitUntil: "commit" });
+    const [shots] = await Promise.all([
+      captureShots(page, scenario, outDir),
+      page.waitForTimeout(scenario.settleMs ?? 4500),
+    ]);
+    const trace = await page.evaluate(() => {
+      window.__layoutTraceStopped = true;
+      return window.__layoutTrace;
+    });
+
+    // 完成时刻：loadedMark 元素（只在数据到达后渲染）首次出现的帧。
+    const firstSeen = Object.fromEntries(Object.keys(scenario.marks).map((name) =>
+      [name, trace.frames.find((frame) => frame.marks[name])?.t ?? null]));
+    const loadedAt = firstSeen[scenario.loadedMark] ?? null;
+    for (const name of [scenario.loadedMark, ...(scenario.requiredMarks ?? [])]) {
+      if (!trace.frames.at(-1)?.marks[name]) errors.push(`缺少可见完成标记 ${name}`);
+    }
+    if (scenario.expectedStages) {
+      for (const [name, expected] of Object.entries(scenario.expectedStages)) {
+        if ((firstSeen[name] != null) !== expected) errors.push(`等待阶段异常 ${name}`);
+      }
+    }
+    if (scenario.order) {
+      const [first, second] = scenario.order;
+      if (!(firstSeen[first] < firstSeen[second])) errors.push(`返回顺序不符 ${first} → ${second}`);
+    }
+    const jumps = (scenario.jumpMarks ?? []).map((name) =>
+      summarizeJump(trace.frames, name, firstSeen[scenario.jumpAfter?.[name] ?? scenario.loadedMark]));
+
+
+    const report = {
+      scenario: values.scenario,
+      baseUrl: values["base-url"],
+      viewport,
+      throttle: values.throttle,
+      path: scenario.path,
+      loadedAt,
+      firstSeen,
+      errors,
+      jumps,
+      marksFinal: trace.frames[trace.frames.length - 1]?.marks ?? {},
+      frameCount: trace.frames.length,
+      docHeightFinal: trace.frames[trace.frames.length - 1]?.docHeight ?? null,
+      horizontalOverflow: await page.evaluate(() =>
+        document.documentElement.scrollWidth > document.documentElement.clientWidth).catch(() => null),
+      shots,
+      trace,
+    };
+    if (report.horizontalOverflow !== false) errors.push("横向溢出或页面不可用");
+    if (errors.length) {
+      console.error(errors);
+      process.exitCode = 1;
+    }
+    writeFileSync(join(outDir, "report.json"), JSON.stringify(report, null, 1));
+    console.log(JSON.stringify({ scenario: values.scenario, jumps, overflow: report.horizontalOverflow, shots: Object.keys(shots) }, null, 1));
+  } finally {
+    writeDelayConfig({}, values["delay-config"]);
+    await browser.close();
   }
-
-  writeDelayConfig(scenario, values["delay-config"]);
-  blockAssets(page, scenario);
-
-  await page.addInitScript(installSampler, scenario.marks);
-  await page.goto(new URL(scenario.path, values["base-url"]).href, { waitUntil: "commit" });
-  await page.waitForTimeout(scenario.settleMs ?? 4500);
-  const trace = await page.evaluate(() => {
-    window.__layoutTraceStopped = true;
-    return window.__layoutTrace;
-  });
-
-  // 完成时刻：loadedMark 元素（只在数据到达后渲染）首次出现的帧。
-  let loadedAt = null;
-  if (scenario.loadedMark) {
-    const firstFrame = trace.frames.find((frame) => frame.marks[scenario.loadedMark]);
-    loadedAt = firstFrame?.t ?? null;
-  }
-  const jumpMarks = scenario.jumpMarks ?? [];
-  const jumps = jumpMarks.map((name) =>
-    summarizeJump(trace.frames, name, loadedAt ?? trace.frames[trace.frames.length - 1]?.t ?? 0));
-
-  const shots = await captureShots(browser, scenario, viewport, outDir);
-
-  const report = {
-    scenario: values.scenario,
-    baseUrl: values["base-url"],
-    viewport,
-    throttle: values.throttle,
-    path: scenario.path,
-    loadedAt,
-    jumps,
-    marksFinal: trace.frames[trace.frames.length - 1]?.marks ?? {},
-    frameCount: trace.frames.length,
-    docHeightFinal: trace.frames[trace.frames.length - 1]?.docHeight ?? null,
-    horizontalOverflow: await page.evaluate(() =>
-      document.documentElement.scrollWidth > document.documentElement.clientWidth).catch(() => null),
-    shots,
-    trace,
-  };
-  writeFileSync(join(outDir, "report.json"), JSON.stringify(report, null, 1));
-  console.log(JSON.stringify({ scenario: values.scenario, jumps, overflow: report.horizontalOverflow, shots: Object.keys(shots) }, null, 1));
-  await browser.close();
 }
 
 main().catch((error) => {

@@ -37,7 +37,7 @@ export const episodeApi = {
 
     const response = await api.get<EpisodeListResponse>(
       buildPodcastEpisodesCollectionPath(podcastId),
-      { params: { page, page_size: pageSize, view: "summary" } },
+      { ...inlineApiErrorConfig, params: { page, page_size: pageSize, view: "summary" } },
     );
 
     return {

@@ -19,7 +19,7 @@ export function usePodcastEpisodes({
   pageSize = 20,
 }: UsePodcastEpisodesOptions) {
   const [episodes, setEpisodes] = useState<Episode[]>([]);
-  const [episodesLoading, setEpisodesLoading] = useState(false);
+  const [episodesLoading, setEpisodesLoading] = useState(enabled && Boolean(podcastId));
   const [currentPage, setCurrentPage] = useState(1);
   const [hasMoreEpisodes, setHasMoreEpisodes] = useState(true);
   const [totalEpisodes, setTotalEpisodes] = useState(0);

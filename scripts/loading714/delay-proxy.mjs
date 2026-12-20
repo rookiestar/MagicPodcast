@@ -23,8 +23,6 @@ const { values } = parseArgs({
 });
 
 const target = new URL(values.target);
-let lastConfigMtime = 0;
-let lastConfigRaw = "";
 
 function readConfig() {
   if (!values.config) return {};
@@ -39,7 +37,9 @@ function readConfig() {
 const server = http.createServer(async (req, res) => {
   const config = readConfig();
   const rules = Object.entries(config);
-  const matched = rules.find(([path]) => req.url?.includes(path));
+  const pathname = new URL(req.url, target).pathname;
+  const matched = rules.sort(([a], [b]) => b.length - a.length)
+    .find(([path]) => pathname === path || (path.endsWith("/") && pathname.startsWith(path)));
   const started = Date.now();
   if (matched && matched[1] === "abort") {
     res.writeHead(503, { "content-type": "application/json" });
@@ -71,6 +71,9 @@ const server = http.createServer(async (req, res) => {
   });
   req.pipe(proxyReq);
 });
+
+// 跨场景仍会复用前端连接，避免在慢响应与下一轮请求交界处关闭空闲连接。
+server.keepAliveTimeout = 65_000;
 
 server.listen(Number(values.port), "127.0.0.1", () => {
   console.log(`[delay-proxy] listening on 127.0.0.1:${values.port} -> ${values.target}`);

@@ -5,7 +5,7 @@ import { IconFileImport } from "@tabler/icons-react";
 import Link from "next/link";
 import { useTags } from "@/hooks/useTagSWR";
 import { usePodcastListInfinite } from "@/hooks/usePodcastSWR";
-import { useEditorialLoadingStage } from "@/hooks/useEditorialLoadingStage";
+import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
 import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
 import { positiveID, singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
 import { useUrlState } from "@/hooks/useUrlState";
@@ -45,10 +45,11 @@ interface PodcastsContentProps {
   headingFontClassName?: string;
   initialPage?: PodcastListPage<Podcast>;
   initialHref?: string;
+  initialWaitMs?: number;
   initialScope?: string;
 }
 
-export default function PodcastsContent({ headingFontClassName = "", initialPage, initialHref, initialScope = "recent_update:" }: PodcastsContentProps) {
+export default function PodcastsContent({ headingFontClassName = "", initialPage, initialHref, initialWaitMs = 0, initialScope = "recent_update:" }: PodcastsContentProps) {
   const [showAllTags, setShowAllTags] = useState(false);
   const pendingScrollRestoreRef = useRef<PodcastListScrollSnapshot | null>(
     null,
@@ -97,7 +98,7 @@ export default function PodcastsContent({ headingFontClassName = "", initialPage
     [sortBy, selectedTagIds],
   );
 
-  const { tags: allTags, isLoading: tagsLoading } = useTags();
+  const { tags: allTags, isLoading: tagsLoading, isError: tagsFailed, mutate: retryTags } = useTags();
   const tags = getPodcastTagsWithPodcasts(allTags);
 
   const {
@@ -193,10 +194,16 @@ export default function PodcastsContent({ headingFontClassName = "", initialPage
 
   // #714：首次读取期间在描述位预留一行，约 1 秒后补「正在读取节目…」；
   // 数据到齐后同一信息位直接换成真实数量，标题与首行封面不因此移动。
-  const firstLoadWaiting = isLoading && podcasts.length === 0 && !isError;
-  const { hintReady: firstLoadHintReady } = useEditorialLoadingStage(
+  const firstLoadWaiting = isLoading && podcasts.length === 0;
+  const scope = `${sortBy}:${selectedTagIds.join(",")}`;
+  const waitKey = `${subscriptionFilter}:${scope}`;
+  const continuing = firstLoadWaiting && subscriptionFilter === "all" && scope === initialScope;
+  const [handoff, setHandoff] = useState(continuing);
+  if (handoff && !continuing) setHandoff(false);
+  const firstLoadHintReady = useEditorialLoadingHint(
     firstLoadWaiting,
-    `${subscriptionFilter}:${sortBy}:${selectedTagIds.join(",")}`,
+    waitKey,
+    handoff ? initialWaitMs : 0,
   );
   const toolbarDescription = firstLoadWaiting
     ? firstLoadHintReady
@@ -261,12 +268,17 @@ export default function PodcastsContent({ headingFontClassName = "", initialPage
         selectedTagIds={selectedTagIds}
         hasMoreTags={hasMoreTags}
         showAllTags={showAllTags}
-        pending={tagsLoading}
+        initialWaitMs={initialWaitMs}
+        pending={tagsLoading && !allTags.length}
+        failed={tagsFailed}
+        onRetry={() => void retryTags().catch(() => undefined)}
         onTagToggle={handleTagToggle}
         onShowAllTagsChange={setShowAllTags}
       />
 
       <PodcastListResults
+        loadingKey={waitKey}
+        initialWaitMs={handoff ? initialWaitMs : 0}
         podcasts={podcasts}
         columns={columns}
         isMobile={isMobile}
@@ -276,7 +288,7 @@ export default function PodcastsContent({ headingFontClassName = "", initialPage
         hasMore={hasMore}
         isLoading={isLoading}
         isLoadingMore={isLoadingMore}
-        isError={isError}
+        isError={isError && !firstLoadWaiting}
         errorMessage={errorMessage}
         onLoadMore={loadMore}
         onRetry={retryLastPage}

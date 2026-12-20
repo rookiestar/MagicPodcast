@@ -688,7 +688,7 @@ export default function ConsumptionQueueColumn({
         </div>
       )}
       {isLoading && items.length === 0 ? (
-        <div className={styles.queueItems} aria-hidden="true">
+        <div className={`${styles.queueItems} editorial-loading-rows`} aria-hidden="true">
           {[0, 1, 2].map((index) => (
             <QueueCardSkeleton key={index} />
           ))}

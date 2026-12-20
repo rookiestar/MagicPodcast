@@ -133,6 +133,7 @@ describe("EpisodeListSection", () => {
     );
 
     expect(screen.getByRole("alert")).toHaveTextContent("单集加载失败");
+    expect(screen.queryByText("0 集")).not.toBeInTheDocument();
     expect(screen.getByText("network error")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "重试" }));

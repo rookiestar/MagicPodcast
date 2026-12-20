@@ -10,7 +10,7 @@ export function PodcastListErrorState({
   onRetry,
 }: PodcastListErrorStateProps) {
   return (
-    <div className="bg-red-50 border border-red-200 rounded-lg p-6 mb-6">
+    <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-6 mb-6">
       <h3 className="text-red-800 font-semibold mb-2">加载失败</h3>
       <p className="text-red-600 mb-4">{message}</p>
       <button
@@ -25,16 +25,19 @@ export function PodcastListErrorState({
 
 interface PodcastListLoadingGridProps {
   isMobile?: boolean;
+  initialWaitMs?: number;
 }
 
 // #714：等待期间沿用完成态的网格与卡片几何；手机上超出首屏的占位行
 // 由 CSS 收起（.podcast-library-skeleton-grid），避免铺满整页。
 export function PodcastListLoadingGrid({
   isMobile,
+  initialWaitMs = 0,
 }: PodcastListLoadingGridProps) {
   return (
     <div
       className="podcast-library-skeleton-grid grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 md:gap-4 lg:gap-6"
+      style={{ animationDelay: `-${initialWaitMs}ms` }}
       aria-hidden="true"
     >
       {Array.from({ length: 10 }).map((_, index) => (

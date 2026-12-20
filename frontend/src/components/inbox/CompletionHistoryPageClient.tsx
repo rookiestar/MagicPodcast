@@ -589,7 +589,7 @@ export default function CompletionHistoryPageClient() {
         )}
 
         {showInitialLoading && (
-          <section className={styles.loadingList} aria-label="正在加载完成历史">
+          <section className={`${styles.loadingList} editorial-loading-rows`} aria-label="正在加载完成历史">
             <p className={styles.srOnly} role="status">正在加载完成历史…</p>
             {Array.from({ length: 8 }, (_, index) => (
               <div key={index} className={styles.loadingRow} aria-hidden="true" />

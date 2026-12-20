@@ -35,8 +35,12 @@ const EPISODE_SCROLL_OPTIONS: IntersectionObserverInit = {
 
 export default function PodcastDetailPage() {
   const params = useParams();
-  const searchParams = useSearchParams();
   const podcastId = parsePodcastDetailId(params.id);
+  return <PodcastDetail key={podcastId} podcastId={podcastId} />;
+}
+
+function PodcastDetail({ podcastId }: { podcastId: number | null }) {
+  const searchParams = useSearchParams();
   const targetEpisodeId = singleParam(searchParams, "episode_id");
   const sortBy = searchParams.get("sort_by") || "";
   const tagIds = searchParams.get("tag_ids") || searchParams.getAll("tag_id");
@@ -158,7 +162,8 @@ export default function PodcastDetailPage() {
         {searchParams.has("episode_id") && !positiveID(targetEpisodeId) && <p role="alert">单集卡片地址无效，无法定位。</p>}
         <PodcastDetailContent
           onQueueChange={updateEpisodeQueue}
-          error={error}
+          error={podcastLoading ? null : error}
+          onRetryPodcast={podcastId ? () => void mutatePodcast().catch(() => undefined) : undefined}
           podcast={podcast}
           tags={tags}
           notes={notes}

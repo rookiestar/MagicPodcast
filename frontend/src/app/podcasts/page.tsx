@@ -1,3 +1,5 @@
+import { Suspense } from "react";
+import PodcastsLoading from "./PodcastsLoading";
 import { fixedCjk } from "../fixedCjk";
 import { positiveID } from "@/lib/navigationParams";
 import { PODCAST_SORT_OPTIONS } from "@/lib/podcastListState";
@@ -38,6 +40,27 @@ async function loadInitialPodcastPage(path: string): Promise<
   }
 }
 
+async function readInitialPage(path: string) {
+  const started = performance.now();
+  const initialPage = await loadInitialPodcastPage(path);
+  return { initialPage, initialWaitMs: Math.floor(performance.now() - started) };
+}
+
+// 快请求直接随首份 HTML 返回，避免流式占位抢先绘制造成约 300ms 的揭示等待。
+// 到时仍未就绪才流式发送过渡页，复用同一个请求，不推迟内容或重启超时。
+async function withLoadingShell(content: Promise<React.ReactElement>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pending = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), 32);
+  });
+  try {
+    const ready = await Promise.race([content, pending]);
+    return ready ?? <Suspense fallback={<PodcastsLoading />}>{content}</Suspense>;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default async function PodcastsPage({ searchParams }: {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 } = {}) {
@@ -50,6 +73,12 @@ export default async function PodcastsPage({ searchParams }: {
     for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, item);
   }
   const path = buildPodcastListPath({ page: 1, page_size: INITIAL_PODCAST_PAGE_SIZE, sort_by: sort, view: "summary", tag_id: tags });
-  const initialPage = await loadInitialPodcastPage(path);
-  return <PodcastsContent headingFontClassName={fixedCjk.variable} initialPage={initialPage} initialHref={`/podcasts${query.size ? `?${query}` : ""}`} initialScope={`${sort}:${tags.join(",")}`} />;
+  return withLoadingShell(readInitialPage(path).then((initial) => (
+    <PodcastsContent
+      {...initial}
+      headingFontClassName={fixedCjk.variable}
+      initialHref={`/podcasts${query.size ? `?${query}` : ""}`}
+      initialScope={`${sort}:${tags.join(",")}`}
+    />
+  )));
 }

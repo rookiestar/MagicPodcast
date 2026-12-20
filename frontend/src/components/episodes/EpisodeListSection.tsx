@@ -247,7 +247,7 @@ export default function EpisodeListSection({
                 ? (listHintReady
                   ? <EditorialLoadingHint>正在读取单集…</EditorialLoadingHint>
                   : "\u00A0")
-                : `${displayTotal} 集`}
+                : episodeListStatus === "initial-error" ? "—" : `${displayTotal} 集`}
             </span>
           </h2>
           {syncControl && <PodcastSyncControlView control={syncControl} />}

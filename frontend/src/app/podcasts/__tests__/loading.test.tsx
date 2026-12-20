@@ -1,7 +1,7 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { SearchProvider } from "@/contexts/SearchContext";
-import PodcastsLoading from "../loading";
+import PodcastsLoading from "../PodcastsLoading";
 
 describe("podcasts route loading shell", () => {
   it("uses the editorial background from the first rendered frame", () => {
