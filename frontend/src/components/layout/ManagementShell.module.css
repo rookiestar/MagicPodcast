@@ -129,7 +129,7 @@
   }
 }
 
-/* 约 925px 及以下：目录转顶部横排，始终只有一项选中。 */
+/* 约 925px 及以下：目录转顶部横排，六分区排两行、每行三项（#768）。 */
 @media (max-width: 925px) {
   .layout {
     display: block;
@@ -146,23 +146,25 @@
 
   .zoneNav {
     display: flex;
-    justify-content: space-between;
+    flex-wrap: wrap;
     gap: 2px;
     border-bottom: 1px solid var(--editorial-rule, #d8cfc0);
     margin-bottom: 18px;
   }
 
   .zoneLink {
-    flex: 1;
+    flex: 1 1 calc(100% / 3);
+    display: flex;
     justify-content: center;
     gap: 6px;
     min-height: 46px;
     margin: 0;
-    padding: 0 4px;
+    padding: 0 6px;
     border-bottom: 2px solid transparent;
     border-radius: 0;
     font-size: 13px;
     white-space: nowrap;
+    box-sizing: border-box;
   }
 
   .zoneLink:hover {
@@ -199,7 +201,7 @@
   }
 }
 
-/* 手机单栏：隐藏图标保五项单行（与原型一致）。 */
+/* 手机单栏：隐藏图标保两行三项的可读布局。 */
 @media (max-width: 767px) {
   .zoneIcon {
     display: none;

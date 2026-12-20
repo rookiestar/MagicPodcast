@@ -15,7 +15,7 @@ import { getPodcastCoverSource } from "@/lib/imageProxy";
 import PodcastCover from "@/components/podcasts/PodcastCover";
 import TagInput from "@/components/tags/TagInput";
 import TagFormModal from "@/components/tags/TagFormModal";
-import PageLayout from "@/components/layout/PageLayout";
+import ManagementShell from "@/components/layout/ManagementShell";
 import { IconX } from "@tabler/icons-react";
 import { toast } from "@/lib/toast";
 import type { Tag } from "@/types";
@@ -568,91 +568,87 @@ export default function TagsPage() {
   };
 
   return (
-    <PageLayout
-      rootClassName="editorial-page-shell"
+    <ManagementShell
+      current="/tags"
+      title="标签管理"
+      meta={tagCountLabel}
       className="tag-page"
-      toolbar={{
-        title: "标签管理",
-        description: tagCountLabel,
-        mobileDescription: tagCountLabel,
-        rightContent: (
-          <div className="tag-toolbar-actions">
-            <div className="tag-toolbar-primary">
-              {/* 新建标签按钮 - 仅在非多选模式下显示 */}
-              {!isSelectMode && (
-                <button
-                  onClick={() => setShowCreateModal(true)}
-                  className="editorial-btn editorial-btn--primary"
-                >
-                  新建
-                </button>
-              )}
+      actions={
+        <div className="tag-toolbar-actions">
+          <div className="tag-toolbar-primary">
+            {/* 新建标签按钮 - 仅在非多选模式下显示 */}
+            {!isSelectMode && (
+              <button
+                onClick={() => setShowCreateModal(true)}
+                className="editorial-btn editorial-btn--primary"
+              >
+                新建
+              </button>
+            )}
 
-              {/* 多选/操作按钮 */}
-              {isSelectMode ? (
-                <>
-                  <button
-                    onClick={() => {
-                      setIsSelectMode(false);
-                      setSelectedTags(new Set());
-                    }}
-                    className="editorial-btn editorial-btn--ghost"
-                  >
-                    取消
-                  </button>
-                  <button
-                    onClick={handleSelectAll}
-                    className="editorial-btn editorial-btn--ghost"
-                  >
-                    {selectedTags.size === tags.length ? "取消全选" : "全选"}
-                  </button>
-                  <button
-                    onClick={handleBatchDelete}
-                    disabled={selectedTags.size === 0}
-                    className="editorial-btn editorial-btn--danger"
-                  >
-                    删除 ({selectedTags.size})
-                  </button>
-                </>
-              ) : (
+            {/* 多选/操作按钮 */}
+            {isSelectMode ? (
+              <>
                 <button
-                  onClick={() => setIsSelectMode(true)}
-                  disabled={deletingTagIds.size > 0}
-                  className="editorial-quiet-action"
+                  onClick={() => {
+                    setIsSelectMode(false);
+                    setSelectedTags(new Set());
+                  }}
+                  className="editorial-btn editorial-btn--ghost"
                 >
-                  多选
+                  取消
                 </button>
-              )}
-            </div>
+                <button
+                  onClick={handleSelectAll}
+                  className="editorial-btn editorial-btn--ghost"
+                >
+                  {selectedTags.size === tags.length ? "取消全选" : "全选"}
+                </button>
+                <button
+                  onClick={handleBatchDelete}
+                  disabled={selectedTags.size === 0}
+                  className="editorial-btn editorial-btn--danger"
+                >
+                  删除 ({selectedTags.size})
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={() => setIsSelectMode(true)}
+                disabled={deletingTagIds.size > 0}
+                className="editorial-quiet-action"
+              >
+                多选
+              </button>
+            )}
+          </div>
 
-            {/* 排序切换 */}
-            <div
-              className="tag-toolbar-sort"
-              role="group"
-              aria-label="标签排序"
-            >
-              <span className="tag-toolbar-sort-label">排序</span>
-              <div className="editorial-tabs">
-                <button
-                  className="editorial-tab"
-                  onClick={() => setSortMode("popularity")}
-                  aria-pressed={sortMode === "popularity"}
-                >
-                  热度
-                </button>
-                <button
-                  className="editorial-tab"
-                  onClick={() => setSortMode("alphabetical")}
-                  aria-pressed={sortMode === "alphabetical"}
-                >
-                  字母
-                </button>
-              </div>
+          {/* 排序切换 */}
+          <div
+            className="tag-toolbar-sort"
+            role="group"
+            aria-label="标签排序"
+          >
+            <span className="tag-toolbar-sort-label">排序</span>
+            <div className="editorial-tabs">
+              <button
+                className="editorial-tab"
+                onClick={() => setSortMode("popularity")}
+                aria-pressed={sortMode === "popularity"}
+              >
+                热度
+              </button>
+              <button
+                className="editorial-tab"
+                onClick={() => setSortMode("alphabetical")}
+                aria-pressed={sortMode === "alphabetical"}
+              >
+                字母
+              </button>
             </div>
           </div>
-        ),
-        className: "editorial-page-toolbar",
-      }}
+        </div>
+      }
     >
       {dialog === "edit" && !requestedTag && <p role="alert">标签地址无效，无法定位。</p>}
       {editError && <p role="alert">{editError}<button onClick={() => setEditRetry((value) => value + 1)}>重试读取标签</button></p>}
@@ -671,6 +667,6 @@ export default function TagsPage() {
           sortMode={sortMode}
         />
       </Suspense>
-    </PageLayout>
+    </ManagementShell>
   );
 }

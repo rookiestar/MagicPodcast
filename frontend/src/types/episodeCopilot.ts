@@ -26,6 +26,8 @@ export interface EpisodePersonCandidate {
   status_reason: string;
   evidence_kind?: string;
   evidence_locator?: string;
+  confirmed_speech_count?: number;
+  pending_speech_count?: number;
 }
 
 export interface EpisodeCopilotContextScope {

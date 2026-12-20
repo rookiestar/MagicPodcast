@@ -5,6 +5,28 @@ import type { EpisodePeoplePayload } from "@/types/episodeCopilot";
 
 import { empty, proposal } from "./fixtures/TranscriptPeople";
 import TranscriptAudioPlayer from "../TranscriptAudioPlayer";
+vi.mock("@/lib/api/expert", () => ({
+  expertApi: {
+    list: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    previewSeeds: vi.fn().mockResolvedValue({ previews: [] }),
+    create: vi.fn(),
+    get: vi.fn(),
+    update: vi.fn(),
+    setStatus: vi.fn(),
+    addAppearances: vi.fn(),
+    removeAppearance: vi.fn(),
+    mergePreview: vi.fn(),
+    merge: vi.fn(),
+    splitPreview: vi.fn(),
+    split: vi.fn(),
+    operations: vi.fn().mockResolvedValue({ operations: [] }),
+    undoPreview: vi.fn(),
+    undo: vi.fn(),
+    delete: vi.fn(),
+    byPerson: vi.fn().mockResolvedValue(null),
+  },
+}));
+
 
 vi.mock("@/lib/api/episodeCopilot", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/episodeCopilot")>()),

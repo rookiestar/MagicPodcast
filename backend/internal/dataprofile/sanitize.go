@@ -34,14 +34,18 @@ const SanitizerVersion = "v14"
 // v40 adds a derived integer recency key from retained episode timestamps.
 // v45–47 保留结构化收录关系、时间、来源标志与数值统计。
 // 清空进程身份、生成状态、错误详情、巡检文本与来源恢复队列。
-const sanitizerSchemaFingerprint = "2d6e7664255b64048bfc9407a4e4c082511d22572b1a76ff37dc5cacfb7a26a4"
+// v48 新增专家库四表（experts / expert_aliases / expert_appearances /
+// expert_operations）：展示名、别名、机构说明、变更摘要与人物关联同属个人整理
+// 内容，快照整表清除，与 people 系列表同类审查（#766 #768）。
+const sanitizerSchemaFingerprint = "68fcfaa13af84e83437cc12152dfdc152b4fe92615bc5598f63ca859a95fad42"
 
 // v38 adds the reviewed partial ordering index for recent updates. It
 // indexes existing episode timestamps. v39 adds the event lookup index and
 // two triggers scoped to processing run creation and state transitions.
 // v40 replaces the expression index and adds triggers for the integer key.
 // v45/46 的去重、报告、任务和巡检状态索引仅引用已审查的列，v47 无新增索引。
-const sanitizerSchemaObjectsFingerprint = "f582214a9b3233d92cf6199085dca145d6e2224425c913d02f9d0bff76ef152e"
+// v48 的专家库索引仅引用本票四表的追踪列（配对唯一、专家、单集、别名、台账）。
+const sanitizerSchemaObjectsFingerprint = "05ce5f2d4fa085a6e0d7afd9c3d423a88264089514f4c42b6a855ab25a42bab1"
 
 var richTextURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 
@@ -119,6 +123,12 @@ func SanitizeSnapshot(db *sql.DB) error {
 		"DELETE FROM person_drafts", // Contains source text, evidence, edits and applied-request names.
 		"DELETE FROM person_preparations",
 		"DELETE FROM person_appearance_overrides",
+		// 专家库追踪档案与人物同属个人整理内容：展示名、别名、机构说明与变更摘要
+		// 都可能携带真实身份与私人关注点，整表清除（#766 #768）。
+		"DELETE FROM expert_operations",
+		"DELETE FROM expert_appearances",
+		"DELETE FROM expert_aliases",
+		"DELETE FROM experts",
 		"DELETE FROM content_search_fragments",
 		"DELETE FROM content_search_coverage",
 		"DELETE FROM person_user_confirmations",
@@ -232,6 +242,10 @@ func VerifySanitizedSnapshot(db *sql.DB) error {
 		{"SELECT COUNT(*) FROM episode_appearances", "persona episode_appearances"},
 		{"SELECT COUNT(*) FROM person_aliases", "persona person_aliases"},
 		{"SELECT COUNT(*) FROM people", "persona people"},
+		{"SELECT COUNT(*) FROM experts", "expert profiles"},
+		{"SELECT COUNT(*) FROM expert_aliases", "expert aliases"},
+		{"SELECT COUNT(*) FROM expert_appearances", "expert appearances"},
+		{"SELECT COUNT(*) FROM expert_operations", "expert change journal"},
 		{"SELECT COUNT(*) FROM episode_artifact_sets", "local processing artifact paths"},
 		{"SELECT COUNT(*) FROM episode_processing_runs", "processing run metadata"},
 		{"SELECT COUNT(*) FROM processing_schedule_runs", "processing schedule trigger history"},

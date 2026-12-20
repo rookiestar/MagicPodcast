@@ -1,0 +1,878 @@
+"use client";
+
+// 专家详情页（#766 #768）：出场列表按当前事实实时判定有效性，样本可回跳原文；
+// 支持编辑资料、暂停/恢复、合并、拆分、移出出场与撤销最近一次变更；删除档案说明影响范围。
+
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { IconX } from "@tabler/icons-react";
+import PageLayout from "@/components/layout/PageLayout";
+import {
+  expertApi,
+  type ExpertAppearanceView,
+  type ExpertDetail,
+  type ExpertListItem,
+  type ExpertMergePreview,
+  type ExpertSplitPreview,
+  type ExpertUndoPreview,
+} from "@/lib/api/expert";
+import { getApiErrorMessage } from "@/lib/api/errorHandler";
+
+const VALIDITY_LABELS: Record<string, string> = {
+  valid: "可用",
+  version_drifted: "已换版",
+  attribution_changed: "待核对",
+  excluded: "已排除",
+  episode_deleted: "单集已删除",
+};
+
+function fragmentHref(appearance: ExpertAppearanceView, fragmentOrder: number, sourceVersion: string) {
+  return `/episodes/${appearance.episode_id}?tab=transcript&artifact=transcript&source=${encodeURIComponent(
+    sourceVersion || appearance.source_version,
+  )}&fragment=${fragmentOrder}`;
+}
+
+function formatMS(startMS: number) {
+  const totalSeconds = Math.floor(startMS / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function ExpertAppearanceRow({
+  appearance,
+  onRemove,
+  onSplit,
+  splitDisabled,
+}: {
+  appearance: ExpertAppearanceView;
+  onRemove: (appearance: ExpertAppearanceView) => void;
+  onSplit: (appearance: ExpertAppearanceView) => void;
+  splitDisabled: boolean;
+}) {
+  const validityLabel = VALIDITY_LABELS[appearance.validity] ?? appearance.validity;
+  return (
+    <li className={`expert-appearance${appearance.valid ? "" : " is-invalid"}`}>
+      <div className="expert-appearance-main">
+        <div className="expert-appearance-head">
+          <span className="expert-appearance-episode">
+            {appearance.podcast_title || "未知节目"} · {appearance.episode_title || "未知单集"}
+          </span>
+          <span className={`expert-appearance-validity is-${appearance.validity}`}>
+            {validityLabel}
+          </span>
+        </div>
+        <div className="expert-appearance-meta">
+          {appearance.person_name || `人物 ${appearance.person_id}`}
+          {appearance.role === "host" ? " · 主播" : appearance.role === "guest" ? " · 嘉宾" : ""}
+          {appearance.published_at ? ` · ${appearance.published_at}` : ""}
+          <span className="expert-appearance-count">
+            {appearance.valid ? `${appearance.confirmed_speech} 段已确认发言` : ""}
+            {appearance.valid && appearance.pending_speech > 0
+              ? ` · ${appearance.pending_speech} 段待核对`
+              : ""}
+          </span>
+        </div>
+        {!appearance.valid && appearance.validity_reason && (
+          <p className="expert-appearance-reason">{appearance.validity_reason}</p>
+        )}
+        {appearance.valid && appearance.samples && appearance.samples.length > 0 && (
+          <ul className="expert-samples">
+            {appearance.samples.map((sample) => (
+              <li key={sample.fragment_order} className="expert-sample">
+                <blockquote>「{sample.text}」</blockquote>
+                <Link
+                  href={fragmentHref(appearance, sample.fragment_order, sample.source_version)}
+                  prefetch={false}
+                  className="expert-sample-jump"
+                  aria-label={`跳到原文 ${formatMS(sample.start_ms)}`}
+                >
+                  {formatMS(sample.start_ms)} ↗
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+        {appearance.valid && (!appearance.samples || appearance.samples.length === 0) && (
+          <p className="expert-appearance-reason">
+            该人物在本集暂无已确认发言；可到逐字稿「人物与发言」继续核对。
+          </p>
+        )}
+      </div>
+      <div className="expert-appearance-actions">
+        <button
+          type="button"
+          className="editorial-quiet-action"
+          onClick={() => onRemove(appearance)}
+        >
+          移出
+        </button>
+        <button
+          type="button"
+          className="editorial-quiet-action"
+          onClick={() => onSplit(appearance)}
+          disabled={splitDisabled}
+        >
+          拆分
+        </button>
+      </div>
+    </li>
+  );
+}
+
+function ModalShell({
+  title,
+  onClose,
+  children,
+  footer,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialogRef.current?.querySelector<HTMLInputElement>("input, button")?.focus();
+    return () => previous?.focus();
+  }, []);
+  return (
+    <div className="editorial-modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4">
+      <div
+        className="editorial-modal shadow-2xl w-full max-w-lg overflow-hidden flex flex-col"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="expert-modal-title"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
+            return;
+          }
+          if (event.key === "Tab") {
+            const controls = Array.from(
+              event.currentTarget.querySelectorAll<HTMLElement>(
+                'button:not([disabled]), input:not([disabled]), [tabindex="0"]',
+              ),
+            ).filter((element) => element.getClientRects().length);
+            const first = controls[0];
+            const last = controls.at(-1);
+            if (event.shiftKey && document.activeElement === first) {
+              event.preventDefault();
+              last?.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault();
+              first?.focus();
+            }
+          }
+        }}
+      >
+        <div className="editorial-modal-header">
+          <div className="editorial-modal-heading">
+            <span className="editorial-modal-kicker">专家库</span>
+            <small id="expert-modal-title">{title}</small>
+          </div>
+          <button type="button" className="editorial-modal-close" aria-label="关闭" onClick={onClose}>
+            <IconX aria-hidden="true" stroke={1.8} />
+          </button>
+        </div>
+        <div className="expert-modal-body">{children}</div>
+        {footer && <div className="editorial-modal-footer">{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+type DialogState =
+  | { kind: "none" }
+  | { kind: "edit" }
+  | { kind: "remove"; appearance: ExpertAppearanceView }
+  | { kind: "split"; appearances: ExpertAppearanceView[] }
+  | { kind: "merge" }
+  | { kind: "undo" }
+  | { kind: "delete" };
+
+export default function ExpertDetailPage() {
+  const params = useParams<{ id: string }>();
+  const router = useRouter();
+  const expertID = Number(params?.id);
+  const [detail, setDetail] = useState<ExpertDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [dialog, setDialog] = useState<DialogState>({ kind: "none" });
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // 编辑资料
+  const [editName, setEditName] = useState("");
+  const [editAffiliation, setEditAffiliation] = useState("");
+  const [editNote, setEditNote] = useState("");
+  const [editAliases, setEditAliases] = useState("");
+
+  // 移出原因
+  const [removeReason, setRemoveReason] = useState("");
+
+  // 拆分
+  const [splitMode, setSplitMode] = useState<"new" | "existing">("new");
+  const [splitNewName, setSplitNewName] = useState("");
+  const [splitTargetID, setSplitTargetID] = useState<number | null>(null);
+  const [splitCandidates, setSplitCandidates] = useState<ExpertListItem[]>([]);
+  const [splitPreview, setSplitPreview] = useState<ExpertSplitPreview | null>(null);
+
+  // 合并
+  const [mergeSourceID, setMergeSourceID] = useState<number | null>(null);
+  const [mergeCandidates, setMergeCandidates] = useState<ExpertListItem[]>([]);
+  const [mergePreview, setMergePreview] = useState<ExpertMergePreview | null>(null);
+
+  // 撤销
+  const [undoPreview, setUndoPreview] = useState<ExpertUndoPreview | null>(null);
+
+  const reload = useCallback(async () => {
+    if (!expertID) return;
+    try {
+      const data = await expertApi.get(expertID);
+      setDetail(data);
+      setError(null);
+    } catch (cause) {
+      setError(getApiErrorMessage(cause));
+    }
+  }, [expertID]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  const openDialog = useCallback((next: DialogState) => {
+    setNotice(null);
+    setDialog(next);
+    if (!detail) return;
+    if (next.kind === "edit") {
+      setEditName(detail.display_name);
+      setEditAffiliation(detail.affiliation);
+      setEditNote(detail.disambiguation_note);
+      setEditAliases(detail.aliases.join("、"));
+    }
+    if (next.kind === "remove") setRemoveReason("");
+    if (next.kind === "split") {
+      setSplitMode("new");
+      setSplitNewName("");
+      setSplitTargetID(null);
+      setSplitPreview(null);
+      expertApi
+        .list({ limit: 200 })
+        .then((data) =>
+          setSplitCandidates(data.items.filter((item) => item.id !== detail.id)),
+        )
+        .catch(() => setSplitCandidates([]));
+    }
+    if (next.kind === "merge") {
+      setMergeSourceID(null);
+      setMergePreview(null);
+      expertApi
+        .list({ limit: 200 })
+        .then((data) => setMergeCandidates(data.items.filter((item) => item.id !== detail.id)))
+        .catch(() => setMergeCandidates([]));
+    }
+    if (next.kind === "undo") {
+      setUndoPreview(null);
+      expertApi
+        .undoPreview(detail.id)
+        .then(setUndoPreview)
+        .catch((cause) => setNotice(getApiErrorMessage(cause)));
+    }
+  }, [detail]);
+
+  const run = useCallback(
+    async (action: () => Promise<unknown>, successMessage: string) => {
+      setBusy(true);
+      setNotice(null);
+      try {
+        await action();
+        await reload();
+        setDialog({ kind: "none" });
+        setNotice(successMessage);
+      } catch (cause) {
+        setNotice(getApiErrorMessage(cause));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [reload],
+  );
+
+  const loadSplitPreview = useCallback(async () => {
+    if (!detail) return;
+    const target = dialog.kind === "split" ? dialog.appearances.map((row) => row.id) : [];
+    const payload =
+      splitMode === "existing" && splitTargetID
+        ? { appearance_ids: target, target_expert_id: splitTargetID }
+        : { appearance_ids: target, new_expert: { display_name: splitNewName.trim() || undefined } };
+    try {
+      setSplitPreview(await expertApi.splitPreview(detail.id, payload));
+    } catch (cause) {
+      setNotice(getApiErrorMessage(cause));
+    }
+  }, [detail, dialog, splitMode, splitNewName, splitTargetID]);
+
+  const loadMergePreview = useCallback(async () => {
+    if (!detail || !mergeSourceID) return;
+    try {
+      setMergePreview(await expertApi.mergePreview(detail.id, mergeSourceID));
+    } catch (cause) {
+      setNotice(getApiErrorMessage(cause));
+    }
+  }, [detail, mergeSourceID]);
+
+  const backHref = useMemo(() => "/experts", []);
+  const isBackToSelf = useMemo(
+    () => typeof document !== "undefined" && document.referrer.includes("/experts"),
+    [],
+  );
+
+  if (error) {
+    return (
+      <PageLayout rootClassName="editorial-page-shell" className="expert-page">
+        <div className="expert-state" role="alert">
+          <p>{error}</p>
+          <Link href={backHref} prefetch={false} className="editorial-btn editorial-btn--ghost">
+            返回专家库
+          </Link>
+        </div>
+      </PageLayout>
+    );
+  }
+
+  if (!detail) {
+    return (
+      <PageLayout rootClassName="editorial-page-shell" className="expert-page">
+        <div className="expert-detail-skeleton" aria-hidden="true">
+          <div className="expert-detail-head is-skeleton" style={{ minHeight: 96 }} />
+          <div className="expert-appearance is-skeleton" style={{ minHeight: 72 }} />
+          <div className="expert-appearance is-skeleton" style={{ minHeight: 72 }} />
+        </div>
+      </PageLayout>
+    );
+  }
+
+  return (
+    <PageLayout rootClassName="editorial-page-shell" className="expert-page">
+      <div className="expert-shell">
+        <nav className="expert-detail-nav" aria-label="返回">
+          <Link
+            href={backHref}
+            prefetch={false}
+            className="editorial-quiet-action expert-back-link"
+            {...(isBackToSelf ? { onClick: undefined } : {})}
+            onClickCapture={(event) => {
+              if (isBackToSelf && window.history.length > 1) {
+                event.preventDefault();
+                router.back();
+              }
+            }}
+          >
+            ← 专家库
+          </Link>
+        </nav>
+
+        <header className="expert-detail-head">
+          <div className="expert-detail-title-row">
+            <h1 className="expert-detail-title">{detail.display_name}</h1>
+            {detail.status === "paused" && <span className="expert-card-badge">已暂停追踪</span>}
+          </div>
+          {detail.affiliation && (
+            <p className="expert-detail-affiliation">{detail.affiliation}</p>
+          )}
+          {detail.aliases.length > 0 && (
+            <p className="expert-detail-aliases">
+              {detail.aliases.map((alias) => (
+                <span key={alias} className="expert-card-alias">
+                  {alias}
+                </span>
+              ))}
+            </p>
+          )}
+          {detail.disambiguation_note && (
+            <p className="expert-detail-note">{detail.disambiguation_note}</p>
+          )}
+          <p className="expert-detail-stats">
+            关联 {detail.stats.episode_count} 集 · 可用 {detail.stats.valid_count} · 待核对{" "}
+            {detail.stats.needs_review_count}
+          </p>
+          <div className="expert-detail-actions">
+            <button
+              type="button"
+              className="editorial-btn editorial-btn--primary"
+              onClick={() => openDialog({ kind: "edit" })}
+            >
+              编辑资料
+            </button>
+            <button
+              type="button"
+              className="editorial-btn editorial-btn--ghost"
+              onClick={() =>
+                void run(
+                  () =>
+                    expertApi.setStatus(
+                      detail.id,
+                      detail.status === "paused" ? "active" : "paused",
+                    ),
+                  detail.status === "paused" ? "已恢复追踪" : "已暂停追踪",
+                )
+              }
+              disabled={busy}
+            >
+              {detail.status === "paused" ? "恢复追踪" : "暂停追踪"}
+            </button>
+            <button
+              type="button"
+              className="editorial-quiet-action"
+              onClick={() => openDialog({ kind: "merge" })}
+              disabled={busy}
+            >
+              合并其他档案
+            </button>
+            <button
+              type="button"
+              className="editorial-quiet-action"
+              onClick={() => openDialog({ kind: "undo" })}
+              disabled={busy}
+            >
+              撤销变更
+            </button>
+            <button
+              type="button"
+              className="editorial-quiet-action expert-danger-action"
+              onClick={() => openDialog({ kind: "delete" })}
+              disabled={busy}
+            >
+              删除档案
+            </button>
+          </div>
+        </header>
+
+        {notice && (
+          <p className="expert-notice" role="status">
+            {notice}
+          </p>
+        )}
+
+        <section aria-label="出场列表" className="expert-appearances">
+          <h2 className="expert-section-title">出场</h2>
+          {detail.appearances.length === 0 && (
+            <p className="expert-empty-hint">还没有关联的出场。可从单集「人物与发言」继续添加。</p>
+          )}
+          <ul>
+            {detail.appearances.map((appearance) => (
+              <ExpertAppearanceRow
+                key={appearance.id}
+                appearance={appearance}
+                splitDisabled={detail.stats.episode_count <= 1}
+                onRemove={(row) => openDialog({ kind: "remove", appearance: row })}
+                onSplit={(row) => openDialog({ kind: "split", appearances: [row] })}
+              />
+            ))}
+          </ul>
+        </section>
+      </div>
+
+      {dialog.kind === "edit" && (
+        <ModalShell title="编辑资料" onClose={() => setDialog({ kind: "none" })}>
+          <div className="expert-create-fields">
+            <label className="expert-create-field">
+              <span>展示名</span>
+              <input
+                type="text"
+                value={editName}
+                maxLength={200}
+                onChange={(event) => setEditName(event.target.value)}
+                className="expert-create-input"
+              />
+            </label>
+            <label className="expert-create-field">
+              <span>机构 / 职务</span>
+              <input
+                type="text"
+                value={editAffiliation}
+                maxLength={255}
+                onChange={(event) => setEditAffiliation(event.target.value)}
+                className="expert-create-input"
+              />
+            </label>
+            <label className="expert-create-field">
+              <span>别名（顿号或逗号分隔）</span>
+              <input
+                type="text"
+                value={editAliases}
+                onChange={(event) => setEditAliases(event.target.value)}
+                className="expert-create-input"
+              />
+            </label>
+            <label className="expert-create-field">
+              <span>消歧说明</span>
+              <textarea
+                value={editNote}
+                rows={2}
+                onChange={(event) => setEditNote(event.target.value)}
+                className="expert-create-input"
+              />
+            </label>
+          </div>
+          <div className="expert-modal-footer-inline">
+            <button
+              type="button"
+              className="editorial-btn editorial-btn--primary"
+              disabled={busy || !editName.trim()}
+              onClick={() =>
+                void run(
+                  () =>
+                    expertApi.update(detail.id, {
+                      display_name: editName.trim(),
+                      affiliation: editAffiliation.trim(),
+                      disambiguation_note: editNote.trim(),
+                      aliases: editAliases
+                        .split(/[，,、\s]+/)
+                        .map((alias) => alias.trim())
+                        .filter(Boolean),
+                    }),
+                  "已保存",
+                )
+              }
+            >
+              保存
+            </button>
+          </div>
+        </ModalShell>
+      )}
+
+      {dialog.kind === "remove" && (
+        <ModalShell
+          title="移出该出场"
+          onClose={() => setDialog({ kind: "none" })}
+          footer={
+            <>
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--ghost"
+                onClick={() => setDialog({ kind: "none" })}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--danger"
+                disabled={busy}
+                onClick={() =>
+                  void run(
+                    () =>
+                      expertApi.removeAppearance(
+                        detail.id,
+                        dialog.appearance.id,
+                        removeReason.trim(),
+                      ),
+                    "已移出该出场；可用「撤销变更」恢复",
+                  )
+                }
+              >
+                移出
+              </button>
+            </>
+          }
+        >
+          <p className="expert-modal-text">
+            将把「{dialog.appearance.podcast_title} · {dialog.appearance.episode_title}」从本档案移出。
+            原单集的人物确认与发言归属不受影响，其他出场保留。
+          </p>
+          <label className="expert-create-field">
+            <span>原因（可选）</span>
+            <input
+              type="text"
+              value={removeReason}
+              maxLength={255}
+              onChange={(event) => setRemoveReason(event.target.value)}
+              className="expert-create-input"
+              placeholder="例如：认错人了"
+            />
+          </label>
+        </ModalShell>
+      )}
+
+      {dialog.kind === "split" && (
+        <ModalShell
+          title="拆分出场到另一档案"
+          onClose={() => setDialog({ kind: "none" })}
+          footer={
+            <>
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--ghost"
+                onClick={() => setDialog({ kind: "none" })}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--primary"
+                disabled={busy || !splitPreview}
+                onClick={() =>
+                  void run(
+                    () =>
+                      expertApi.split(detail.id,
+                        splitMode === "existing" && splitTargetID
+                          ? {
+                              appearance_ids: dialog.appearances.map((row) => row.id),
+                              target_expert_id: splitTargetID,
+                            }
+                          : {
+                              appearance_ids: dialog.appearances.map((row) => row.id),
+                              new_expert: {
+                                display_name: splitNewName.trim() || undefined,
+                              },
+                            }),
+                    "已拆分；可用「撤销变更」恢复",
+                  )
+                }
+              >
+                {splitPreview ? "确认拆分" : "先生成预览"}
+              </button>
+            </>
+          }
+        >
+          <p className="expert-modal-text">
+            将移动 {dialog.appearances.length} 个出场：{dialog.appearances.map((row) => row.episode_title).join("、")}
+          </p>
+          <div className="expert-radio-row" role="radiogroup" aria-label="拆分目标">
+            <label>
+              <input
+                type="radio"
+                name="split-mode"
+                checked={splitMode === "new"}
+                onChange={() => {
+                  setSplitMode("new");
+                  setSplitPreview(null);
+                }}
+              />
+              新建档案
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="split-mode"
+                checked={splitMode === "existing"}
+                onChange={() => {
+                  setSplitMode("existing");
+                  setSplitPreview(null);
+                }}
+              />
+              移到已有档案
+            </label>
+          </div>
+          {splitMode === "new" ? (
+            <label className="expert-create-field">
+              <span>新档案展示名</span>
+              <input
+                type="text"
+                value={splitNewName}
+                maxLength={200}
+                onChange={(event) => {
+                  setSplitNewName(event.target.value);
+                  setSplitPreview(null);
+                }}
+                className="expert-create-input"
+                placeholder={dialog.appearances[0]?.person_name}
+              />
+            </label>
+          ) : (
+            <label className="expert-create-field">
+              <span>目标档案</span>
+              <select
+                value={splitTargetID ?? ""}
+                onChange={(event) => {
+                  setSplitTargetID(event.target.value ? Number(event.target.value) : null);
+                  setSplitPreview(null);
+                }}
+                className="expert-create-input"
+              >
+                <option value="">选择档案…</option>
+                {splitCandidates.map((candidate) => (
+                  <option key={candidate.id} value={candidate.id}>
+                    {candidate.display_name}
+                    {candidate.affiliation ? `（${candidate.affiliation}）` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button
+            type="button"
+            className="editorial-btn editorial-btn--ghost"
+            disabled={busy || (splitMode === "existing" ? !splitTargetID : false)}
+            onClick={() => void loadSplitPreview()}
+          >
+            预览变更
+          </button>
+          {splitPreview && (
+            <div className="expert-preview-box">
+              <p>
+                将移动 {splitPreview.move.length} 个出场
+                {splitPreview.create_target ? "，并新建档案" : ""}
+                {splitPreview.target ? `到「${splitPreview.target.display_name}」` : ""}。
+              </p>
+            </div>
+          )}
+        </ModalShell>
+      )}
+
+      {dialog.kind === "merge" && (
+        <ModalShell
+          title="合并其他档案到本档案"
+          onClose={() => setDialog({ kind: "none" })}
+          footer={
+            <>
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--ghost"
+                onClick={() => setDialog({ kind: "none" })}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--primary"
+                disabled={busy || !mergePreview}
+                onClick={() =>
+                  void run(
+                    () => expertApi.merge(detail.id, mergeSourceID as number),
+                    "已合并；可用「撤销变更」恢复",
+                  )
+                }
+              >
+                {mergePreview ? "确认合并" : "先生成预览"}
+              </button>
+            </>
+          }
+        >
+          <p className="expert-modal-text">
+            选择要并入的档案。合并后其出场与本档案去重合并，别名并集，原档案停用（可撤销）。
+          </p>
+          <label className="expert-create-field">
+            <span>来源档案</span>
+            <select
+              value={mergeSourceID ?? ""}
+              onChange={(event) => {
+                setMergeSourceID(event.target.value ? Number(event.target.value) : null);
+                setMergePreview(null);
+              }}
+              className="expert-create-input"
+            >
+              <option value="">选择档案…</option>
+              {mergeCandidates.map((candidate) => (
+                <option key={candidate.id} value={candidate.id}>
+                  {candidate.display_name}
+                  {candidate.affiliation ? `（${candidate.affiliation}）` : ""} · {candidate.episode_count} 集
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="editorial-btn editorial-btn--ghost"
+            disabled={!mergeSourceID || busy}
+            onClick={() => void loadMergePreview()}
+          >
+            预览变更
+          </button>
+          {mergePreview && (
+            <div className="expert-preview-box">
+              <p>
+                将从「{mergePreview.source.display_name}」移动 {mergePreview.move.length} 个出场
+                {mergePreview.duplicated.length > 0
+                  ? `，丢弃 ${mergePreview.duplicated.length} 个重复`
+                  : ""}
+                ；合并后别名：{mergePreview.aliases.join("、") || "（无）"}
+                {mergePreview.name_conflict ? "；来源展示名将并入别名" : ""}。
+              </p>
+            </div>
+          )}
+        </ModalShell>
+      )}
+
+      {dialog.kind === "undo" && (
+        <ModalShell
+          title="撤销最近一次变更"
+          onClose={() => setDialog({ kind: "none" })}
+          footer={
+            <>
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--ghost"
+                onClick={() => setDialog({ kind: "none" })}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--primary"
+                disabled={busy || !undoPreview?.operation}
+                onClick={() => void run(() => expertApi.undo(detail.id), "已撤销")}
+              >
+                确认撤销
+              </button>
+            </>
+          }
+        >
+          {!undoPreview && <p className="expert-modal-text">正在读取最近一次变更…</p>}
+          {undoPreview && !undoPreview.operation && (
+            <p className="expert-modal-text">没有可撤销的变更。</p>
+          )}
+          {undoPreview?.operation && (
+            <div className="expert-preview-box">
+              <p className="expert-modal-text">将撤销：{undoPreview.operation.summary}</p>
+              {undoPreview.effect && <p className="expert-modal-text">{undoPreview.effect}</p>}
+            </div>
+          )}
+        </ModalShell>
+      )}
+
+      {dialog.kind === "delete" && (
+        <ModalShell
+          title="删除档案"
+          onClose={() => setDialog({ kind: "none" })}
+          footer={
+            <>
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--ghost"
+                onClick={() => setDialog({ kind: "none" })}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--danger"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    await expertApi.delete(detail.id);
+                    router.push("/experts");
+                  }, "档案已删除")
+                }
+              >
+                删除档案
+              </button>
+            </>
+          }
+        >
+          <p className="expert-modal-text">
+            将删除档案「{detail.display_name}」及其 {detail.stats.episode_count} 个出场关联。
+          </p>
+          <p className="expert-modal-text">
+            原节目、单集、人物确认与发言归属全部保留，不受影响；单集 @ 与普通人物功能不变。
+          </p>
+        </ModalShell>
+      )}
+    </PageLayout>
+  );
+}

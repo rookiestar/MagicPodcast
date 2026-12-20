@@ -72,6 +72,7 @@ func TestSchema24FixtureIsHistoricalSanitizedAndComplete(t *testing.T) {
 		"45:workflow-report-episode-inclusions",
 		"46:workflow-patrol-findings",
 		"47:workflow-recovery-state",
+		"48:expert-library-foundation",
 	}, migrationNames(status.Pending))
 
 	for table, want := range map[string]int64{

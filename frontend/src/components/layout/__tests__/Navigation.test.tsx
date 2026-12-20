@@ -30,7 +30,7 @@ vi.mock("@/lib/api/consumption", () => ({
 const forbiddenEmoji = ["🏠", "🎙️", "🏷️", "⚡", "📥", "🔍", "🔄"];
 
 describe("global navigation", () => {
-  it("keeps core features reachable with one desktop Inbox and five mobile destinations", async () => {
+  it("keeps core features reachable with one desktop Inbox and six mobile destinations", async () => {
     const { container } = render(
       <>
         <AppNavbar syncStatus={{ isSyncing: false }} />
@@ -38,7 +38,7 @@ describe("global navigation", () => {
       </>,
     );
 
-    for (const label of ["首页", "播客", "标签", "管理"]) {
+    for (const label of ["首页", "播客", "专家库", "管理"]) {
       expect(screen.getAllByRole("link", { name: label })).toHaveLength(2);
     }
     for (const label of ["导入", "工作流"]) {
@@ -69,7 +69,7 @@ describe("global navigation", () => {
     expect(mobileItems).toEqual([
       "首页",
       "播客",
-      "标签",
+      "专家库",
       "管理",
       "搜索",
       "Inbox",
@@ -90,6 +90,7 @@ describe("global navigation", () => {
       ["工作流", "/workflows"],
       ["同步节目", "/sync"],
       ["历史补录", "/backfill"],
+      ["标签管理", "/tags"],
       ["AI 用量与额度", "/admin"],
     ] as const) {
       expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", href);
@@ -107,6 +108,7 @@ describe("global navigation", () => {
     expect(isManagementPath("/import")).toBe(true);
     expect(isManagementPath("/sync")).toBe(true);
     expect(isManagementPath("/backfill")).toBe(true);
+    expect(isManagementPath("/tags")).toBe(true);
     expect(isManagementPath("/admin")).toBe(true);
     expect(isManagementPath("/imported")).toBe(false);
     expect(isManagementPath("/synthesis")).toBe(false);

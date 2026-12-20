@@ -36,6 +36,11 @@ var AllModels = []interface{}{
 	ReportEpisodeInclusion{},
 	// WorkflowPatrolFinding 由版本化迁移 46 创建（#756 §04 每日巡检）。
 	WorkflowPatrolFinding{},
+	// Expert / ExpertAlias / ExpertAppearance / ExpertOperation 由版本化迁移 48 创建（#766 专家库 #768）。
+	Expert{},
+	ExpertAlias{},
+	ExpertAppearance{},
+	ExpertOperation{},
 	ImportTask{},
 	PodcastHistorySyncTask{},
 	// SyncBatchTask 由版本化迁移 42 创建（#603）；AutoMigrate 基线同步纳入。
