@@ -158,12 +158,22 @@ func (h *CollectionHandler) List(c *gin.Context) {
 	}
 	if h.collages != nil {
 		type summaryWithCollage struct {
+			// Pointers distinguish an omitted field from its legacy JSON value.
+			Covers       *[]string `json:"covers,omitempty"`
+			CoverItemIDs *[]uint   `json:"cover_item_ids,omitempty"`
 			collection.CollectionSummary
 			Collage collectionCollageView `json:"cover_collage"`
 		}
+		compact := c.Query("cover_fields") == "compact"
 		rows := make([]summaryWithCollage, 0, len(summaries))
 		for _, summary := range summaries {
-			rows = append(rows, summaryWithCollage{summary, h.collages.state(summary.ID, summary.Covers, false)})
+			collage := h.collages.state(summary.ID, summary.Covers, false)
+			row := summaryWithCollage{CollectionSummary: summary, Collage: collage}
+			if !compact || collage.State != "ready" || collage.URL == "" {
+				row.Covers = &summary.Covers
+				row.CoverItemIDs = &summary.CoverItemIDs
+			}
+			rows = append(rows, row)
 		}
 		c.JSON(http.StatusOK, gin.H{"success": true, "data": rows})
 		return

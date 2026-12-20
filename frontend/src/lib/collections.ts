@@ -207,7 +207,7 @@ export async function fetchCollectionSummaries(
     success: boolean;
     data?: CollectionSummary[];
   }>(COLLECTIONS_PATH, {
-    params: search ? { search } : undefined,
+    params: { search: search || undefined, cover_fields: "compact" },
   });
   return response.data.data ?? [];
 }
