@@ -548,24 +548,8 @@ export const SCENARIOS = {
       panelTop: { selector: ".workflow-detail-skeleton-panel, .workflow-detail [class*='panel']" },
       backLink: { text: true, selectors: [".podcast-detail-back a", ".page-toolbar-desktop a"] },
     },
-  },
-
-  // ============ 全站总验收：连续切页无旧提示残留 ============
-  // 流程：首页→(报告)→播客→单集→清单→清单详情→Inbox→完成历史→管理→搜索
-  // 每站短暂停留，检查切页后旧提示不残留（hint text 应随页面切换消失）。
-  "site-sweep-1440": {
-    path: "/discovery",
-    viewport: "1440",
-    settleMs: 9000,
-    loadedMark: "finalMarker",
-    jumpMarks: [],
-    shots: ["loaded"],
-    marks: {
-      discoveryHint: { text: true, selectors: [".workflow-report-workbench.is-skeleton .editorial-loading-hint"] },
-      detailHint: { text: true, selectors: [".podcast-reading-hero.is-skeleton .editorial-loading-hint"] },
-      inboxHint: { text: true, selectors: ["[class*='queueGlobalHint']"] },
-      finalMarker: { selector: "[class*='boardViewport']" },
-      page: { text: true, selectors: ["h1"] },
-    },
-  },
+},
 };
+
+// 全站连续切页清扫由 scripts/loading714/site-sweep.mjs 执行（独立脚本：
+// 逐站导航、等待期/完成后残留检查与截图），不在此处定义为单页场景。
