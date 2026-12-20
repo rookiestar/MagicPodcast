@@ -93,6 +93,52 @@ describe("CollectionsContent", () => {
     expect(screen.queryByRole("button", { name: "加入 Inbox" })).not.toBeInTheDocument();
   });
 
+  function mockFirstCoverInViewport() {
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    return vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.collectionCover === "1" ? new DOMRect(0, 100, 68, 68) : original.call(this);
+    });
+  }
+
+  it("uses one prepared collage for a collection with four source covers", async () => {
+    const bounds = mockFirstCoverInViewport();
+    fetchSummariesMock.mockResolvedValue([makeSummary({
+      covers: ["first", "second", "third", "fourth"],
+      cover_collage: {
+        expected_version: "example",
+        state: "ready",
+        url: "/api/v1/collections/cover-image/1/example.jpg",
+      },
+    })]);
+    const { container } = renderCollections(<CollectionsContent />);
+
+    await screen.findByRole("link", { name: "穿透半导体迷雾" });
+    const covers = container.querySelectorAll(".collection-card-covers img");
+    bounds.mockRestore();
+    expect(covers).toHaveLength(1);
+    expect(covers[0]).toHaveAttribute("src", "/api/v1/collections/cover-image/1/example.jpg");
+  });
+
+  it("shows the saved palette while its collage is still loading", async () => {
+    const bounds = mockFirstCoverInViewport();
+    fetchSummariesMock.mockResolvedValue([makeSummary({
+      cover_collage: {
+        expected_version: "new",
+        state: "ready",
+        url: "/api/v1/collections/cover-image/1/current.jpg",
+        colors: ["#994444", "#448866", "#444488"],
+      },
+    })]);
+    const { container } = renderCollections(<CollectionsContent />);
+
+    await screen.findByRole("link", { name: "穿透半导体迷雾" });
+    const preview = container.querySelectorAll("[data-cover-preview] span");
+    bounds.mockRestore();
+    expect(preview).toHaveLength(3);
+    expect(preview[0]).toHaveStyle({ "--cover-color": "#994444" });
+    expect(container.querySelector(".collection-collage-image")).not.toHaveClass("is-visible");
+  });
+
   it("searches by title and restores the full list after clearing", async () => {
     const user = userEvent.setup();
     renderCollections(<CollectionsContent />);

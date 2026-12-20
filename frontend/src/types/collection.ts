@@ -36,7 +36,16 @@ export interface CollectionImportResult {
   collection_id: number;
 }
 
+export interface CollectionCoverCollage {
+  expected_version: string;
+  state: "empty" | "pending" | "ready";
+  colors?: string[];
+  cell_count?: number;
+  url?: string;
+}
+
 export interface CollectionSummary {
+  cover_collage?: CollectionCoverCollage;
   covers?: string[];
   cover_item_ids?: number[];
   id: number;

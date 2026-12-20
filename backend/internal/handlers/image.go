@@ -403,41 +403,7 @@ func (h *ImageHandler) ProxyImage(c *gin.Context) {
 }
 
 func (h *ImageHandler) serveRemoteImage(c *gin.Context, parsedURL *url.URL, client *http.Client, cacheKey string, fallback *url.URL) {
-	imageURL := parsedURL.String()
-	if entry, ok := h.cache.get(cacheKey); ok {
-		h.serveImage(c, entry, imageURL, true)
-		return
-	}
-
-	// 单飞合并相同 URL 的并发请求；有界信号量把上游抓取总量控制在固定范围。
-	entry, failure, transport := h.singleflight.do(cacheKey, func() (imageCacheEntry, *imageProxyError, bool) {
-		// Another fetch can finish between the first lookup and joining
-		// the flight. Publish successful results before releasing waiters.
-		if cached, ok := h.cache.get(cacheKey); ok {
-			return cached, nil, false
-		}
-		select {
-		case h.sem <- struct{}{}:
-			defer func() { <-h.sem }()
-		case <-c.Request.Context().Done():
-			return imageCacheEntry{}, nil, true
-		}
-		ctx := c.Request.Context()
-		if fallback != nil {
-			// Both requests share the existing time and concurrency limits.
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, imageFetchTimeout)
-			defer cancel()
-		}
-		entry, failure, transport := h.fetchImage(ctx, client, parsedURL)
-		if fallback != nil && (failure != nil || transport) && ctx.Err() == nil {
-			entry, failure, transport = h.fetchImage(ctx, client, fallback)
-		}
-		if failure == nil && !transport {
-			h.cache.put(cacheKey, entry)
-		}
-		return entry, failure, transport
-	})
+	entry, failure, transport, cached := h.readRemoteImage(c.Request.Context(), parsedURL, client, cacheKey, fallback, "")
 
 	if transport {
 		c.JSON(http.StatusBadGateway, gin.H{"success": false, "error": "failed to fetch image"})
@@ -451,18 +417,62 @@ func (h *ImageHandler) serveRemoteImage(c *gin.Context, parsedURL *url.URL, clie
 		return
 	}
 
-	h.serveImage(c, entry, imageURL, false)
+	h.serveImage(c, entry, parsedURL.String(), cached)
+}
+
+func (h *ImageHandler) readRemoteImage(ctx context.Context, parsedURL *url.URL, client *http.Client, cacheKey string, fallback *url.URL, accept string) (imageCacheEntry, *imageProxyError, bool, bool) {
+	if entry, ok := h.cache.get(cacheKey); ok {
+		return entry, nil, false, true
+	}
+	entry, failure, transport := h.singleflight.do(cacheKey, func() (imageCacheEntry, *imageProxyError, bool) {
+		if cached, ok := h.cache.get(cacheKey); ok {
+			return cached, nil, false
+		}
+		select {
+		case h.sem <- struct{}{}:
+			defer func() { <-h.sem }()
+		case <-ctx.Done():
+			return imageCacheEntry{}, nil, true
+		}
+		if fallback != nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, imageFetchTimeout)
+			defer cancel()
+		}
+		fetch := func(target *url.URL) (imageCacheEntry, *imageProxyError, bool) {
+			if accept == "" {
+				return h.fetchImage(ctx, client, target)
+			}
+			return h.fetchImageWithAccept(ctx, client, target, accept)
+		}
+		entry, failure, transport := fetch(parsedURL)
+		if fallback != nil && (failure != nil || transport) && ctx.Err() == nil {
+			entry, failure, transport = fetch(fallback)
+		}
+		if failure == nil && !transport {
+			h.cache.put(cacheKey, entry)
+		}
+		return entry, failure, transport
+	})
+	return entry, failure, transport, false
 }
 
 // fetchImage 执行一次完整的上游校验，只有通过状态、大小、类型和主体嗅探的内容才会返回。
 func (h *ImageHandler) fetchImage(ctx context.Context, client *http.Client, parsedURL *url.URL) (imageCacheEntry, *imageProxyError, bool) {
+	return h.fetchImageWithAccept(ctx, client, parsedURL, "")
+}
+
+func (h *ImageHandler) fetchImageWithAccept(ctx context.Context, client *http.Client, parsedURL *url.URL, accept string) (imageCacheEntry, *imageProxyError, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsedURL.String(), nil)
 	if err != nil {
 		logger.Infof("[ImageProxy] 创建请求失败: %v", err)
 		return imageCacheEntry{}, nil, true
 	}
 	req.Header.Set("User-Agent", "MagicPodcast/1.0")
-	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*;q=0.8")
+	if accept == "" {
+		accept = "image/avif,image/webp,image/apng,image/*;q=0.8"
+	}
+	req.Header.Set("Accept", accept)
 	req.Header.Set("Referer", parsedURL.Scheme+"://"+parsedURL.Hostname()+"/")
 
 	startTime := time.Now()

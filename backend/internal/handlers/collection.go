@@ -18,6 +18,7 @@ import (
 // 刷新与删除由第 4 票交付；真实收录入口在 #377/#378 联合验收前不对外开放。
 type CollectionHandler struct {
 	service          *collection.Service
+	collages         *CollectionCollages
 	adoptionService  *services.CollectionAdoptionService
 	adoptionGateOpen bool
 }
@@ -40,6 +41,12 @@ func NewCollectionHandlerWithAdoption(
 		adoptionService:  adoptionService,
 		adoptionGateOpen: gateOpen,
 	}
+}
+
+// WithCollages wires the derived cover service into the collection routes.
+func (h *CollectionHandler) WithCollages(collages *CollectionCollages) *CollectionHandler {
+	h.collages = collages
+	return h
 }
 
 // AdoptItem POST /api/v1/collections/:id/items/:itemID/adopt
@@ -136,6 +143,9 @@ func (h *CollectionHandler) ConfirmImport(c *gin.Context) {
 		respondCollectionError(c, err)
 		return
 	}
+	if h.collages != nil {
+		h.collages.Schedule(result.CollectionID)
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": result})
 }
 
@@ -144,6 +154,18 @@ func (h *CollectionHandler) List(c *gin.Context) {
 	summaries, err := h.service.ListCollections(c.Query("search"))
 	if err != nil {
 		internalError(c, "DATABASE_ERROR", "读取清单列表失败")
+		return
+	}
+	if h.collages != nil {
+		type summaryWithCollage struct {
+			collection.CollectionSummary
+			Collage collectionCollageView `json:"cover_collage"`
+		}
+		rows := make([]summaryWithCollage, 0, len(summaries))
+		for _, summary := range summaries {
+			rows = append(rows, summaryWithCollage{summary, h.collages.state(summary.ID, summary.Covers, false)})
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "data": rows})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": summaries})
@@ -277,6 +299,9 @@ func (h *CollectionHandler) ApplyRefresh(c *gin.Context) {
 		}
 		return
 	}
+	if h.collages != nil {
+		h.collages.Schedule(uint(id))
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": result})
 }
 
@@ -299,6 +324,9 @@ func (h *CollectionHandler) Delete(c *gin.Context) {
 		}
 		internalError(c, "DATABASE_ERROR", "删除清单失败")
 		return
+	}
+	if h.collages != nil {
+		h.collages.forget(uint(id))
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": result})
 }
