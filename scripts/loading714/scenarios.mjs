@@ -532,38 +532,21 @@ export const SCENARIOS = {
     },
   },
 
-  // ============ P05（#719）：清单详情 ============
-  "collection-detail-390": {
-    path: "/collections/1",
-    viewport: "390",
-    delay: [{ match: "/api/v1/collections/1", ms: 2500 }],
+  // ============ P06（#720）：工作流详情 ============
+  "workflow-detail-1440": {
+    path: "/workflows/4001",
+    viewport: "1440",
+    delay: [{ match: "/api/v1/workflows/4001", ms: 2400 }],
     settleMs: 5000,
     shotTimes: { early: 300, waiting: 1200, loaded: 3600 },
-    loadedMark: "firstItemReal",
-    jumpMarks: ["firstItem", "breadcrumb"],
+    loadedMark: "detailNameReal",
+    jumpMarks: ["panelTop", "backLink"],
     shots: ["early", "waiting", "loaded"],
     marks: {
-      firstItem: {
-        selectors: [
-          ".collection-item:not(.is-skeleton)",
-          ".collection-item.is-skeleton",
-        ],
-      },
-      firstItemReal: { selector: ".collection-item:not(.is-skeleton)" },
-      breadcrumb: { text: true, selectors: [".page-toolbar-desktop a", ".page-toolbar-back"] },
-    },
-  },
-  "search-390": {
-    path: "/search",
-    viewport: "390",
-    settleMs: 2500,
-    shotTimes: { loaded: 900 },
-    loadedMark: "searchPrompt",
-    jumpMarks: [],
-    shots: ["loaded"],
-    marks: {
-      searchPrompt: { text: true, selectors: ["[class*='search-workbench-state']"] },
-      searchInput: { selector: "input[aria-label='搜索节目和单集']" },
+      detailName: { text: true, selectors: [".editorial-page-toolbar h1"] },
+      detailNameReal: { selector: "[class*='tabs'] button" },
+      panelTop: { selector: ".workflow-detail-skeleton-panel, .workflow-detail [class*='panel']" },
+      backLink: { text: true, selectors: [".podcast-detail-back a", ".page-toolbar-desktop a"] },
     },
   },
 };
