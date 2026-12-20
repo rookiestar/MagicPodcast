@@ -11,6 +11,7 @@ interface ShowNotesDocumentViewProps {
   className?: string;
   density?: RichTextDensity;
   emptyFallback?: ReactNode;
+  showImages?: boolean;
 }
 
 export function ShowNotesDocumentView({
@@ -18,6 +19,7 @@ export function ShowNotesDocumentView({
   className,
   density = "reading",
   emptyFallback = null,
+  showImages = true,
 }: ShowNotesDocumentViewProps) {
   if (!document.content.trim()) return <>{emptyFallback}</>;
 
@@ -26,6 +28,7 @@ export function ShowNotesDocumentView({
       html={document.content}
       className={className}
       density={density}
+      showImages={showImages}
       preserveLineBreaks
     />
   ) : (
@@ -33,6 +36,7 @@ export function ShowNotesDocumentView({
       content={document.content}
       className={className}
       density={density}
+      showImages={showImages}
       preserveLineBreaks
     />
   );

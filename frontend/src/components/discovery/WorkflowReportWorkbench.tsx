@@ -850,6 +850,7 @@ export default function WorkflowReportWorkbench({
                       <DiscoveryEpisodeCover
                         episode={episode}
                         className="workflow-report-episode-cover"
+                        sizes="(max-width: 767px) 40px, 56px"
                       />
                       <div className="workflow-report-episode-copy">
                         <p className="workflow-report-episode-podcast">

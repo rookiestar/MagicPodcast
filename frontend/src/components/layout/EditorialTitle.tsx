@@ -1,6 +1,6 @@
 "use client";
 
-import { Children, isValidElement, useEffect, useMemo, useState } from "react";
+import { Children, isValidElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { HTMLAttributes, ReactNode } from "react";
 import {
   canPrepareEditorialFonts,
@@ -10,6 +10,8 @@ import {
   loadEditorialFonts,
   registerEditorialFaces,
 } from "@/lib/editorialFonts";
+
+import { useViewportIntersection } from "@/hooks/useViewportIntersection";
 
 const systemTitleFonts = 'Georgia, "Songti SC", "STKaiti", serif';
 const collectionTitleFamilies = new Map<string, string>();
@@ -82,13 +84,23 @@ interface EditorialTitleProps extends HTMLAttributes<HTMLElement> {
   fontWaitMs?: number;
   prepareFonts?: boolean;
   collectionList?: boolean;
+  visibleListTitle?: boolean;
 }
 
-export default function EditorialTitle({ as: Tag = "span", text, children, style, fontWaitMs, prepareFonts, collectionList, ...props }: EditorialTitleProps) {
-  const typography = useEditorialTitleFonts(text ?? titleText(children), fontWaitMs, prepareFonts, collectionList);
+export default function EditorialTitle({ as: Tag = "span", text, children, style, fontWaitMs, prepareFonts, collectionList, visibleListTitle = false, ...props }: EditorialTitleProps) {
+  const titleRef = useRef<HTMLElement | null>(null);
+  const attachTitle = useCallback((node: HTMLElement | null) => { titleRef.current = node; }, []);
+  const visible = useViewportIntersection(titleRef, visibleListTitle);
+  const typography = useEditorialTitleFonts(
+    text ?? titleText(children),
+    visibleListTitle ? Math.min(fontWaitMs ?? pageTitleFontWaitMs, pageTitleFontWaitMs) : fontWaitMs,
+    prepareFonts !== false && (!visibleListTitle || visible),
+    collectionList || visibleListTitle,
+  );
   return (
     <Tag
       {...props}
+      ref={visibleListTitle ? attachTitle : undefined}
       data-editorial-title-pending={typography.pending || undefined}
       style={{ ...style, fontFamily: typography.family }}
     >

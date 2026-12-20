@@ -3,13 +3,6 @@ import {
 	formatEpisodeNumber,
 	formatEpisodeDuration,
   formatEpisodeFileSize,
-  getEpisodeCoverDisplay,
-  getEpisodeCoverImage,
-  getEpisodeImageLoadDelay,
-  getEpisodeImageLoading,
-  getEpisodeImagePriority,
-  shouldShowEpisodeImageLoader,
-  shouldShowEpisodeImagePlaceholder,
   planEpisodeVideoAction,
   shouldShowEpisodePlayButton,
   shouldShowEpisodeShowNotes,
@@ -25,64 +18,6 @@ describe("episodeDisplay", () => {
 		expect(formatEpisodeNumber("")).toBeNull();
 	});
 
-  it("chooses the episode cover before the podcast cover", () => {
-    expect(
-      getEpisodeCoverImage(
-        { image_url: "https://example.com/episode.jpg" },
-        "https://example.com/podcast.jpg",
-      ),
-    ).toBe("https://example.com/episode.jpg");
-    expect(
-      getEpisodeCoverDisplay(
-        { image_url: "https://example.com/episode.jpg" },
-        "https://example.com/podcast.jpg",
-      ),
-    ).toEqual({
-      src: "https://example.com/episode.jpg",
-      placeholderSrc: "https://example.com/podcast.jpg",
-      shouldQueue: true,
-    });
-  });
-
-  it("falls back to the podcast cover and then an empty string", () => {
-    expect(
-      getEpisodeCoverImage(
-        { image_url: "" },
-        "https://example.com/podcast.jpg",
-      ),
-    ).toBe("https://example.com/podcast.jpg");
-    expect(getEpisodeCoverImage({ image_url: "" })).toBe("");
-    expect(
-      getEpisodeCoverDisplay(
-        { image_url: "" },
-        "https://example.com/podcast.jpg",
-      ),
-    ).toEqual({
-      src: "https://example.com/podcast.jpg",
-      placeholderSrc: "",
-      shouldQueue: false,
-    });
-  });
-
-  it("keeps first visible images fast and delays lower priority images", () => {
-    expect(getEpisodeImageLoadDelay("high", 20)).toBe(0);
-    expect(getEpisodeImageLoadDelay("medium", 2)).toBe(0);
-    expect(getEpisodeImageLoadDelay("medium", 3)).toBe(200);
-    expect(getEpisodeImageLoadDelay("low", 9)).toBe(0);
-    expect(getEpisodeImageLoadDelay("low", 10)).toBe(500);
-  });
-
-  it("gets episode image priority and loading mode by position", () => {
-    expect(getEpisodeImagePriority(0)).toBe("high");
-    expect(getEpisodeImagePriority(2)).toBe("high");
-    expect(getEpisodeImagePriority(3)).toBe("medium");
-    expect(getEpisodeImagePriority(9)).toBe("medium");
-    expect(getEpisodeImagePriority(10)).toBe("low");
-    expect(getEpisodeImageLoading(0)).toBe("eager");
-    expect(getEpisodeImageLoading(2)).toBe("eager");
-    expect(getEpisodeImageLoading(3)).toBe("lazy");
-  });
-
   it("formats episode duration consistently", () => {
     expect(formatEpisodeDuration(0)).toBeNull();
     expect(formatEpisodeDuration(5)).toBe("5秒");
@@ -94,19 +29,6 @@ describe("episodeDisplay", () => {
     expect(formatEpisodeFileSize(0)).toBeNull();
     expect(formatEpisodeFileSize(1024 * 1024)).toBe("1.0 MB");
     expect(formatEpisodeFileSize(2.25 * 1024 * 1024)).toBe("2.3 MB");
-  });
-
-  it("shows image loader only while a queued image is pending", () => {
-    expect(shouldShowEpisodeImageLoader(false, false, true)).toBe(true);
-    expect(shouldShowEpisodeImageLoader(true, false, true)).toBe(false);
-    expect(shouldShowEpisodeImageLoader(false, true, true)).toBe(false);
-    expect(shouldShowEpisodeImageLoader(false, false, false)).toBe(false);
-  });
-
-  it("shows the image placeholder when there is no source or loading failed", () => {
-    expect(shouldShowEpisodeImagePlaceholder("", false)).toBe(true);
-    expect(shouldShowEpisodeImagePlaceholder("cover.jpg", true)).toBe(true);
-    expect(shouldShowEpisodeImagePlaceholder("cover.jpg", false)).toBe(false);
   });
 
   it("keeps optional episode actions explicit", () => {

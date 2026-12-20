@@ -264,10 +264,10 @@ describe("DiscoveryDesk", () => {
     };
     render(<DiscoveryDesk candidates={[candidate]} />);
     const cover = () => screen.getByRole("img", { name: "声东击西封面" });
-    expect(cover().getAttribute("src")).toMatch(/^\/images\/covers\/episodes\/11\/[0-9a-f]{8}\/small$/);
+    expect(new URL(cover().getAttribute("src") ?? "", location.origin).searchParams.get("url")).toMatch(/^\/images\/covers\/episodes\/11\/[0-9a-f]{8}\/small$/);
 
     fireEvent.error(cover());
-    expect(cover().getAttribute("src")).toMatch(/^\/images\/covers\/podcasts\/1\/[0-9a-f]{8}\/small$/);
+    expect(new URL(cover().getAttribute("src") ?? "", location.origin).searchParams.get("url")).toMatch(/^\/images\/covers\/podcasts\/1\/[0-9a-f]{8}\/small$/);
 
     fireEvent.error(cover());
     expect(screen.getByText("暂无封面")).toBeInTheDocument();
@@ -277,7 +277,7 @@ describe("DiscoveryDesk", () => {
   it("falls back when the episode thumbnail already failed before hydration", () => {
     const complete = vi.spyOn(HTMLImageElement.prototype, "complete", "get");
     complete.mockImplementation(function (this: HTMLImageElement) {
-      return this.getAttribute("src")?.startsWith("/images/covers/episodes/") ?? false;
+      return new URL(this.getAttribute("src") ?? "", location.origin).searchParams.get("url")?.startsWith("/images/covers/episodes/") ?? false;
     });
 
     try {
@@ -286,7 +286,7 @@ describe("DiscoveryDesk", () => {
         image_url: "https://image.xyzcdn.net/missing-before-hydration.jpg",
       }]} />);
       const cover = screen.getByRole("img", { name: "声东击西封面" });
-      expect(cover.getAttribute("src")).toMatch(/^\/images\/covers\/podcasts\/1\/[0-9a-f]{8}\/small$/);
+      expect(new URL(cover.getAttribute("src") ?? "", location.origin).searchParams.get("url")).toMatch(/^\/images\/covers\/podcasts\/1\/[0-9a-f]{8}\/small$/);
     } finally {
       complete.mockRestore();
     }

@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { useViewportIntersection } from "@/hooks/useViewportIntersection";
 import { IconHeadphones } from "@tabler/icons-react";
 import Image from "next/image";
 import PlainImage from "@/components/ui/PlainImage";
@@ -38,6 +39,9 @@ interface PodcastCoverProps {
   className?: string;
   fetchPriority?: "high" | "low" | "auto";
   startOnServer?: boolean;
+  followViewport?: boolean;
+  fallbackCoverUrl?: string;
+  placeholder?: string;
 }
 
 function getNearestScrollRoot(element: HTMLElement): Element | null {
@@ -126,7 +130,11 @@ function getHigherPriority(
   return getPriorityScore(first) >= getPriorityScore(second) ? first : second;
 }
 
-function PodcastCover({
+function PodcastCover(props: PodcastCoverProps) {
+  return <PodcastCoverImage key={props.coverUrl || props.fallbackCoverUrl} {...props} />;
+}
+
+function PodcastCoverImage({
   coverUrl,
   title,
   priority = "medium",
@@ -134,19 +142,28 @@ function PodcastCover({
   className = "",
   fetchPriority,
   startOnServer = false,
+  followViewport = false,
+  fallbackCoverUrl,
+  placeholder,
 }: PodcastCoverProps) {
   const isHighPriority = priority === "high";
   const isCriticalCover = isHighPriority || startOnServer;
   const [imageError, setImageError] = useState(false);
+  const [primaryFailed, setPrimaryFailed] = useState(false);
   const [imageLoaded, setImageLoaded] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
-  const [shouldLoad, setShouldLoad] = useState(isCriticalCover);
+  const [legacyShouldLoad, setShouldLoad] = useState(isCriticalCover);
   const [imageStarted, setImageStarted] = useState(isCriticalCover);
-  const [requestedPriority, setRequestedPriority] =
+  const [legacyPriority, setRequestedPriority] =
     useState<PodcastCoverLoadPriority>(() => getBaseLoadPriority(priority));
+  const containerRef = useRef<HTMLDivElement & HTMLSpanElement>(null);
+  const visible = useViewportIntersection(containerRef, followViewport);
+  const nearby = useViewportIntersection(containerRef, followViewport, 112);
+  const shouldLoad = followViewport ? visible || nearby : legacyShouldLoad;
+  const requestedPriority = followViewport ? visible ? "medium" : "low" : legacyPriority;
   const requestedPriorityRef = useRef(requestedPriority);
   requestedPriorityRef.current = requestedPriority;
-  const containerRef = useRef<HTMLDivElement>(null);
+  const Frame = followViewport ? "span" : "div";
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadHandleRef = useRef<{
     updatePriority: (nextPriority: PodcastCoverLoadPriority) => void;
@@ -154,17 +171,21 @@ function PodcastCover({
   } | null>(null);
 
   // 获取图片URL（优先使用代理URL）
-  const imageUrl = coverUrl ? getProxiedImageUrl(coverUrl) || "" : "";
+  const primary = getProxiedImageUrl(coverUrl);
+  const fallback = getProxiedImageUrl(fallbackCoverUrl);
+  const imageUrl = (primaryFailed ? fallback : primary ?? fallback) || "";
+  const showImage = imageLoaded || (imageStarted && (!followViewport || shouldLoad));
 
   // 自动为首屏图片设置高优先级（如果未显式指定）
   const resolvedFetchPriority =
     fetchPriority ??
-    (isHighPriority || requestedPriority === "medium" ? "high" : "auto");
+    (isHighPriority || requestedPriority === "medium" ? "high" : followViewport ? "low" : "auto");
   const resolvedLoading =
-    isHighPriority || requestedPriority === "medium" ? "eager" : "lazy";
+    isHighPriority || requestedPriority === "medium" || followViewport ? "eager" : "lazy";
 
   // 使用 Intersection Observer 实现提前预加载，并在真正进入视口时升级请求优先级。
   useEffect(() => {
+    if (followViewport) return;
     if (isHighPriority) {
       setRequestedPriority("high");
       setShouldLoad(true);
@@ -222,7 +243,11 @@ function PodcastCover({
       preloadObserver.disconnect();
       viewportObserver.disconnect();
     };
-  }, [isHighPriority, priority]);
+  }, [followViewport, isHighPriority, priority]);
+
+  useEffect(() => {
+    if (followViewport && !shouldLoad && !imageLoaded) setImageStarted(false);
+  }, [followViewport, imageLoaded, shouldLoad]);
 
   // 切换封面时重置错误与重试状态，并取消尚未触发的重试，避免上一张的失败影响新封面。
   useEffect(() => {
@@ -234,7 +259,7 @@ function PodcastCover({
     setImageError(false);
     setImageLoaded(false);
     setImageStarted(isCriticalCover);
-  }, [coverUrl, isCriticalCover]);
+  }, [imageUrl, isCriticalCover]);
 
   // 瞬时拥塞（409/429/5xx）或网络抖动时有限退避重试，超过次数再降级为占位。
   const handleError = useCallback(() => {
@@ -245,10 +270,14 @@ function PodcastCover({
       }, delay);
       return;
     }
-    setImageError(true);
-  }, [retryCount]);
+    if (!primaryFailed && primary && fallback && primary !== fallback) {
+      setPrimaryFailed(true);
+    } else {
+      setImageError(true);
+    }
+  }, [fallback, primary, primaryFailed, retryCount]);
 
-  // 只允许队列授予的真实图片元素开始请求；相同 URL 的挂载共享队列状态。
+  // 队列控制开始下载的时机，相同 URL 的真实图片共享队列状态。
   useEffect(() => {
     if (imageError || imageLoaded || !imageUrl || !shouldLoad) {
       return;
@@ -270,24 +299,28 @@ function PodcastCover({
     };
   }, [handleError, imageError, imageLoaded, imageUrl, shouldLoad]);
 
-  // 预载请求进入真实视口后只升级排队优先级，不重新订阅或重启请求。
+  // 进入真实视口后提升排队优先级，已经发出的请求继续加载。
   useEffect(() => {
     loadHandleRef.current?.updatePriority(requestedPriority);
   }, [requestedPriority]);
 
   // 图片请求必须有界收敛：上游既不成功也不报错时，超时后进入稳定占位。
   useEffect(() => {
-    if (imageError || imageLoaded || !imageUrl || !imageStarted) {
+    if (imageError || imageLoaded || !imageUrl || !showImage) {
       return;
     }
 
     const timer = setTimeout(() => {
       loadHandleRef.current?.release();
       loadHandleRef.current = null;
-      setImageError(true);
+      if (!primaryFailed && primary && fallback && primary !== fallback) {
+        setPrimaryFailed(true);
+      } else {
+        setImageError(true);
+      }
     }, COVER_LOAD_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [imageError, imageLoaded, imageStarted, imageUrl]);
+  }, [fallback, imageError, imageLoaded, imageUrl, primary, primaryFailed, showImage]);
 
   // 卸载时清理重试定时器，避免在已卸载组件上更新状态。
   useEffect(() => {
@@ -315,77 +348,76 @@ function PodcastCover({
   useEffect(() => {
     const image = containerRef.current?.querySelector("img");
     if (
-      imageStarted &&
+      showImage &&
       !imageLoaded &&
       image?.complete &&
       image.naturalWidth > 0
     ) {
       handleLoad();
     }
-  }, [handleLoad, imageLoaded, imageStarted, retryCount]);
+  }, [handleLoad, imageLoaded, showImage, retryCount]);
 
   // 合并容器类名
-  const containerClass = className
-    ? `${BASE_CONTAINER_CLASS} ${className}`
-    : BASE_CONTAINER_CLASS;
+  const containerClass = `${BASE_CONTAINER_CLASS}${followViewport ? " block" : ""} ${className}`;
 
   // 如果没有封面URL或加载失败，显示占位符。
   if (!imageUrl || imageError) {
     return (
-      <div
+      <Frame
         className={containerClass}
         ref={containerRef}
         data-podcast-cover-priority={priority}
         data-podcast-cover-critical={isHighPriority ? "true" : undefined}
       >
-        <div
+        <Frame
           className="w-full h-full flex items-center justify-center"
           role="img"
           aria-label={`${title}封面暂不可用`}
         >
-          <IconHeadphones
+          {placeholder || <IconHeadphones
             className="podcast-cover-placeholder-icon text-slate-400"
             aria-hidden="true"
             stroke={1.2}
-          />
-        </div>
-      </div>
+          />}
+        </Frame>
+      </Frame>
     );
   }
 
   if (!canUseNextImage(imageUrl)) {
     return (
-      <div
+      <Frame
         className={containerClass}
         ref={containerRef}
         data-podcast-cover-priority={priority}
         data-podcast-cover-critical={isHighPriority ? "true" : undefined}
       >
-        {imageStarted && (
+        {showImage && (
           <PlainImage
             key={`${imageUrl}:${retryCount}`}
             src={imageUrl}
             alt={title}
             className="object-cover w-full h-full"
             loading={resolvedLoading}
+            decoding="async"
             fetchPriority={resolvedFetchPriority}
             onLoad={handleLoad}
             onError={handleImageError}
           />
         )}
-      </div>
+      </Frame>
     );
   }
 
   // 使用 Next.js Image 组件。
   return (
-    <div
+    <Frame
       className={containerClass}
       ref={containerRef}
       data-podcast-cover-priority={priority}
       data-podcast-cover-critical={isHighPriority ? "true" : undefined}
     >
-      {imageStarted && (
+      {showImage && (
         <Image
           key={`${imageUrl}:${retryCount}`}
           src={imageUrl}
@@ -395,12 +427,13 @@ function PodcastCover({
           className="object-cover"
           priority={isHighPriority}
           loading={resolvedLoading}
+          decoding="async"
           fetchPriority={resolvedFetchPriority}
           onLoad={handleLoad}
           onError={handleImageError}
         />
       )}
-    </div>
+    </Frame>
   );
 }
 
@@ -416,7 +449,10 @@ function arePropsEqual(
     prevProps.sizes === nextProps.sizes &&
     prevProps.className === nextProps.className &&
     prevProps.fetchPriority === nextProps.fetchPriority &&
-    prevProps.startOnServer === nextProps.startOnServer
+    prevProps.startOnServer === nextProps.startOnServer &&
+    prevProps.followViewport === nextProps.followViewport &&
+    prevProps.fallbackCoverUrl === nextProps.fallbackCoverUrl &&
+    prevProps.placeholder === nextProps.placeholder
   );
 }
 

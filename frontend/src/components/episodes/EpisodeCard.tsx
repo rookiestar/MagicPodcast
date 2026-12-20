@@ -15,7 +15,6 @@ import {
   planEpisodeVideoAction,
   shouldShowEpisodePlayButton,
   shouldShowEpisodeShowNotes,
-  type EpisodeImagePriority,
 } from "@/lib/episodeDisplay";
 import {
   originalEpisodeAccessText,
@@ -31,8 +30,7 @@ interface EpisodeCardProps {
   activeFocusEpisodeId?: number | null;
   onFocusPromptChange?: (episodeId: number, open: boolean) => void;
   podcastCover?: string;
-  index?: number;
-  priority?: EpisodeImagePriority;
+  sharedCover?: string;
   showNotesStore: EpisodeShowNotesStore;
 }
 
@@ -42,8 +40,7 @@ function EpisodeCard({
   activeFocusEpisodeId,
   onFocusPromptChange,
   podcastCover,
-  index = 0,
-  priority = "medium",
+  sharedCover,
   showNotesStore,
 }: EpisodeCardProps) {
   const durationLabel = formatEpisodeDuration(episode.duration);
@@ -77,8 +74,7 @@ function EpisodeCard({
       <EpisodeThumbnail
         episode={episode}
         podcastCover={podcastCover}
-        index={index}
-        priority={priority}
+        sharedCover={sharedCover}
       />
       <div className="podcast-episode-copy">
         <h3 className="type-reading">
@@ -187,8 +183,7 @@ function arePropsEqual(
     prevProps.episode.video_availability ===
       nextProps.episode.video_availability &&
     prevProps.podcastCover === nextProps.podcastCover &&
-    prevProps.index === nextProps.index &&
-    prevProps.priority === nextProps.priority &&
+    prevProps.sharedCover === nextProps.sharedCover &&
     prevProps.showNotesStore === nextProps.showNotesStore
   );
 }

@@ -449,6 +449,8 @@ export default function CollectionDetailContent({
                     coverUrl={getStoredCoverSource("collection-items", item.id, item.image_url || item.podcast_cover_url)}
                     title={item.episode_title}
                     sizes="48px"
+                    followViewport
+                    priority="low"
                   />
                 </div>
                 <div className="collection-item-main">
@@ -468,7 +470,7 @@ export default function CollectionDetailContent({
                         );
                       }}
                     >
-                      <EditorialTitle>{item.episode_title}</EditorialTitle>
+                      <EditorialTitle visibleListTitle>{item.episode_title}</EditorialTitle>
                       <IconChevronDown size={15} aria-hidden="true" />
                     </button>
                   </h3>

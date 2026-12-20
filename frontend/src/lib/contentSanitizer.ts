@@ -91,15 +91,16 @@ function stripUnsafeRawHtmlAttributes(value: string) {
     .replace(/\s+srcset\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
 }
 
-function sanitizeRichTextFallback(html: string) {
+function sanitizeRichTextFallback(html: string, showImages: boolean) {
   if (typeof document === "undefined") {
-    return stripUnsafeRawHtmlAttributes(stripDangerousTags(html));
+    const safe = stripUnsafeRawHtmlAttributes(stripDangerousTags(html));
+    return showImages ? safe : safe.replace(/<img\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, "");
   }
 
-  const container = document.createElement("div");
+  const container = document.createElement("template");
   container.innerHTML = stripDangerousTags(html);
 
-  const walk = (parent: Element) => {
+  const walk = (parent: ParentNode) => {
     for (const child of Array.from(parent.childNodes)) {
       if (child.nodeType !== 1) {
         continue;
@@ -107,12 +108,13 @@ function sanitizeRichTextFallback(html: string) {
 
       const element = child as Element;
       const tagName = element.tagName.toLowerCase();
-      if (COMMON_FORBIDDEN_TAGS.includes(tagName)) {
+      if (COMMON_FORBIDDEN_TAGS.includes(tagName) || (!showImages && tagName === "img")) {
         element.remove();
         continue;
       }
 
       if (!RICH_TEXT_TAGS.has(tagName)) {
+        walk(element);
         while (element.firstChild) {
           parent.insertBefore(element.firstChild, element);
         }
@@ -133,12 +135,13 @@ function sanitizeRichTextFallback(html: string) {
     }
   };
 
-  walk(container);
+  walk(container.content);
   return container.innerHTML;
 }
 
-function needsRichTextFallback(source: string, sanitized: string) {
+function needsRichTextFallback(source: string, sanitized: string, showImages: boolean) {
   if (
+    (!showImages && /<img\b/i.test(sanitized)) ||
     /<\s*(?:script|iframe|object|embed|svg|math|style|link|meta|form|video|audio|template)\b/i.test(
       sanitized,
     ) ||
@@ -153,6 +156,7 @@ function needsRichTextFallback(source: string, sanitized: string) {
   return Boolean(
     allowedTagsInSource?.some((tag) => {
       const normalized = tag.replace(/\s|</g, "").toLowerCase();
+      if (!showImages && normalized === "img") return false;
       return !new RegExp(`<\\/?${normalized}\\b`, "i").test(sanitized);
     }),
   );
@@ -171,19 +175,22 @@ function stripUnsafeAnchorHrefs(html: string) {
   });
 }
 
-function sanitizeWithRootGuard(html: string) {
+function sanitizeWithRootGuard(html: string, showImages: boolean) {
   const guardedHtml = `${SANITIZER_ROOT_GUARD}${html}`;
-  const sanitized = DOMPurify.sanitize(guardedHtml, RICH_TEXT_OPTIONS);
+  const sanitized = DOMPurify.sanitize(guardedHtml, showImages ? RICH_TEXT_OPTIONS : {
+    ...RICH_TEXT_OPTIONS,
+    FORBID_TAGS: [...COMMON_FORBIDDEN_TAGS, "img"],
+  });
   return sanitized.startsWith(SANITIZER_ROOT_GUARD)
     ? sanitized.slice(SANITIZER_ROOT_GUARD.length)
     : sanitized.replace(SANITIZER_ROOT_GUARD, "");
 }
 
-export function sanitizeRichTextHtml(html: string) {
+export function sanitizeRichTextHtml(html: string, showImages = true) {
   const source = stripUnsafeAnchorHrefs(stripDangerousTags(html));
-  const sanitized = sanitizeWithRootGuard(source);
-  const result = needsRichTextFallback(source, sanitized)
-    ? sanitizeRichTextFallback(source)
+  const sanitized = sanitizeWithRootGuard(source, showImages);
+  const result = needsRichTextFallback(source, sanitized, showImages)
+    ? sanitizeRichTextFallback(source, showImages)
     : sanitized;
   return stripUnsafeAnchorHrefs(result);
 }

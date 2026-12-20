@@ -2,7 +2,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { useMemo, type ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Episode } from "@/types";
-import { useQueuedEpisodeImage } from "@/hooks/useQueuedEpisodeImage";
 import {
   createEpisodeShowNotesStore,
   type EpisodeShowNotesStore,
@@ -17,15 +16,10 @@ vi.mock("@/components/RichText", () => ({
   ),
 }));
 
-vi.mock("@/hooks/useQueuedEpisodeImage", () => ({
-  useQueuedEpisodeImage: vi.fn(() => ({
-    imageLoaded: true,
-    imageError: false,
-    imgRef: { current: null },
-  })),
+vi.mock("@/hooks/useViewportIntersection", () => ({
+  useViewportIntersection: vi.fn(() => true),
 }));
 
-const useQueuedEpisodeImageMock = vi.mocked(useQueuedEpisodeImage);
 const getShowNotesMock = vi.fn((episodeId: number) =>
   Promise.resolve({
     episode_id: episodeId,
@@ -293,45 +287,18 @@ describe("EpisodeCard", () => {
     }
   });
 
-  it("queues only episode-specific cover images", () => {
+  it("uses the stored episode cover when available", async () => {
     const episode = makeEpisode({ image_url: "https://another-image-cdn.com/episode.jpg" });
     render(<TestEpisodeCard episode={episode} podcastCover="cover.jpg" />);
 
-    const queuedSource =
-      useQueuedEpisodeImageMock.mock.calls[0]?.[0].src ?? "";
-    const optimizerUrl = new URL(queuedSource, "http://localhost");
-    expect(optimizerUrl.pathname).toBe("/_next/image.webp");
-    expect(optimizerUrl.searchParams.get("url"))
+    const image = await screen.findByAltText("单集标题");
+    expect(image.getAttribute("src"))
       .toMatch(new RegExp(`^/images/covers/episodes/${episode.id}/[0-9a-f]{8}$`));
   });
 
-  it("renders the podcast fallback cover directly without queueing it", () => {
-    render(
-      <TestEpisodeCard
-        episode={makeEpisode({ image_url: "" })}
-        podcastCover="cover.jpg"
-      />,
-    );
-
-    expect(useQueuedEpisodeImageMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        src: "",
-      }),
-    );
-    expect(screen.getByAltText("单集标题")).toHaveAttribute("src", "cover.jpg");
-    expect(screen.getByAltText("单集标题")).toHaveAttribute("loading", "eager");
-  });
-
-  it("lazy-loads lower priority fallback cover images", () => {
-    render(
-      <TestEpisodeCard
-        episode={makeEpisode({ image_url: "" })}
-        podcastCover="cover.jpg"
-        index={10}
-      />,
-    );
-
-    expect(screen.getByAltText("单集标题")).toHaveAttribute("loading", "lazy");
+  it("displays the podcast cover when the episode has no cover", async () => {
+    render(<TestEpisodeCard episode={makeEpisode({ image_url: "" })} podcastCover="cover.jpg" />);
+    expect(await screen.findByAltText("单集标题")).toHaveAttribute("src", "cover.jpg");
   });
 
   it("loads full show notes only after an explicit expand action", async () => {

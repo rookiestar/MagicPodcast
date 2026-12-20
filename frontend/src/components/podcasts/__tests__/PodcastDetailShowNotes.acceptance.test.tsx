@@ -21,14 +21,6 @@ vi.mock("@/lib/api/episode", () => ({
   },
 }));
 
-vi.mock("@/hooks/useQueuedEpisodeImage", () => ({
-  useQueuedEpisodeImage: vi.fn(() => ({
-    imageLoaded: true,
-    imageError: false,
-    imgRef: { current: null },
-  })),
-}));
-
 vi.mock("@/hooks/useAvailableTags", () => ({
   useAvailableTags: () => ({
     availableTags: [],
