@@ -30,12 +30,16 @@ import (
 	"magicpodcast/internal/runtimeprofile"
 )
 
-// localAdminPort 返回本机回环管理监听端口（默认 18093）；
-// MAGICPODCAST_LOCAL_ADMIN_PORT=0 显式关闭，非法值视为关闭。
-func localAdminPort() int {
+// localAdminPort 返回本机回环管理监听端口：默认主端口+13（每实例
+// 主端口唯一，本地管理端口随之唯一，多实例互不串扰）；
+// MAGICPODCAST_LOCAL_ADMIN_PORT 可显式指定，=0 关闭，非法值关闭。
+func localAdminPort(mainPort int) int {
 	raw := strings.TrimSpace(os.Getenv("MAGICPODCAST_LOCAL_ADMIN_PORT"))
 	if raw == "" {
-		return 18093
+		if mainPort <= 0 || mainPort+13 > 65535 {
+			return 0
+		}
+		return mainPort + 13
 	}
 	port, err := strconv.Atoi(raw)
 	if err != nil || port <= 0 || port > 65535 {
@@ -149,9 +153,12 @@ func main() {
 	)
 	activation := os.Getenv("MAGICPODCAST_BACKGROUND_ACTIVATION")
 	ownershipLock := os.Getenv("MAGICPODCAST_BACKGROUND_LOCK")
+	// 本机回环管理监听端口：主端口+13，随实例唯一（#732）。
+	localAdminPortNum := localAdminPort(cfg.Server.Port)
 	routerOptions := []router.Option{
 		router.WithSearchReader(searchReader),
 		router.WithBackgroundStartup(func(start func() error) { startRouterJobs = start }),
+		router.WithLocalAdminPort(localAdminPortNum),
 	}
 	if activation != "" {
 		routerOptions = append(routerOptions, router.WithBackgroundReadiness(backgroundReady.Load))
@@ -412,9 +419,9 @@ func main() {
 	// 免管理口令的赠额管理入口。该端口不进入任何隧道或反代配置，
 	// 远程链路永远走带口令的主服务。绑定失败只降级为口令访问。
 	var localAdmin *http.Server
-	if port := localAdminPort(); port > 0 {
+	if localAdminPortNum > 0 {
 		localAdmin = &http.Server{
-			Addr:         net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+			Addr:         net.JoinHostPort("127.0.0.1", strconv.Itoa(localAdminPortNum)),
 			Handler:      handlers.RegisterGrantAdminLocal(db, trialLive),
 			ReadTimeout:  time.Duration(cfg.Server.ReadTimeout) * time.Second,
 			WriteTimeout: time.Duration(cfg.Server.WriteTimeout) * time.Second,

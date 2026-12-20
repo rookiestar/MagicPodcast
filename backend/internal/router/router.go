@@ -47,6 +47,7 @@ type routerDependencies struct {
 	personIdentity      personidentity.Module
 	startBackground     func(func() error)
 	backgroundReady     func() bool
+	localAdminPort      int
 }
 
 type Option func(*routerDependencies)
@@ -88,6 +89,14 @@ func WithEpisodeCopilotModule(module episodecopilot.Module) Option {
 func WithPersonIdentityModule(module personidentity.Module) Option {
 	return func(dependencies *routerDependencies) {
 		dependencies.personIdentity = module
+	}
+}
+
+// WithLocalAdminPort 向页面公示本机回环管理监听端口（0=未启用）。
+// 仅是端口号，无敏感信息；页面据此直连归属实例的本地监听（#732）。
+func WithLocalAdminPort(port int) Option {
+	return func(d *routerDependencies) {
+		d.localAdminPort = port
 	}
 }
 
@@ -391,6 +400,7 @@ func SetupRouter(options ...Option) *gin.Engine {
 		// 创建workflow执行器
 		db := database.GetDB()
 		handlers.RegisterGrantAdmin(v1, db, dependencies.trial)
+		v1.GET("/admin/grant/local-port", handlers.LocalPortHandler(dependencies.localAdminPort))
 		syncService, err := syncsvc.NewService(db, workflowPodcastIndexPath(cfg))
 		if err != nil {
 			// sync service初始化失败不影响workflow handler创建

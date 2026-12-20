@@ -122,3 +122,24 @@ func TestGrantLocalStillReportsUnconfigured(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "unconfigured")
 }
+
+func TestLocalPortHandler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/api/v1/admin/grant/local-port", LocalPortHandler(18093))
+	req := httptest.NewRequest("GET", "/api/v1/admin/grant/local-port", nil)
+	req.Host = "127.0.0.1"
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.JSONEq(t, `{"port":18093}`, w.Body.String())
+	// 未启用（0）如实公示，前端据此回退口令模式
+	r2 := gin.New()
+	r2.GET("/api/v1/admin/grant/local-port", LocalPortHandler(0))
+	w2 := httptest.NewRecorder()
+	r2.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/x", nil))
+	_ = w2
+	w3 := httptest.NewRecorder()
+	r2.ServeHTTP(w3, httptest.NewRequest("GET", "/api/v1/admin/grant/local-port", nil))
+	require.JSONEq(t, `{"port":0}`, w3.Body.String())
+}

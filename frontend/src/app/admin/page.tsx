@@ -26,7 +26,6 @@ import StatusLines, { type Alert } from "./StatusLines";
 import {
   RETENTION_GRACE_MS,
   isLoopbackOrigin,
-  localAdminBase,
 } from "@/lib/localAdmin";
 
 export default function AdminPage() {
@@ -59,9 +58,12 @@ export default function AdminPage() {
   const [suspended, setSuspended] = useState(false);
   const suspendedRef = useRef(false);
   const suspendedAt = useRef(0);
+  const restoreVerifyRef = useRef(false);
   // 本机回环访问：管理请求直连仅绑 127.0.0.1 的本地监听，免除口令。
+  // 端口由本实例经同源端点公示（多实例互不串扰，评审 P1）。
   const localAccess = isLoopbackOrigin();
-  const [localDown, setLocalDown] = useState(false);
+  const [localPort, setLocalPort] = useState(0);
+  const [localResolved, setLocalResolved] = useState(!localAccess);
   const key = useRef<HTMLInputElement>(null);
   // 口令的内存副本：切离挂起时清空可见输入框（bfcache 快照不泄露），
   // 但内存副本保留到保留窗口结束；不进入任何存储。
@@ -72,8 +74,8 @@ export default function AdminPage() {
   // 请求代次：锁定/切离/改口令清空账本时自增，使迟到的响应不再回填状态
   // （#703 评审：清空必须同时取消并失效在途请求）。
   const generation = useRef(0);
-  // 本机监听不可达时回退为口令访问。
-  const adminBase = localAccess && !localDown ? localAdminBase() : "";
+  // 本机监听端口已公示且可用时才启用本机模式；不可达回退为口令访问。
+  const adminBase = localAccess && localPort > 0 ? `http://127.0.0.1:${localPort}` : "";
 
   useEffect(() => {
     // Only update local age indicators. No background reads or renewal.
@@ -83,6 +85,27 @@ export default function AdminPage() {
       active.current?.abort();
     };
   }, []);
+
+  // 取得本实例公示的本地管理端口（同源、未鉴权、仅端口号）。
+  useEffect(() => {
+    if (!localAccess) return;
+    let cancelled = false;
+    fetch("/api/v1/admin/grant/local-port", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((data) => {
+        if (cancelled) return;
+        setLocalPort(typeof data?.port === "number" ? data.port : 0);
+        setLocalResolved(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLocalPort(0);
+        setLocalResolved(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [localAccess]);
 
   // 丢弃已解锁内容与未提交授权（保留正在输入的口令，供修正后重试）。
   const clearLedger = useCallback(() => {
@@ -115,6 +138,7 @@ export default function AdminPage() {
   // 锁定：在丢弃内容之外同时清空口令本身。口令只存在于内存 ref。
   const reset = useCallback(() => {
     passwordRef.current = "";
+    restoreVerifyRef.current = false;
     if (key.current) key.current.value = "";
     clearLedger();
   }, [clearLedger]);
@@ -125,6 +149,9 @@ export default function AdminPage() {
   const suspend = useCallback(() => {
     if (suspendedRef.current) return;
     suspendedRef.current = true;
+    // 在途写请求（校准/授权/停用）被中止后服务端可能已提交：
+    // 恢复时必须置为结果未知并要求重新读取（评审 P2）。
+    restoreVerifyRef.current = active.current !== null;
     generation.current += 1;
     active.current?.abort();
     setEditing(false);
@@ -147,6 +174,12 @@ export default function AdminPage() {
       // 窗口内：无缝恢复（账本与口令的内存副本未动）。
       suspendedRef.current = false;
       setSuspended(false);
+      if (restoreVerifyRef.current) {
+        // 挂起时有在途写请求：结果未知，核对前禁止再次提交。
+        restoreVerifyRef.current = false;
+        setUnknown(true);
+        setStatus("上一次操作的结果未知：请重新读取账本核对后再操作。");
+      }
       return;
     }
     // 超窗：全量清除（含口令内存副本）。
@@ -159,7 +192,7 @@ export default function AdminPage() {
     // 回环访问豁免挂起（口令与账本保留整个浏览器会话）；
     // 本机服务不可达的回退模式与远程一致，按保留窗口处理。
     const onHidden = () => {
-      if (document.visibilityState === "hidden" && !(localAccess && !localDown)) {
+      if (document.visibilityState === "hidden" && !(localAccess && localPort > 0)) {
         suspend();
       }
     };
@@ -167,7 +200,7 @@ export default function AdminPage() {
       if (document.visibilityState === "visible") maybeRestore();
     };
     const onPageHide = () => {
-      if (!(localAccess && !localDown)) suspend();
+      if (!(localAccess && localPort > 0)) suspend();
     };
     const onPageShow = () => maybeRestore();
     document.addEventListener("visibilitychange", onHidden);
@@ -180,7 +213,7 @@ export default function AdminPage() {
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);
     };
-  }, [localAccess, localDown, suspend, maybeRestore]);
+  }, [localAccess, localPort, suspend, maybeRestore]);
 
   const expired = grant && (grant.Expired || now >= grant.Expires);
   const stale =
@@ -383,7 +416,7 @@ export default function AdminPage() {
       if (gen !== generation.current) return;
       if (adminBase) {
         // 本机监听不可达：回退为口令访问。
-        setLocalDown(true);
+        setLocalPort(0);
         reset();
         setStatus("本机管理服务未响应，请改用管理口令查看。");
         return;
@@ -545,7 +578,8 @@ export default function AdminPage() {
           busy={busy}
           keyRef={key}
           status={status}
-          localAccess={localAccess && !localDown}
+          localAccess={localAccess && localPort > 0}
+          localResolving={localAccess && !localResolved}
           onUnlock={() => {
             void request(false);
           }}

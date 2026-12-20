@@ -45,14 +45,21 @@ afterEach(() => {
 
 vi.mock("@/lib/localAdmin", () => ({
   isLoopbackOrigin: () => true,
-  localAdminBase: () => "http://127.0.0.1:18093",
-  LOCAL_ADMIN_PORT: 18093,
   RETENTION_GRACE_MS: 900000,
 }));
+
+const localPortRoute = {
+  match: (url: string) => url.includes("/admin/grant/local-port"),
+  respond: () => ({ status: 200, body: { port: 18093 } }),
+};
 
 async function unlockLocal(mock: ReturnType<typeof fetchMock>) {
   vi.stubGlobal("fetch", mock.impl);
   render(<AdminPage />);
+  // 等待端口公示完成：按钮从「正在连接本机管理服务…」变为可用
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: /查看用量/ })).not.toBeDisabled();
+  });
   // 本机模式：无口令输入框，直接查看
   expect(screen.queryByLabelText(/管理口令/)).toBeNull();
   expect(screen.getByText(/本机访问：由仅绑定 127\.0\.0\.1 的本机管理服务响应/)).toBeTruthy();
@@ -63,18 +70,33 @@ async function unlockLocal(mock: ReturnType<typeof fetchMock>) {
 }
 
 describe("本机回环豁免（#732）", () => {
-  it("本机无需口令解锁；请求直连 127.0.0.1 本地监听并携带本地标记头", async () => {
-    const mock = fetchMock([getRoute(grantPayload())]);
+  it("端口公示为 0（未启用）时直接回退口令模式", async () => {
+    const mock = fetchMock([
+      { match: (url: string) => url.includes("/admin/grant/local-port"), respond: () => ({ status: 200, body: { port: 0 } }) },
+      getRoute(grantPayload()),
+    ]);
+    vi.stubGlobal("fetch", mock.impl);
+    render(<AdminPage />);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/管理口令/)).toBeTruthy();
+    });
+    expect(screen.queryByText(/本机访问：由仅绑定/)).toBeNull();
+  });
+
+  it("本机无需口令解锁；经同源端点取得端口后直连本地监听并携带本地标记头", async () => {
+    const mock = fetchMock([localPortRoute, getRoute(grantPayload())]);
     await unlockLocal(mock);
-    const call = mock.calls[0];
-    expect(call.url).toBe("http://127.0.0.1:18093/api/v1/admin/grant");
+    const call = mock.calls.find((c) =>
+      String(c.url).startsWith("http://127.0.0.1:18093/"),
+    );
+    expect(call?.url).toBe("http://127.0.0.1:18093/api/v1/admin/grant");
     const headers = call.init!.headers as Record<string, string>;
     expect(headers["X-MagicPodcast-Local"]).toBe("1");
     expect(headers["X-MagicPodcast-Admin"]).toBeUndefined();
   });
 
   it("本机会话切离页面不清空账本与内存口令（会话级保留）", async () => {
-    const mock = fetchMock([getRoute(grantPayload())]);
+    const mock = fetchMock([localPortRoute, getRoute(grantPayload())]);
     await unlockLocal(mock);
     const callsAfterUnlock = mock.calls.length;
     hidePage();
@@ -85,7 +107,7 @@ describe("本机回环豁免（#732）", () => {
   });
 
   it("本机主动锁定仍然全量清除", async () => {
-    const mock = fetchMock([getRoute(grantPayload())]);
+    const mock = fetchMock([localPortRoute, getRoute(grantPayload())]);
     await unlockLocal(mock);
     clickTrusted(screen.getByRole("button", { name: /锁定/ }));
     expect(screen.getByText(/本机访问：由仅绑定 127\.0\.0\.1 的本机管理服务响应/)).toBeTruthy();
@@ -97,12 +119,15 @@ describe("本机回环豁免（#732）", () => {
       if (url.includes("127.0.0.1:18093")) {
         throw new TypeError("Failed to fetch");
       }
-      const mock = fetchMock([getRoute(grantPayload())]);
+      const mock = fetchMock([localPortRoute, getRoute(grantPayload())]);
       const r = await mock.impl(url, init);
       return r;
     });
     vi.stubGlobal("fetch", impl);
     render(<AdminPage />);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /查看用量/ })).not.toBeDisabled();
+    });
     clickTrusted(screen.getByRole("button", { name: /查看用量/ }));
     await waitFor(() => {
       expect(screen.getByText(/本机管理服务未响应，请改用管理口令查看/)).toBeTruthy();

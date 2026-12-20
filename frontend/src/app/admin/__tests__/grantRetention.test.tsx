@@ -1,6 +1,6 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import AdminPage from "../page";
 import {
   TOKEN,
@@ -49,6 +49,19 @@ vi.mock("@/lib/localAdmin", () => ({
   LOCAL_ADMIN_PORT: 18093,
   RETENTION_GRACE_MS: 900000,
 }));
+
+async function unlockRemote(mock: ReturnType<typeof fetchMock>) {
+  vi.stubGlobal("fetch", mock.impl);
+  render(<AdminPage />);
+  fireEvent.change(screen.getByLabelText(/管理口令/), {
+    target: { value: TOKEN },
+  });
+  clickTrusted(screen.getByRole("button", { name: /查看用量/ }));
+  await waitFor(() => {
+    expect(screen.getByText("$24.50")).toBeTruthy();
+  });
+  return mock;
+}
 
 describe("口令保留窗口（#732，非本机）", () => {
   vi.mock("@/lib/localAdmin", () => ({
@@ -130,5 +143,48 @@ describe("口令保留窗口（#732，非本机）", () => {
       );
       expect(save).toBeTruthy();
     });
+  });
+});
+
+describe("挂起时的在途写请求（#732 评审 P2）", () => {
+  it("提交在途时切离：恢复后置为结果未知并要求重新读取", async () => {
+    // 真实 fetch 在 abort 时会拒绝；这里手写 impl 让挂起的校准请求
+    // 对 abort 信号作出与浏览器一致的响应。
+    const inner = fetchMock([getRoute(grantPayload()), getRoute(grantPayload())]);
+    const impl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("/admin/grant/calibrate") && init?.method === "POST") {
+        return new Promise((_, reject) => {
+          const signal = (init as RequestInit).signal;
+          signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        });
+      }
+      return await inner.impl(url, init);
+    });
+    await unlockRemote({ calls: inner.calls, impl } as any);
+    clickTrusted(screen.getByRole("button", { name: /^更新余额$/ }));
+    const dialog = screen.getByRole("dialog", { name: /更新 API 余额/ });
+    fireEvent.change(
+      within(dialog).getByLabelText(/剩余额度/),
+      { target: { value: "20" } },
+    );
+    fireEvent.submit(dialog.querySelector("form")!);
+    // 提交在途：立即挂起并恢复
+    hidePage();
+    showPage();
+    // 结果未知：警示条 + 重新读取按钮，弹窗已关闭，更新入口禁用
+    await waitFor(() => {
+      expect(screen.getByText(/上一次操作的结果未知/)).toBeTruthy();
+    });
+    expect(screen.getByRole("button", { name: /重新读取账本/ })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: /^更新余额$/ })).toBeDisabled();
+    // 重新读取后解除未知状态
+    clickTrusted(screen.getByRole("button", { name: /重新读取账本/ }));
+    await waitFor(() => {
+      expect(screen.queryByText(/上一次操作的结果未知/)).toBeNull();
+    });
+    expect(screen.getByRole("button", { name: /^更新余额$/ })).toBeEnabled();
   });
 });

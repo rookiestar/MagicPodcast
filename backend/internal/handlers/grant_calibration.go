@@ -66,6 +66,16 @@ func RegisterGrantAdmin(group *gin.RouterGroup, db *gorm.DB, live ...*airouting.
 	a.register(group)
 }
 
+// LocalPortHandler 公示本机回环管理监听端口（0=未启用）。
+// 仅是端口号，无敏感信息；页面据此直连归属实例的本地监听，
+// 避免多实例场景下连到别的实例（#732 评审 P1）。
+func LocalPortHandler(port int) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		c.JSON(http.StatusOK, gin.H{"port": port})
+	}
+}
+
 // RegisterGrantAdminLocal 返回仅服务本机回环的管理入口：免管理口令，
 // 但仅允许 127.0.0.1/localhost 的 Host，并拒绝跨站与不可预检的请求。
 // 调用方必须把它绑定在 127.0.0.1 上（main 侧硬校验）；该入口不进入

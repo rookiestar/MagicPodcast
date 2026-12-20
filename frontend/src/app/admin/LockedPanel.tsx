@@ -17,6 +17,7 @@ export default function LockedPanel({
   onKeyChange,
   locked,
   localAccess,
+  localResolving,
 }: {
   busy: "read" | "approve" | "calibrate" | null;
   keyRef: RefObject<HTMLInputElement | null>;
@@ -25,6 +26,7 @@ export default function LockedPanel({
   onKeyChange: (value: string) => void;
   locked: boolean;
   localAccess: boolean;
+  localResolving: boolean;
 }) {
   return (
     <section
@@ -48,13 +50,17 @@ export default function LockedPanel({
             <button
               className="editorial-btn editorial-btn--primary"
               type="button"
-              disabled={!!busy}
+              disabled={!!busy || localResolving}
               onClick={(event) => {
                 if (event.isTrusted) onUnlock();
               }}
             >
               <ShieldLockIcon />
-              {busy === "read" ? "正在读取…" : "查看用量"}
+              {localResolving
+                ? "正在连接本机管理服务…"
+                : busy === "read"
+                  ? "正在读取…"
+                  : "查看用量"}
             </button>
           </div>
         </>
