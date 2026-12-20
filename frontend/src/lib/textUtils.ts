@@ -25,15 +25,16 @@ export function stripHtml(
       .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
       .replace(/<[^>]+>/g, " ");
   } else {
-    // 创建一个临时 div 元素来解析 HTML
-    const tmp = document.createElement("div");
-    tmp.innerHTML = html;
+    // Template content is inert, including images, even during parsing.
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const tmp = template.content;
     tmp.querySelectorAll("script, style, noscript").forEach((node) => {
       node.remove();
     });
 
     // 获取纯文本内容
-    text = tmp.textContent || tmp.innerText || "";
+    text = tmp.textContent || "";
   }
 
   // 清理多余的空白字符

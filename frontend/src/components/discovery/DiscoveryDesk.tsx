@@ -884,6 +884,7 @@ export default function DiscoveryDesk({
                           <DiscoveryEpisodeCover
                             episode={candidate}
                             className="discovery-list-cover"
+                            sizes="(max-width: 360px) 50px, (max-width: 900px) 60px, 72px"
                           />
                           <span className="discovery-candidate-copy">
                             <span className="discovery-meta-line">

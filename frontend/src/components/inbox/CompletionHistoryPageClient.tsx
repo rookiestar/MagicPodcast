@@ -640,11 +640,13 @@ export default function CompletionHistoryPageClient() {
                       title={group.title}
                       coverUrl={getPodcastCoverSource({ id: podcastID, cover_url: group.cover })}
                       sizes="32px"
+                      followViewport
                       priority="low"
                     />
                   </div>
                   <EditorialTitle
                     as="h2"
+                    visibleListTitle
                     id={`history-podcast-${podcastID}`}
                     className={styles.groupTitle}
                     fontWaitMs={pageTitleFontWaitMs}

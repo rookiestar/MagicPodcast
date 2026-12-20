@@ -13,7 +13,7 @@ import { IconRefresh } from "@tabler/icons-react";
 import EditorialTitle, { pageTitleFontWaitMs } from "@/components/layout/EditorialTitle";
 import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
 import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
-import { getEpisodeImagePriority } from "@/lib/episodeDisplay";
+import { getStoredCoverSource } from "@/lib/imageProxy";
 import { createEpisodeShowNotesStore } from "@/lib/episodeShowNotesStore";
 import type { PodcastSyncControl } from "@/lib/podcastSyncControl";
 import type { Episode } from "@/types";
@@ -202,6 +202,18 @@ export default function EpisodeListSection({
     });
   }, []);
   const showNotesStore = useMemo(() => createEpisodeShowNotesStore(), []);
+  const coversBySource = useMemo(() => {
+    const covers = new Map<string, string>();
+    // Use the full source within this programme and one output size. Keep the
+    // first representative so appending another page doesn't change its URL.
+    for (const episode of episodes) {
+      const source = episode.image_url?.trim();
+      if (!source || covers.has(source)) continue;
+      const cover = getStoredCoverSource("episodes", episode.id, source);
+      if (cover) covers.set(source, cover);
+    }
+    return covers;
+  }, [episodes]);
   const episodeListStatus = getEpisodeListStatus({
     episodeCount: episodes.length,
     episodesLoading,
@@ -229,7 +241,7 @@ export default function EpisodeListSection({
       {showHeading && (
         <div className="podcast-episode-ledger-header">
           <h2 className="podcast-episode-ledger-title type-page-title">
-            <EditorialTitle fontWaitMs={pageTitleFontWaitMs}>单集列表</EditorialTitle>{" "}
+            <EditorialTitle fontWaitMs={pageTitleFontWaitMs} visibleListTitle>单集列表</EditorialTitle>{" "}
             <span className="type-secondary">
               {episodeListStatus === "initial-loading"
                 ? (listHintReady
@@ -251,7 +263,7 @@ export default function EpisodeListSection({
       ) : (
         <>
           <div className="podcast-episode-list">
-            {episodes.map((episode, index) => (
+            {episodes.map((episode) => (
               <div
                 key={episode.id}
                 id={`episode-${episode.id}`}
@@ -263,8 +275,7 @@ export default function EpisodeListSection({
                   activeFocusEpisodeId={focusPromptIds[0] ?? null}
                   onFocusPromptChange={onFocusPromptChange}
                   podcastCover={podcastCover}
-                  index={index}
-                  priority={getEpisodeImagePriority(index)}
+                  sharedCover={coversBySource.get(episode.image_url?.trim())}
                   showNotesStore={showNotesStore}
                 />
               </div>

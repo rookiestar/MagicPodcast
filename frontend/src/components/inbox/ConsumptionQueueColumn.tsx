@@ -1,6 +1,6 @@
 "use client";
 
-import { getEpisodeCoverSource } from "@/lib/imageProxy";
+import { getStoredCoverSource } from "@/lib/imageProxy";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
   useCallback,
@@ -29,8 +29,7 @@ import {
   IconGripVertical,
   IconRefresh,
 } from "@tabler/icons-react";
-import PlainImage from "@/components/ui/PlainImage";
-import { getOptimizedImageUrl } from "@/lib/imageOptimization";
+import PodcastCover from "@/components/podcasts/PodcastCover";
 import {
   CONSUMPTION_QUEUES,
   type ConsumptionItem,
@@ -112,10 +111,6 @@ function ConsumptionCard({
   const currentQueue = item.queue_state;
   const menuId = `consumption-move-menu-${item.episode_id}`;
   const transcriptStatusId = `consumption-transcript-${item.episode_id}`;
-  const coverSource = getOptimizedImageUrl(
-    getEpisodeCoverSource(item) || "",
-    96,
-  );
 
   const updateMenuPosition = useCallback(() => {
     const trigger = menuTriggerRef.current;
@@ -253,28 +248,23 @@ function ConsumptionCard({
         aria-describedby={item.has_transcript ? transcriptStatusId : undefined}
       >
         <span className={styles.coverFrame} aria-hidden="true">
-          {coverSource ? (
-            <PlainImage
-              src={coverSource}
-              alt=""
-              width={54}
-              height={54}
-              loading="lazy"
-              decoding="async"
-              className={styles.cover}
-            />
-          ) : (
-            <span className={styles.coverFallback}>
-              {item.podcast_title.trim().slice(0, 1) || "M"}
-            </span>
-          )}
+          <PodcastCover
+            followViewport
+            priority="low"
+            coverUrl={getStoredCoverSource("episodes", item.episode_id, item.image_url)}
+            fallbackCoverUrl={getStoredCoverSource("podcasts", item.podcast_id, item.podcast_cover_url)}
+            title={item.episode_title}
+            sizes="(max-width: 720px) 48px, 54px"
+            className={`!bg-transparent ${styles.coverFallback}`}
+            placeholder={item.podcast_title.trim().slice(0, 1) || "M"}
+          />
         </span>
         <span className={styles.cardCopy}>
           <span className={styles.podcastLine}>
             {item.podcast_title}
             {item.episode_no ? ` · ${item.episode_no}` : ""}
           </span>
-          <EditorialTitle as="span"
+          <EditorialTitle as="span" visibleListTitle
             className={styles.episodeTitle}
             data-editorial-display-text="true"
           >
@@ -647,7 +637,7 @@ export default function ConsumptionQueueColumn({
           <span className={styles.queueIcon}>
             <QueueIcon queue={queue} />
           </span>
-          <EditorialTitle as="h2" id={`consumption-queue-${queue}`}>{presentation.label}</EditorialTitle>
+          <EditorialTitle as="h2" id={`consumption-queue-${queue}`} visibleListTitle>{presentation.label}</EditorialTitle>
           {queue === "done" && <small className={styles.recentPeriod}>近 7 天</small>}
         </div>
         <div className={styles.queueHeaderActions}>

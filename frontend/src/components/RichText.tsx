@@ -14,6 +14,7 @@ interface RichTextProps {
   className?: string;
   density?: RichTextDensity;
   preserveLineBreaks?: boolean;
+  showImages?: boolean;
 }
 
 const BARE_URL_PATTERN = /https?:\/\/[^\s<>"']+/gi;
@@ -71,6 +72,7 @@ function RichText({
   className = "",
   density = "reading",
   preserveLineBreaks = false,
+  showImages = true,
 }: RichTextProps) {
   // 净化HTML，移除危险的标签和属性
   const cleanHtml = useMemo(() => {
@@ -93,10 +95,10 @@ function RichText({
       contentToSanitize = contentToSanitize.replace(/\r\n?|\n/g, "<br>");
     }
 
-    const sanitizedHtml = sanitizeRichTextHtml(contentToSanitize);
+    const sanitizedHtml = sanitizeRichTextHtml(contentToSanitize, showImages);
     const linkedHtml = linkifyBareUrlsInHtml(sanitizedHtml);
-    return optimizeHtmlImageSources(sanitizeRichTextHtml(linkedHtml));
-  }, [html]);
+    return optimizeHtmlImageSources(sanitizeRichTextHtml(linkedHtml, showImages));
+  }, [html, showImages]);
 
   const container = useRef<HTMLDivElement>(null);
   const hasHeadings = /<h[1-6][\s>]/i.test(cleanHtml);

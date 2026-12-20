@@ -2,15 +2,18 @@
 
 import { useCallback, useState } from "react";
 import PlainImage from "@/components/ui/PlainImage";
+import { getOptimizedImageUrl, isOptimizableImageUrl } from "@/lib/imageOptimization";
 import { getStoredCoverSource } from "@/lib/imageProxy";
 import type { HomepageReportEpisode } from "@/types/discovery";
 
 export default function DiscoveryEpisodeCover({
   episode,
   className,
+  sizes,
 }: {
   episode: Pick<HomepageReportEpisode, "episode_id" | "podcast_id" | "podcast_title" | "image_url" | "podcast_cover_url">;
   className: string;
+  sizes: string;
 }) {
   const podcastCover = getStoredCoverSource(
     "podcasts",
@@ -28,6 +31,7 @@ export default function DiscoveryEpisodeCover({
       podcastCover={podcastCover}
       alt={`${episode.podcast_title}封面`}
       className={className}
+      sizes={sizes}
     />
   );
 }
@@ -37,11 +41,13 @@ function DiscoveryEpisodeCoverImage({
   podcastCover,
   alt,
   className,
+  sizes,
 }: {
   episodeCover?: string;
   podcastCover?: string;
   alt: string;
   className: string;
+  sizes: string;
 }) {
   const [episodeFailed, setEpisodeFailed] = useState(false);
   const [podcastFailed, setPodcastFailed] = useState(false);
@@ -68,10 +74,15 @@ function DiscoveryEpisodeCoverImage({
     <PlainImage
       key={cover}
       ref={attachImage}
-      src={cover}
+      sizes={sizes}
+      srcSet={isOptimizableImageUrl(cover)
+        ? `${getOptimizedImageUrl(cover, 128)} 128w, ${getOptimizedImageUrl(cover, 256)} 256w`
+        : undefined}
+      src={getOptimizedImageUrl(cover, 128)}
       alt={alt}
       className={`${className} object-cover`}
       loading="lazy"
+      decoding="async"
       onError={handleError}
     />
   );

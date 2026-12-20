@@ -31,6 +31,7 @@ interface MarkdownViewerProps {
   normalizeThematicBreaks?: boolean;
   preserveLineBreaks?: boolean;
   prepareHeadings?: boolean;
+  showImages?: boolean;
   renderImage?: (image: {
     src: string;
     alt: string;
@@ -119,6 +120,7 @@ export default function MarkdownViewer({
   normalizeThematicBreaks = false,
   preserveLineBreaks = false,
   prepareHeadings = true,
+  showImages = true,
   renderImage,
 }: MarkdownViewerProps) {
   // 预处理：提取所有二维码的base64数据并替换为占位符
@@ -157,6 +159,7 @@ export default function MarkdownViewer({
         components={{
           ...(prepareHeadings ? editorialHeadings : {}),
           img: ({ src, alt, ...props }) => {
+            if (!showImages) return null;
             // 处理二维码占位符
             if (alt === "二维码" && src?.includes("qr-placeholder-")) {
               const match = src.match(/qr-placeholder-(\d+)/);

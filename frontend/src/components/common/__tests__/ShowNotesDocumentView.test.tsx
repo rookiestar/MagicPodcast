@@ -35,6 +35,21 @@ describe("ShowNotesDocumentView", () => {
     expect(document.querySelector("hr")).toBeInTheDocument();
   });
 
+  it.each([
+    { format: "html", content: '<p>正文</p><img alt="插图" src="/diagram.png">' },
+    { format: "markdown", content: "正文\n\n![插图](/diagram.png)" },
+  ] as const)("keeps $format text but only renders pictures in the active panel", (document) => {
+    const { rerender } = render(<ShowNotesDocumentView document={document} showImages={false} />);
+    expect(screen.getByText("正文")).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "插图" })).not.toBeInTheDocument();
+
+    rerender(<ShowNotesDocumentView document={document} />);
+    expect(screen.getByRole("img", { name: "插图" })).toBeInTheDocument();
+
+    rerender(<ShowNotesDocumentView document={document} showImages={false} />);
+    expect(screen.queryByRole("img", { name: "插图" })).not.toBeInTheDocument();
+  });
+
   it("renders the caller's explicit empty state", () => {
     render(
       <ShowNotesDocumentView

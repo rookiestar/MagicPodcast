@@ -1,65 +1,6 @@
 import { getSafeOriginalUrl } from "@/lib/originalEpisodeOpen";
 import type { Episode } from "@/types";
 
-export type EpisodeImagePriority = "high" | "medium" | "low";
-
-export interface EpisodeCoverDisplay {
-  src: string;
-  placeholderSrc: string;
-  shouldQueue: boolean;
-}
-
-export function getEpisodeCoverDisplay(
-  episode: Pick<Episode, "image_url">,
-  podcastCover?: string,
-): EpisodeCoverDisplay {
-  if (episode.image_url) {
-    return {
-      src: episode.image_url,
-      placeholderSrc: podcastCover || "",
-      shouldQueue: true,
-    };
-  }
-
-  return {
-    src: podcastCover || "",
-    placeholderSrc: "",
-    shouldQueue: false,
-  };
-}
-
-export function getEpisodeCoverImage(
-  episode: Pick<Episode, "image_url">,
-  podcastCover?: string,
-) {
-  return getEpisodeCoverDisplay(episode, podcastCover).src;
-}
-
-export function getEpisodeImageLoadDelay(
-  priority: EpisodeImagePriority,
-  index = 0,
-) {
-  if (priority === "high") {
-    return 0;
-  }
-
-  if (priority === "medium") {
-    return index >= 3 ? 200 : 0;
-  }
-
-  return index >= 10 ? 500 : 0;
-}
-
-export function getEpisodeImagePriority(index: number): EpisodeImagePriority {
-  if (index < 3) return "high";
-  if (index < 10) return "medium";
-  return "low";
-}
-
-export function getEpisodeImageLoading(index: number): "eager" | "lazy" {
-  return index < 3 ? "eager" : "lazy";
-}
-
 export function formatEpisodeDuration(seconds?: number | null) {
   if (!seconds || seconds <= 0) {
     return null;
@@ -112,21 +53,6 @@ export function formatEpisodeFileSize(bytes?: number | null) {
 
   const mb = bytes / (1024 * 1024);
   return `${mb.toFixed(1)} MB`;
-}
-
-export function shouldShowEpisodeImageLoader(
-  imageLoaded: boolean,
-  imageError: boolean,
-  shouldQueue: boolean,
-) {
-  return !imageLoaded && !imageError && shouldQueue;
-}
-
-export function shouldShowEpisodeImagePlaceholder(
-  src: string,
-  imageError: boolean,
-) {
-  return !src || imageError;
 }
 
 export function shouldShowEpisodeTitleLink(link?: string | null) {

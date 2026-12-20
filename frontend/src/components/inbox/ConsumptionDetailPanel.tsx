@@ -1303,6 +1303,7 @@ export default function ConsumptionDetailPanel({
             {showNotesState.status === "success" && (
               <ShowNotesDocumentView
                 document={showNotesState.document}
+                showImages={activeTab === "show-notes"}
                 className={styles.showNotesRichText}
                 emptyFallback={
                   <p className={styles.showNotesEmpty}>
