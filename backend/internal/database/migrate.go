@@ -546,7 +546,15 @@ func migrationRegistry() []Migration {
 				{Operation: SchemaChangeAddColumn, Table: "reports", Object: "llm_attempts"},
 				{Operation: SchemaChangeAddColumn, Table: "reports", Object: "llm_attempt_started_at"},
 				{Operation: SchemaChangeAddColumn, Table: "reports", Object: "llm_attempt_instance"},
-			}},
+			}, DataChanges: []DataChangeRule{{
+				Operation: DataChangeInsert,
+				Table:     models.ReportEpisodeInclusion{}.TableName(),
+				Columns:   []string{"trigger_kind"},
+				MaxRows:   100_000,
+				Condition: DataChangeCondition{
+					Type: DataConditionAllowedValues, Values: []string{"cron", "cron-catchup", "compensation"},
+				},
+			}}},
 		},
 		{
 			Version:     46,

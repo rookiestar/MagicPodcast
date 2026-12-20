@@ -89,6 +89,22 @@ func TestApplyMigrationsUpgradesSchema44To45WithOfficialInclusions(t *testing.T)
 	require.Equal(t, "cron", inclusions[0].Trigger)
 	require.Equal(t, officialJob.ID, inclusions[0].JobID)
 
+	// The regular runner does not enforce the production migration contract.
+	// Exercise that gate with a populated derived table as well.
+	snapshot, err := captureMigrationDatabaseSnapshot(db)
+	require.NoError(t, err)
+	table := (models.ReportEpisodeInclusion{}).TableName()
+	registered := migrationRegistry()
+	var contract MigrationContract
+	for _, migration := range registered {
+		if migration.Version == 45 {
+			contract = migration.Contract
+			break
+		}
+	}
+	require.Empty(t, validateMigrationTableData(table, migrationTableSnapshot{}, snapshot.Tables[table], contract.DataChanges))
+	require.NotEmpty(t, validateMigrationTableData(table, migrationTableSnapshot{}, snapshot.Tables[table], nil))
+
 	// 重复运行：不再新增。
 	require.NoError(t, ApplyMigrations(db))
 	var after []models.ReportEpisodeInclusion
