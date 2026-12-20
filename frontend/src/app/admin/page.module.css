@@ -5,7 +5,7 @@
 .panel {
   width: 100%;
   /* #696 方案 A：分区标题行与内容同一起始线，不再水平居中。 */
-  margin: 8px 0 48px;
+  margin: 0 0 48px;
   color: var(--editorial-ink, #28231e);
 }
 
@@ -40,9 +40,9 @@
 .lockboxTitle {
   margin: 0;
   font-family: var(--font-display, var(--font-serif));
-  font-size: 20px;
+  font-size: var(--type-card-title-size);
   font-weight: var(--font-display-weight, 650);
-  line-height: 1.3;
+  line-height: var(--type-card-title-leading);
 }
 .lockboxLead {
   margin: 10px 0 0;
@@ -139,9 +139,9 @@
 .sectionHead h2 {
   margin: 0;
   font-family: var(--font-display, var(--font-serif));
-  font-size: 20px;
+  font-size: var(--type-card-title-size);
   font-weight: var(--font-display-weight, 650);
-  line-height: 1.3;
+  line-height: var(--type-card-title-leading);
 }
 .sectionHead small {
   font-size: 13px;
@@ -249,13 +249,9 @@
   color: var(--editorial-muted, #6f6559);
 }
 .usageBadge {
-  margin-left: 8px;
-  font-style: normal;
-  font-size: 12px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #f6ead9;
-  color: #a44818;
+  display: block;
+  font: 400 12px/1.4 var(--font-sans);
+  color: var(--editorial-muted);
 }
 .usageArrow {
   justify-self: end;
@@ -290,6 +286,15 @@
   line-height: 1.7;
   color: var(--editorial-muted, #6f6559);
   overflow-wrap: anywhere;
+}
+.speedDetails summary {
+  margin-top: 4px;
+  line-height: 44px;
+  cursor: pointer;
+  font-weight: 500;
+}
+.speedDetails summary:focus-visible {
+  outline: 2px solid var(--editorial-focus);
 }
 .detailSpeed {
   margin: 8px 0 0;
@@ -455,7 +460,7 @@
 }
 .heroGrid {
   display: grid;
-  grid-template-columns: 43% 57%;
+  grid-template-columns: 1fr 1fr;
 }
 .heroCell {
   padding: 24px 28px;
@@ -470,7 +475,7 @@
   gap: 8px;
   margin: 0;
   font-family: var(--font-display, var(--font-serif));
-  font-size: 17px;
+  font-size: var(--type-card-title-size);
   font-weight: var(--font-display-weight, 650);
   line-height: 1.3;
   min-width: 0;
@@ -488,7 +493,11 @@
   white-space: nowrap;
 }
 .heroNum {
-  margin: 10px 0 6px;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin: 10px 0 0;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
   font-size: 35px;
   font-weight: 500;
@@ -507,7 +516,6 @@
   font-size: 13px;
   font-weight: 400;
   letter-spacing: 0;
-  margin-left: 14px;
   color: var(--editorial-muted, #6f6559);
   white-space: nowrap;
 }
@@ -614,9 +622,9 @@
 .dialogTitle {
   margin: 0 0 12px;
   font-family: var(--font-display, var(--font-serif));
-  font-size: 20px;
+  font-size: var(--type-card-title-size);
   font-weight: var(--font-display-weight, 650);
-  line-height: 1.3;
+  line-height: var(--type-card-title-leading);
 }
 .balanceForm {
   display: grid;
@@ -734,7 +742,14 @@
 }
 
 /* ---- 窄屏 ---- */
-@media (max-width: 768px) {
+@media (max-width: 767px) {
+  .lockLabel { display: none; }
+  .titleActions { gap: 0; }
+  .heroLabel { font: 600 14px/1.4 var(--font-sans); }
+  .heroSource { margin-left: auto; }
+  .warnBar { padding: 10px 12px; font-size: 13px; }
+  .featureUsage { margin-top: 16px; }
+  .sectionHead { min-height: 24px; margin-bottom: 8px; }
   /* 功能用量：手机左侧名称与方式，右侧成本与 token 数，无横向滚动 */
   .usageTable {
     padding: 0 12px;
@@ -743,19 +758,20 @@
     display: none;
   }
   .usageRow {
-    grid-template-columns: minmax(0, 1fr) auto 16px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 46%) 14px;
     min-height: 70px;
-    gap: 4px;
+    gap: 8px;
     padding: 6px 0;
   }
   .usageRow:first-of-type {
     border-top: 0;
   }
+  .usageName b { white-space: normal; }
   .usageName {
+    font-size: 14px;
     gap: 7px;
   }
   .usageChannel,
-  .usageArrow,
   .usageTokens {
     display: none;
   }
@@ -765,13 +781,14 @@
   .usageRow > .usageCostCell {
     display: grid;
     gap: 3px;
+    overflow-wrap: anywhere;
     justify-items: end;
   }
   .heroGrid {
     grid-template-columns: 1fr;
   }
   .heroCell {
-    padding: 18px 16px;
+    padding: 14px 16px;
   }
   .heroCell + .heroCell {
     border-left: 0;
@@ -779,16 +796,15 @@
   }
   .heroNum {
     font-size: 30px;
-    margin: 8px 0 4px;
+    margin: 5px 0 0;
+    column-gap: 10px;
   }
   .heroNumDate {
     font-size: 21px;
     line-height: 30px;
   }
   .heroNumSmall {
-    display: block;
-    margin: 2px 0 0;
-    white-space: normal;
+    font-size: 12px;
   }
   .heroCallout {
     padding: 12px 16px;
@@ -810,4 +826,12 @@
   .titleRow {
     padding-bottom: 12px;
   }
+}
+
+@media (max-width: 374px) {
+  .usageIcon { display: none; }
+  .usageRow { grid-template-columns: minmax(0, 1fr) minmax(0, 48%) 12px; }
+  .heroCell { padding: 12px; }
+  .heroCallout { padding: 10px 12px; font-size: 12px; }
+  .heroNumDate { font-size: 19px; }
 }

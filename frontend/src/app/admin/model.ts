@@ -10,13 +10,6 @@ export const names = {
 
 export type EntryName = keyof typeof names;
 
-export const entryOrder: EntryName[] = [
-  "identity",
-  "synthesis",
-  "episode",
-  "persona",
-];
-
 export const profiles: Record<string, string> = {
   quick: "快速",
   balanced: "均衡",
@@ -123,12 +116,21 @@ export const timeZoneLabel = () => {
   return `${zone}（GMT${sign}${gm ? `${gh}:${String(gm).padStart(2, "0")}` : gh}）`;
 };
 
+export const shortZone = (ms: number) =>
+  Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Shanghai"
+    ? "北京时间"
+    : new Intl.DateTimeFormat("zh-CN", { timeZoneName: "shortOffset" })
+        .formatToParts(ms).find((part) => part.type === "timeZoneName")?.value ?? timeZoneLabel();
+
 const currency = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
   maximumFractionDigits: 6,
 });
 export const usd = (value: number) => currency.format(value / 1e6);
+
+export const listCost = (value: number) =>
+  value > 0 && value < 10000 ? usd(value) : usd(Math.round(value / 10000) * 10000);
 
 export const checks = {
   Exclusive: "已核对赠额组织和专用项目，赠额没有其他使用方",

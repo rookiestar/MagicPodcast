@@ -70,6 +70,7 @@ export default function AdminPage() {
   const passwordRef = useRef("");
   const active = useRef<AbortController | null>(null);
   const balanceBtn = useRef<HTMLButtonElement>(null);
+  const rereadBtn = useRef<HTMLButtonElement>(null);
   const enableBtn = useRef<HTMLButtonElement>(null);
   // 请求代次：锁定/切离/改口令清空账本时自增，使迟到的响应不再回填状态
   // （#703 评审：清空必须同时取消并失效在途请求）。
@@ -225,6 +226,8 @@ export default function AdminPage() {
   const renewing = !grant || !!expired;
   const pilotActive =
     loaded &&
+    configured &&
+    !unverified &&
     pilot &&
     !blocked &&
     !stopped &&
@@ -306,7 +309,6 @@ export default function AdminPage() {
         const [whole, part = ""] = amount.split(".");
         const micro = Number(whole + (part + "000000").slice(0, 6));
         if (micro > grant.Remaining) {
-          setUnverified(true);
           setBalanceError(errors.unverified);
           return;
         }
@@ -399,6 +401,10 @@ export default function AdminPage() {
       setBalanceError("");
       setAmount("");
       setExpiry("");
+      if (calibrate || approve) {
+        // 登记和启用成功后原入口可能消失，回到同一页的余额操作。
+        requestAnimationFrame(() => balanceBtn.current?.focus());
+      }
       setGrant(data.snapshot);
       setLoaded(true);
       setNow(Date.now());
@@ -460,7 +466,7 @@ export default function AdminPage() {
     setEditing(false);
     setBalanceError("");
     // 焦点回到标题行的触发按钮，完成弹窗的键盘往返。
-    requestAnimationFrame(() => balanceBtn.current?.focus());
+    requestAnimationFrame(() => (rereadBtn.current ?? balanceBtn.current)?.focus());
   }
 
   const secondaryAlerts: Alert[] = [];
@@ -469,86 +475,59 @@ export default function AdminPage() {
       tone: "warn",
       text: "上次保存未通过：本期内只能确认或下调余额，不能增加余额或更改到期时间。原账目已保留，请修正输入后重试。",
     });
+  if (grant?.Pending)
+    secondaryAlerts.push({
+      tone: "warn",
+      text: `有 ${usd(grant.Pending)} 费用待核账，已计入占用，请勿重复提交。`,
+    });
   if (grant?.Held)
     secondaryAlerts.push({
       tone: "info",
       text: `在途预留 ${usd(grant.Held)} 尚未结算，保留至结算完成。`,
     });
-  if (grant?.Warning && !blocked)
+  if (grant?.Warning)
     secondaryAlerts.push({ tone: "warn", text: "本期预算占用已达 80% 或以上。" });
   const restrictedCount = entries.filter((row) => row.Restricted).length;
   if (restrictedCount)
     secondaryAlerts.push({
       tone: "info",
-      text: `${restrictedCount} 个入口已限制为仅订阅：订阅不可用时该入口停止处理，此页无法解除限制。`,
+      text: `${restrictedCount} 项功能已限制为仅订阅。`,
     });
 
-  // 启用入口：符合条件且本期尚未启用时，在警示条提供独立按钮。
-  // 费用未决（待核账/在途）期间阻断并说明原因。
-  const grantEligible =
-    !!grant &&
-    !!grant.Available &&
-    grant.PilotUsed < TRIAL_LIMIT &&
-    !grant.Pending &&
-    !grant.Held;
-  const enableEligible =
-    loaded && grantEligible && !pilot && !stopped && !blocked && !unknown && configured;
-
-  // 警示条：异常状态优先给出原因与影响；正常时不出现。
-  let warning: { text: string; reread?: boolean; enable?: boolean } | null = null;
-  if (unknown) {
-    warning = {
-      text: "无法确认上次保存或读取的结果。请重新读取账本核对后再操作；不会自动重试。",
-      reread: true,
-    };
-  } else if (grant?.Pending) {
-    warning = {
-      text: `有 ${usd(grant.Pending)} 费用待核账，已计入占用，请勿重复提交。`,
-    };
-  } else if (stopped) {
-    warning = {
-      text: "API 已紧急停用：全部入口的新 API 请求被阻止，已发出的请求仍会正常结算。刷新、更新余额或换期都不会解除停用。",
-    };
-  } else if (blocked) {
-    warning = {
-      text:
-        (expired
-          ? "赠额已到期"
-          : cutoff
-            ? "额度将在 24 小时内到期"
-            : stale
-              ? "上次核对已超过 12 小时"
-              : "账本已冻结") + "，已改用 Codex 订阅，暂停新增 API 支出。",
-    };
-  } else if (loaded && !configured) {
-    warning = {
-      text: "服务端尚未就绪：请核对专用项目密钥与订阅服务，恢复前相关任务继续使用 Codex 订阅。",
-    };
-  } else if (loaded && !pilot) {
-    warning = {
-      text: "尚未启用 API，目前使用 Codex 订阅。登记余额不会自动启用，需单独确认启用。",
-      enable: enableEligible,
-    };
-  } else if (grant && !pilotActive) {
-    warning = {
-      text:
-        grant.PilotUsed >= TRIAL_LIMIT
-          ? "已达到本期 $3 试用累计上限，已改用 Codex 订阅；换期不重置累计占用。"
-          : "扣除安全预留后项目预算不足，已改用 Codex 订阅。",
-    };
+  // 限制与待核账可同时存在。只有能够确认运行方式时才显示启用入口。
+  const reasons: string[] = [];
+  if (stopped) reasons.push("API 已紧急停用：全部入口的新 API 请求被阻止，已发出的请求仍会正常结算。");
+  if (grant?.Frozen) reasons.push("账本已冻结，暂停新增 API 支出。");
+  if (expired) reasons.push("赠额已到期，已改用 Codex 订阅。");
+  else if (cutoff) reasons.push("额度即将到期，已改用 Codex 订阅。");
+  if (stale) reasons.push("上次核对已超过 12 小时，请更新余额。");
+  if (grant && grant.PilotUsed >= TRIAL_LIMIT)
+    reasons.push("已达到项目支出上限，改用 Codex 订阅。");
+  else if (grant && !grant.Available && !blocked)
+    reasons.push("扣除安全预留后项目预算不足，改用 Codex 订阅。");
+  if (loaded && !configured) reasons.push("服务端尚未就绪，请核对项目密钥与订阅服务。");
+  if (unknown) reasons.push("无法确认上次保存或读取的结果。请重新读取账本核对后再操作；不会自动重试。");
+  const enableEligible = !!grant && !pilot && !reasons.length && !unverified &&
+    !grant.Pending && !grant.Held;
+  if (!pilot && !unverified && !reasons.length) {
+    reasons.push(grant?.Pending || grant?.Held
+      ? "暂用 Codex 订阅，费用确认后才能启用 API。"
+      : "尚未启用 API，目前使用 Codex 订阅。");
   }
+  const warning = reasons.length ? { text: reasons.join(" "), reread: unknown, enable: enableEligible } : null;
 
   const titleActions = loaded && !suspended ? (
     <div className={styles.titleActions}>
       <button
         type="button"
-        className="editorial-btn editorial-btn--ghost"
+        className="editorial-quiet-action"
+        aria-label="锁定" title="锁定"
         onClick={(event) => {
           if (event.isTrusted) reset();
         }}
       >
         <LockIcon />
-        锁定
+        <span className={styles.lockLabel}>锁定</span>
       </button>
       {grant && (
         <button
@@ -601,6 +580,7 @@ export default function AdminPage() {
             </p>
             <div className={styles.lockboxAction}>
               <button
+                ref={balanceBtn}
                 type="button"
                 className="editorial-btn editorial-btn--primary"
                 disabled={!!busy || unknown}
@@ -613,9 +593,10 @@ export default function AdminPage() {
               </button>
             </div>
             {unknown && (
-              <div className={styles.warnBar}>
+              <div role="alert" className={styles.warnBar}>
                 <span>{warning?.text}</span>
                 <button
+                  ref={rereadBtn}
                   type="button"
                   className="editorial-btn"
                   disabled={!!busy}
@@ -638,10 +619,11 @@ export default function AdminPage() {
               </p>
             )}
             {warning && (
-              <div className={styles.warnBar}>
+              <div role="alert" className={styles.warnBar}>
                 <span>{warning.text}</span>
                 {warning.reread && (
                   <button
+                    ref={rereadBtn}
                     type="button"
                     className="editorial-btn"
                     disabled={!!busy}
@@ -699,10 +681,7 @@ export default function AdminPage() {
               }}
             />
             <p className={styles.footNote}>
-              API 余额不会自动同步；精选报告使用 DeepSeek，联网研究使用订阅，
-              均不消耗这笔额度。保存只记录你填写的余额和到期时间：不会自动续期、
-              不会重置支出、不会恢复停用，也不会开启试点。
-              管理口令只保存在本页内存中，不进入地址栏、日志或本地存储。
+              API 余额不会自动同步。保存记录不会自动启用 API。
             </p>
           </>
         )}

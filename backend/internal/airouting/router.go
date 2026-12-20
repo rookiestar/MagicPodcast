@@ -339,6 +339,8 @@ func (r *Router) attempt(ctx context.Context, s Step, id, model string, delta fu
 	switch {
 	case result.Usage != nil:
 		billErr = l.Settle(cleanup, id, *result.Usage)
+	case result.TotalTokens != nil:
+		billErr = l.UnknownWithTotal(cleanup, id, *result.TotalTokens)
 	case rejected:
 		billErr = l.Rejected(cleanup, id)
 	default:

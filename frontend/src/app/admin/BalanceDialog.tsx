@@ -41,7 +41,6 @@ export default function BalanceDialog({
   useEffect(() => {
     if (!open) return;
     amountRef.current?.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   useEffect(() => {

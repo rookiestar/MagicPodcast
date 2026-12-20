@@ -130,3 +130,29 @@ func TestUsageNowFuncIsOptional(t *testing.T) {
 	_, err := l.Usage(ctx)
 	require.NoError(t, err)
 }
+
+func TestTotalReceiptIndependentOfPricing(t *testing.T) {
+	l, seed := usageFixture(t)
+	route(seed, "u", "episode", "org", "project", "unknown", "skipped")
+	attempt(seed, "u", "sent", "", 0)
+	require.NoError(t, l.UnknownWithTotal(ctx, "u", 53))
+	require.ErrorIs(t, l.UnknownWithTotal(ctx, "u", 53), ErrConflict)
+	require.Equal(t, UsageSummary{Entry: "episode", State: UsageFull, Tokens: 53}, usageOf(t, l)["episode"])
+	b, err := l.Balance(ctx, "grant")
+	require.NoError(t, err)
+	require.EqualValues(t, 1000000, b.Pending)
+	require.Zero(t, b.Settled)
+	route(seed, "s", "episode", "org", "project", "ok", "skipped")
+	attempt(seed, "s", "settled", `{"total_tokens":62,"Input":40,"Output":20}`, 200)
+	require.EqualValues(t, 115, usageOf(t, l)["episode"].Tokens)
+}
+
+func TestHistoricUsageAboveCurrentLimitRemainsVisibleAndBlocksNewTrial(t *testing.T) {
+	l, seed := usageFixture(t)
+	attempt(seed, "old", "settled", `{"Input":100,"Output":10}`, TrialLimit+1)
+	b, err := l.Balance(ctx, "grant")
+	require.NoError(t, err)
+	require.Positive(t, b.Available)
+	require.Equal(t, TrialLimit+1, b.PilotUsed)
+	require.ErrorIs(t, l.Reserve(ctx, Request{ID: "new", Step: "episode", Grant: "grant", Pilot: true, Model: "gpt-6.1-terra", InputLimit: 100, OutputLimit: 200}), ErrDenied)
+}

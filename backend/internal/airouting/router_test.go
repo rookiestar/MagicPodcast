@@ -509,3 +509,20 @@ func TestOptionalEpisodeCoverageDoesNotRejectFastAPISelection(t *testing.T) {
 	_, err = task.Execute(ctx, "answer", step.Input.ExecutionRequest, sel, false, step.OutputLimit, nil)
 	require.NoError(t, err)
 }
+
+func TestTotalOnlyUsageKeepsCostPending(t *testing.T) {
+	r, s := setup(t)
+	total := int64(21)
+	r.API = func(context.Context, api.Input, int64, func(string) error) (api.Result, error) {
+		return api.Result{TotalTokens: &total}, api.ErrIncomplete
+	}
+	_, err := r.Run(ctx, s)
+	require.ErrorIs(t, err, ErrPending)
+	b, err := r.Ledger.Balance(ctx, s.Grant)
+	require.NoError(t, err)
+	require.Zero(t, b.Settled)
+	require.Positive(t, b.Pending)
+	rows, err := r.Ledger.Usage(ctx)
+	require.NoError(t, err)
+	require.Contains(t, rows, aibudget.UsageSummary{Entry: "episode", Tokens: total, State: aibudget.UsageFull})
+}

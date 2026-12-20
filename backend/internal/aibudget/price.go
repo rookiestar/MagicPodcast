@@ -12,6 +12,7 @@ var ErrPrice = errors.New("unsupported or incomplete API price")
 type Usage struct {
 	Input, Read, Write, Output int64
 	WriteKnown, Fast           bool
+	Total                      *int64 `json:"total_tokens,omitempty"` // Reporting only. Pricing still requires input and output.
 }
 type Request struct {
 	// When configured, enforce a stricter operator limit inside the reservation transaction.

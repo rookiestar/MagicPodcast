@@ -85,7 +85,7 @@ describe("功能详情与仅订阅限制（#713 T3）", () => {
     expect(within(dialog).getByText(/请求 Fast · 实际 Fast/)).toBeTruthy();
     expect(within(dialog).getByText(/订阅 · 请求 标准 · 实际 未知/)).toBeTruthy();
     expect(
-      within(dialog).getByText(/后台任务仅使用标准速度/),
+      within(dialog).getByText(/联网研究仍使用订阅/),
     ).toBeTruthy();
   });
 
@@ -210,6 +210,7 @@ describe("高级设置与紧急停用（#713 T3）", () => {
         screen.getByText(/API 已紧急停用：全部入口的新 API 请求被阻止/),
       ).toBeTruthy();
     });
+    expect(document.activeElement).toBe(document.querySelector("details summary"));
     // 高级设置中的停用状态
     expect(screen.getByText(/API 已紧急停用，新请求全部拒绝/)).toBeTruthy();
   });
@@ -248,4 +249,29 @@ describe("图标与触达（#713 T3）", () => {
     // 功能行整行可点且高度充足
     expect(text).toMatch(/\.usageRow\s*\{[^}]*min-height:\s*63px/);
   });
+});
+
+it("限制确认按 Escape 后不串到其他功能，确认和取消均有焦点", async () => {
+  await openWith();
+  const first = openDetail();
+  clickTrusted(within(first).getByText("限制为仅订阅"));
+  expect(document.activeElement).toBe(within(first).getByText("取消"));
+  fireEvent.keyDown(document, { key: "Escape" });
+  const next = openDetail("长节目提炼");
+  expect(within(next).queryByText("确认限制")).toBeNull();
+  expect(document.activeElement).toBe(within(next).getByText("关闭"));
+});
+
+it("停用、历史上限与待核账并存，首屏不显示试用金额", async () => {
+  const data = grantPayload();
+  await openWith({
+    ...data, pilot: false, stops: { Operator: true },
+    snapshot: { ...data.snapshot, Pending: 600150, PilotUsed: 4528608 },
+  });
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toContain("已紧急停用");
+  expect(alert.textContent).toContain("已达到项目支出上限");
+  expect(alert.textContent).not.toMatch(/试用|\$3/);
+  expect(screen.getByText(/费用待核账，已计入占用/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "启用 API" })).toBeNull();
 });

@@ -57,9 +57,10 @@ func New(key string) *Client {
 }
 
 type Result struct {
-	Data  json.RawMessage
-	Usage *aibudget.Usage
-	Tier  string
+	Data        json.RawMessage
+	Usage       *aibudget.Usage
+	TotalTokens *int64
+	Tier        string
 }
 type Failure struct {
 	Status     int
@@ -87,6 +88,7 @@ type response struct {
 		Content []struct{ Type, Text string }
 	}
 	Usage *struct {
+		Total   *int64 `json:"total_tokens"`
 		Input   *int64 `json:"input_tokens"`
 		Output  *int64 `json:"output_tokens"`
 		Details struct {
@@ -232,8 +234,11 @@ func (c *Client) Run(ctx context.Context, r Input, limit int64, delta func(strin
 				return out, ErrIncomplete
 			}
 			out.Tier = v.Tier
+			if u := v.Usage; u != nil && u.Total != nil && *u.Total >= 0 {
+				out.TotalTokens = u.Total
+			}
 			if u := v.Usage; u != nil && u.Input != nil && u.Output != nil {
-				out.Usage = &aibudget.Usage{Input: *u.Input, Output: *u.Output, Read: u.Details.Read, Fast: v.Tier != "default"}
+				out.Usage = &aibudget.Usage{Total: out.TotalTokens, Input: *u.Input, Output: *u.Output, Read: u.Details.Read, Fast: v.Tier != "default"}
 				if u.Details.Write != nil {
 					out.Usage.WriteKnown = true
 					out.Usage.Write = *u.Details.Write

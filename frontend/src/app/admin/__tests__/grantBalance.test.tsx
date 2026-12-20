@@ -150,7 +150,7 @@ describe("更新余额弹窗（#710 T1）", () => {
     });
     submitBalance();
     expect(mock.calls.filter((c) => c.url.includes("calibrate"))).toHaveLength(0);
-    // 弹窗内错误说明 + 账本区的持续警示都在
+    // 本地校验失败只提示输入错误，不改变当前通道。
     expect(screen.getAllByText(/不能增加余额或更改到期时间/).length).toBeGreaterThanOrEqual(1);
     // 原账目仍在展示（未被清空）
     expect(screen.getByText("$24.50")).toBeTruthy();
@@ -186,6 +186,7 @@ describe("更新余额弹窗（#710 T1）", () => {
     expect(Object.keys(body).sort()).toEqual(["expires", "remaining"]);
     // 刷新后显示新余额，并给出成功反馈
     expect(screen.getByText("$22.00")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", {name: "更新余额"})));
     expect(screen.getByText(/余额已记录，累计用量保持不变/)).toBeTruthy();
   });
 

@@ -6,7 +6,7 @@ import {
   dayLabel,
   stampLabel,
   timeLabel,
-  timeZoneLabel,
+  shortZone,
   usd,
   type Snapshot,
 } from "./model";
@@ -37,34 +37,29 @@ export default function UsageOverview({
             OpenAI API 额度
             <em className={styles.heroSource}>{source}</em>
           </h2>
-          <p className={styles.heroNum}>{usd(grant.Remaining)}</p>
-          <p className={styles.heroMeta}>{stampLabel(grant.Observed)} 更新</p>
+          <p className={styles.heroNum}>
+            {usd(grant.Remaining)}
+            <span className={styles.heroNumSmall}>{stampLabel(grant.Observed)} 更新</span>
+          </p>
         </div>
         <div className={styles.heroCell}>
           <h2 className={styles.heroLabel}>
             <IconCalendar size={19} stroke={1.85} aria-hidden="true" />
             到期时间
           </h2>
-          <p className={styles.heroNum}>
+          <p className={`${styles.heroNum} ${styles.heroNumDate}`}>
             {dayLabel(grant.Expires)}
             <span className={styles.heroNumSmall}>
-              {timeLabel(grant.Expires)} · {timeZoneLabel()}
+              {timeLabel(grant.Expires)} {shortZone(grant.Expires)}
             </span>
           </p>
-          <p className={styles.heroMeta}>
-            {expired ? (
-              <strong className={styles.heroExpired}>赠额已到期</strong>
-            ) : (
-              "手动登记，不会自动同步"
-            )}
-          </p>
+          {expired && <strong className={styles.heroExpired}>赠额已到期</strong>}
         </div>
       </div>
       {apiActive && (
         <p className={styles.heroCallout}>
           <IconArrowsExchange size={17} stroke={1.85} aria-hidden="true" />
-          额度不足或临近到期时，自动改用 Codex 订阅；订阅也不可用时，
-          相关任务按现有暂停规则处理。
+          额度不足或临近到期，自动改用 Codex 订阅。
         </p>
       )}
     </section>
