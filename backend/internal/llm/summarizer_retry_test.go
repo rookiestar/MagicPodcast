@@ -52,6 +52,8 @@ func TestGenerateForReportRetriesEmptyTruncatedCompletionWithCompactPrompt(t *te
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request ChatCompletionRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+		require.Equal(t, "system", request.Messages[0].Role)
+		require.Contains(t, request.Messages[0].Content, "请直接从第一个内容章节开始（如「总体概览」），省略报告总标题和摘要标签。")
 		prompts = append(prompts, request.Messages[len(request.Messages)-1].Content)
 		maxTokens = append(maxTokens, request.MaxTokens)
 		models = append(models, request.Model)

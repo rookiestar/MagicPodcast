@@ -84,6 +84,7 @@ func (s *Summarizer) GenerateForReport(ctx context.Context, data []EpisodeReport
 	if systemPrompt == "" {
 		systemPrompt = fallbackSystemPrompt
 	}
+	systemPrompt += "\n\n报告标题由应用展示。请直接从第一个内容章节开始（如「总体概览」），省略报告总标题和摘要标签。"
 
 	promptTemplate := userPrompt
 	templateData := buildSummaryTemplateData(workflowName, totalEpisodes, data)

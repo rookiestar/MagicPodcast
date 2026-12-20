@@ -157,7 +157,9 @@ function stripLeadingMarkdownH1(content: string): string {
 }
 
 function reportMarkdown(report: HomepageReport) {
-  return stripReportSystemMetadata(stripLeadingMarkdownH1(report.content || ""));
+  return stripReportSystemMetadata(stripLeadingMarkdownH1(report.content || ""))
+    .replace(/^\s*#{1,6}[ \t]+(?:🤖[ \t]*)?AI[ \t]*智能摘要[ \t]*(?:\r?\n|$)/, "")
+    .replace(/^\s*#{1,6}[ \t]+播客内容分析报告[ \t]*(?:\r?\n|$)/, "");
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
