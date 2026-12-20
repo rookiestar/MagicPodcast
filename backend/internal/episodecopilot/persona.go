@@ -672,6 +672,9 @@ func (s *Service) assessLibrary(ctx context.Context, request QuestionRequest, pe
 			return coverageDecision{err: err}
 		}
 		decision := coverageDecision{sufficient: assessment.Sufficient && len(assessment.Gaps) == 0}
+		if !simple && library.Coverage.Comparison == "refined" {
+			slog.Debug("comparison coverage decision", "sufficient", assessment.Sufficient, "gap_count", len(assessment.Gaps))
+		}
 		if simple {
 			decision.answer, decision.reason = assessment.checkedAnswer(person.ID, library.Hits)
 			if !decision.sufficient {

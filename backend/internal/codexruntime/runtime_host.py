@@ -1115,6 +1115,16 @@ async def consume_turn(
     )
 
 
+async def read_preflight(operation, step):
+    # Never expose an SDK exception message, account, or catalog contents.
+    try:
+        return await operation
+    except HostFailure:
+        raise
+    except Exception as exc:
+        raise HostFailure("runtime_unavailable", f"runtime {step} check failed") from exc
+
+
 @asynccontextmanager
 async def checked_client(factory, config, profile):
     # An isolated client can start with an incomplete model catalog. Confirm
@@ -1126,14 +1136,14 @@ async def checked_client(factory, config, profile):
             # both checks pass, or leave a pending RPC when the client closes.
             catalog_task = asyncio.create_task(client.models()) if profile is not None else None
             try:
-                ensure_authenticated(await client.account(refresh_token=False))
+                ensure_authenticated(await read_preflight(client.account(refresh_token=False), "account"))
             except BaseException:
                 if catalog_task is not None:
                     catalog_task.cancel()
                     await asyncio.gather(catalog_task, return_exceptions=True)
                 raise
             if catalog_task is not None:
-                catalog = await catalog_task
+                catalog = await read_preflight(catalog_task, "catalog")
                 try:
                     validate_profile_support(profile, catalog)
                 except HostFailure as exc:
@@ -1145,7 +1155,7 @@ async def checked_client(factory, config, profile):
                     # Re-read metadata once on this client, before thread_start.
                     # Never retry a turn, change tier or bypass validation.
                     await asyncio.sleep(1.5)
-                    validate_profile_support(profile, await client.models())
+                    validate_profile_support(profile, await read_preflight(client.models(), "catalog"))
             yield client, version
             return
 
