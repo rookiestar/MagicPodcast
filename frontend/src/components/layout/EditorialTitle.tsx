@@ -26,7 +26,7 @@ function titleText(children: ReactNode): string {
 
 export const pageTitleFontWaitMs = 350;
 
-export function useEditorialTitleFonts(text: string, waitMs = editorialFontWaitMs) {
+export function useEditorialTitleFonts(text: string, waitMs = editorialFontWaitMs, prepareFonts = true) {
   const glyphs = useMemo(() => editorialGlyphs(text), [text]);
   const hasLatin = /\p{Script=Latin}/u.test(text);
   const needsFonts = glyphs.length > 0 || hasLatin;
@@ -34,7 +34,7 @@ export function useEditorialTitleFonts(text: string, waitMs = editorialFontWaitM
   const ready = !needsFonts || prepared?.text === text;
 
   useEffect(() => {
-    if (ready) return;
+    if (ready || !prepareFonts) return;
     let active = true;
     const finish = (faces: FontFace[] = [], newsreader = false) => {
       if (!active) return;
@@ -56,7 +56,7 @@ export function useEditorialTitleFonts(text: string, waitMs = editorialFontWaitM
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [glyphs, hasLatin, ready, text, waitMs]);
+  }, [glyphs, hasLatin, prepareFonts, ready, text, waitMs]);
 
   return { pending: !ready, family: prepared?.text === text ? prepared.family : systemTitleFonts };
 }
@@ -65,10 +65,11 @@ interface EditorialTitleProps extends HTMLAttributes<HTMLElement> {
   as?: "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "span" | "strong";
   text?: string;
   fontWaitMs?: number;
+  prepareFonts?: boolean;
 }
 
-export default function EditorialTitle({ as: Tag = "span", text, children, style, fontWaitMs, ...props }: EditorialTitleProps) {
-  const typography = useEditorialTitleFonts(text ?? titleText(children), fontWaitMs);
+export default function EditorialTitle({ as: Tag = "span", text, children, style, fontWaitMs, prepareFonts, ...props }: EditorialTitleProps) {
+  const typography = useEditorialTitleFonts(text ?? titleText(children), fontWaitMs, prepareFonts);
   return (
     <Tag
       {...props}

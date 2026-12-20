@@ -5,12 +5,21 @@ import type {
   CollectionAdoptResult,
   CollectionApiError,
   CollectionDetail,
+  CollectionCoverCollage,
   CollectionImportResult,
   CollectionPreview,
   CollectionSummary,
 } from "@/types/collection";
 
 export const COLLECTIONS_PATH = "/api/v1/collections";
+
+export async function fetchCollectionCoverStatus(ids: number[], signal: AbortSignal) {
+  const response = await apiClient.get<{
+    success: boolean;
+    data: Record<number, CollectionCoverCollage>;
+  }>(`${COLLECTIONS_PATH}/cover-status`, { params: { ids: ids.join(",") }, signal });
+  return response.data.data;
+}
 
 /** 把后端错误映射为可区分的用户可见原因；不把失败伪装成空清单。 */
 export function collectionErrorMessage(

@@ -11,6 +11,8 @@ import PageLayout from "@/components/layout/PageLayout";
 import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
 import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
 import PodcastCover from "@/components/podcasts/PodcastCover";
+import CollectionCardCover from "./CollectionCardCover";
+import useCollectionCoverStatus from "./useCollectionCoverStatus";
 import CollectionImportForm from "@/components/collections/CollectionImportForm";
 import {
   COLLECTIONS_PATH,
@@ -62,6 +64,7 @@ export default function CollectionsContent() {
   );
 
   const collections = useMemo(() => data ?? [], [data]);
+  const { listRef, coverFor, priorities, recoverCover, retryPendingCovers, canRetryCovers } = useCollectionCoverStatus(collections);
   const failed = Boolean(error && !isLoading && collections.length === 0);
   // #714：首次读取期间清单位以浅色四格封面与短线预留，说明放首行；
   // 无清单、筛选无结果与读取失败各有其态（见下方分支）。
@@ -132,6 +135,11 @@ export default function CollectionsContent() {
             </button>
           )}
         </div>
+        {canRetryCovers && (
+          <button type="button" className="editorial-quiet-action" onClick={retryPendingCovers}>
+            重试加载封面
+          </button>
+        )}
       </div>
 
       {error && collections.length > 0 && (
@@ -225,61 +233,76 @@ export default function CollectionsContent() {
           )}
         </div>
       ) : (
-        <ul className="collection-card-list" aria-busy={isLoading}>
-          {collections.map((collection) => (
-            <li key={collection.id} className="collection-card">
-              <div className="collection-card-covers">
-                {(collection.covers?.length ? collection.covers : [""])
-                  .slice(0, 4)
-                  .map((cover, index) => (
-                    <PodcastCover
-                      key={`${cover}-${index}`}
-                      coverUrl={collection.cover_item_ids?.[index]
-                        ? getStoredCoverSource("collection-items", collection.cover_item_ids[index], cover)
-                        : cover}
-                      title={`${collection.title}单集封面`}
-                      index={index}
-                      sizes="68px"
-                    />
-                  ))}
-              </div>
-              <div className="collection-card-main">
-                <Link
-                  href={`/collections/${collection.id}`}
-                  className="collection-card-title"
-                >
-                  <EditorialTitle>{collection.title}</EditorialTitle>
-                </Link>
-                {collection.description && (
-                  <p className="collection-card-description">
-                    {collection.description}
-                  </p>
+        <ul ref={listRef} className="collection-card-list" aria-busy={isLoading}>
+          {collections.map((collection) => {
+            const cover = coverFor(collection);
+            const priority = priorities.get(collection.id);
+            return (
+              <li key={collection.id} className="collection-card">
+                {cover ? (
+                  <CollectionCardCover
+                    id={collection.id}
+                    cover={cover}
+                    priority={priority}
+                    onUnavailable={(url) => recoverCover(collection, url)}
+                  />
+                ) : (
+                  <div className="collection-card-covers">
+                    {(collection.covers?.length ? collection.covers : [""])
+                      .slice(0, 4)
+                      .map((cover, index) => (
+                        <PodcastCover
+                          key={`${cover}-${index}`}
+                          coverUrl={collection.cover_item_ids?.[index]
+                            ? getStoredCoverSource("collection-items", collection.cover_item_ids[index], cover)
+                            : cover}
+                          title={`${collection.title}单集封面`}
+                          index={index}
+                          sizes="68px"
+                        />
+                      ))}
+                  </div>
                 )}
-                <p className="collection-card-meta">
-                  {collection.total_known
-                    ? `共 ${collection.item_count} 集`
-                    : `已读取 ${collection.item_count} 集`}
-                  <span>已收录 {collection.adopted_count} 集</span>
-                  <a
-                    href={collection.source_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                <div className="collection-card-main">
+                  <Link
+                    href={`/collections/${collection.id}`}
+                    className="collection-card-title"
+                    aria-label={collection.title}
+                    prefetch={false}
                   >
-                    {collection.platform === "xiaoyuzhoufm"
-                      ? "小宇宙"
-                      : collection.platform}{" "}
-                    ↗
-                  </a>
-                </p>
-              </div>
-              <time
-                className="collection-card-date"
-                dateTime={collection.created_at}
-              >
-                {formatCollectionDate(collection.created_at)}导入
-              </time>
-            </li>
-          ))}
+                    <EditorialTitle prepareFonts={!cover || Boolean(priority)}>{collection.title}</EditorialTitle>
+                  </Link>
+                  {collection.description && (
+                    <p className="collection-card-description">
+                      {collection.description}
+                    </p>
+                  )}
+                  <p className="collection-card-meta">
+                    {collection.total_known
+                      ? `共 ${collection.item_count} 集`
+                      : `已读取 ${collection.item_count} 集`}
+                    <span>已收录 {collection.adopted_count} 集</span>
+                    <a
+                      href={collection.source_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {collection.platform === "xiaoyuzhoufm"
+                        ? "小宇宙"
+                        : collection.platform}{" "}
+                      ↗
+                    </a>
+                  </p>
+                </div>
+                <time
+                  className="collection-card-date"
+                  dateTime={collection.created_at}
+                >
+                  {formatCollectionDate(collection.created_at)}导入
+                </time>
+              </li>
+            );
+          })}
         </ul>
       )}
     </PageLayout>

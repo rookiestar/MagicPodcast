@@ -3,6 +3,7 @@ package router
 import (
 	"magicpodcast/internal/airouting"
 	"os"
+	"path/filepath"
 	"time"
 
 	"magicpodcast/internal/collection"
@@ -209,6 +210,9 @@ func SetupRouter(options ...Option) *gin.Engine {
 
 	// 图片代理服务
 	imageHandler := handlers.NewImageHandler()
+	collectionService := collection.NewService(database.GetDB())
+	collectionCollages := handlers.NewCollectionCollages(collectionService, imageHandler,
+		filepath.Clean(cfg.Database.Path)+".collection-covers")
 	image := r.Group("/images")
 	{
 		image.GET("/proxy", imageOperation, imageHandler.ProxyImage)
@@ -238,11 +242,15 @@ func SetupRouter(options ...Option) *gin.Engine {
 		// 最近更新/日报隔离证据齐全），收录入口自此开放。
 		collectionAdoptionGateOpen := true
 		collectionHandler := handlers.NewCollectionHandlerWithAdoption(
-			collection.NewService(discoveryDB),
+			collectionService,
 			services.NewCollectionAdoptionService(discoveryDB),
 			collectionAdoptionGateOpen,
-		)
+		).WithCollages(collectionCollages)
 		v1.GET("/collections", collectionHandler.List)
+		v1.GET("/collections/cover-status", collectionCollages.Status)
+		// The API upstream preserves private cache headers. The general image
+		// upstream overwrites them and can cache partial art at the edge.
+		v1.GET("/collections/cover-image/:id/:file", imageOperation, collectionCollages.Image)
 		v1.POST("/collections/preview", middleware.RequestBodyLimit(middleware.DefaultUploadRequestLimitBytes), collectionHandler.Preview)
 		v1.POST("/collections", collectionHandler.ConfirmImport)
 		v1.GET("/collections/:id", collectionHandler.Get)

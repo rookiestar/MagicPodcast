@@ -80,6 +80,15 @@ func (c *imageCache) put(key string, entry imageCacheEntry) {
 	}
 }
 
+func (c *imageCache) remove(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if element, ok := c.entries[key]; ok {
+		c.order.Remove(element)
+		delete(c.entries, key)
+	}
+}
+
 type imageProxyError struct {
 	status  int
 	code    string
