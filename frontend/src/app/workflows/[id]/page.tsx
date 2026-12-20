@@ -21,6 +21,8 @@ import type { Podcast } from "@/types";
 import PageLayout from "@/components/layout/PageLayout";
 import LoadingLayout from "@/components/layout/LoadingLayout";
 import PodcastCover from "@/components/podcasts/PodcastCover";
+import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
+import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
 import { WorkflowDetailSkeleton } from "@/components/ui/Skeleton";
 import { WorkflowStatusBadge, JobStatusBadge } from "@/components/ui/StatusBadge";
 
@@ -241,6 +243,9 @@ function WorkflowDetailContent() {
 
   // 活动任务轮询、执行历史渲染与报告模态已内聚到 WorkflowJobsPanel（#698）。
 
+  // #714：标题位约 1s 后补「正在读取工作流…」（hook 无条件调用）。
+  const workflowHintReady = useEditorialLoadingHint(workflowLoading && !workflowError);
+
   // 初始加载中：渲染骨架屏，避免空白
   if (workflowLoading) {
     return (
@@ -249,7 +254,30 @@ function WorkflowDetailContent() {
         className="workflow-detail wf-editorial workflow-rhythm-detail"
         toolbar={{
           breadcrumbs: [{ label: "返回列表", href: backLink }],
-          title: "加载中...",
+          // #714：名称未知以短线示意（不预填），约 1s 后补提示；
+          // 右列执行/操作位以静态占位保持工具栏几何。
+          title: (
+            <div className="flex items-center gap-3">
+              <span
+                className="editorial-skeleton-line is-detail-name"
+                style={{ width: workflowHintReady ? 150 : 190 }}
+                aria-hidden="true"
+              />
+              <span className="editorial-skeleton-note is-detail-badge" aria-hidden="true" />
+              {workflowHintReady && (
+                <EditorialLoadingHint>正在读取工作流…</EditorialLoadingHint>
+              )}
+            </div>
+          ),
+          description: "\u00A0",
+          rightContent: (
+            <div className="flex items-center gap-2" aria-hidden="true">
+              <span className="editorial-btn editorial-btn--primary">
+                <span className={styles.actionLabel}>执行</span>
+              </span>
+              <span className="editorial-quiet-action editorial-quiet-action--icon">⋯</span>
+            </div>
+          ),
           className: `editorial-page-toolbar ${styles.toolbar}`,
         }}
       >
