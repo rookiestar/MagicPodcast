@@ -12,6 +12,17 @@ const { fetchSummariesMock, fetchCoverStatusMock, consumptionSummaryMock, pushMo
   pushMock: vi.fn(),
 }));
 
+const { prepareTitleFonts, loadTitleFonts } = vi.hoisted(() => ({
+  prepareTitleFonts: vi.fn(() => false),
+  loadTitleFonts: vi.fn(),
+}));
+
+vi.mock("@/lib/editorialFonts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/editorialFonts")>(),
+  canPrepareEditorialFonts: prepareTitleFonts,
+  loadEditorialFonts: loadTitleFonts,
+}));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: pushMock, replace: vi.fn() }),
   usePathname: () => "/collections",
@@ -71,6 +82,7 @@ function renderCollections(ui: ReactElement) {
 describe("CollectionsContent", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prepareTitleFonts.mockReturnValue(false);
     fetchCoverStatusMock.mockReset().mockResolvedValue({});
     fetchSummariesMock.mockResolvedValue([makeSummary()]);
     consumptionSummaryMock.mockResolvedValue({
@@ -102,6 +114,30 @@ describe("CollectionsContent", () => {
       return this.dataset.collectionCover === "1" ? new DOMRect(0, 100, 68, 68) : original.call(this);
     });
   }
+
+  it("reveals the title with a stable fallback when its designed font is slow", async () => {
+    const bounds = mockFirstCoverInViewport();
+    prepareTitleFonts.mockReturnValue(true);
+    let resolveFont!: (value: [FontFace[], boolean]) => void;
+    loadTitleFonts.mockReturnValue(new Promise((resolve) => { resolveFont = resolve; }));
+    vi.useFakeTimers();
+    try {
+      fetchSummariesMock.mockResolvedValue([makeSummary({
+        cover_collage: { expected_version: "ready", state: "ready", url: "/api/v1/collections/cover-image/1/ready.jpg" },
+      })]);
+      await act(async () => renderCollections(<CollectionsContent />));
+      const title = screen.getByRole("link", { name: "穿透半导体迷雾" }).querySelector("span")!;
+      expect(title).toHaveAttribute("data-editorial-title-pending");
+      await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      expect(title).not.toHaveAttribute("data-editorial-title-pending");
+      expect(title.style.fontFamily).toContain("Songti SC");
+      await act(async () => resolveFont([[{ family: "LateFont" } as FontFace], false]));
+      expect(title.style.fontFamily).not.toContain("LateFont");
+    } finally {
+      vi.useRealTimers();
+      bounds.mockRestore();
+    }
+  });
 
   it("uses one prepared collage for a collection with four source covers", async () => {
     const bounds = mockFirstCoverInViewport();

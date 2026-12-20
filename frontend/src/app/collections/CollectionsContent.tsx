@@ -1,7 +1,7 @@
 "use client";
 
 import { getStoredCoverSource } from "@/lib/imageProxy";
-import EditorialTitle from "@/components/layout/EditorialTitle";
+import EditorialTitle, { pageTitleFontWaitMs } from "@/components/layout/EditorialTitle";
 import { useMemo, useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -270,7 +270,9 @@ export default function CollectionsContent() {
                     aria-label={collection.title}
                     prefetch={false}
                   >
-                    <EditorialTitle prepareFonts={!cover || Boolean(priority)}>{collection.title}</EditorialTitle>
+                    <EditorialTitle fontWaitMs={pageTitleFontWaitMs} prepareFonts={!cover || Boolean(priority)}>
+                      {collection.title}
+                    </EditorialTitle>
                   </Link>
                   {collection.description && (
                     <p className="collection-card-description">
