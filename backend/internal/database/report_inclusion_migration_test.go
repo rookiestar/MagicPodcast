@@ -1,12 +1,14 @@
 package database
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"magicpodcast/internal/models"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // TestApplyMigrationsUpgradesSchema44To45WithOfficialInclusions 验证迁移 45：
@@ -110,6 +112,21 @@ func TestApplyMigrationsUpgradesSchema44To45WithOfficialInclusions(t *testing.T)
 	var after []models.ReportEpisodeInclusion
 	require.NoError(t, db.Find(&after).Error)
 	require.Len(t, after, 1)
+
+	// 从同一份报告在不同运行时重新登记，生产预检和正式应用的摘要必须一致。
+	expected := snapshot.Tables[table].Summary
+	rolledBack := fmt.Errorf("discard replay")
+	err = db.Transaction(func(tx *gorm.DB) error {
+		require.NoError(t, tx.Exec("DELETE FROM report_episode_inclusions").Error)
+		require.NoError(t, tx.Exec("DELETE FROM sqlite_sequence WHERE name = 'report_episode_inclusions'").Error)
+		replayDB := tx.Session(&gorm.Session{NowFunc: func() time.Time { return time.Now().Add(time.Hour) }})
+		require.NoError(t, seedOfficialReportEpisodeInclusions(replayDB))
+		actual, snapshotErr := captureMigrationDatabaseSnapshot(tx)
+		require.NoError(t, snapshotErr)
+		require.Equal(t, expected, actual.Tables[table].Summary)
+		return rolledBack
+	})
+	require.ErrorIs(t, err, rolledBack)
 }
 
 // TestApplyMigrationsBackfillsCompensationInclusions 补偿轮次的正式报告同样登记。
