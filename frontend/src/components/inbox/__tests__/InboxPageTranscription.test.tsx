@@ -76,14 +76,15 @@ describe("InboxPageClient", () => {
     });
     const play = vi.fn(async () => {
       paused = false;
-      fireEvent.play(audio);
-      fireEvent.playing(audio);
     });
     const pause = vi.fn(() => {
       paused = true;
       fireEvent.pause(audio);
     });
-    const load = vi.fn();
+    const loadCalls: Array<string | undefined> = [];
+    const load = vi.fn(() => {
+      loadCalls.push(new Error("audio.load").stack);
+    });
     // Drive media readiness with the explicit events below, as in the player tests.
     Object.defineProperty(audio, "src", {
       configurable: true,
@@ -103,10 +104,13 @@ describe("InboxPageClient", () => {
     });
     expect(load).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "播放音频" }));
-    expect(load).toHaveBeenCalledTimes(1);
+    expect(load, loadCalls.join("\n")).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+    // The browser dispatches media events after the click's handler returns.
     fireEvent.loadedMetadata(audio);
     fireEvent.canPlay(audio);
+    fireEvent.play(audio);
+    fireEvent.playing(audio);
 
     audio.currentTime = 31;
     fireEvent.timeUpdate(audio);
