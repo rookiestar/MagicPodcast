@@ -52,8 +52,8 @@ import type { EpisodeCopilotProfileID } from "@/types/episodeCopilot";
 import ConsumptionDetailPanel from "./ConsumptionDetailPanel";
 import { useCompletionUndo } from "./CompletionUndoProvider";
 import ConsumptionQueueColumn from "./ConsumptionQueueColumn";
-import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
 import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
+import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
 import FocusLimitDialog from "./FocusLimitDialog";
 import {
   queueCollisionDetection,
@@ -1287,7 +1287,6 @@ export default function InboxPageClient() {
   const anyQueueLoading = CONSUMPTION_QUEUES.some(
     (queue) => queues[queue].isLoading && queues[queue].items.length === 0 && !queues[queue].error,
   );
-  const queueHintReady = useEditorialLoadingHint(anyQueueLoading);
   const transcribedCount = queueViews.every(({ state }) => state.revision !== null && !state.error)
     ? queueViews.reduce((total, view) => total + view.transcribedCount, 0)
     : null;
@@ -1355,11 +1354,7 @@ export default function InboxPageClient() {
             disabled={activeDrag !== null}
             onChange={transcript => updateQuery({ transcript }, true)}
           />
-          {anyQueueLoading && queueHintReady && (
-            <span className={styles.queueGlobalHint} role="status">
-              <EditorialLoadingHint>正在读取队列…</EditorialLoadingHint>
-            </span>
-          )}
+          <InboxQueueLoadingHint waiting={anyQueueLoading} />
         </div>
         <nav className={styles.mobileQueueNav} aria-label="行动队列切换">
           {queueViews.map(({ queue, count }) => (
@@ -1528,5 +1523,19 @@ export default function InboxPageClient() {
         />
       )}
     </PageLayout>
+  );
+}
+
+
+// #714：全页唯一的队列加载说明（约 1s 后出现）。作为独立叶子组件，
+// 提示自身的状态翻转只重渲染该节点，不影响页面其余部分（包括打开
+// 中的单集工作台与音频播放器）的重渲染时序。
+function InboxQueueLoadingHint({ waiting }: { waiting: boolean }) {
+  const ready = useEditorialLoadingHint(waiting);
+  if (!waiting || !ready) return null;
+  return (
+    <span className={styles.queueGlobalHint} role="status">
+      <EditorialLoadingHint>正在读取队列…</EditorialLoadingHint>
+    </span>
   );
 }
