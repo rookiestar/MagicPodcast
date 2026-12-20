@@ -64,7 +64,7 @@ export default function CollectionsContent() {
   );
 
   const collections = useMemo(() => data ?? [], [data]);
-  const { listRef, coverFor, priorities, recoverCover, retryPendingCovers, canRetryCovers } = useCollectionCoverStatus(collections);
+  const { listRef, coverFor, priorities, visibleTitleIds, recoverCover, retryPendingCovers, canRetryCovers } = useCollectionCoverStatus(collections);
   const failed = Boolean(error && !isLoading && collections.length === 0);
   // #714：首次读取期间清单位以浅色四格封面与短线预留，说明放首行；
   // 无清单、筛选无结果与读取失败各有其态（见下方分支）。
@@ -267,12 +267,13 @@ export default function CollectionsContent() {
                   <Link
                     href={`/collections/${collection.id}`}
                     className="collection-card-title"
+                    data-collection-title={collection.id}
                     aria-label={collection.title}
                     prefetch={false}
                   >
                     <EditorialTitle
                       fontWaitMs={pageTitleFontWaitMs}
-                      prepareFonts={!cover || priority === "visible"}
+                      prepareFonts={visibleTitleIds.has(collection.id)}
                       collectionList
                     >
                       {collection.title}

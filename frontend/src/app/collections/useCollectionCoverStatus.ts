@@ -24,6 +24,7 @@ function intersects(rect: DOMRect, margin: number) {
 export default function useCollectionCoverStatus(collections: CollectionSummary[]) {
   const listRef = useRef<HTMLUListElement>(null);
   const [priorities, setPriorities] = useState<Map<number, CollectionCoverPriority>>(new Map());
+  const [visibleTitleIds, setVisibleTitleIds] = useState<Set<number>>(new Set());
   const [statuses, setStatuses] = useState<Record<number, CoverLookup>>({});
   const [failedCovers, setFailedCovers] = useState<Record<number, FailedCover>>({});
   const [exhaustedBatch, setExhaustedBatch] = useState("");
@@ -31,40 +32,51 @@ export default function useCollectionCoverStatus(collections: CollectionSummary[
 
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (!list || typeof IntersectionObserver === "undefined") return;
-    const targets = [...list.querySelectorAll<HTMLElement>("[data-collection-cover]")];
-    const inViewport = new Set<number>();
-    const nearby = new Set<number>();
+    if (!list) return;
+    const titles = [...list.querySelectorAll<HTMLElement>("[data-collection-title]")];
+    if (typeof IntersectionObserver === "undefined") {
+      setVisibleTitleIds(new Set(titles.map((title) => Number(title.dataset.collectionTitle))));
+      return;
+    }
+    const covers = [...list.querySelectorAll<HTMLElement>("[data-collection-cover]")];
+    const inViewport = new Set<Element>();
+    const nearby = new Set<Element>();
     const publish = () => {
       const next = new Map<number, CollectionCoverPriority>();
-      for (const target of targets) {
-        const id = Number(target.dataset.collectionCover);
-        if (inViewport.has(id)) next.set(id, "visible");
-        else if (nearby.has(id)) next.set(id, "nearby");
+      for (const cover of covers) {
+        const id = Number(cover.dataset.collectionCover);
+        if (inViewport.has(cover)) next.set(id, "visible");
+        else if (nearby.has(cover)) next.set(id, "nearby");
       }
       setPriorities((previous) => previous.size === next.size &&
         [...next].every(([id, priority]) => previous.get(id) === priority) ? previous : next);
+      const nextTitleIds = new Set(titles.filter((title) => inViewport.has(title))
+        .map((title) => Number(title.dataset.collectionTitle)));
+      setVisibleTitleIds((previous) => previous.size === nextTitleIds.size &&
+        [...nextTitleIds].every((id) => previous.has(id)) ? previous : nextTitleIds);
     };
-    const observe = (tracked: Set<number>, margin: number) => new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        const id = Number((entry.target as HTMLElement).dataset.collectionCover);
-        if (entry.isIntersecting && entry.intersectionRatio > 0) tracked.add(id);
-        else tracked.delete(id);
+    const observe = (tracked: Set<Element>, margin: number) => new IntersectionObserver((entries) => {
+      for (const { target, isIntersecting, intersectionRatio } of entries) {
+        if (isIntersecting && intersectionRatio > 0) tracked.add(target);
+        else tracked.delete(target);
       }
       publish();
     }, { rootMargin: `${margin}px 0px`, threshold: [0, 0.01] });
     const viewportObserver = observe(inViewport, 0);
     const nearbyObserver = observe(nearby, NEARBY_MARGIN);
 
-    // Start the visible images in the initial layout pass rather than waiting
-    // for the first asynchronous observer callback.
-    for (const target of targets) {
-      const id = Number(target.dataset.collectionCover);
-      const rect = target.getBoundingClientRect();
-      if (intersects(rect, 0)) inViewport.add(id);
-      if (intersects(rect, NEARBY_MARGIN)) nearby.add(id);
-      viewportObserver.observe(target);
-      nearbyObserver.observe(target);
+    // Measure the initial layout before the first asynchronous observer callback.
+    for (const cover of covers) {
+      const rect = cover.getBoundingClientRect();
+      if (intersects(rect, 0)) inViewport.add(cover);
+      if (intersects(rect, NEARBY_MARGIN)) nearby.add(cover);
+      viewportObserver.observe(cover);
+      nearbyObserver.observe(cover);
+    }
+    // A wrapped title can enter the viewport before its vertically centered cover.
+    for (const title of titles) {
+      if (intersects(title.getBoundingClientRect(), 0)) inViewport.add(title);
+      viewportObserver.observe(title);
     }
     publish();
     return () => {
@@ -147,6 +159,6 @@ export default function useCollectionCoverStatus(collections: CollectionSummary[
     setRetryRound((round) => round + 1);
   }
 
-  return { listRef, coverFor, priorities, recoverCover, retryPendingCovers,
+  return { listRef, coverFor, priorities, visibleTitleIds, recoverCover, retryPendingCovers,
     canRetryCovers: exhaustedBatch === batchKey };
 }

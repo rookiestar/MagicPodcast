@@ -115,8 +115,13 @@ describe("CollectionsContent", () => {
     });
   }
 
-  it("reveals the title with a stable fallback when its designed font is slow", async () => {
-    const bounds = mockFirstCoverInViewport();
+  it("reveals a visible title with a stable fallback even when its cover is below the viewport", async () => {
+    const originalBounds = HTMLElement.prototype.getBoundingClientRect;
+    const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("collection-card-title")) return new DOMRect(48, window.innerHeight - 10, 240, 46);
+      if (this.dataset.collectionCover === "1") return new DOMRect(16, window.innerHeight + 8, 54, 54);
+      return originalBounds.call(this);
+    });
     prepareTitleFonts.mockReturnValue(true);
     let resolveFont!: (value: [FontFace[], boolean]) => void;
     loadTitleFonts.mockReturnValue(new Promise((resolve) => { resolveFont = resolve; }));
