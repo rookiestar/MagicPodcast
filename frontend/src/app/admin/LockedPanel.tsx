@@ -75,6 +75,7 @@ export default function LockedPanel({
               把口令留在内存。 */}
           <form
             className={styles.lockboxRow}
+            method="post"
             onSubmit={(event) => event.preventDefault()}
           >
             <label className={styles.lockboxField}>
