@@ -11,6 +11,8 @@ import {
 } from "@/lib/episodeListState";
 import { IconRefresh } from "@tabler/icons-react";
 import EditorialTitle, { pageTitleFontWaitMs } from "@/components/layout/EditorialTitle";
+import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
+import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
 import { getEpisodeImagePriority } from "@/lib/episodeDisplay";
 import { createEpisodeShowNotesStore } from "@/lib/episodeShowNotesStore";
 import type { PodcastSyncControl } from "@/lib/podcastSyncControl";
@@ -37,13 +39,14 @@ const EPISODE_CARD_VISIBILITY_STYLE: CSSProperties = {
   containIntrinsicSize: "auto 150px",
 };
 
-function EpisodeListSkeleton() {
+// #714：单集列表等待骨架——沿用完成态行几何（封面 + 两级短线），
+// 静态、不循环脉冲；作为节目资料未就绪时的整块预留复用。
+export function EpisodeListSkeleton() {
   return (
-    <div className="podcast-episode-list" role="status">
-      <span className="sr-only">正在加载单集…</span>
+    <div className="podcast-episode-list is-skeleton" aria-hidden="true">
       {[1, 2, 3, 4].map((item) => (
         <div key={item}>
-          <div className="podcast-episode-skeleton animate-pulse" aria-hidden="true">
+          <div className="podcast-episode-skeleton" aria-hidden="true">
             <div />
             <div><span /><span /></div>
           </div>
@@ -208,9 +211,12 @@ export default function EpisodeListSection({
     totalEpisodes,
     episodes.length,
   );
-  const showHeading = shouldShowEpisodeListHeading(
-    totalEpisodes,
-    episodesLoading,
+  // #714：列表标题与数量位在等待期间保持可见（数量未知显示提示，
+  // 不显示假 0），单集列表框架从首帧起稳定。
+  const showHeading = episodeListStatus === "initial-loading"
+    || shouldShowEpisodeListHeading(totalEpisodes, episodesLoading);
+  const listHintReady = useEditorialLoadingHint(
+    episodeListStatus === "initial-loading",
   );
   const showFinishedMessage = shouldShowEpisodeListFinished({
     episodeCount: episodes.length,
@@ -224,7 +230,13 @@ export default function EpisodeListSection({
         <div className="podcast-episode-ledger-header">
           <h2 className="podcast-episode-ledger-title type-page-title">
             <EditorialTitle fontWaitMs={pageTitleFontWaitMs}>单集列表</EditorialTitle>{" "}
-            <span className="type-secondary">{displayTotal} 集</span>
+            <span className="type-secondary">
+              {episodeListStatus === "initial-loading"
+                ? (listHintReady
+                  ? <EditorialLoadingHint>正在读取单集…</EditorialLoadingHint>
+                  : "\u00A0")
+                : `${displayTotal} 集`}
+            </span>
           </h2>
           {syncControl && <PodcastSyncControlView control={syncControl} />}
         </div>

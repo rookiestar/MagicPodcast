@@ -14,6 +14,8 @@ interface PodcastListBackUrlOptions {
 
 interface UseTargetEpisodeNavigationOptions {
   targetEpisodeId: string | null;
+  /** 节目资料是否就绪（列表实际挂载后才执行定位；#714 并行读取） */
+  podcastReady?: boolean;
   episodes: Episode[];
   episodesLoading: boolean;
   totalEpisodes: number;
@@ -171,6 +173,8 @@ export function useTargetEpisodeNavigation({
   loadMoreEpisodes,
   scrollDelayMs = 300,
   highlightDurationMs = 2000,
+  /** 节目资料是否就绪（列表实际挂载后才执行定位；#714 并行读取） */
+  podcastReady = true,
 }: UseTargetEpisodeNavigationOptions) {
   const highlightedEpisodeIdRef = useRef<number | null>(null);
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -206,13 +210,18 @@ export function useTargetEpisodeNavigation({
       return;
     }
 
-    highlightedEpisodeIdRef.current = targetEpisodeIdNum;
     clearTimers();
 
     const scrollTimer = setTimeout(() => {
       const element = document.getElementById(`episode-${targetEpisodeIdNum}`);
-      if (!element) return;
+      if (!element) {
+        // #714：列表尚未挂载（例如节目资料仍在等待）时不消耗定位机会，
+        // 释放标记并在依赖变化（资料就绪、列表挂载）后重新定位。
+        highlightedEpisodeIdRef.current = null;
+        return;
+      }
 
+      highlightedEpisodeIdRef.current = targetEpisodeIdNum;
       scrollEpisodeIntoView(element);
       element.classList.add(...HIGHLIGHT_CLASSES);
 
@@ -242,6 +251,7 @@ export function useTargetEpisodeNavigation({
     highlightDurationMs,
     isLoadingMore,
     loadMoreEpisodes,
+    podcastReady,
     scrollDelayMs,
     targetEpisodeId,
     totalEpisodes,
