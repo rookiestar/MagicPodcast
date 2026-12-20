@@ -23,6 +23,11 @@ import FeatureUsage from "./FeatureUsage";
 import AdvancedSettings from "./AdvancedSettings";
 import EnableDialog from "./EnableDialog";
 import StatusLines, { type Alert } from "./StatusLines";
+import {
+  RETENTION_GRACE_MS,
+  isLoopbackOrigin,
+  localAdminBase,
+} from "@/lib/localAdmin";
 
 export default function AdminPage() {
   const [editing, setEditing] = useState(false);
@@ -50,13 +55,25 @@ export default function AdminPage() {
   const [unverified, setUnverified] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [now, setNow] = useState(0);
+  // 切离保留（#732）：挂起视图期间账本与口令仍在内存，回来时按窗口恢复。
+  const [suspended, setSuspended] = useState(false);
+  const suspendedRef = useRef(false);
+  const suspendedAt = useRef(0);
+  // 本机回环访问：管理请求直连仅绑 127.0.0.1 的本地监听，免除口令。
+  const localAccess = isLoopbackOrigin();
+  const [localDown, setLocalDown] = useState(false);
   const key = useRef<HTMLInputElement>(null);
+  // 口令的内存副本：切离挂起时清空可见输入框（bfcache 快照不泄露），
+  // 但内存副本保留到保留窗口结束；不进入任何存储。
+  const passwordRef = useRef("");
   const active = useRef<AbortController | null>(null);
   const balanceBtn = useRef<HTMLButtonElement>(null);
   const enableBtn = useRef<HTMLButtonElement>(null);
   // 请求代次：锁定/切离/改口令清空账本时自增，使迟到的响应不再回填状态
   // （#703 评审：清空必须同时取消并失效在途请求）。
   const generation = useRef(0);
+  // 本机监听不可达时回退为口令访问。
+  const adminBase = localAccess && !localDown ? localAdminBase() : "";
 
   useEffect(() => {
     // Only update local age indicators. No background reads or renewal.
@@ -91,27 +108,79 @@ export default function AdminPage() {
     setLoaded(false);
     setConfigured(false);
     setStatus("");
+    setSuspended(false);
+    suspendedRef.current = false;
   }, []);
 
   // 锁定：在丢弃内容之外同时清空口令本身。口令只存在于内存 ref。
   const reset = useCallback(() => {
+    passwordRef.current = "";
     if (key.current) key.current.value = "";
     clearLedger();
   }, [clearLedger]);
 
+  // 切离挂起：立即收回已解锁呈现并中止在途请求（#703 不变式），
+  // 但账本与口令的内存副本保留，回到页面时按保留窗口恢复。
+  // suspendedRef 是判定用镜像（避免在 setState 更新器里做副作用）。
+  const suspend = useCallback(() => {
+    if (suspendedRef.current) return;
+    suspendedRef.current = true;
+    generation.current += 1;
+    active.current?.abort();
+    setEditing(false);
+    setAmount("");
+    setExpiry("");
+    setBalanceError("");
+    setApproving(false);
+    setApproveError("");
+    setStopError("");
+    setStatus("");
+    // 可见输入框清空：快照与共享屏幕不泄露；内存副本仍在 passwordRef。
+    if (key.current) key.current.value = "";
+    suspendedAt.current = Date.now();
+    setSuspended(true);
+  }, []);
+
+  const maybeRestore = useCallback(() => {
+    if (!suspendedRef.current) return;
+    if (Date.now() - suspendedAt.current < RETENTION_GRACE_MS) {
+      // 窗口内：无缝恢复（账本与口令的内存副本未动）。
+      suspendedRef.current = false;
+      setSuspended(false);
+      return;
+    }
+    // 超窗：全量清除（含口令内存副本）。
+    suspendedRef.current = false;
+    reset();
+  }, [reset])
+
   useEffect(() => {
-    // 切离页面（隐藏/关闭/进入后退缓存）时立即清除口令与账本展示，
-    // 保证后退与恢复后不泄露已解锁内容。
+    // 切离页面（隐藏/进入后退缓存）时挂起：锁定呈现 + 中止在途请求。
+    // 回环访问豁免挂起（口令与账本保留整个浏览器会话）；
+    // 本机服务不可达的回退模式与远程一致，按保留窗口处理。
     const onHidden = () => {
-      if (document.visibilityState === "hidden") reset();
+      if (document.visibilityState === "hidden" && !(localAccess && !localDown)) {
+        suspend();
+      }
     };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") maybeRestore();
+    };
+    const onPageHide = () => {
+      if (!(localAccess && !localDown)) suspend();
+    };
+    const onPageShow = () => maybeRestore();
     document.addEventListener("visibilitychange", onHidden);
-    window.addEventListener("pagehide", reset);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
     return () => {
       document.removeEventListener("visibilitychange", onHidden);
-      window.removeEventListener("pagehide", reset);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
     };
-  }, [reset]);
+  }, [localAccess, localDown, suspend, maybeRestore]);
 
   const expired = grant && (grant.Expired || now >= grant.Expires);
   const stale =
@@ -130,22 +199,34 @@ export default function AdminPage() {
     grant.PilotUsed < TRIAL_LIMIT;
 
   async function stopAPI(entry?: keyof typeof names) {
-    if (!key.current?.value || stopping || !window.isSecureContext) {
+    const localMode = adminBase !== "";
+    if (!localMode && !passwordRef.current && stopping !== true && !window.isSecureContext) {
       setStopError("请通过安全连接输入管理口令。");
       return;
     }
+    if (!localMode && !passwordRef.current) {
+      key.current?.focus();
+      setStopError("请输入 MagicPodcast 管理口令。");
+      return;
+    }
+    if (stopping) return;
     setStopping(true);
     setStopError("");
     const gen = generation.current;
     try {
       const response = await fetch(
-        "/api/v1/admin/grant/" + (entry ? "subscription/" + entry : "stop"),
+        adminBase +
+          "/api/v1/admin/grant/" +
+          (entry ? "subscription/" + entry : "stop"),
         {
           method: "POST",
           cache: "no-store",
           redirect: "error",
           headers: {
-            "X-MagicPodcast-Admin": key.current.value,
+            ...(passwordRef.current
+              ? { "X-MagicPodcast-Admin": passwordRef.current }
+              : {}),
+            ...(localMode ? { "X-MagicPodcast-Local": "1" } : {}),
           },
         },
       );
@@ -171,7 +252,7 @@ export default function AdminPage() {
 
   async function request(calibrate: boolean, approve = false) {
     if (active.current || (unknown && (calibrate || approve))) return;
-    if (!key.current?.value) {
+    if (!adminBase && !passwordRef.current) {
       key.current?.focus();
       setStatus("请输入 MagicPodcast 管理口令。");
       return;
@@ -221,7 +302,8 @@ export default function AdminPage() {
     );
     try {
       const result = await fetch(
-        "/api/v1/admin/grant" +
+        adminBase +
+          "/api/v1/admin/grant" +
           (approve ? "/approve" : calibrate ? "/calibrate" : ""),
         {
           method: approve || calibrate ? "POST" : "GET",
@@ -230,7 +312,10 @@ export default function AdminPage() {
           signal: controller.signal,
           body,
           headers: {
-            "X-MagicPodcast-Admin": key.current.value,
+            ...(passwordRef.current
+              ? { "X-MagicPodcast-Admin": passwordRef.current }
+              : {}),
+            ...(adminBase ? { "X-MagicPodcast-Local": "1" } : {}),
             ...(approve || calibrate
               ? { "Content-Type": "application/json" }
               : {}),
@@ -296,6 +381,13 @@ export default function AdminPage() {
     } catch {
       // 被锁定/切离中止的请求静默丢弃，不覆盖已清空的状态。
       if (gen !== generation.current) return;
+      if (adminBase) {
+        // 本机监听不可达：回退为口令访问。
+        setLocalDown(true);
+        reset();
+        setStatus("本机管理服务未响应，请改用管理口令查看。");
+        return;
+      }
       if (calibrate) {
         setUnknown(true);
         closeBalance();
@@ -413,7 +505,7 @@ export default function AdminPage() {
     };
   }
 
-  const titleActions = loaded ? (
+  const titleActions = loaded && !suspended ? (
     <div className={styles.titleActions}>
       <button
         type="button"
@@ -449,16 +541,20 @@ export default function AdminPage() {
       <main className={styles.panel}>
         {/* 口令输入常驻 DOM：解锁后仅视觉隐藏，保证后续操作仍能携带内存中的口令 */}
         <LockedPanel
-          locked={!loaded}
+          locked={!loaded || suspended}
           busy={busy}
           keyRef={key}
           status={status}
+          localAccess={localAccess && !localDown}
           onUnlock={() => {
             void request(false);
           }}
-          onKeyChange={clearLedger}
+          onKeyChange={(value) => {
+            passwordRef.current = value;
+            clearLedger();
+          }}
         />
-        {loaded && !grant && (
+        {loaded && !suspended && !grant && (
           <section className={styles.lockbox} aria-label="首次登记 OpenAI API 额度">
             <h2 className={styles.lockboxTitle}>首次登记 OpenAI API 额度</h2>
             <p className={styles.lockboxLead}>
@@ -500,7 +596,7 @@ export default function AdminPage() {
             )}
           </section>
         )}
-        {loaded && grant && (
+        {loaded && !suspended && grant && (
           <>
             {status && (
               <p role="status" className={styles.notice}>
@@ -592,7 +688,7 @@ export default function AdminPage() {
           void request(true);
         }}
       />
-      {loaded && grant && (
+      {loaded && !suspended && grant && (
         <EnableDialog
           open={approving}
           grant={grant}

@@ -25,6 +25,10 @@ type grantAdmin struct {
 	ledger aibudget.Ledger
 	secret string
 	lock   sync.Mutex
+	// local 标记本机回环监听：跳过管理口令校验，但保留 Host/CORS/
+	// 请求形态防护（#732）。安全锚点是「浏览器连到的是本机」这一
+	// 物理事实，而非可伪造的请求头。
+	local bool
 }
 
 var manualUSD = regexp.MustCompile(`^(0|[1-9][0-9]{0,7})(\.[0-9]{1,6})?$`)
@@ -61,6 +65,80 @@ func RegisterGrantAdmin(group *gin.RouterGroup, db *gorm.DB, live ...*airouting.
 	}
 	a.register(group)
 }
+
+// RegisterGrantAdminLocal 返回仅服务本机回环的管理入口：免管理口令，
+// 但仅允许 127.0.0.1/localhost 的 Host，并拒绝跨站与不可预检的请求。
+// 调用方必须把它绑定在 127.0.0.1 上（main 侧硬校验）；该入口不进入
+// 任何隧道或反向代理配置，远程链路永远走带口令的注册路由。
+func RegisterGrantAdminLocal(db *gorm.DB, live ...*airouting.Live) http.Handler {
+	org := os.Getenv("MAGICPODCAST_GRANT_ORG")
+	project := os.Getenv("MAGICPODCAST_GRANT_PROJECT")
+	a := &grantAdmin{ledger: aibudget.Ledger{DB: db, Org: org, Project: project}, secret: os.Getenv("MAGICPODCAST_GRANT_ADMIN_TOKEN"), local: true}
+	if len(live) > 0 && live[0] != nil {
+		a.ledger = live[0].Ledger()
+	}
+	g := gin.New()
+	g.Use(gin.Recovery())
+	g.Use(a.localAccessGuard)
+	a.register(g.Group("/api/v1"))
+	return g
+}
+
+// localAccessGuard 为本机监听做三件事：Host 限定本机（防 DNS 重绑定）、
+// 变更请求必须携带自定义头（强制浏览器预检，挡住本地恶意网页的
+// no-cors 简单请求）、CORS 仅对回环来源放行（阻断跨源读取）。
+func (a *grantAdmin) localAccessGuard(c *gin.Context) {
+	host := strings.ToLower(c.Request.Host)
+	if i := strings.LastIndex(host, ":"); i >= 0 {
+		host = host[:i]
+	}
+	host = strings.Trim(host, "[]")
+	if host != "127.0.0.1" && host != "localhost" {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	origin := c.GetHeader("Origin")
+	originOK := false
+	if origin != "" {
+		rest, ok := strings.CutPrefix(origin, "http://")
+		if !ok {
+			rest, ok = strings.CutPrefix(origin, "https://")
+		}
+		if ok {
+			originHost := rest
+			if i := strings.LastIndex(originHost, ":"); i >= 0 {
+				originHost = originHost[:i]
+			}
+			originHost = strings.Trim(originHost, "[]")
+			originOK = originHost == "127.0.0.1" || originHost == "localhost"
+		}
+	}
+	if origin != "" {
+		if originOK {
+			c.Header("Vary", "Origin")
+			c.Header("Access-Control-Allow-Origin", origin)
+			c.Header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			c.Header("Access-Control-Allow-Headers", "X-MagicPodcast-Local, Content-Type")
+			c.Header("Access-Control-Max-Age", "600")
+		}
+		if c.Request.Method == http.MethodOptions {
+			if originOK {
+				c.AbortWithStatus(http.StatusNoContent)
+			} else {
+				c.AbortWithStatus(http.StatusForbidden)
+			}
+			return
+		}
+	}
+	if c.Request.Method != http.MethodGet && c.GetHeader("X-MagicPodcast-Local") == "" {
+		// 变更请求缺少自定义头：要么不是本页面发起（预检已挡），
+		// 要么是绕过预检的简单请求——一律拒绝。
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	c.Next()
+}
+
 func (a *grantAdmin) register(g *gin.RouterGroup) {
 	g.GET("/admin/grant", a.handle)
 	g.POST("/admin/grant/calibrate", a.handle)
@@ -73,19 +151,28 @@ func (a *grantAdmin) handle(c *gin.Context) {
 	fail := func(status int, code string) { c.JSON(status, gin.H{"error": code}) }
 	entry := c.Param("entry")
 	stop := strings.HasSuffix(c.FullPath(), "/grant/stop") || entry != ""
-	if len(a.secret) < 24 || strings.HasPrefix(a.secret, "sk-") || a.ledger.DB == nil || !strings.HasPrefix(a.ledger.Org, "org-") || !strings.HasPrefix(a.ledger.Project, "proj_") {
+	unconfigured := a.ledger.DB == nil || !strings.HasPrefix(a.ledger.Org, "org-") || !strings.HasPrefix(a.ledger.Project, "proj_")
+	if !a.local && (len(a.secret) < 24 || strings.HasPrefix(a.secret, "sk-")) {
+		unconfigured = true
+	}
+	if unconfigured {
 		fail(503, "unconfigured")
 		return
 	}
-	token := sha256.Sum256([]byte(c.GetHeader("X-MagicPodcast-Admin")))
-	expected := sha256.Sum256([]byte(a.secret))
-	if subtle.ConstantTimeCompare(token[:], expected[:]) != 1 {
-		fail(403, "forbidden")
-		return
+	if !a.local {
+		token := sha256.Sum256([]byte(c.GetHeader("X-MagicPodcast-Admin")))
+		expected := sha256.Sum256([]byte(a.secret))
+		if subtle.ConstantTimeCompare(token[:], expected[:]) != 1 {
+			fail(403, "forbidden")
+			return
+		}
 	}
 	ctx := c.Request.Context()
 	if c.Request.Method == "POST" {
-		if stop && c.Request.ContentLength != 0 || c.Request.URL.RawQuery != "" || c.GetHeader("Sec-Fetch-Site") == "cross-site" {
+		// 本机监听允许跨端口（127.0.0.1:页面端口 → 127.0.0.1:监听端口）
+		// 的请求：来源防护由 localAccessGuard 的预检与自定义头承担。
+		crossSite := c.GetHeader("Sec-Fetch-Site") == "cross-site" && !a.local
+		if stop && c.Request.ContentLength != 0 || c.Request.URL.RawQuery != "" || crossSite {
 			fail(400, "invalid")
 			return
 		}

@@ -22,12 +22,27 @@ import (
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/episodecopilot"
 	"magicpodcast/internal/feed"
+	"magicpodcast/internal/handlers"
 	"magicpodcast/internal/logger"
 	"magicpodcast/internal/personidentity"
 	"magicpodcast/internal/processing"
 	"magicpodcast/internal/router"
 	"magicpodcast/internal/runtimeprofile"
 )
+
+// localAdminPort 返回本机回环管理监听端口（默认 18093）；
+// MAGICPODCAST_LOCAL_ADMIN_PORT=0 显式关闭，非法值视为关闭。
+func localAdminPort() int {
+	raw := strings.TrimSpace(os.Getenv("MAGICPODCAST_LOCAL_ADMIN_PORT"))
+	if raw == "" {
+		return 18093
+	}
+	port, err := strconv.Atoi(raw)
+	if err != nil || port <= 0 || port > 65535 {
+		return 0
+	}
+	return port
+}
 
 func main() {
 	// 加载 .env 文件（如果存在）
@@ -130,6 +145,7 @@ func main() {
 		processingRuntime   codexruntime.Runtime
 		startRouterJobs     func() error
 		backgroundReady     atomic.Bool
+		trialLive           *airouting.Live
 	)
 	activation := os.Getenv("MAGICPODCAST_BACKGROUND_ACTIVATION")
 	ownershipLock := os.Getenv("MAGICPODCAST_BACKGROUND_LOCK")
@@ -197,6 +213,7 @@ func main() {
 		}
 		processingRuntime = runtimeHost
 		trial := airouting.NewLive(db, runtimeHost, cfg.Processing.Runtime.WorkRoot, cfg.Processing.Runtime.HTTPSProxy)
+		trialLive = trial
 		routerOptions = append(routerOptions, router.WithTrial(trial))
 		var runtimeAdapter processing.RuntimeAdapter
 		localRuntimeAdapter, err := processing.NewLocalRuntimeAdapter(
@@ -391,6 +408,31 @@ func main() {
 		}
 	}()
 
+	// 本机回环管理监听（#732）：仅绑定 127.0.0.1，向本机浏览器提供
+	// 免管理口令的赠额管理入口。该端口不进入任何隧道或反代配置，
+	// 远程链路永远走带口令的主服务。绑定失败只降级为口令访问。
+	var localAdmin *http.Server
+	if port := localAdminPort(); port > 0 {
+		localAdmin = &http.Server{
+			Addr:         net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+			Handler:      handlers.RegisterGrantAdminLocal(db, trialLive),
+			ReadTimeout:  time.Duration(cfg.Server.ReadTimeout) * time.Second,
+			WriteTimeout: time.Duration(cfg.Server.WriteTimeout) * time.Second,
+		}
+		ln, err := net.Listen("tcp", localAdmin.Addr)
+		if err != nil {
+			logger.Warnf("本机管理监听 %s 不可用（%v）；本机访问将回退为管理口令。", localAdmin.Addr, err)
+			localAdmin = nil
+		} else {
+			logger.Infof("Local admin listener: http://%s", localAdmin.Addr)
+			go func() {
+				if err := localAdmin.Serve(ln); err != nil && err != http.ErrServerClosed {
+					logger.Warnf("Local admin listener stopped: %v", err)
+				}
+			}()
+		}
+	}
+
 	backgroundStopped := false
 	select {
 	case <-quit.Done():
@@ -408,6 +450,11 @@ func main() {
 	cancelBackground()
 	if err := srv.Shutdown(ctx); err != nil {
 		logger.Errorf("Server forced to shutdown: %v", err)
+	}
+	if localAdmin != nil {
+		if err := localAdmin.Shutdown(ctx); err != nil {
+			logger.Errorf("Local admin listener forced to shutdown: %v", err)
+		}
 	}
 	if !backgroundStopped {
 		select {

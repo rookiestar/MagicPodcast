@@ -31,6 +31,13 @@ vi.mock("@/components/layout/ManagementNav", () => ({
     <nav data-testid="mgmt-nav" data-current={current} />
   ),
 }));
+vi.mock("@/lib/localAdmin", () => ({
+  isLoopbackOrigin: () => false,
+  localAdminBase: () => "http://127.0.0.1:18093",
+  LOCAL_ADMIN_PORT: 18093,
+  RETENTION_GRACE_MS: 900000,
+}));
+
 
 beforeEach(() => {
   installSecureContext();

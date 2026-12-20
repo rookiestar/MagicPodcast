@@ -203,4 +203,6 @@ export function showPage() {
     value: "visible",
     configurable: true,
   });
+  // #732：回到页面需要触发恢复判定（保留窗口内恢复/超窗清除）。
+  fireEvent(document, new Event("visibilitychange"));
 }
