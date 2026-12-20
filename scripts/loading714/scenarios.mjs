@@ -548,5 +548,8 @@ export const SCENARIOS = {
       panelTop: { selector: ".workflow-detail-skeleton-panel, .workflow-detail [class*='panel']" },
       backLink: { text: true, selectors: [".podcast-detail-back a", ".page-toolbar-desktop a"] },
     },
-  },
+},
 };
+
+// 全站连续切页清扫由 scripts/loading714/site-sweep.mjs 执行（独立脚本：
+// 逐站导航、等待期/完成后残留检查与截图），不在此处定义为单页场景。
