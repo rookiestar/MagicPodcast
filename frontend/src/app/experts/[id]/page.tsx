@@ -68,7 +68,7 @@ function ExpertAppearanceRow({
           {appearance.role === "host" ? " · 主播" : appearance.role === "guest" ? " · 嘉宾" : ""}
           {appearance.published_at ? ` · ${appearance.published_at}` : ""}
           <span className="expert-appearance-count">
-            {appearance.valid ? `${appearance.confirmed_speech} 段已确认发言` : ""}
+            {appearance.valid ? ` · ${appearance.confirmed_speech} 段已确认发言` : ""}
             {appearance.valid && appearance.pending_speech > 0
               ? ` · ${appearance.pending_speech} 段待核对`
               : ""}
@@ -385,9 +385,9 @@ export default function ExpertDetailPage() {
           {detail.affiliation && (
             <p className="expert-detail-affiliation">{detail.affiliation}</p>
           )}
-          {detail.aliases.length > 0 && (
+          {(detail.aliases?.length ?? 0) > 0 && (
             <p className="expert-detail-aliases">
-              {detail.aliases.map((alias) => (
+              {(detail.aliases ?? []).map((alias) => (
                 <span key={alias} className="expert-card-alias">
                   {alias}
                 </span>
@@ -791,7 +791,7 @@ export default function ExpertDetailPage() {
                 {mergePreview.duplicated.length > 0
                   ? `，丢弃 ${mergePreview.duplicated.length} 个重复`
                   : ""}
-                ；合并后别名：{mergePreview.aliases.join("、") || "（无）"}
+                ；合并后别名：{(mergePreview.aliases ?? []).join("、") || "（无）"}
                 {mergePreview.name_conflict ? "；来源展示名将并入别名" : ""}。
               </p>
             </div>

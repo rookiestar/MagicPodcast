@@ -71,6 +71,9 @@ export default function ExpertCreateDialog({
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [linkMode, setLinkMode] = useState(false);
+  const [existingExperts, setExistingExperts] = useState<Array<{ id: number; display_name: string; affiliation?: string }>>([]);
+  const [linkTarget, setLinkTarget] = useState<number | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -85,10 +88,29 @@ export default function ExpertCreateDialog({
     setAliasesInput("");
     setNote("");
     setSubmitError(null);
+    setLinkMode(false);
+    setLinkTarget(null);
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialogRef.current?.querySelector<HTMLInputElement>("input, button")?.focus();
     return () => previous?.focus();
   }, [isOpen, initialSeeds]);
+
+  // 已有档案列表：支持「关联到已有档案」（同人不同称呼）。
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    expertApi
+      .list({ limit: 200 })
+      .then((data) => {
+        if (!cancelled) setExistingExperts(data.items);
+      })
+      .catch(() => {
+        /* 列表失败不阻塞建档 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   const okSeeds = useMemo(
     () => preview.previews.filter((row) => row.ok),
@@ -166,6 +188,32 @@ export default function ExpertCreateDialog({
       current.filter((seed) => !(seed.episode_id === episodeID && seed.person_id === personID)),
     );
   }, []);
+
+  const linkSubmit = useCallback(async () => {
+    const creatable = seeds.filter((seed) =>
+      preview.previews.some(
+        (row) => row.ok && row.episode_id === seed.episode_id && row.person_id === seed.person_id,
+      ),
+    );
+    if (!linkTarget || creatable.length === 0) {
+      setSubmitError("请选择目标档案并至少保留一个可关联的出场");
+      return;
+    }
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const detail = await expertApi.addAppearances(linkTarget, creatable);
+      onCreated?.(detail.id);
+      if (redirectToDetail) {
+        router.push(`/experts/${detail.id}`);
+      }
+      onClose();
+    } catch (error) {
+      setSubmitError(getApiErrorMessage(error));
+    } finally {
+      setSubmitting(false);
+    }
+  }, [seeds, preview.previews, linkTarget, redirectToDetail, router, onClose, onCreated]);
 
   const submit = useCallback(async () => {
     const creatable = seeds.filter((seed) =>
@@ -410,6 +458,49 @@ export default function ExpertCreateDialog({
             </div>
           </section>
 
+          {existingExperts.length > 0 && (
+            <section className="expert-create-section" aria-label="关联已有档案">
+              <div className="expert-radio-row" role="radiogroup" aria-label="建档方式">
+                <label>
+                  <input
+                    type="radio"
+                    name="expert-link-mode"
+                    checked={!linkMode}
+                    onChange={() => setLinkMode(false)}
+                  />
+                  新建档案
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="expert-link-mode"
+                    checked={linkMode}
+                    onChange={() => setLinkMode(true)}
+                  />
+                  关联到已有档案（同人不同称呼）
+                </label>
+              </div>
+              {linkMode && (
+                <label className="expert-create-field">
+                  <span>目标档案</span>
+                  <select
+                    value={linkTarget ?? ""}
+                    onChange={(event) => setLinkTarget(event.target.value ? Number(event.target.value) : null)}
+                    className="expert-create-input"
+                  >
+                    <option value="">选择档案…</option>
+                    {existingExperts.map((expert) => (
+                      <option key={expert.id} value={expert.id}>
+                        {expert.display_name}
+                        {expert.affiliation ? `（${expert.affiliation}）` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </section>
+          )}
+
           {submitError && <p role="alert" className="expert-create-error">{submitError}</p>}
         </div>
 
@@ -417,14 +508,25 @@ export default function ExpertCreateDialog({
           <button type="button" className="editorial-btn editorial-btn--ghost" onClick={onClose}>
             取消
           </button>
-          <button
-            type="button"
-            className="editorial-btn editorial-btn--primary"
-            onClick={() => void submit()}
-            disabled={submitting || okSeeds.length === 0 || !displayName.trim()}
-          >
-            {submitting ? "建立中…" : `建立档案（${okSeeds.length} 个出场）`}
-          </button>
+          {linkMode ? (
+            <button
+              type="button"
+              className="editorial-btn editorial-btn--primary"
+              onClick={() => void linkSubmit()}
+              disabled={submitting || okSeeds.length === 0 || !linkTarget}
+            >
+              {submitting ? "关联中…" : `关联出场（${okSeeds.length} 个）`}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="editorial-btn editorial-btn--primary"
+              onClick={() => void submit()}
+              disabled={submitting || okSeeds.length === 0 || !displayName.trim()}
+            >
+              {submitting ? "建立中…" : `建立档案（${okSeeds.length} 个出场）`}
+            </button>
+          )}
         </div>
       </div>
     </div>

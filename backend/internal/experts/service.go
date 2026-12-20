@@ -421,6 +421,12 @@ func (s *Service) Create(ctx Ctx, request CreateRequest) (ExpertDetail, error) {
 		return ExpertDetail{}, fmt.Errorf("%w: 缺少展示名", ErrInvalidExpertRequest)
 	}
 
+	// 版本读取走人物模块（内部自带事务），必须在开外层事务之前完成：
+	// SQLite 连接池会被钳制为 1，事务内再取连接会自我死锁。
+	sourceVersions := make(map[uint]string, len(previews))
+	for _, preview := range previews {
+		sourceVersions[preview.EpisodeID] = s.currentSourceVersion(ctx, preview.EpisodeID)
+	}
 	var created models.Expert
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		created = models.Expert{
@@ -444,7 +450,7 @@ func (s *Service) Create(ctx Ctx, request CreateRequest) (ExpertDetail, error) {
 				ExpertID:      created.ID,
 				EpisodeID:     preview.EpisodeID,
 				PersonID:      preview.PersonID,
-				SourceVersion: s.currentSourceVersion(ctx, preview.EpisodeID),
+				SourceVersion: sourceVersions[preview.EpisodeID],
 				Basis:         models.ExpertBasisUserConfirmed,
 				Status:        models.ExpertAppearanceActive,
 				AddedVia:      addedVia,
@@ -572,12 +578,16 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 			countMap[row.ExpertID] = row.Total
 		}
 		for _, expert := range experts {
+			itemAliases := aliasMap[expert.ID]
+			if itemAliases == nil {
+				itemAliases = []string{}
+			}
 			items = append(items, ExpertListItem{
 				ID:                 expert.ID,
 				DisplayName:        expert.DisplayName,
 				Affiliation:        expert.Affiliation,
 				DisambiguationNote: expert.DisambiguationNote,
-				Aliases:            aliasMap[expert.ID],
+				Aliases:            itemAliases,
 				Status:             expert.Status,
 				EpisodeCount:       countMap[expert.ID],
 				CreatedAt:          expert.CreatedAt,
@@ -898,19 +908,18 @@ func (s *Service) AddAppearances(ctx Ctx, expertID uint, seeds []AppearanceSeed)
 	if _, err := s.validateSeeds(ctx, pending); err != nil {
 		return ExpertDetail{}, err
 	}
-	versions := map[uint]string{}
+	// 版本读取必须在事务外（人物模块自带事务；pool=1 时事务内取连接会死锁）。
+	versions := make(map[uint]string, len(pending))
+	for _, seed := range pending {
+		versions[seed.EpisodeID] = s.currentSourceVersion(ctx, seed.EpisodeID)
+	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		for _, seed := range pending {
-			version := versions[seed.EpisodeID]
-			if version == "" {
-				version = s.currentSourceVersion(ctx, seed.EpisodeID)
-				versions[seed.EpisodeID] = version
-			}
 			if err := tx.Create(&models.ExpertAppearance{
 				ExpertID:      expertID,
 				EpisodeID:     seed.EpisodeID,
 				PersonID:      seed.PersonID,
-				SourceVersion: version,
+				SourceVersion: versions[seed.EpisodeID],
 				Basis:         models.ExpertBasisUserConfirmed,
 				Status:        models.ExpertAppearanceActive,
 				AddedVia:      "expert_list",

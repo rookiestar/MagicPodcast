@@ -164,9 +164,9 @@ function ExpertsContent() {
                   {expert.disambiguation_note && (
                     <span className="expert-card-note">{expert.disambiguation_note}</span>
                   )}
-                  {expert.aliases.length > 0 && (
+                  {(expert.aliases?.length ?? 0) > 0 && (
                     <span className="expert-card-aliases">
-                      {expert.aliases.map((alias) => (
+                      {(expert.aliases ?? []).map((alias) => (
                         <span key={alias} className="expert-card-alias">
                           {alias}
                         </span>

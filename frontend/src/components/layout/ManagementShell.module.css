@@ -153,7 +153,8 @@
   }
 
   .zoneLink {
-    flex: 1 1 calc(100% / 3);
+    /* 两行三项：三项占满一行需扣除两个行内 gap（2px×2）。 */
+    flex: 1 1 calc((100% - 4px) / 3);
     display: flex;
     justify-content: center;
     gap: 6px;

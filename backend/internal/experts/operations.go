@@ -106,6 +106,9 @@ func (s *Service) PreviewMerge(ctx context.Context, targetID, sourceID uint) (Me
 		Target: ExpertRef{ID: targetModel.ID, DisplayName: targetModel.DisplayName, Affiliation: targetModel.Affiliation},
 		Source: ExpertRef{ID: sourceModel.ID, DisplayName: sourceModel.DisplayName, Affiliation: sourceModel.Affiliation},
 		NameConflict: sourceModel.DisplayName != targetModel.DisplayName,
+		Move:        []SeedPreview{},
+		Duplicated:  []SeedPreview{},
+		Aliases:     []string{},
 	}
 	for _, row := range previews {
 		if targetPairs[pairKey(row.EpisodeID, row.PersonID)] {
@@ -119,6 +122,9 @@ func (s *Service) PreviewMerge(ctx context.Context, targetID, sourceID uint) (Me
 		return MergePreview{}, err
 	}
 	preview.Aliases = aliases.target
+	if preview.Aliases == nil {
+		preview.Aliases = []string{}
+	}
 	for _, alias := range aliases.sourceOnly {
 		preview.Aliases = append(preview.Aliases, alias)
 	}
@@ -142,7 +148,7 @@ func (s *Service) aliasSet(targetID, sourceID uint) (aliasSets, error) {
 		return aliasSets{}, fmt.Errorf("experts: load aliases: %w", err)
 	}
 	target := map[string]bool{}
-	var result aliasSets
+	result := aliasSets{target: []string{}}
 	for _, row := range rows {
 		if row.ExpertID == targetID {
 			if !target[row.Alias] {
@@ -285,7 +291,7 @@ func (s *Service) PreviewSplit(ctx context.Context, expertID uint, request Split
 	if err != nil {
 		return SplitPreview{}, err
 	}
-	preview := SplitPreview{CreateTarget: request.TargetExpertID == 0}
+	preview := SplitPreview{CreateTarget: request.TargetExpertID == 0, Move: []SeedPreview{}}
 	if request.TargetExpertID > 0 {
 		targetModel, err := s.expertRefByID(request.TargetExpertID)
 		if err != nil {
