@@ -257,14 +257,15 @@ function WorkflowDetailContent() {
           // #714：名称未知以短线示意（不预填），约 1s 后补提示；
           // 右列执行/操作位以静态占位保持工具栏几何。
           title: (
-            <div className="flex items-center gap-3" aria-hidden="true">
+            <div className="flex items-center gap-3">
               <span
                 className="editorial-skeleton-line is-detail-name"
                 style={{ width: workflowHintReady ? 150 : 190 }}
+                aria-hidden="true"
               />
-              <span className="editorial-skeleton-note is-detail-badge" />
+              <span className="editorial-skeleton-note is-detail-badge" aria-hidden="true" />
               {workflowHintReady && (
-                <EditorialLoadingHint announce={false}>正在读取工作流…</EditorialLoadingHint>
+                <EditorialLoadingHint>正在读取工作流…</EditorialLoadingHint>
               )}
             </div>
           ),
