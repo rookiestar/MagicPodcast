@@ -12,6 +12,7 @@ import {
 } from "@/lib/editorialFonts";
 
 const systemTitleFonts = 'Georgia, "Songti SC", "STKaiti", serif';
+const collectionTitleFamilies = new Map<string, string>();
 
 function titleText(children: ReactNode): string {
   return Children.map(children, (child) => {
@@ -26,28 +27,41 @@ function titleText(children: ReactNode): string {
 
 export const pageTitleFontWaitMs = 350;
 
-export function useEditorialTitleFonts(text: string, waitMs = editorialFontWaitMs, prepareFonts = true) {
+export function useEditorialTitleFonts(text: string, waitMs = editorialFontWaitMs, prepareFonts = true, collectionList = false) {
   const glyphs = useMemo(() => editorialGlyphs(text), [text]);
   const hasLatin = /\p{Script=Latin}/u.test(text);
   const needsFonts = glyphs.length > 0 || hasLatin;
   const [prepared, setPrepared] = useState<{ text: string; family: string }>();
-  const ready = !needsFonts || prepared?.text === text;
+  const family = prepared?.text === text
+    ? prepared.family
+    : collectionList ? collectionTitleFamilies.get(text) : undefined;
+  const ready = !needsFonts || family !== undefined;
 
   useEffect(() => {
     if (ready || !prepareFonts) return;
+    const fontLoad = collectionList ? new AbortController() : undefined;
     let active = true;
-    const finish = (faces: FontFace[] = [], newsreader = false) => {
+    const finish = (faces: FontFace[] = [], newsreader = false, reason?: DOMException) => {
       if (!active) return;
       active = false;
       window.clearTimeout(timeout);
+      fontLoad?.abort(reason);
       registerEditorialFaces(faces);
       const fonts = faces.map((face) => face.family);
       if (newsreader) fonts.push(editorialNewsreaderFamily);
-      setPrepared({ text, family: [...fonts, systemTitleFonts].join(", ") });
+      let chosenFamily = [...fonts, systemTitleFonts].join(", ");
+      if (collectionList) {
+        // Restore the title as it appeared before opening a detail in this document.
+        chosenFamily = collectionTitleFamilies.get(text) ?? chosenFamily;
+        collectionTitleFamilies.set(text, chosenFamily);
+      }
+      setPrepared({ text, family: chosenFamily });
     };
-    const timeout = window.setTimeout(() => finish(), waitMs);
+    const timeout = window.setTimeout(() => {
+      finish([], false, new DOMException("Title font preparation timed out", "TimeoutError"));
+    }, waitMs);
     if (canPrepareEditorialFonts()) {
-      void loadEditorialFonts(glyphs, hasLatin ? text : "")
+      void loadEditorialFonts(glyphs, hasLatin ? text : "", undefined, fontLoad?.signal)
         .then(([faces, newsreader]) => finish(faces, newsreader), () => finish());
     } else {
       finish();
@@ -55,10 +69,11 @@ export function useEditorialTitleFonts(text: string, waitMs = editorialFontWaitM
     return () => {
       active = false;
       window.clearTimeout(timeout);
+      fontLoad?.abort();
     };
-  }, [glyphs, hasLatin, prepareFonts, ready, text, waitMs]);
+  }, [collectionList, glyphs, hasLatin, prepareFonts, ready, text, waitMs]);
 
-  return { pending: !ready, family: prepared?.text === text ? prepared.family : systemTitleFonts };
+  return { pending: !ready, family: family ?? systemTitleFonts };
 }
 
 interface EditorialTitleProps extends HTMLAttributes<HTMLElement> {
@@ -66,10 +81,11 @@ interface EditorialTitleProps extends HTMLAttributes<HTMLElement> {
   text?: string;
   fontWaitMs?: number;
   prepareFonts?: boolean;
+  collectionList?: boolean;
 }
 
-export default function EditorialTitle({ as: Tag = "span", text, children, style, fontWaitMs, prepareFonts, ...props }: EditorialTitleProps) {
-  const typography = useEditorialTitleFonts(text ?? titleText(children), fontWaitMs, prepareFonts);
+export default function EditorialTitle({ as: Tag = "span", text, children, style, fontWaitMs, prepareFonts, collectionList, ...props }: EditorialTitleProps) {
+  const typography = useEditorialTitleFonts(text ?? titleText(children), fontWaitMs, prepareFonts, collectionList);
   return (
     <Tag
       {...props}
