@@ -66,6 +66,26 @@ class CatalogCheck(unittest.IsolatedAsyncioTestCase):
                     self.fail("unauthenticated client")
             self.assertEqual(failure.exception.code, "authentication_failed")
 
+    async def test_preflight_failure_keeps_stage_without_private_message(self):
+        for step in ("account", "catalog"):
+            with self.subTest(step=step):
+                client = NS(metadata=None, account=AsyncMock(return_value=NS(account=True)),
+                            models=AsyncMock(return_value=NS(data=[])))
+                failed = client.account if step == "account" else client.models
+                failed.side_effect = RuntimeError("private message")
+
+                @asynccontextmanager
+                async def factory(_):
+                    yield client
+
+                with patch.object(host, "runtime_version", return_value="test"):
+                    with self.assertRaises(host.HostFailure) as failure:
+                        async with host.checked_client(factory, None, host.ModelProfile("deep", "example", "medium", "")):
+                            self.fail("failed check must not activate")
+                self.assertEqual(failure.exception.code, "runtime_unavailable")
+                self.assertEqual(failure.exception.safe_message, f"runtime {step} check failed")
+                failed.assert_awaited_once()
+
     async def test_no_profile_does_not_request_catalog(self):
         client = NS(metadata=None, account=AsyncMock(return_value=NS(account=True)), models=AsyncMock())
 

@@ -75,6 +75,10 @@ func startupReason(err error) string {
 		switch rt.SafeMessage {
 		case "runtime host preflight timed out":
 			return "preflight_timeout"
+		case "runtime account check failed":
+			return "sdk_account"
+		case "runtime catalog check failed":
+			return "sdk_catalog"
 		case "runtime preflight failed":
 			return "sdk_preflight"
 		case "runtime host could not start":

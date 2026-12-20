@@ -135,7 +135,14 @@ func comparisonIdentity(h contentsearch.Hit) string {
 	return key
 }
 
-func bestSupplementForEpisode(sides [][]contentsearch.Hit, episode uint) (contentsearch.Hit, bool) {
+// Only reorder candidates for the remaining slots. Questions remain
+// eligible as evidence and never lose a protected slot for their own query.
+func endsInQuestion(h contentsearch.Hit) bool {
+	text := strings.TrimSpace(h.Text)
+	return strings.HasSuffix(text, "？") || strings.HasSuffix(text, "?")
+}
+
+func bestSupplementForEpisode(sides [][]contentsearch.Hit, initial contentsearch.Hit, quota int) (contentsearch.Hit, bool) {
 	var best contentsearch.Hit
 	rank := -1
 	for _, side := range sides {
@@ -143,9 +150,20 @@ func bestSupplementForEpisode(sides [][]contentsearch.Hit, episode uint) (conten
 			if rank >= 0 && i >= rank {
 				break
 			}
-			if h.EpisodeID == episode {
+			if h.EpisodeID == initial.EpisodeID {
 				best, rank = h, i
 				break
+			}
+		}
+	}
+	// If both passes found questions, use the
+	// second slot for a highly ranked statement from that episode.
+	if rank >= 0 && endsInQuestion(initial) && endsInQuestion(best) {
+		for i := rank + 1; i < quota; i++ {
+			for _, side := range sides {
+				if i < len(side) && side[i].EpisodeID == initial.EpisodeID && !endsInQuestion(side[i]) {
+					return side[i], true
+				}
 			}
 		}
 	}
@@ -236,11 +254,45 @@ func mergeComparisonHits(original []contentsearch.Hit, plan comparisonPlan, side
 		// from one nominated episode. The reserve for its own query does
 		// not cover the other query's lead. Use only a remaining slot.
 		left, right := plan.Missing[0].Episode, plan.Missing[1].Episode
-		if left != 0 && right != 0 && left != right && len(sides[0]) > 0 && len(sides[1]) > 0 {
+		crossPending := left != 0 && right != 0 && left != right
+		if crossPending && len(sides[0]) > 0 && len(sides[1]) > 0 {
 			first, second := sides[0][0], sides[1][0]
 			if first.EpisodeID == second.EpisodeID && (first.EpisodeID == left || first.EpisodeID == right) {
-				add(first)
-				add(second)
+				if !endsInQuestion(first) {
+					add(first)
+				}
+				if !endsInQuestion(second) {
+					add(second)
+				}
+			}
+		}
+		// The reserve covers only a query's own hint. Its strongest
+		// results may instead explain the other target. After one
+		// alternative pair, let those compete before more alternatives.
+		addCrossHits := func() {
+			// Defer questions behind assertions. Only when a question
+			// occupies a top rank can the next result take its place.
+			var questions []contentsearch.Hit
+			var deferred [2]bool
+			for rank := 0; rank <= quota && len(out) < limit; rank++ {
+				for i, side := range sides {
+					if rank >= len(side) || (rank == quota && !deferred[i]) {
+						continue
+					}
+					h := side[rank]
+					if h.EpisodeID != plan.Missing[1-i].Episode {
+						continue
+					}
+					if endsInQuestion(h) {
+						deferred[i] = true
+						questions = append(questions, h)
+					} else {
+						add(h)
+					}
+				}
+			}
+			for _, h := range questions {
+				add(h)
 			}
 		}
 		// An unnamed side's top hit can belong to the other side's
@@ -264,9 +316,13 @@ func mergeComparisonHits(original []contentsearch.Hit, plan comparisonPlan, side
 				continue
 			}
 			considered[h.EpisodeID] = true
-			if extra, ok := bestSupplementForEpisode(sides, h.EpisodeID); ok {
+			if extra, ok := bestSupplementForEpisode(sides, h, quota); ok {
 				add(h)
 				add(extra)
+				if crossPending {
+					addCrossHits()
+					crossPending = false
+				}
 				// When leads coincide, either query may need
 				// this episode. Do not break a tie by query order.
 				if sameLead || plan.Missing[0].Episode == plan.Missing[1].Episode {
@@ -299,6 +355,9 @@ func mergeComparisonHits(original []contentsearch.Hit, plan comparisonPlan, side
 					break
 				}
 			}
+		}
+		if crossPending {
+			addCrossHits()
 		}
 		// Once the strongest alternative has competed, mix the next
 		// in-episode candidates with the unnamed side and the first pass.

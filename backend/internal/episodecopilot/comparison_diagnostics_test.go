@@ -381,7 +381,7 @@ func TestDifferentHintsKeepDistinctLeadsFromSameEpisodeAfterReserves(t *testing.
 	type hit = contentsearch.Hit
 	initial := []hit{{EpisodeID: 3, Text: "third initial"}, {EpisodeID: 4, Text: "fourth initial"}}
 	sides := [][]hit{
-		{{EpisodeID: 2, Text: "first clue"}, {EpisodeID: 1, Text: "a"}, {EpisodeID: 1, Text: "b"}, {EpisodeID: 1, Text: "c"}},
+		{{EpisodeID: 2, Text: "first clue"}, {EpisodeID: 1, Text: "a"}, {EpisodeID: 2, Text: "supporting detail"}, {EpisodeID: 1, Text: "b"}, {EpisodeID: 1, Text: "c"}},
 		{{EpisodeID: 2, Text: "second clue"}, {EpisodeID: 3, Text: "alternative"}, {EpisodeID: 4, Text: "more"}, {EpisodeID: 2, Text: "d"}, {EpisodeID: 2, Text: "e"}},
 	}
 	plan := comparisonPlan{Missing: []contentsearch.ComparisonSide{{Episode: 1}, {Episode: 2}}}
@@ -401,5 +401,75 @@ func TestDifferentHintsKeepDistinctLeadsFromSameEpisodeAfterReserves(t *testing.
 			}
 		}
 		require.Contains(t, out, hit{EpisodeID: 3, Text: "alternative"})
+		require.Contains(t, out, hit{EpisodeID: 2, Text: "supporting detail"})
+		tight := mergeComparisonHits(initial, plan, sides, 9, 3)
+		require.Contains(t, tight, hit{EpisodeID: 3, Text: "alternative"})
 	}
+}
+
+func TestDifferentHintsCompeteForOtherTargetEvenWhenLeadsDiffer(t *testing.T) {
+	type hit = contentsearch.Hit
+	initial := []hit{{EpisodeID: 3, Text: "initial alternative"}, {EpisodeID: 4, Text: "unrelated"}}
+	sides := [][]hit{
+		{{EpisodeID: 1, Text: "a"}, {EpisodeID: 2, Text: "setup"}, {EpisodeID: 2, Text: "detail"}, {EpisodeID: 1, Text: "b"}, {EpisodeID: 1, Text: "c"}},
+		{{EpisodeID: 2, Text: "d"}, {EpisodeID: 3, Text: "alternative"}, {EpisodeID: 2, Text: "e"}, {EpisodeID: 2, Text: "f"}, {EpisodeID: 4, Text: "unrelated again"}},
+	}
+	plan := comparisonPlan{Missing: []contentsearch.ComparisonSide{{Episode: 1}, {Episode: 2}}}
+	for range 2 {
+		out := mergeComparisonHits(initial, plan, sides, 10, 3)
+		require.Len(t, out, 10)
+		require.Contains(t, out, hit{EpisodeID: 2, Text: "detail"})
+		require.Contains(t, out, hit{EpisodeID: 2, Text: "setup"})
+		require.Contains(t, out, hit{EpisodeID: 3, Text: "alternative"})
+		sides[0], sides[1] = sides[1], sides[0]
+		plan.Missing[0], plan.Missing[1] = plan.Missing[1], plan.Missing[0]
+	}
+}
+
+func TestCrossTargetPrefersAnAnswerToTheInterviewQuestion(t *testing.T) {
+	type hit = contentsearch.Hit
+	plan := comparisonPlan{Missing: []contentsearch.ComparisonSide{{Episode: 1}, {Episode: 2}}}
+	setup := hit{EpisodeID: 2, Text: "你觉得怎样才能做好？"}
+	claim := hit{EpisodeID: 2, Text: "关键在于能不能做好。"}
+	detail := hit{EpisodeID: 2, Text: "具体要看判断力和执行速度。"}
+	for _, sameLead := range []bool{true, false} {
+		a := []hit{setup, {EpisodeID: 1, Text: "a1"}, claim, detail, {EpisodeID: 1, Text: "a2"}, {EpisodeID: 1, Text: "a3"}}
+		if !sameLead {
+			a[0], a[1] = a[1], a[0]
+		}
+		b := []hit{{EpisodeID: 2, Text: "b1"}, {EpisodeID: 2, Text: "b2"}, {EpisodeID: 2, Text: "b3"}, {EpisodeID: 3, Text: "alternative"}}
+		out := mergeComparisonHits([]hit{{EpisodeID: 3, Text: "initial"}}, plan, [][]hit{a, b}, 10, 3)
+		require.Len(t, out, 10)
+		require.Contains(t, out, claim)
+		require.Contains(t, out, detail)
+		require.NotContains(t, out, setup)
+		require.Contains(t, out, b[3])
+	}
+}
+
+func TestCrossTargetDoesNotDisplaceStrongAlternativeWithLowRankedHits(t *testing.T) {
+	type hit = contentsearch.Hit
+	plan := comparisonPlan{Missing: []contentsearch.ComparisonSide{{Episode: 1}, {Episode: 2}}}
+	question := hit{EpisodeID: 3, Text: "能举个例子吗？"}
+	answer := hit{EpisodeID: 3, Text: "我举一个例子。"}
+	side := []hit{question, answer, {EpisodeID: 3, Text: "接下来呢？"}, {EpisodeID: 3, Text: "还有呢？"}, {EpisodeID: 2, Text: "weak"}, {EpisodeID: 2, Text: "weaker"}, {EpisodeID: 2, Text: "weakest"}, {EpisodeID: 1, Text: "a1"}, {EpisodeID: 1, Text: "a2"}, {EpisodeID: 1, Text: "a3"}}
+	other := []hit{{EpisodeID: 2, Text: "b1"}, {EpisodeID: 2, Text: "b2"}, {EpisodeID: 2, Text: "b3"}}
+	initial := []hit{other[0], question, {EpisodeID: 4, Text: "other"}, {EpisodeID: 5, Text: "unrelated"}}
+	side = append(side, hit{EpisodeID: 4, Text: "alternative"}, hit{EpisodeID: 5, Text: "more"})
+	out := mergeComparisonHits(initial, plan, [][]hit{side, other}, 10, 3)
+	require.Contains(t, out, answer)
+}
+
+func TestAlternativeEpisodePrefersStatementOverSecondQuestion(t *testing.T) {
+	type hit = contentsearch.Hit
+	first := hit{EpisodeID: 3, Text: "你怎么看？"}
+	followup := hit{EpisodeID: 3, Text: "为什么呢？"}
+	answer := hit{EpisodeID: 3, Text: "我们需要先了解用户。"}
+	sides := [][]hit{{{EpisodeID: 1, Text: "其他内容"}, followup, answer}}
+	best, ok := bestSupplementForEpisode(sides, first, 3)
+	require.True(t, ok)
+	require.Equal(t, answer, best)
+	best, ok = bestSupplementForEpisode(sides, first, 2)
+	require.True(t, ok)
+	require.Equal(t, followup, best)
 }

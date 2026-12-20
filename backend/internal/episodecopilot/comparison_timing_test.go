@@ -107,6 +107,10 @@ func TestStartupReasonDoesNotExposeHostMessage(t *testing.T) {
 	require.Equal(t, "preflight_timeout", startupReason(err))
 	err.SafeMessage = "runtime preflight failed"
 	require.Equal(t, "sdk_preflight", startupReason(err))
+	err.SafeMessage = "runtime account check failed"
+	require.Equal(t, "sdk_account", startupReason(err))
+	err.SafeMessage = "runtime catalog check failed"
+	require.Equal(t, "sdk_catalog", startupReason(err))
 	require.Equal(t, "cancelled", startupReason(context.Canceled))
 }
 
