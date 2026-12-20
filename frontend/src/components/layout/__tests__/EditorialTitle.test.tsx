@@ -40,3 +40,24 @@ it("reveals each title only after its fonts settle and ignores a replaced title'
   expect(heading).not.toHaveAttribute("data-editorial-title-pending");
   expect(heading.style.fontFamily).toMatch(/LoadedWenKai.*Report Newsreader/);
 });
+
+it("restores a collection title's visible font choice immediately after a client-side return", async () => {
+  vi.useFakeTimers();
+  try {
+    load.mockReturnValue(new Promise(() => {}));
+    const title = <EditorialTitle as="h2" fontWaitMs={350} collectionList>慢网清单标题</EditorialTitle>;
+    const firstVisit = render(title);
+    expect(screen.getByRole("heading")).toHaveAttribute("data-editorial-title-pending");
+    await act(async () => vi.advanceTimersByTimeAsync(350));
+    const fallback = screen.getByRole("heading").style.fontFamily;
+    expect(fallback).toContain("Songti SC");
+    firstVisit.unmount();
+
+    render(title);
+    expect(screen.getByRole("heading")).not.toHaveAttribute("data-editorial-title-pending");
+    expect(screen.getByRole("heading").style.fontFamily).toBe(fallback);
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});

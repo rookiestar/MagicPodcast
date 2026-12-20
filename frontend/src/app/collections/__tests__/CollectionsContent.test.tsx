@@ -123,12 +123,17 @@ describe("CollectionsContent", () => {
     vi.useFakeTimers();
     try {
       fetchSummariesMock.mockResolvedValue([makeSummary({
+        title: "延迟字体的清单",
         cover_collage: { expected_version: "ready", state: "ready", url: "/api/v1/collections/cover-image/1/ready.jpg" },
       })]);
       await act(async () => renderCollections(<CollectionsContent />));
-      const title = screen.getByRole("link", { name: "穿透半导体迷雾" }).querySelector("span")!;
+      const title = screen.getByRole("link", { name: "延迟字体的清单" }).querySelector("span")!;
       expect(title).toHaveAttribute("data-editorial-title-pending");
+      const signal = loadTitleFonts.mock.calls.find(([glyphs]) => glyphs.length > 0)?.[3] as AbortSignal | undefined;
+      expect(signal).toBeDefined();
+      expect(signal?.aborted).toBe(false);
       await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      expect(signal?.aborted).toBe(true);
       expect(title).not.toHaveAttribute("data-editorial-title-pending");
       expect(title.style.fontFamily).toContain("Songti SC");
       await act(async () => resolveFont([[{ family: "LateFont" } as FontFace], false]));

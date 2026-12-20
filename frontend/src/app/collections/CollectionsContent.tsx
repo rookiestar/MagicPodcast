@@ -270,7 +270,11 @@ export default function CollectionsContent() {
                     aria-label={collection.title}
                     prefetch={false}
                   >
-                    <EditorialTitle fontWaitMs={pageTitleFontWaitMs} prepareFonts={!cover || Boolean(priority)}>
+                    <EditorialTitle
+                      fontWaitMs={pageTitleFontWaitMs}
+                      prepareFonts={!cover || priority === "visible"}
+                      collectionList
+                    >
                       {collection.title}
                     </EditorialTitle>
                   </Link>
