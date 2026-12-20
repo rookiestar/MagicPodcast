@@ -75,12 +75,29 @@ export default function PodcastDetailContent({
   }
 
   if (!podcast) {
-    // #714：节目资料等待骨架——返回入口在页面层保持可见；资料区与
-    // 单集列表区按完成态版式各自预留，先到的部分先可读。
+    // #714：节目资料等待骨架——返回入口在页面层保持可见；资料区按
+    // 完成态版式预留；列表区依据自身状态渲染（先到的单集立即可读，
+    // 列表错误与重试不被资料请求阻塞），仅双方都在等待时才整体留位。
+    const episodesPending = episodes.length === 0 && !episodesError && episodesLoading;
     return (
       <>
         <PodcastDetailInfoSkeleton />
-        <EpisodeListPendingBlock />
+        {episodesPending ? (
+          <EpisodeListPendingBlock />
+        ) : (
+          <EpisodeListSection
+            onQueueChange={onQueueChange}
+            episodes={episodes}
+            episodesLoading={episodesLoading}
+            isLoadingMore={isLoadingMore}
+            hasMoreEpisodes={hasMoreEpisodes}
+            totalEpisodes={totalEpisodes}
+            episodesError={episodesError}
+            podcastCover={podcastCover}
+            loadMoreRef={loadMoreRef}
+            onRetry={onRetryEpisodes}
+          />
+        )}
       </>
     );
   }
