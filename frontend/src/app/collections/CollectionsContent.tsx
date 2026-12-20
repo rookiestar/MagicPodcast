@@ -64,7 +64,7 @@ export default function CollectionsContent() {
   );
 
   const collections = useMemo(() => data ?? [], [data]);
-  const { listRef, coverFor, priorities } = useCollectionCoverStatus(collections);
+  const { listRef, coverFor, priorities, recoverCover, retryPendingCovers, canRetryCovers } = useCollectionCoverStatus(collections);
   const failed = Boolean(error && !isLoading && collections.length === 0);
   // #714：首次读取期间清单位以浅色四格封面与短线预留，说明放首行；
   // 无清单、筛选无结果与读取失败各有其态（见下方分支）。
@@ -135,6 +135,11 @@ export default function CollectionsContent() {
             </button>
           )}
         </div>
+        {canRetryCovers && (
+          <button type="button" className="editorial-quiet-action" onClick={retryPendingCovers}>
+            重试加载封面
+          </button>
+        )}
       </div>
 
       {error && collections.length > 0 && (
@@ -234,7 +239,14 @@ export default function CollectionsContent() {
             const priority = priorities.get(collection.id);
             return (
               <li key={collection.id} className="collection-card">
-                {cover ? <CollectionCardCover id={collection.id} cover={cover} priority={priority} /> : (
+                {cover ? (
+                  <CollectionCardCover
+                    id={collection.id}
+                    cover={cover}
+                    priority={priority}
+                    onUnavailable={(url) => recoverCover(collection, url)}
+                  />
+                ) : (
                   <div className="collection-card-covers">
                     {(collection.covers?.length ? collection.covers : [""])
                       .slice(0, 4)

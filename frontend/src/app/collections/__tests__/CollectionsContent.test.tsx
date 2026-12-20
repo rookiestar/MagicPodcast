@@ -1,12 +1,13 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { SWRConfig } from "swr";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConsumptionSummary } from "@/types/consumption";
 
-const { fetchSummariesMock, consumptionSummaryMock, pushMock } = vi.hoisted(() => ({
+const { fetchSummariesMock, fetchCoverStatusMock, consumptionSummaryMock, pushMock } = vi.hoisted(() => ({
   fetchSummariesMock: vi.fn(),
+  fetchCoverStatusMock: vi.fn(),
   consumptionSummaryMock: vi.fn<() => Promise<ConsumptionSummary>>(),
   pushMock: vi.fn(),
 }));
@@ -36,6 +37,7 @@ vi.mock("@/lib/collections", async (importOriginal) => {
   return {
     ...actual,
     fetchCollectionSummaries: fetchSummariesMock,
+    fetchCollectionCoverStatus: fetchCoverStatusMock,
     COLLECTIONS_PATH: "/api/v1/collections",
   };
 });
@@ -69,6 +71,7 @@ function renderCollections(ui: ReactElement) {
 describe("CollectionsContent", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    fetchCoverStatusMock.mockReset().mockResolvedValue({});
     fetchSummariesMock.mockResolvedValue([makeSummary()]);
     consumptionSummaryMock.mockResolvedValue({
       counts: { inbox: 3, focus: 0, someday: 0, done: 0 },
@@ -137,6 +140,57 @@ describe("CollectionsContent", () => {
     expect(preview).toHaveLength(3);
     expect(preview[0]).toHaveStyle({ "--cover-color": "#994444" });
     expect(container.querySelector(".collection-collage-image")).not.toHaveClass("is-visible");
+  });
+
+  it("finds the replacement collage when a loaded summary points to an expired image", async () => {
+    const bounds = mockFirstCoverInViewport();
+    vi.useFakeTimers();
+    try {
+      const oldURL = "/api/v1/collections/cover-image/1/old.jpg";
+      const newURL = "/api/v1/collections/cover-image/1/new.jpg";
+      fetchSummariesMock.mockResolvedValue([makeSummary({
+        cover_collage: { expected_version: "old", state: "ready", url: oldURL },
+      })]);
+      fetchCoverStatusMock.mockResolvedValue({
+        1: { expected_version: "new", state: "ready", url: newURL },
+      });
+      const { container } = await act(async () => renderCollections(<CollectionsContent />));
+      const image = () => container.querySelector(".collection-collage-image")!;
+      expect(image()).toHaveAttribute("src", oldURL);
+      fireEvent.error(image());
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      fireEvent.error(image());
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      await act(async () => { fireEvent.error(image()); });
+      expect(fetchCoverStatusMock).toHaveBeenCalledWith([1], expect.any(AbortSignal));
+      expect(image()).toHaveAttribute("src", newURL);
+    } finally {
+      vi.useRealTimers();
+      bounds.mockRestore();
+    }
+  });
+
+  it("offers a retry after bounded status checks and displays the newly prepared collage", async () => {
+    const bounds = mockFirstCoverInViewport();
+    vi.useFakeTimers();
+    try {
+      const pending = { expected_version: "slow", state: "pending" as const, cell_count: 4 };
+      fetchSummariesMock.mockResolvedValue([makeSummary({ cover_collage: pending })]);
+      fetchCoverStatusMock.mockResolvedValue({ 1: pending });
+      const { container } = await act(async () => renderCollections(<CollectionsContent />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(65000); });
+      const retry = screen.getByRole("button", { name: "重试加载封面" });
+      expect(screen.getByRole("link", { name: "穿透半导体迷雾" })).toBeInTheDocument();
+      expect(container.querySelector(".collection-collage-image")).not.toBeInTheDocument();
+      const url = "/api/v1/collections/cover-image/1/prepared.jpg";
+      fetchCoverStatusMock.mockResolvedValue({ 1: { expected_version: "slow", state: "ready", url } });
+      await act(async () => { fireEvent.click(retry); });
+      expect(container.querySelector(".collection-collage-image")).toHaveAttribute("src", url);
+      expect(screen.queryByRole("button", { name: "重试加载封面" })).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+      bounds.mockRestore();
+    }
   });
 
   it("searches by title and restores the full list after clearing", async () => {

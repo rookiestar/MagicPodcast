@@ -8,7 +8,11 @@ const seenImages = new Set<string>();
 const SEEN_IMAGE_LIMIT = 400;
 const IMAGE_RETRY_LIMIT = 2;
 
-function CollageImage({ url, priority }: { url: string; priority?: CollectionCoverPriority }) {
+function CollageImage({ url, priority, onUnavailable }: {
+  url: string;
+  priority?: CollectionCoverPriority;
+  onUnavailable: (url: string) => void;
+}) {
   const [display, setDisplay] = useState<"pending" | "instant" | "fade">("pending");
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -64,6 +68,7 @@ function CollageImage({ url, priority }: { url: string; priority?: CollectionCov
       onError={() => {
         if (attempt >= IMAGE_RETRY_LIMIT) {
           setFailed(true);
+          onUnavailable(url);
           return;
         }
         clearTimeout(timer.current);
@@ -73,9 +78,10 @@ function CollageImage({ url, priority }: { url: string; priority?: CollectionCov
   );
 }
 
-export default function CollectionCardCover({ id, cover, priority }: {
+export default function CollectionCardCover({ id, cover, priority, onUnavailable }: {
   id: number;
   cover: CollectionCoverCollage;
+  onUnavailable: (url: string) => void;
   priority?: CollectionCoverPriority;
 }) {
   const empty = cover.state === "empty";
@@ -90,7 +96,7 @@ export default function CollectionCardCover({ id, cover, priority }: {
             ))}
           </div>
         )}
-        {cover.url && <CollageImage key={cover.url} url={cover.url} priority={priority} />}
+        {cover.url && <CollageImage key={cover.url} url={cover.url} priority={priority} onUnavailable={onUnavailable} />}
       </div>
     </div>
   );
