@@ -413,9 +413,13 @@ describe("InboxPageClient", () => {
     expect(
       await within(queueSection("inbox")).findByText("可处理单集"),
     ).toBeInTheDocument();
+    // #714：等待期间显示静态卡片骨架（aria-busy），不再逐列播报；
+    // 未知的数量显示「—」而不是把空列表当成 0。
+    expect(queueSection("done")).toHaveAttribute("aria-busy", "true");
     expect(
-      within(queueSection("done")).getByText("正在加载 Done…"),
-    ).toBeInTheDocument();
+      queueSection("done").querySelectorAll("[class*=\"cardSkeleton\"]").length,
+    ).toBeGreaterThan(0);
+    expect(within(queueSection("done")).getByText("—")).toBeInTheDocument();
     expect(
       within(queueSection("done")).queryByText("最近 7 天还没有完成的单集。"),
     ).toBeNull();

@@ -217,6 +217,10 @@
 }
 
 .transcriptFilters {
+  /* #714：筛选行与全局提示同行（提示靠右），出现/消失不改变行高。 */
+  display: flex;
+  align-items: center;
+  gap: 12px;
   margin: 0 0 12px;
 }
 
@@ -636,31 +640,57 @@
   line-height: 1.45;
 }
 
-.queueLoading {
+/* #714：队列卡片等待骨架与单一全局提示 */
+.cardSkeleton {
+  pointer-events: none;
+}
+
+.cardSkeleton .cardCopy {
+  /* 复制列与完成态一致地占满剩余宽度，短线百分比才有基准。 */
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 骨架封面板：与完成态同尺寸，底色换浅沙（不再深色占位）。 */
+.coverFrameSkeleton {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 5px;
-  padding: 20px 8px;
-  color: var(--ink-soft);
-  font-size: 11px;
+  flex: 0 0 auto;
+  width: 54px;
+  height: 54px;
+  border-radius: 3px;
+  background: var(--editorial-skeleton-cover);
 }
 
-.queueLoading span {
-  height: 3px;
-  background: var(--queue-accent);
-  animation: loadingPulse 1.1s ease-in-out infinite alternate;
+.cardSkeleton :global(.is-queue-podcast) {
+  width: 46%;
 }
 
-.queueLoading span:nth-child(2) {
-  animation-delay: 120ms;
+.cardSkeleton :global(.is-queue-title) {
+  width: 74%;
 }
 
-.queueLoading span:nth-child(3) {
-  animation-delay: 240ms;
+.cardSkeleton :global(.is-queue-meta) {
+  width: 38%;
 }
 
-.queueLoading {
-  grid-column: 1 / -1;
+.cardSkeleton :global(.is-queue-status) {
+  width: 88px;
+}
+
+.cardSkeleton :global(.is-queue-action) {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background: var(--editorial-skeleton-soft);
+}
+
+.queueGlobalHint {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  color: #756c62;
+  font: 500 12px/1.4 var(--font-mono);
+  white-space: nowrap;
 }
 
 .queueEmpty {
