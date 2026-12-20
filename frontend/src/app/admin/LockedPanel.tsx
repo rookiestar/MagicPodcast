@@ -70,13 +70,20 @@ export default function LockedPanel({
             输入 MagicPodcast 管理口令查看数据。无需提供 OpenAI
             密钥，页面也不会代填或保存密钥。
           </p>
-          <div className={styles.lockboxRow}>
+          {/* 标准登录表单形态：浏览器密码管理器（iCloud 钥匙串等）可
+              保存并自动填充，免去每次手输（#732 后续）。应用本身仍只
+              把口令留在内存。 */}
+          <form
+            className={styles.lockboxRow}
+            onSubmit={(event) => event.preventDefault()}
+          >
             <label className={styles.lockboxField}>
               <span>管理口令</span>
               <input
                 ref={keyRef}
                 id="grant-key"
-                autoComplete="off"
+                name="password"
+                autoComplete="current-password"
                 type="password"
                 required
                 placeholder="请勿输入 OpenAI 密钥"
@@ -86,7 +93,7 @@ export default function LockedPanel({
             </label>
             <button
               className="editorial-btn editorial-btn--primary"
-              type="button"
+              type="submit"
               disabled={!!busy}
               onClick={(event) => {
                 if (event.isTrusted) onUnlock();
@@ -95,9 +102,9 @@ export default function LockedPanel({
               <KeyIcon />
               {busy === "read" ? "正在读取…" : "查看用量"}
             </button>
-          </div>
+          </form>
           <small className={styles.lockboxNote}>
-            口令只保存在本页内存中，不进入地址栏、日志或本地存储；离开页面后需重新输入。
+            口令只保存在本页内存中，不进入地址栏、日志或本地存储；可让浏览器密码管理器记住以自动填充。
           </small>
         </>
       )}
