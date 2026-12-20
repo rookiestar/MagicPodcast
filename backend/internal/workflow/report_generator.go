@@ -117,6 +117,14 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 		return nil, fmt.Errorf("查询Job失败: %w", err)
 	}
 	job = &freshJob
+	var existing models.Report
+	found := rg.db.Where("job_id=?", job.ID).Limit(1).Find(&existing)
+	if found.Error != nil {
+		return nil, found.Error
+	}
+	if found.RowsAffected > 0 {
+		return &existing, nil
+	}
 
 	// 1. 获取工作流配置以确定时间范围
 	var workflow models.Workflow
@@ -124,13 +132,16 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 		return nil, fmt.Errorf("获取工作流配置失败: %w", err)
 	}
 
-	timeRangeMode, timeRangeStart, timeRangeEnd, err := jobEpisodeWindow(job, workflow.RulesConfig.TimeRange)
+	timeRangeMode, timeRangeStart, timeRangeEnd, err := jobEpisodeWindow(job, &workflow, workflow.RulesConfig.TimeRange)
 	if err != nil {
 		return nil, fmt.Errorf("计算时间范围失败: %w", err)
 	}
 
-	// 3. 收集匹配的episodes（按时间窗口扫描）
-	reportData, err := rg.collectMatchedEpisodes(job, timeRangeStart, timeRangeEnd)
+	// 3. 收集匹配的episodes（按时间窗口扫描；定时轮次另含符合条件的晚到单集）。
+	// SelectionAt 是选集查询时刻：生成期间新入库的候选不属于本轮，留待下一轮
+	// 按晚到规则补收（#756 §01）。
+	selectedAt := time.Now()
+	reportData, err := rg.collectMatchedEpisodes(job, &workflow, timeRangeMode, timeRangeStart, timeRangeEnd)
 	if err != nil {
 		return nil, fmt.Errorf("收集报告数据失败: %w", err)
 	}
@@ -152,7 +163,7 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 		result, err := rg.summarize(ctx, &workflow, reportData)
 		logger.Infof("workflow timing job=%d phase=remote_summary ms=%d ok=%t",
 			job.ID, time.Since(summaryStarted).Milliseconds(), err == nil)
-		ApplyLLMOutcome(draft, result, err, false)
+		ApplyLLMOutcomeWithCoverage(draft, rg.countEpisodes(reportData), result, err, false)
 		if err != nil {
 			logger.Warnf("LLM摘要生成失败 [JobID=%d]: %v", job.ID, err)
 		} else {
@@ -185,6 +196,7 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 		TimeRangeEnd:   timeRangeEnd,
 		TimeRangeMode:  string(timeRangeMode),
 		GeneratedAt:    time.Now(),
+		SelectedAt:     &selectedAt,
 		Format:         "markdown",
 		FileSize:       len(markdown),
 		// Homepage snapshot + structured episodes share this generation run (#90).
@@ -193,18 +205,31 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 		WorkflowName:       workflow.Name,
 		StructuredEpisodes: structured,
 		// LLM相关字段
-		LLMSummary:    draft.LLMSummary,
-		LLMModelUsed:  draft.LLMModelUsed,
-		LLMTokensUsed: draft.LLMTokensUsed,
-		LLMError:      draft.LLMError,
+		LLMSummary:         draft.LLMSummary,
+		LLMModelUsed:       draft.LLMModelUsed,
+		LLMTokensUsed:      draft.LLMTokensUsed,
+		LLMError:           draft.LLMError,
+		LLMErrorKind:       draft.LLMErrorKind,
+		LLMSummaryTotal:    draft.LLMSummaryTotal,
+		LLMSummaryCovered:  draft.LLMSummaryCovered,
+		LLMCoverageLimited: draft.LLMCoverageLimited,
+		LLMAttempts:        draft.LLMAttempts,
+		LLMAttemptTokens:   draft.LLMAttemptTokens,
 	}
 
-	// 使用事务确保Report创建和Job更新的原子性。Report.JobID is unique: if a
-	// prior attempt already persisted a report, reuse it instead of failing
-	// (idempotent finalize after process restart mid-report).
+	// 使用事务确保Report创建、正式收录登记、执行历史计数与Job更新的原子性
+	//（#756 §01：报告保存、选集记录和计数一起生效）。Report.JobID is unique:
+	// if a prior attempt already persisted a report, reuse it instead of failing
+	// (idempotent finalize after process restart mid-report) — 收录行已随该报告
+	// 同事务提交，这里直接复用即可，不会产生重复收录。
+	official := models.OfficialReportTrigger(job.TriggeredBy)
 	err = rg.db.Transaction(func(tx *gorm.DB) error {
 		var existing models.Report
-		if err := tx.Where("job_id = ?", job.ID).First(&existing).Error; err == nil {
+		prior := tx.Where("job_id=?", job.ID).Limit(1).Find(&existing)
+		if prior.Error != nil {
+			return prior.Error
+		}
+		if prior.RowsAffected == 1 {
 			*report = existing
 			return nil
 		}
@@ -216,6 +241,25 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 		// 更新Job的episodes_matched为实际匹配的单集数
 		if err := tx.Model(job).Update("episodes_matched", matchedCount).Error; err != nil {
 			return fmt.Errorf("更新Job的episodes_matched失败: %w", err)
+		}
+
+		// 正式轮次：登记跨期收录去重；手动运行不抢占正式收录。
+		if official {
+			if err := persistEpisodeInclusions(tx, workflow.ID, report, job.TriggeredBy); err != nil {
+				return fmt.Errorf("登记正式收录失败: %w", err)
+			}
+		}
+
+		// 执行历史的每节目匹配数与报告最终选集保持一致（含晚到单集）。
+		if err := tx.Model(&models.JobExecution{}).Where("job_id=? AND status=?", job.ID, models.ExecutionStatusSuccess).Update("episodes_matched", 0).Error; err != nil {
+			return err
+		}
+		for _, podcast := range reportData {
+			if err := tx.Model(&models.JobExecution{}).
+				Where("job_id = ? AND podcast_id = ? AND status = ?", job.ID, podcast.PodcastID, models.ExecutionStatusSuccess).
+				Update("episodes_matched", len(podcast.Episodes)).Error; err != nil {
+				return fmt.Errorf("更新执行历史匹配数失败: %w", err)
+			}
 		}
 
 		return nil
@@ -296,7 +340,9 @@ func workflowEpisodesInWindow(db *gorm.DB, start, end time.Time) *gorm.DB {
 		Where(workflowEpisodeTime+" BETWEEN julianday(?) AND julianday(?)", start, end)
 }
 
-func jobEpisodeWindow(job *models.Job, days int) (utils.TimeRangeMode, time.Time, time.Time, error) {
+// jobEpisodeWindow 计算报告的时间窗口。定时轮次以计划截止时刻为锚；漏跑
+// 追赶固定到错过的 NextRunAt（原计划截止），不随实际补跑时刻漂移（#756 §01）。
+func jobEpisodeWindow(job *models.Job, workflow *models.Workflow, days int) (utils.TimeRangeMode, time.Time, time.Time, error) {
 	mode := utils.TimeRangeModeManual
 	triggeredAt := job.CreatedAt
 	if job.TriggeredBy == "cron" || job.TriggeredBy == "cron-catchup" {
@@ -304,14 +350,62 @@ func jobEpisodeWindow(job *models.Job, days int) (utils.TimeRangeMode, time.Time
 		if job.StartTime != nil {
 			triggeredAt = *job.StartTime
 		}
+		if job.PlannedAt != nil {
+			triggeredAt = *job.PlannedAt
+		} else if workflow != nil && workflow.NextRunAt != nil && !workflow.NextRunAt.After(triggeredAt) {
+			triggeredAt = *workflow.NextRunAt
+		}
 	}
 	start, end, err := utils.GetTimeRangeWindow(mode, days, triggeredAt)
 	return mode, start, end, err
 }
 
-// collectMatchedEpisodes 收集在时间窗口内匹配的episodes（优化N+1查询）
-func (rg *ReportGenerator) collectMatchedEpisodes(job *models.Job, start, end time.Time) ([]EpisodeReportData, error) {
-	return rg.collectReportEpisodes(job, workflowEpisodesInWindow(rg.db, start, end))
+// collectMatchedEpisodes 收集在时间窗口内匹配的episodes（优化N+1查询）。
+// 定时轮次把符合条件的晚到单集自然并入同一选集：与其他条目同规则排序、
+// 保留真实发布日期、参与摘要（#756 §01），不做任何「补收」标记。
+func (rg *ReportGenerator) collectMatchedEpisodes(job *models.Job, workflow *models.Workflow, mode utils.TimeRangeMode, start, end time.Time) ([]EpisodeReportData, error) {
+	var lateIDs []uint
+	if scheduledLateArrivalEnabled(job, workflow, mode) {
+		ids, err := rg.lateArrivalSelectionIDs(job, workflow, start)
+		if err != nil {
+			return nil, err
+		}
+		lateIDs = ids
+	}
+	var query *gorm.DB
+	if len(lateIDs) > 0 {
+		// 显式括号把窗口条件与晚到 ID 并成同组，外层再统一排除清单专属。
+		query = rg.db.Model(&models.Episode{}).
+			Where("episodes.collection_only = ?", false).
+			Where("("+workflowEpisodeTime+" BETWEEN julianday(?) AND julianday(?) OR episodes.id IN ?)", start, end, lateIDs)
+	} else {
+		query = workflowEpisodesInWindow(rg.db, start, end)
+	}
+	return rg.collectReportEpisodes(job, rg.excludeClaimed(query, job, 0))
+}
+
+// lateArrivalSelectionIDs 计算本轮定时报告应补入的晚到单集。
+func (rg *ReportGenerator) lateArrivalSelectionIDs(job *models.Job, workflow *models.Workflow, windowStart time.Time) ([]uint, error) {
+	var successfulPodcastIDs []uint
+	if err := rg.db.Model(&models.JobExecution{}).
+		Where("job_id = ? AND status = ? AND podcast_id IS NOT NULL", job.ID, models.ExecutionStatusSuccess).
+		Distinct("podcast_id").
+		Pluck("podcast_id", &successfulPodcastIDs).Error; err != nil {
+		return nil, err
+	}
+	if len(successfulPodcastIDs) == 0 {
+		return nil, nil
+	}
+	lookback := ScheduledFetchLookbackDays(workflow.RulesConfig.TimeRange)
+	extendedStart := windowStart.AddDate(0, 0, -(lookback - workflow.RulesConfig.TimeRange))
+	candidates, err := rg.lateArrivalCandidates(successfulPodcastIDs, extendedStart, windowStart)
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	return rg.eligibleLateEpisodeIDs(workflow, candidates)
 }
 
 func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *gorm.DB) ([]EpisodeReportData, error) {
@@ -704,4 +798,9 @@ func insertLLMSummaryAfterTitle(markdown, llmSummary string) string {
 	}
 
 	return result.String()
+}
+
+// CountReportEpisodes 统计报告选集的真实单集数（摘要覆盖分母）。
+func (rg *ReportGenerator) CountReportEpisodes(data []EpisodeReportData) int {
+	return rg.countEpisodes(data)
 }

@@ -28,6 +28,12 @@ const WorkflowFormModal = dynamic(
   { ssr: false }
 );
 
+// 每日巡检面板（#756 §04）：仅在存在未处理异常或巡检失败记录时渲染。
+const WorkflowPatrolPanel = dynamic(
+  () => import("@/components/workflows/WorkflowPatrolPanel"),
+  { ssr: false }
+);
+
 export default function WorkflowsPage() {
   const href = useLocationHref();
   const query = useMemo(()=>new URL(href || "/", "http://navigation.local").searchParams,[href]);
@@ -273,6 +279,7 @@ export default function WorkflowsPage() {
       }
     >
       <div className="workflow-content py-0">
+        <WorkflowPatrolPanel />
         {/* Error State */}
         {error && (
           <div className="editorial-state is-error">

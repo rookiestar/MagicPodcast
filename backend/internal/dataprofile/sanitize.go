@@ -32,13 +32,16 @@ const SanitizerVersion = "v14"
 // 避免恢复开发数据时携带待执行的发现和补缺任务。
 // v39 snapshots discard processing events with their parent runs.
 // v40 adds a derived integer recency key from retained episode timestamps.
-const sanitizerSchemaFingerprint = "38ec5f3276930abb69cc54c0d90c23abaf8dde52965ed657a57e0a2a5612b07d"
+// v45–47 保留结构化收录关系、时间、来源标志与数值统计。
+// 清空进程身份、生成状态、错误详情、巡检文本与来源恢复队列。
+const sanitizerSchemaFingerprint = "2d6e7664255b64048bfc9407a4e4c082511d22572b1a76ff37dc5cacfb7a26a4"
 
 // v38 adds the reviewed partial ordering index for recent updates. It
 // indexes existing episode timestamps. v39 adds the event lookup index and
 // two triggers scoped to processing run creation and state transitions.
 // v40 replaces the expression index and adds triggers for the integer key.
-const sanitizerSchemaObjectsFingerprint = "6e80fc9c403774b859804b83798d47dd47cc0ed42900a370f85bc14eb4471e80"
+// v45/46 的去重、报告、任务和巡检状态索引仅引用已审查的列，v47 无新增索引。
+const sanitizerSchemaObjectsFingerprint = "f582214a9b3233d92cf6199085dca145d6e2224425c913d02f9d0bff76ef152e"
 
 var richTextURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 
@@ -87,7 +90,8 @@ func SanitizeSnapshot(db *sql.DB) error {
 		       ELSE NULL
 		     END,
 		     rules_config = json_remove(COALESCE(rules_config, '{}'), '$.llm_user_prompt')`,
-		"UPDATE reports SET llm_error = ''",
+		"UPDATE reports SET llm_error = '', llm_error_kind = '', llm_attempt_started_at = NULL, llm_attempt_instance = ''",
+		"DELETE FROM workflow_patrol_findings",
 		`UPDATE job_executions
 		 SET error_message = '',
 		     log_info = '',
@@ -195,7 +199,9 @@ func VerifySanitizedSnapshot(db *sql.DB) error {
 		{`SELECT COUNT(*) FROM workflows
 		  WHERE json_extract(COALESCE(scope_config, '{}'), '$.custom_urls') IS NOT NULL
 		     OR json_extract(COALESCE(rules_config, '{}'), '$.llm_user_prompt') IS NOT NULL`, "workflow private configuration"},
-		{"SELECT COUNT(*) FROM reports WHERE llm_error <> ''", "report LLM errors"},
+		{"SELECT COUNT(*) FROM reports WHERE llm_error <> '' OR llm_error_kind <> '' OR llm_attempt_started_at IS NOT NULL OR llm_attempt_instance <> ''", "report LLM errors"},
+		{"SELECT COUNT(*) FROM workflow_patrol_findings", "workflow patrol diagnostics"},
+		{"SELECT COUNT(*) FROM podcast_feed_reviews", "feed recovery queue"},
 		{`SELECT COUNT(*) FROM job_executions
 		  WHERE error_message <> ''
 		     OR log_info <> ''

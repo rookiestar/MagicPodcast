@@ -27,9 +27,11 @@ import (
 type reportSummarizerStub struct {
 	err    error
 	result *llm.SummaryResult
+	calls  int
 }
 
 func (s *reportSummarizerStub) GenerateForReport(ctx context.Context, data []llm.EpisodeReportData, workflowName string, userPrompt string, options llm.SummaryOptions) (*llm.SummaryResult, error) {
+	s.calls++
 	if s.result != nil || s.err != nil {
 		return s.result, s.err
 	}
@@ -47,6 +49,7 @@ func setupReportAPI(t *testing.T, summarizer workflow.SummarizerInterface) (*gor
 	require.NoError(t, db.AutoMigrate(
 		&models.Workflow{}, &models.Job{}, &models.JobExecution{},
 		&models.Report{}, &models.Podcast{}, &models.Episode{},
+		&models.ReportEpisodeInclusion{},
 	))
 	database.SetTestDB(db)
 	t.Cleanup(func() {

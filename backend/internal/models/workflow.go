@@ -161,6 +161,7 @@ func isSingleCronWeekday(value string) bool {
 
 // Workflow 工作流模型
 type Workflow struct {
+	ScheduleSince *time.Time `json:"-"`
 	BaseModel
 
 	Name        string            `gorm:"size:200;not null" json:"name"`
@@ -235,6 +236,7 @@ func IsActiveJobStatus(status JobStatus) bool {
 
 // Job 任务模型（工作流的单次执行）
 type Job struct {
+	PlannedAt *time.Time `json:"planned_at,omitempty"`
 	BaseModel
 	gorm.DeletedAt `gorm:"index" json:"-"`
 
@@ -422,6 +424,7 @@ func (list ReportEpisodeList) ValidEpisodes() ReportEpisodeList {
 
 // Report 工作流执行报告
 type Report struct {
+	LLMAttemptTokens int `json:"llm_attempt_tokens,omitempty"`
 	BaseModel
 
 	JobID uint `gorm:"not null;uniqueIndex" json:"job_id"` // 关联的Job（一对一）
@@ -445,6 +448,13 @@ type Report struct {
 	Format      string    `gorm:"size:20;default:'markdown'" json:"format"` // 报告格式
 	FileSize    int       `gorm:"default:0" json:"file_size"`               // 内容大小（字节）
 
+	// SelectedAt is the moment this report's episode selection query ran.
+	// Late-arrival eligibility compares episode ingestion time against it
+	// (#756 §01): episodes committed after selection belong to the next round
+	// even when they land before the report row is persisted. Legacy rows keep
+	// NULL and fall back to GeneratedAt.
+	SelectedAt *time.Time `json:"selected_at,omitempty"`
+
 	// Legacy homepage compatibility fields captured at generation time (#90).
 	// Homepage eligibility is resolved from Job status and structured episodes;
 	// the legacy publish flag is no longer an opt-in gate.
@@ -458,6 +468,18 @@ type Report struct {
 	LLMModelUsed  string `gorm:"size:100" json:"llm_model_used,omitempty"`   // 使用的LLM模型
 	LLMTokensUsed int    `gorm:"default:0" json:"llm_tokens_used,omitempty"` // 消耗的token数
 	LLMError      string `gorm:"type:text" json:"llm_error,omitempty"`       // LLM调用错误信息（如果有）
+
+	// 摘要可恢复性事实（#756 §02）。ErrorKind 区分临时失败/限流/截断/鉴权/
+	// 额度/内容拒绝；Coverage 分母为实际报告条目数，covered 为摘要实际覆盖
+	// 数（由采样与剔除事实计算，不靠文本猜测）；Attempt 标记一次在途生成，
+	// 进程中断后保留为「结果待核实」，不自动重发。
+	LLMErrorKind        string     `gorm:"size:32;not null;default:''" json:"llm_error_kind,omitempty"`
+	LLMSummaryTotal     int        `gorm:"not null;default:0" json:"llm_summary_total"`
+	LLMSummaryCovered   int        `gorm:"not null;default:0" json:"llm_summary_covered"`
+	LLMCoverageLimited  string     `gorm:"size:32;not null;default:''" json:"llm_coverage_limited,omitempty"`
+	LLMAttempts         int        `gorm:"not null;default:0" json:"llm_attempts"`
+	LLMAttemptStartedAt *time.Time `json:"llm_attempt_started_at,omitempty"`
+	LLMAttemptInstance  string     `gorm:"size:64;not null;default:''" json:"llm_attempt_instance,omitempty"`
 }
 
 // TableName 指定表名

@@ -7,12 +7,16 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"magicpodcast/internal/logger"
 	"net/http"
+	"net/http/httptrace"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"magicpodcast/internal/config"
@@ -242,28 +246,45 @@ func (c *Client) GenerateSummary(ctx context.Context, systemPrompt, userPrompt s
 
 	var lastErr error
 	var lastResult *SummaryResult
+	attemptCount := 0
 	for attempt := 0; attempt <= c.config.MaxRetries; attempt++ {
 		if attempt > 0 {
-			if err := ctx.Err(); err != nil {
-				if lastResult != nil {
-					return lastResult, fmt.Errorf("HTTP请求失败: %w", err)
-				}
-				return nil, fmt.Errorf("HTTP请求失败: %w", err)
+			delay := time.Duration(c.config.RetryInterval) * time.Millisecond
+			var status *APIStatusError
+			if errors.As(lastErr, &status) && status.RetryAfter > delay {
+				delay = status.RetryAfter
 			}
-			logger.Infof("LLM请求重试 %d/%d", attempt, c.config.MaxRetries)
-			if c.config.RetryInterval > 0 {
-				time.Sleep(time.Duration(c.config.RetryInterval) * time.Millisecond)
+			if until, ok := ctx.Deadline(); ok && time.Until(until) <= delay {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return lastResult, &FailedAttemptsError{Attempts: attemptCount, Err: ctx.Err()}
+			case <-time.After(delay):
 			}
 		}
-
+		if ctx.Err() != nil {
+			return lastResult, &FailedAttemptsError{Attempts: attemptCount, Err: ctx.Err()}
+		}
+		if budget, _ := ctx.Value(summaryBudgetKey{}).(*atomic.Int32); budget != nil && budget.Add(-1) < 0 {
+			if lastErr == nil {
+				lastErr = errors.New("摘要请求次数已达上限")
+			}
+			break
+		}
+		attemptCount = attempt + 1
 		result, retryable, err := c.doChatCompletion(ctx, url, authHeader, reqBody)
 		if result != nil {
+			result.Attempts = attemptCount
 			lastResult = result
 		}
 		if err == nil {
 			return result, nil
 		}
 		lastErr = err
+		if lastResult != nil {
+			lastResult.Attempts = attemptCount
+		}
 		if !retryable || attempt == c.config.MaxRetries {
 			if retryable && attempt > 0 {
 				lastErr = fmt.Errorf("%w（重试%d次后）", err, c.config.MaxRetries)
@@ -271,14 +292,23 @@ func (c *Client) GenerateSummary(ctx context.Context, systemPrompt, userPrompt s
 			if lastResult != nil {
 				return lastResult, lastErr
 			}
-			return nil, lastErr
+			return nil, &FailedAttemptsError{Attempts: attemptCount, Err: lastErr}
 		}
 	}
 	if lastResult != nil {
 		return lastResult, lastErr
 	}
-	return nil, lastErr
+	return nil, &FailedAttemptsError{Attempts: attemptCount, Err: lastErr}
 }
+
+// FailedAttemptsError 在没有任何响应体时携带实测调用次数。
+type FailedAttemptsError struct {
+	Attempts int
+	Err      error
+}
+
+func (e *FailedAttemptsError) Error() string { return e.Err.Error() }
+func (e *FailedAttemptsError) Unwrap() error { return e.Err }
 
 func (c *Client) doChatCompletion(ctx context.Context, url, authHeader string, reqBody []byte) (*SummaryResult, bool, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(reqBody))
@@ -288,26 +318,46 @@ func (c *Client) doChatCompletion(ctx context.Context, url, authHeader string, r
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", authHeader)
 
+	var connected atomic.Bool
+	httpReq = httpReq.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}))
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, true, fmt.Errorf("HTTP请求失败: %w", err)
+		if connected.Load() {
+			return nil, false, fmt.Errorf("%w: HTTP请求失败: %w", ErrSentUnknown, err)
+		}
+		return nil, ctx.Err() == nil, fmt.Errorf("HTTP请求失败: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, true, fmt.Errorf("读取响应失败: %w", err)
+		return nil, false, fmt.Errorf("%w: 读取响应失败: %w", ErrSentUnknown, err)
 	}
 
+	var wait time.Duration
+	header := resp.Header.Get("Retry-After")
+	if seconds, e := strconv.ParseUint(header, 10, 32); e == nil {
+		wait = time.Duration(seconds) * time.Second
+	} else if at, e := http.ParseTime(header); e == nil {
+		wait = time.Until(at)
+	}
 	var chatResp ChatCompletionResponse
 	if err := json.Unmarshal(body, &chatResp); err != nil {
-		return nil, false, fmt.Errorf("解析响应失败: %w, body: %s", err, string(body))
+		if resp.StatusCode != 200 {
+			e := &APIStatusError{StatusCode: resp.StatusCode, RetryAfter: wait, Message: http.StatusText(resp.StatusCode)}
+			return nil, retryableStatusError(e), e
+		}
+		return nil, false, fmt.Errorf("%w: 解析响应失败: %w", ErrSentUnknown, err)
 	}
 	if chatResp.Error != nil {
-		return nil, false, fmt.Errorf("LLM API错误: %s (code: %s)", chatResp.Error.Message, chatResp.Error.Code)
+		// 业务错误体：仅限流/服务繁忙按既定等待重试；鉴权、额度、内容
+		// 拒绝与其余错误停止原请求（#756 §02）。
+		statusErr := &APIStatusError{RetryAfter: wait, StatusCode: resp.StatusCode, Code: chatResp.Error.Code, Message: chatResp.Error.Message, Type: chatResp.Error.Type}
+		return nil, retryableStatusError(statusErr), statusErr
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, false, fmt.Errorf("LLM API返回错误状态: %d, body: %s", resp.StatusCode, string(body))
+		statusErr := &APIStatusError{RetryAfter: wait, StatusCode: resp.StatusCode, Message: string(body)}
+		return nil, retryableStatusError(statusErr), statusErr
 	}
 	if len(chatResp.Choices) == 0 {
 		return nil, false, fmt.Errorf("LLM API未返回任何结果")
@@ -329,6 +379,12 @@ func (c *Client) doChatCompletion(ctx context.Context, url, authHeader string, r
 		return result, retryable, evalErr
 	}
 	return result, false, nil
+}
+
+// retryableStatusError 仅对限流与服务繁忙（429/503）沿用既定退避重试；
+// 500 等其余状态维持既有「不重试」合同，避免各层重试相乘（#756 §02）。
+func retryableStatusError(err *APIStatusError) bool {
+	return err.Kind() == ErrorKindRateLimited && err.RetryAfter <= 2*time.Minute
 }
 
 // ValidateAPIKey sends a tiny request to verify that the configured provider,
@@ -399,6 +455,15 @@ type SummaryResult struct {
 	TotalTokens  int
 	FinishReason string
 	Incomplete   bool
+	// Attempts 是本次摘要累计发出的 HTTP 调用次数（含客户端退避重试、
+	// 精简恢复与定位重试），用于费用预算核对（#756 §02）。
+	Attempts int
+	// RequestedEpisodes/OfferedEpisodes 记录采样事实：报告条目总数与
+	// 实际进入提示词的条目数；ExcludedEpisodes 是内容拒绝定位后剔除的
+	// 单集标题。覆盖分母与缺口由此计算，不靠文本猜测。
+	RequestedEpisodes int
+	OfferedEpisodes   int
+	ExcludedEpisodes  []string
 }
 
 // updateStats 更新使用统计

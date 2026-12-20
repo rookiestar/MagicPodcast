@@ -33,3 +33,16 @@ func TestSanitizeSnapshotRemovesSyncBatchTasks(t *testing.T) {
 	require.Zero(t, remaining)
 	require.NoError(t, VerifySanitizedSnapshot(db))
 }
+
+func TestSanitizePatrolState(t *testing.T) {
+	fixture, e := EnsureFixture(t.TempDir())
+	require.NoError(t, e)
+	db, e := sql.Open("sqlite3", "file:"+prepareSanitizedTestDatabase(t, fixture.DatabasePath))
+	require.NoError(t, e)
+	defer db.Close()
+	_, e = db.Exec("INSERT INTO workflow_patrol_findings(workflow_id,cycle_key,kind,impact,reason,first_seen_at,last_seen_at) VALUES(0,'a','patrol_failed','failure','private',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
+	require.NoError(t, e)
+	require.ErrorContains(t, VerifySanitizedSnapshot(db), "workflow patrol diagnostics")
+	require.NoError(t, SanitizeSnapshot(db))
+	require.NoError(t, VerifySanitizedSnapshot(db))
+}

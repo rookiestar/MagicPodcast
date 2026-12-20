@@ -22,6 +22,9 @@ type Scheduler struct {
 	cron     *cron.Cron
 	jobIDs   map[uint]cron.EntryID // workflowID -> cron.EntryID
 	mu       sync.RWMutex
+
+	patrolCancel context.CancelFunc
+	patrolWG     sync.WaitGroup
 }
 
 // NewScheduler 创建调度器
@@ -59,6 +62,7 @@ func (s *Scheduler) Start() error {
 	if len(workflows) == 0 {
 		logger.Info("📭 没有已启用的工作流需要调度")
 		s.cron.Start()
+		s.startDailyPatrol()
 		return nil
 	}
 
@@ -80,7 +84,53 @@ func (s *Scheduler) Start() error {
 	// 3. 检查并补偿错过的任务执行（在遗留 Job 收口之后）
 	s.checkAndExecuteMissedWorkflows(&workflows)
 
+	// 4. 每日巡检（#756 §04）：启动即核对一次，此后每 24 小时一轮；
+	// 巡检自身失败可见且不影响下一轮。
+	s.startDailyPatrol()
+
 	return nil
+}
+
+// startDailyPatrol 启动每日巡检循环。巡检仅核对、登记安全恢复任务与归档，不触发外发或计费调用。
+func (s *Scheduler) startDailyPatrol() {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.patrolCancel = cancel
+	s.patrolWG.Add(1)
+	go func() {
+		defer s.patrolWG.Done()
+		runPatrol := func() {
+			defer func() {
+				if r := recover(); r != nil {
+					workflow.RecordPatrolFailure(s.db, time.Now(), fmt.Errorf("巡检异常退出: %v", r))
+					logger.Infof("🚨 每日巡检异常退出（已记录，下一轮继续）: %v", r)
+				}
+			}()
+			runCtx, runCancel := context.WithTimeout(ctx, 5*time.Minute)
+			defer runCancel()
+			summary, err := workflow.RunDailyPatrol(runCtx, s.db, time.Now())
+			if ctx.Err() != nil || err == workflow.ErrPatrolBusy {
+				return
+			}
+			if err != nil {
+				logger.Infof("🚨 每日巡检失败（可见，不影响下一轮）: %v", err)
+				workflow.RecordPatrolFailure(s.db, time.Now(), err)
+				return
+			}
+			logger.Infof("✅ 每日巡检: 检测 %d / 更新 %d / 归档 %d / 重开 %d",
+				summary.Detected, summary.Updated, summary.Archived, summary.Reopened)
+		}
+		runPatrol()
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runPatrol()
+			}
+		}
+	}()
 }
 
 // checkAndExecuteMissedWorkflows 检查并执行错过的任务
@@ -166,6 +216,10 @@ func (s *Scheduler) executeMissedWorkflow(workflow *models.Workflow) {
 // Stop 停止调度器
 func (s *Scheduler) Stop() {
 	logger.Info("🛑 停止工作流调度器")
+	if s.patrolCancel != nil {
+		s.patrolCancel()
+		s.patrolWG.Wait()
+	}
 	ctx := s.cron.Stop()
 	<-ctx.Done() // 等待所有正在运行的job完成
 	s.mu.Lock()
@@ -246,6 +300,15 @@ func (s *Scheduler) executeWorkflow(workflowID uint) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
+	// cron.Prev 是本次实际触发的计划点，数据库中的下一次执行可能已推进。
+	s.mu.Lock()
+	entryID, registered := s.jobIDs[workflowID]
+	s.mu.Unlock()
+	if registered {
+		if slot := s.cron.Entry(entryID).Prev; !slot.IsZero() {
+			wf.NextRunAt = &slot
+		}
+	}
 	job, err := s.executor.Execute(ctx, &wf, "cron")
 	if err != nil {
 		logger.Infof("❌ [调度] 工作流执行失败 [ID=%d]: %v", workflowID, err)

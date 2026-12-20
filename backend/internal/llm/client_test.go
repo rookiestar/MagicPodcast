@@ -137,7 +137,7 @@ func successChatCompletionBody(model, content string) []byte {
 	return payload
 }
 
-func TestGenerateSummaryRetriesAfterBodyReadTimeout(t *testing.T) {
+func TestGenerateSummaryNoReplayAfterBodyReadTimeout(t *testing.T) {
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -181,9 +181,10 @@ func TestGenerateSummaryRetriesAfterBodyReadTimeout(t *testing.T) {
 		"test-prompt",
 		SummaryOptions{MaxTokens: 8},
 	)
-	require.NoError(t, err)
-	require.Equal(t, "OK", result.Summary)
-	require.Equal(t, int32(2), attempts.Load())
+	require.ErrorIs(t, err, ErrSentUnknown)
+	require.Nil(t, result)
+	require.Equal(t, ErrorKindSentUnknown, ClassifyError(err))
+	require.Equal(t, int32(1), attempts.Load())
 }
 
 func TestGenerateSummaryDoesNotRetryHTTP4xx(t *testing.T) {
@@ -238,7 +239,7 @@ func TestGenerateSummaryDoesNotRetryHTTP5xx(t *testing.T) {
 
 	_, err := client.GenerateSummary(context.Background(), "", "test", SummaryOptions{MaxTokens: 8})
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "LLM API返回错误状态: 500")
+	require.Contains(t, err.Error(), "http 500")
 	require.Equal(t, int32(1), attempts.Load())
 }
 
@@ -387,7 +388,7 @@ func TestGenerateSummaryMissingFinishReasonIsNotSuccess(t *testing.T) {
 	require.Equal(t, int32(1), attempts.Load())
 }
 
-func TestGenerateSummaryRetriesTransportFailureWithinBudget(t *testing.T) {
+func TestGenerateSummaryNoReplayTransportFailureWithinBudget(t *testing.T) {
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := attempts.Add(1)
@@ -408,9 +409,10 @@ func TestGenerateSummaryRetriesTransportFailureWithinBudget(t *testing.T) {
 	result, err := testLLMClient(t, server.URL, 1).GenerateSummary(
 		context.Background(), "", "test", SummaryOptions{MaxTokens: 8},
 	)
-	require.NoError(t, err)
-	require.Equal(t, "恢复后的摘要", result.Summary)
-	require.Equal(t, int32(2), attempts.Load())
+	require.ErrorIs(t, err, ErrSentUnknown)
+	require.Nil(t, result)
+	require.Equal(t, ErrorKindSentUnknown, ClassifyError(err))
+	require.Equal(t, int32(1), attempts.Load())
 }
 
 func TestGenerateSummaryDoesNotRetryWhenDisabled(t *testing.T) {

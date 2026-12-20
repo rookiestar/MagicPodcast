@@ -108,6 +108,8 @@ func TestFrontendAPIContractRoutesRegistered(t *testing.T) {
 		"GET /api/v1/workflows",
 		"POST /api/v1/workflows",
 		"GET /api/v1/workflows/:id",
+		"GET /api/v1/workflows/patrol/findings",
+		"POST /api/v1/workflows/patrol/run",
 		"PUT /api/v1/workflows/:id",
 		"DELETE /api/v1/workflows/:id",
 		"POST /api/v1/workflows/:id/toggle",

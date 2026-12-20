@@ -396,6 +396,7 @@ func (h *WorkflowHandler) Update(c *gin.Context) {
 	}
 	workflow.Name = req.Name
 	workflow.Description = req.Description
+	scheduleChanged := workflow.Schedule != req.Schedule || workflow.IsEnabled != req.IsEnabled
 	workflow.Schedule = req.Schedule
 	workflow.ScopeType = req.ScopeType
 	workflow.ScopeConfig = req.ScopeConfig
@@ -435,6 +436,9 @@ func (h *WorkflowHandler) Update(c *gin.Context) {
 		"report_type":         workflow.ReportType,
 	}
 
+	if scheduleChanged {
+		updates["schedule_since"] = time.Now().UTC()
+	}
 	if workflow.NextRunAt != nil {
 		updates["next_run_at"] = workflow.NextRunAt
 	}
@@ -520,6 +524,8 @@ func (h *WorkflowHandler) Toggle(c *gin.Context) {
 
 	oldWorkflow := workflow
 	workflow.IsEnabled = !workflow.IsEnabled
+	changedAt := time.Now().UTC()
+	workflow.ScheduleSince = &changedAt
 
 	// 如果启用工作流且配置了schedule，计算并更新下次执行时间
 	if workflow.IsEnabled && workflow.Schedule != "" {
@@ -754,6 +760,7 @@ func (h *WorkflowHandler) RegenerateLLMSummary(c *gin.Context) {
 	var request struct {
 		middleware.ConfirmationRequest
 		RebuildEpisodes     bool   `json:"rebuild_episodes"`
+		Preview             bool   `json:"preview"`
 		RecoveredEpisodeIDs []uint `json:"recovered_episode_ids"`
 	}
 	_ = c.ShouldBindJSON(&request)
@@ -784,6 +791,25 @@ func (h *WorkflowHandler) RegenerateLLMSummary(c *gin.Context) {
 		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "Failed to fetch report")
 		return
 	}
+
+	generator := workflow.NewReportGenerator(db, h.summarizer)
+
+	// 历史修正预览（#756 §01）：只读，不写库、不调用摘要服务，无需确认。
+	if request.Preview {
+		if !request.RebuildEpisodes {
+			middleware.BadRequestResponse(c, "PREVIEW_REQUIRES_REBUILD", "预览仅支持 rebuild_episodes 请求")
+			return
+		}
+		preview, err := generator.PreviewStoredReportRebuild(&job, &report, request.RecoveredEpisodeIDs...)
+		if err != nil {
+			logger.Errorf("Failed to preview stored report rebuild [JobID=%s]: %v", jobID, err)
+			middleware.BadRequestResponse(c, "REPORT_REBUILD_PREVIEW_FAILED", err.Error())
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "preview": preview})
+		return
+	}
+
 	confirmationText := fmt.Sprintf("REGENERATE LLM %s", jobID)
 	impact := fmt.Sprintf("为报告 %q 再次调用 LLM 并覆盖摘要内容，可能产生费用", report.Title)
 	if request.RebuildEpisodes {
@@ -794,8 +820,21 @@ func (h *WorkflowHandler) RegenerateLLMSummary(c *gin.Context) {
 		return
 	}
 
-	generator := workflow.NewReportGenerator(db, h.summarizer)
+	owner := fmt.Sprintf("%s-%d", workflow.GenerationInstanceID(), time.Now().UnixNano())
+	claimed, claimErr := workflow.ClaimReportVersion(db, report.ID, report.UpdatedAt, owner)
+	if claimErr != nil {
+		logger.Errorf("Failed to claim summary attempt [JobID=%s]: %v", jobID, claimErr)
+		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "登记摘要生成失败")
+		return
+	}
+	if !claimed {
+		middleware.ConflictResponse(c, "SUMMARY_GENERATION_IN_PROGRESS", "该报告已有摘要生成进行中，请稍后再试")
+		return
+	}
+
 	if request.RebuildEpisodes {
+		defer workflow.ReleaseSummaryAttempt(db, report.ID, owner)
+		report.LLMAttemptInstance = owner
 		updated, err := generator.RebuildStoredReport(c.Request.Context(), &job, &report, request.RecoveredEpisodeIDs...)
 		if err != nil {
 			logger.Errorf("Failed to rebuild stored report [JobID=%s]: %v", jobID, err)
@@ -809,11 +848,13 @@ func (h *WorkflowHandler) RegenerateLLMSummary(c *gin.Context) {
 	reportData, err := generator.StoredReportSummaryEpisodes(&job, &report)
 	if err != nil {
 		logger.Errorf("Failed to read report episodes [JobID=%s]: %v", jobID, err)
+		workflow.ReleaseSummaryAttempt(db, report.ID, owner)
 		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "读取报告单集失败")
 		return
 	}
 
 	if len(reportData) == 0 {
+		workflow.ReleaseSummaryAttempt(db, report.ID, owner)
 		middleware.BadRequestResponse(c, "NO_DATA", "没有可用于生成摘要的单集数据")
 		return
 	}
@@ -835,9 +876,19 @@ func (h *WorkflowHandler) RegenerateLLMSummary(c *gin.Context) {
 		options,
 	)
 
-	workflow.ApplyLLMOutcome(&report, result, genErr, true)
+	// 结果与在途标记清除同次保存生效；保存失败时标记保留为「结果待核实」，
+	// 由下一次显式重试接管（#756 §02）。
+	workflow.ApplyLLMOutcomeWithCoverage(&report, generator.CountReportEpisodes(reportData), result, genErr, true)
+	report.LLMAttemptStartedAt = nil
+	report.LLMAttemptInstance = ""
 
-	if saveErr := db.Save(&report).Error; saveErr != nil {
+	saved := db.Model(&models.Report{}).Where("id=? AND updated_at=? AND llm_attempt_instance=?", report.ID, report.UpdatedAt, owner).Select("Content", "LLMSummary", "LLMModelUsed", "LLMTokensUsed", "LLMError", "LLMErrorKind", "LLMSummaryTotal", "LLMSummaryCovered", "LLMCoverageLimited", "LLMAttempts", "LLMAttemptTokens", "LLMAttemptStartedAt", "LLMAttemptInstance", "UpdatedAt").Updates(&report)
+	if saved.Error == nil && saved.RowsAffected != 1 {
+		workflow.ReleaseSummaryAttempt(db, report.ID, owner)
+		middleware.ConflictResponse(c, "REPORT_CHANGED", "报告已更新，保留最新版本")
+		return
+	}
+	if saveErr := saved.Error; saveErr != nil {
 		logger.Errorf("Failed to update report: %v", saveErr)
 		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "Failed to update report")
 		return

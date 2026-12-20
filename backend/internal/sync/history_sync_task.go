@@ -660,6 +660,7 @@ func (m *HistorySyncManager) executeTask(ctx context.Context, task *models.Podca
 
 	config := DefaultEpisodeSyncConfig
 	config.Mode = SyncModeFull
+	config.historyImport = true
 	config.UpdateExisting = true
 
 	var (

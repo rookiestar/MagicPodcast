@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"fmt"
+	"github.com/stretchr/testify/require"
 	"os"
 	"sync"
 	"testing"
@@ -389,4 +390,19 @@ type testError struct {
 
 func (e *testError) Error() string {
 	return e.msg
+}
+
+func TestPatrolRunsAtStartupWithNoEnabledSchedules(t *testing.T) {
+	db := setupTestDB(t)
+	require.NoError(t, db.AutoMigrate(&models.JobExecution{}, &models.Report{}, &models.WorkflowPatrolFinding{}))
+	wf := createTestWorkflow(t, db, 9, false, "0 30 7 * * *")
+	job := models.Job{WorkflowID: wf.ID, TriggeredBy: "manual", Status: models.JobStatusCompleted}
+	require.NoError(t, db.Create(&job).Error)
+	scheduler := NewScheduler(db, nil)
+	require.NoError(t, scheduler.Start())
+	defer scheduler.Stop()
+	require.Eventually(t, func() bool {
+		var n int64
+		return db.Model(&models.WorkflowPatrolFinding{}).Where("kind=? AND workflow_id=?", models.PatrolKindReportMissing, wf.ID).Count(&n).Error == nil && n == 1
+	}, 3*time.Second, 10*time.Millisecond)
 }

@@ -24,11 +24,15 @@ const ProcessInterruptedReason = "process_interrupted"
 // active Job exists. A partial unique index is the actual arbiter so manual,
 // cron, and compensation races cannot both win.
 func ClaimActiveJob(db *gorm.DB, workflowID uint, triggeredBy string) (*models.Job, error) {
+	return claimScheduledJob(db, workflowID, triggeredBy, nil)
+}
+func claimScheduledJob(db *gorm.DB, workflowID uint, triggeredBy string, planned *time.Time) (*models.Job, error) {
 	if db == nil {
 		return nil, fmt.Errorf("database is nil")
 	}
 	start := time.Now()
 	job := models.Job{
+		PlannedAt:   planned,
 		WorkflowID:  workflowID,
 		Status:      models.JobStatusRunning,
 		StartTime:   &start,

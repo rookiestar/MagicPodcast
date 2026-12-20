@@ -46,7 +46,11 @@ type Service struct {
 	feedReviewsEnabled       bool
 	publicAlternativeFetcher *feed.Fetcher
 	fetchPublicAlternative   func(context.Context, string) (*feed.FetchResult, error)
-	stopFeedReviews          context.CancelFunc
+	// fetchPublicListFn 可注入的公开页单集列表抓取（测试与来源回放复用）。
+	fetchPublicListFn func(context.Context, string) (*feed.FetchResult, error)
+	// fetchVerifiedAlternativeFn 可注入的可信备选核对（覆盖不足补缺用）。
+	fetchVerifiedAlternativeFn func(ctx context.Context, podcast *models.Podcast, since time.Time, incremental bool, failure *feed.FetchResult) (*feed.FetchResult, bool)
+	stopFeedReviews            context.CancelFunc
 
 	// alternativePrewarm limits best-effort PodcastIndex verification work so a
 	// successful bulk refresh never blocks on fallback preparation or opens an
@@ -136,6 +140,8 @@ const (
 )
 
 // EpisodeSyncConfig Episode同步配置
+const WorkflowFeedBudget = 45 * time.Second
+
 type EpisodeSyncConfig struct {
 	WorkflowJobID         uint            `json:"-"`
 	Mode                  EpisodeSyncMode // 同步模式
@@ -146,6 +152,7 @@ type EpisodeSyncConfig struct {
 	TimeRangeEnd          *time.Time      // 固定工作流的增量范围，等待期间不移动下界
 
 	UsePublicEpisodeList  bool // 周期同步可使用小宇宙公开页面的近期列表
+	historyImport         bool
 	preservePrimaryCursor bool // 近期列表不能证明原 RSS 历史已覆盖
 }
 
@@ -175,13 +182,13 @@ func ParseEpisodeSyncMode(mode string) EpisodeSyncMode {
 type EpisodeSyncResult struct {
 	PodcastID    uint   `json:"podcast_id"`
 	PodcastTitle string `json:"podcast_title"`
-	Created      int    `json:"created"` // 新增数量
-	Updated      int    `json:"updated"` // 更新数量
+	Created      int    `json:"created"`             // 新增数量
+	Updated      int    `json:"updated"`             // 更新数量
 	Unchanged    int    `json:"unchanged,omitempty"` // 内容未变（与守卫跳过区分，#601）
 	Conflicts    int    `json:"conflicts,omitempty"` // 身份/复用歧义冲突（不新增不覆盖，#601）
-	Skipped      int    `json:"skipped"` // 跳过数量（软删除、跨源保留等守卫跳过）
-	Deleted      int    `json:"deleted"` // 删除数量
-	Errors       int    `json:"errors"`  // 错误数量
+	Skipped      int    `json:"skipped"`             // 跳过数量（软删除、跨源保留等守卫跳过）
+	Deleted      int    `json:"deleted"`             // 删除数量
+	Errors       int    `json:"errors"`              // 错误数量
 	// Incomplete 表示本次没有覆盖所选范围内的全部条目（写入失败、取消或
 	// 分批上限截断）。此时单集同步游标不推进，不得把部分完成报为全部完成。
 	Incomplete bool `json:"incomplete,omitempty"`
@@ -260,6 +267,7 @@ func NewServiceWithFeedCoordinator(db *gorm.DB, podcastIndexPath string, coordin
 		feedReviewsEnabled:       db != nil && db.Migrator().HasTable(&models.PodcastFeedReview{}),
 		publicAlternativeFetcher: publicAlternative,
 		fetchPublicAlternative:   publicAlternative.FetchPublicAlternative,
+		fetchPublicListFn:        feedFetcher.FetchXiaoyuzhouPublicList,
 		opmlParser:               opml.NewParser(),
 		feedFetcher:              feedFetcher,
 		podcastIndexQuery:        podcastIndexQuery,

@@ -41,6 +41,7 @@ const EpisodeDiscoveryRecentIndexSQL = `CREATE INDEX ` + EpisodeDiscoveryRecentI
 
 // Episode 播客单集模型
 type Episode struct {
+	HistoryImport bool `json:"-"`
 	BaseModel
 
 	// 关联关系

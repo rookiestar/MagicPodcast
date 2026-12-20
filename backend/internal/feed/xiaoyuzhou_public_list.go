@@ -161,11 +161,12 @@ func parseXiaoyuzhouPublicList(body []byte, podcastID string) (*gofeed.Feed, err
 		Props struct {
 			PageProps struct {
 				Podcast struct {
-					ID       string `json:"pid"`
-					Title    string
-					Author   string
-					Status   string
-					Episodes []xyzPublicEpisode
+					ID           string `json:"pid"`
+					Title        string
+					Author       string
+					Status       string
+					EpisodeCount *int `json:"episodeCount"`
+					Episodes     []xyzPublicEpisode
 				}
 			}
 		}
@@ -190,6 +191,9 @@ func parseXiaoyuzhouPublicList(body []byte, podcastID string) (*gofeed.Feed, err
 			result.Items = append(result.Items, item)
 			seen[episode.ID] = true
 		}
+	}
+	if show.EpisodeCount != nil && *show.EpisodeCount == len(result.Items) && len(show.Episodes) == len(result.Items) {
+		result.Custom = map[string]string{"xyz_complete": "true"}
 	}
 	sort.SliceStable(result.Items, func(i, j int) bool {
 		return result.Items[i].PublishedParsed.After(*result.Items[j].PublishedParsed)
