@@ -348,11 +348,16 @@
     height: 16px;
   }
 
-  /* #714：标签未到达时按默认折叠布局预留一行标签的位置（与当前
-     验收数据集的折叠高度相符）；标签到达后原位补齐，确认无标签或
-     标签折行增减时按真实内容收回/撑开（另测场景）。 */
-  .podcast-library-filters.is-pending .podcast-library-filter-list {
+  /* 窄屏按默认五个标签的两行留位，长标签与展开状态仍可自然增高。 */
+  .podcast-library-filter-list {
     min-height: 44px;
+    align-content: flex-start;
+  }
+
+  @media (max-width: 430px) {
+    .podcast-library-filter-list {
+      min-height: 88px;
+    }
   }
 
   .podcast-library-filter-tag.is-skeleton {
@@ -9575,3 +9580,32 @@ textarea.editorial-field {
     gap: 10px;
     padding: 8px 0 24px;
   }
+
+/* 仅延后绘制装饰内容。布局立即占位，无渐变或脉冲。 */
+:is(
+  .podcast-library-skeleton-grid,
+  .podcast-library-filters.is-pending .podcast-library-filter-list,
+  .tag-grid.is-skeleton,
+  .workflow-rhythm-list.is-skeleton,
+  .podcast-episode-list.is-skeleton,
+  .podcast-reading-hero.is-skeleton,
+  .episode-pending-skeleton,
+  .workflow-detail-skeleton,
+  .editorial-skeleton-line.is-detail-name,
+  .editorial-skeleton-note.is-detail-badge,
+  .editorial-skeleton-note.is-detail-desc,
+  .collection-card-list.is-skeleton,
+  .collection-detail-filter.is-skeleton,
+  .collection-item-list.is-skeleton,
+  .discovery-page-skeleton .discovery-candidate-list,
+  .workflow-report-skeleton-preview,
+  .workflow-report-workbench.is-skeleton .editorial-skeleton-note,
+  .editorial-loading-rows
+) {
+  animation: editorial-placeholder 180ms step-end backwards;
+}
+
+@keyframes editorial-placeholder {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

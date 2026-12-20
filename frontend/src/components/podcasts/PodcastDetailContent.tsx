@@ -1,7 +1,7 @@
 "use client";
 
 import type { Episode, Podcast, Tag } from "@/types";
-import EpisodeListSection, { EpisodeListSkeleton } from "@/components/episodes/EpisodeListSection";
+import EpisodeListSection from "@/components/episodes/EpisodeListSection";
 import type { PodcastSyncControl } from "@/lib/podcastSyncControl";
 import PodcastDetailInfo from "@/components/podcasts/PodcastDetailInfo";
 import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
@@ -9,6 +9,7 @@ import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
 
 interface PodcastDetailContentProps {
   error: string | null;
+  onRetryPodcast?: () => void;
   podcast?: Podcast | null;
   tags: Tag[];
   notes: string;
@@ -33,7 +34,7 @@ interface PodcastDetailContentProps {
   syncControl?: PodcastSyncControl | null;
 }
 
-function PodcastDetailError({ message }: { message: string }) {
+function PodcastDetailError({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <div
       role="alert"
@@ -41,12 +42,18 @@ function PodcastDetailError({ message }: { message: string }) {
     >
       <h3 className="mb-2 font-semibold text-red-800">加载失败</h3>
       <p className="text-red-600">{message}</p>
+      {onRetry && (
+        <button type="button" className="editorial-quiet-action" onClick={onRetry}>
+          重试节目资料
+        </button>
+      )}
     </div>
   );
 }
 
 export default function PodcastDetailContent({
   error,
+  onRetryPodcast,
   podcast,
   tags,
   notes,
@@ -70,53 +77,29 @@ export default function PodcastDetailContent({
   onRetryEpisodes,
   syncControl,
 }: PodcastDetailContentProps) {
-  if (error) {
-    return <PodcastDetailError message={error} />;
-  }
-
-  if (!podcast) {
-    // #714：节目资料等待骨架——返回入口在页面层保持可见；资料区按
-    // 完成态版式预留；列表区依据自身状态渲染（先到的单集立即可读，
-    // 列表错误与重试不被资料请求阻塞），仅双方都在等待时才整体留位。
-    const episodesPending = episodes.length === 0 && !episodesError && episodesLoading;
-    return (
-      <>
-        <PodcastDetailInfoSkeleton />
-        {episodesPending ? (
-          <EpisodeListPendingBlock />
-        ) : (
-          <EpisodeListSection
-            onQueueChange={onQueueChange}
-            episodes={episodes}
-            episodesLoading={episodesLoading}
-            isLoadingMore={isLoadingMore}
-            hasMoreEpisodes={hasMoreEpisodes}
-            totalEpisodes={totalEpisodes}
-            episodesError={episodesError}
-            podcastCover={podcastCover}
-            loadMoreRef={loadMoreRef}
-            onRetry={onRetryEpisodes}
-          />
-        )}
-      </>
-    );
-  }
+  if (error && !onRetryPodcast) return <PodcastDetailError message={error} />;
 
   return (
     <>
-      <PodcastDetailInfo
-        podcast={podcast}
-        tags={tags}
-        notes={notes}
-        isEditingNotes={isEditingNotes}
-        isSavingNotes={isSavingNotes}
-        isUpdatingTags={isUpdatingTags}
-        onNotesChange={onNotesChange}
-        onEditNotes={onEditNotes}
-        onSaveNotes={onSaveNotes}
-        onCancelNotesEdit={onCancelNotesEdit}
-        onTagsChange={onTagsChange}
-      />
+      {podcast ? (
+        <PodcastDetailInfo
+          podcast={podcast}
+          tags={tags}
+          notes={notes}
+          isEditingNotes={isEditingNotes}
+          isSavingNotes={isSavingNotes}
+          isUpdatingTags={isUpdatingTags}
+          onNotesChange={onNotesChange}
+          onEditNotes={onEditNotes}
+          onSaveNotes={onSaveNotes}
+          onCancelNotesEdit={onCancelNotesEdit}
+          onTagsChange={onTagsChange}
+        />
+      ) : error ? (
+        <PodcastDetailError message={error} onRetry={onRetryPodcast} />
+      ) : (
+        <PodcastDetailInfoSkeleton />
+      )}
       <EpisodeListSection
         onQueueChange={onQueueChange}
         episodes={episodes}
@@ -162,29 +145,5 @@ export function PodcastDetailInfoSkeleton() {
         <span className="editorial-skeleton-note is-reading-desc is-second" aria-hidden="true" />
       </div>
     </article>
-  );
-}
-
-
-// #714：单集列表区在节目资料未就绪时同样按完成态版式预留，
-// 约 1s 后在列表标题位补一句说明（与资料区提示互不重复）。
-function EpisodeListPendingBlock() {
-  const hintReady = useEditorialLoadingHint(true);
-  return (
-    <section className="podcast-episode-ledger is-skeleton">
-      <div className="podcast-episode-ledger-header" aria-hidden="true">
-        <h2 className="podcast-episode-ledger-title type-page-title">
-          单集列表{" "}
-          <span className="type-secondary">
-            {hintReady ? (
-              <EditorialLoadingHint announce={false}>正在读取单集…</EditorialLoadingHint>
-            ) : (
-              "\u00A0"
-            )}
-          </span>
-        </h2>
-      </div>
-      <EpisodeListSkeleton />
-    </section>
   );
 }

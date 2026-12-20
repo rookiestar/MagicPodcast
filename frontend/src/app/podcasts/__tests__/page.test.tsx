@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import PodcastsPage from "../page";
@@ -37,6 +38,7 @@ function podcast(id: number) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -47,6 +49,21 @@ describe("podcasts server prefetch", () => {
     vi.stubGlobal("fetch", fetchMock);
     await PodcastsPage({searchParams:Promise.resolve({sort_by:"title",tag_id:["3002","3001","3001"]})});
     expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:8080/api/v1/podcasts?page=1&page_size=10&sort_by=title&view=summary&tag_id=3001&tag_id=3002",expect.anything());
+  });
+
+  it("streams the shell only for a pending response and reuses its request", async () => {
+    vi.useFakeTimers();
+    let finish!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => { finish = resolve; });
+    const fetchMock = vi.fn().mockReturnValue(response);
+    vi.stubGlobal("fetch", fetchMock);
+    const page = PodcastsPage();
+    await vi.advanceTimersByTimeAsync(35);
+    const shell = await page;
+    expect(shell.type).toBe(Suspense);
+    finish(new Response(null, { status: 503 }));
+    await shell.props.children;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("passes the first 10 podcasts to the client component", async () => {
@@ -67,7 +84,9 @@ describe("podcasts server prefetch", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    render(await PodcastsPage());
+    const page = await PodcastsPage();
+    expect(page.type).not.toBe(Suspense);
+    render(page);
 
     expect(screen.getByTestId("podcasts-content")).toHaveAttribute(
       "data-initial-count",

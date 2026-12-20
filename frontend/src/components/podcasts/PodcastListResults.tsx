@@ -21,6 +21,8 @@ interface PodcastListResultsProps {
   selectedTagIds: number[];
   hasMore: boolean;
   isLoading: boolean;
+  loadingKey?: string;
+  initialWaitMs?: number;
   isLoadingMore: boolean;
   isError: boolean;
   errorMessage: string;
@@ -38,6 +40,8 @@ export default function PodcastListResults({
   selectedTagIds,
   hasMore,
   isLoading,
+  loadingKey,
+  initialWaitMs,
   isLoadingMore,
   isError,
   errorMessage,
@@ -51,7 +55,7 @@ export default function PodcastListResults({
   }
 
   if (isLoading && podcasts.length === 0) {
-    return <PodcastListLoadingGrid isMobile={isMobile} />;
+    return <PodcastListLoadingGrid key={loadingKey ?? listStateKey} initialWaitMs={initialWaitMs} isMobile={isMobile} />;
   }
 
   if (podcasts.length === 0 && selectedTagIds.length > 0) {

@@ -244,7 +244,7 @@ function WorkflowDetailContent() {
   // 活动任务轮询、执行历史渲染与报告模态已内聚到 WorkflowJobsPanel（#698）。
 
   // #714：标题位约 1s 后补「正在读取工作流…」（hook 无条件调用）。
-  const workflowHintReady = useEditorialLoadingHint(workflowLoading && !workflowError);
+  const workflowHintReady = useEditorialLoadingHint(workflowLoading && !workflowError, id);
 
   // 初始加载中：渲染骨架屏，避免空白
   if (workflowLoading) {

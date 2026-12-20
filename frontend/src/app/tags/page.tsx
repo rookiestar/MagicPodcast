@@ -9,7 +9,7 @@ import { tagApi, podcastApi } from "@/lib/api";
 import { inlineApiErrorConfig } from "@/lib/api/client";
 import { usePodcast, usePodcastTags } from "@/hooks/usePodcastSWR";
 import { useTags } from "@/hooks/useTagSWR";
-import { useEditorialLoadingStage } from "@/hooks/useEditorialLoadingStage";
+import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
 import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
 import { getPodcastCoverSource } from "@/lib/imageProxy";
 import PodcastCover from "@/components/podcasts/PodcastCover";
@@ -72,7 +72,7 @@ function TagsPageContent({
 
   // 使用 SWR 获取标签列表
   const { tags, isLoading, isError, mutate } = useTags();
-  const error = isError ? "加载失败" : null;
+  const error = isError && !isLoading ? "加载失败" : null;
 
   // 使用 SWR 获取播客数据（并行请求）
   const { podcast, isLoading: podcastLoading, isError: podcastIsError } = usePodcast(podcastId);
@@ -309,7 +309,8 @@ function TagsPageContent({
       {!error && (
         <>
           {isLoading ? (
-            <TagsGridSkeleton />
+            // 静态 HTML 尚未发起标签请求，只留位置。浏览器接手后再开始绘制计时。
+            <TagsGridSkeleton active={Boolean(href)} />
           ) : tags.length === 0 ? (
             <div className="editorial-state">
               <h3>还没有创建任何标签</h3>
@@ -512,8 +513,8 @@ export default function TagsPage() {
   const { tags, isLoading: tagsLoading, isError: tagsError, mutate } = useTags();
   // #714：读取期间在数量位预留并约 1s 后补「正在读取标签…」，数据到达
   // 后同一信息位换成真实数量；读取失败时该位留空、由列表区反馈。
-  const tagsPending = tagsLoading && !tagsError;
-  const { hintReady: tagsHintReady } = useEditorialLoadingStage(tagsPending);
+  const tagsPending = tagsLoading && !tags.length;
+  const tagsHintReady = useEditorialLoadingHint(tagsPending);
   const tagCountLabel = tagsPending
     ? tagsHintReady
       ? <EditorialLoadingHint>正在读取标签…</EditorialLoadingHint>
@@ -656,7 +657,7 @@ export default function TagsPage() {
       {dialog === "edit" && !requestedTag && <p role="alert">标签地址无效，无法定位。</p>}
       {editError && <p role="alert">{editError}<button onClick={() => setEditRetry((value) => value + 1)}>重试读取标签</button></p>}
       {requestedTag && !editModalTag && !editError && <p role="status">正在读取标签…</p>}
-      <Suspense fallback={<TagsGridSkeleton />}>
+      <Suspense fallback={<TagsGridSkeleton active={Boolean(href)} />}>
         <TagsPageContent
           showCreateModal={showCreateModal}
           setShowCreateModal={setShowCreateModal}

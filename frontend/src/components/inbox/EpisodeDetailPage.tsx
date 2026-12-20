@@ -186,7 +186,7 @@ export default function EpisodeDetailPage() {
       finishQueueAction(current.episode_id);
     }
   };
-  const hintReady = useEditorialLoadingHint(!item && !error);
+  const hintReady = useEditorialLoadingHint(!item && !error, route.id);
   return (
     <PageLayout toolbar={false} rootClassName={styles.shell} className={styles.layout} maxWidth={false}>
       {item && item.episode_id === visibleRoute.id && !error ? (

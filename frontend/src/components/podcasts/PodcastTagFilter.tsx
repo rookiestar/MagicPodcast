@@ -11,6 +11,9 @@ interface PodcastTagFilterProps {
   showAllTags: boolean;
   /** 标签列表尚未到达（首次读取）。按默认折叠布局预留位置。 */
   pending?: boolean;
+  initialWaitMs?: number;
+  failed?: boolean;
+  onRetry?: () => void;
   onTagToggle: (tagId: number | null) => void;
   onShowAllTagsChange: (showAllTags: boolean) => void;
 }
@@ -24,16 +27,23 @@ export default function PodcastTagFilter({
   hasMoreTags,
   showAllTags,
   pending = false,
+  initialWaitMs = 0,
+  failed = false,
+  onRetry,
   onTagToggle,
   onShowAllTagsChange,
 }: PodcastTagFilterProps) {
   const listId = useId();
 
-  if (pending) {
+  if (pending && !failed) {
     return (
       <section className="podcast-library-filters is-pending" aria-label="标签筛选">
         <span className="podcast-library-filter-label">标签</span>
-        <div className="podcast-library-filter-list" aria-hidden="true">
+        <div
+          className="podcast-library-filter-list"
+          style={{ animationDelay: `-${initialWaitMs}ms` }}
+          aria-hidden="true"
+        >
           {PENDING_TAG_WIDTHS.map((width, index) => (
             <span
               key={index}
@@ -52,7 +62,7 @@ export default function PodcastTagFilter({
     );
   }
 
-  if (displayTags.length === 0) {
+  if (!failed && !selectedTagIds.length && displayTags.length === 0) {
     return null;
   }
 
@@ -88,6 +98,14 @@ export default function PodcastTagFilter({
         )}
       </div>
       <div id={listId} className="podcast-library-filter-list">
+        {failed && (
+          <>
+            <span role="alert">标签读取失败</span>
+            <button type="button" className="editorial-quiet-action" disabled={pending} onClick={onRetry}>
+              {pending ? "正在重试" : "重试标签"}
+            </button>
+          </>
+        )}
         {displayTags.map((tag) => {
           const isSelected = selectedTagIds.includes(tag.id);
 
