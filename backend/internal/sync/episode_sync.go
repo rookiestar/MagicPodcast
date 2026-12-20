@@ -109,21 +109,35 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 	fetchStarted := time.Now()
 	var fetchResult *feed.FetchResult
 	var err error
-	trackPrimary := scheduledFeedCycle(ctx) != 0 && feed.TargetDomain(podcast.FeedURL) == feed.XiaoyuzhouFeedDomain
+	// 排队、连接、读取和切源共用单档 45 秒，外层批次截止始终优先。
+	fetchCtx := ctx
+	if config.WorkflowJobID != 0 {
+		var cancel context.CancelFunc
+		fetchCtx, cancel = context.WithTimeout(ctx, WorkflowFeedBudget)
+		defer cancel()
+	}
+	trackPrimary := s.feedReviewsEnabled && (scheduledFeedCycle(ctx) != 0 || config.WorkflowJobID != 0)
 	var deferredPrimary, repeatedlyDenied bool
 	if trackPrimary {
-		due, denied := s.primaryProbePlan(podcast.ID)
-		deferredPrimary, repeatedlyDenied = !due, denied
+		denied, verified := s.primaryProbePlan(podcast.ID)
+		deferredPrimary, repeatedlyDenied = denied && verified && config.UsePublicEpisodeList, denied
 	}
 	if deferredPrimary {
 		err = fmt.Errorf("原订阅地址暂缓复查")
 	} else {
-		primaryCtx := ctx
+		primaryCtx := fetchCtx
 		cancelPrimary := func() {}
-		if repeatedlyDenied && config.UsePublicEpisodeList && xiaoyuzhouSubscribedPodcastID(&podcast) != "" {
+		if config.WorkflowJobID != 0 && config.UsePublicEpisodeList {
 			// A recheck includes time spent in the origin queue. Reserve the
 			// rest of the batch for the verified public source and later shows.
-			primaryCtx, cancelPrimary = context.WithTimeout(ctx, repeatedPrimaryProbeTimeout)
+			budget := 25 * time.Second
+			if repeatedlyDenied {
+				budget = repeatedPrimaryProbeTimeout
+			}
+			if end, ok := fetchCtx.Deadline(); ok && time.Until(end)/2 < budget {
+				budget = time.Until(end) / 2
+			}
+			primaryCtx, cancelPrimary = context.WithTimeout(fetchCtx, budget)
 		}
 		if useIncremental {
 			fetchResult, err = s.feedFetcher.FetchIncrementalWithContext(primaryCtx, podcast.FeedURL, lastFetchTime)
@@ -133,12 +147,20 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		cancelPrimary()
 	}
 	if trackPrimary && !deferredPrimary {
-		s.observePrimary(ctx, podcast.ID, fetchResult, err)
+		// 受限原地址的复查成功后先核对身份与近期重叠，符合条件才恢复
+		// 优先级；未通过时本轮按原地址失败处理并保持升级复查节奏（#756 §03）。
+		if err == nil && repeatedlyDenied && !s.verifyPrimaryRecovery(&podcast, fetchResult) {
+			logger.Infof("   ⚠️  [%s] 原地址恢复核对未通过（身份或近期重叠不一致）", podcast.Title)
+			s.observePrimaryRecoveryRejected(ctx, podcast.ID)
+			fetchResult, err = nil, fmt.Errorf("原订阅地址恢复核对未通过（身份或近期重叠不一致）")
+		} else {
+			s.observePrimary(ctx, podcast.ID, fetchResult, err)
+		}
 	}
 	var publicList bool
 	if err != nil {
 		var alternative *feed.FetchResult
-		alternative, publicList = s.fetchEpisodeFallback(ctx, &podcast, lastFetchTime, useIncremental, config.UsePublicEpisodeList, fetchResult)
+		alternative, publicList = s.fetchEpisodeFallback(fetchCtx, &podcast, lastFetchTime, useIncremental, config.UsePublicEpisodeList, fetchResult)
 		if alternative != nil {
 			fetchResult, err = alternative, nil
 		}
@@ -577,6 +599,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 
 		if !exists {
 			// 新增
+			episode.HistoryImport = config.historyImport
 			if err := s.db.Create(episode).Error; err != nil {
 				logger.Infof("   ❌ 创建episode失败: %s - %v", item.Title, err)
 				result.Errors++

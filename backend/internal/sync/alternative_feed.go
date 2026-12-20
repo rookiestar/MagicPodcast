@@ -76,7 +76,7 @@ func (s *Service) InvalidateAlternativeCache(podcastID uint) {
 	if s.feedReviewsEnabled {
 		s.db.Model(&models.PodcastFeedReview{}).Where("podcast_id = ?", podcastID).
 			Updates(map[string]any{"check_after": time.Now().UTC(), "primary_denials": 0,
-				"primary_probe_after": nil, "alternative_failures": 0, "alternative_key": ""})
+				"primary_probe_after": nil, "public_success_at": nil, "last_alternative_success": nil, "recovery_next": nil, "recovery_from": nil, "recovery_until": nil, "recovery_outcome": "", "alternative_failures": 0, "alternative_key": ""})
 		s.ensureFeedReview(podcastID)
 	}
 	if err := s.db.Where("podcast_id = ?", podcastID).Delete(&models.PodcastAlternativeFeed{}).Error; err != nil {

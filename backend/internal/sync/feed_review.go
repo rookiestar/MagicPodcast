@@ -45,6 +45,7 @@ func (s *Service) StartFeedReviews() {
 			if s.podcastIndexQuery != nil {
 				s.runFeedReviews(ctx)
 			}
+			s.runPrimaryProbes(ctx, s.feedFetcher.FetchFeedWithContextDetailed)
 			s.runEpisodeRecoveries(ctx)
 			select {
 			case <-ctx.Done():
@@ -214,41 +215,75 @@ func (s *Service) queueMissedEpisodeWindow(ctx context.Context, podcast *models.
 	if podcast.LastEpisodeSyncAt != nil && podcast.LastEpisodeSyncAt.After(window.from) {
 		window.from = podcast.LastEpisodeSyncAt.UTC()
 	}
-	if !window.until.After(window.from) {
+	s.queueRecoveryWindow(ctx, podcast, window)
+}
+
+func (s *Service) queueRecoveryWindow(ctx context.Context, podcast *models.Podcast, window missedFeedWindow) {
+	if !s.feedReviewsEnabled || !podcast.IsSubscribed || window.from.IsZero() || !window.until.After(window.from) {
 		return
 	}
 	s.ensureFeedReview(podcast.ID)
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var row models.PodcastFeedReview
-		if err := tx.First(&row, podcast.ID).Error; err != nil {
-			return err
-		}
-		if row.RecoveryFrom != nil && row.RecoveryUntil != nil {
-			if !window.until.After(*row.RecoveryUntil) && !window.from.Before(*row.RecoveryFrom) {
-				return nil
-			}
-			if row.RecoveryOutcome != "covered" {
-				if row.RecoveryFrom.Before(window.from) {
-					window.from = *row.RecoveryFrom
-				}
-				if row.RecoveryUntil.After(window.until) {
-					window.until = *row.RecoveryUntil
-				}
-			}
-		}
-		return tx.Model(&row).Updates(map[string]any{"recovery_from": window.from, "recovery_until": window.until,
-			"recovery_next": time.Now().UTC(), "recovery_outcome": "pending"}).Error
+		return extendRecoveryWindow(tx, podcast.ID, window)
 	}); err != nil {
 		logger.Warnf("queue recovery for podcast %d: %v", podcast.ID, err)
 	}
 }
 
+// QueueVerifiedRecovery 由巡检在同一事务中复核来源及订阅状态后登记，
+// 只允许曾通过核实且仍与当前订阅匹配的小宇宙节目，绝不触发历史报告改写。
+func QueueVerifiedRecovery(tx *gorm.DB, id uint, address string, from, until time.Time) error {
+	if address == "" || from.IsZero() || !until.After(from) || !tx.Migrator().HasTable(&models.PodcastFeedReview{}) {
+		return nil
+	}
+	var podcast models.Podcast
+	q := tx.Where("id=? AND is_subscribed AND feed_url=?", id, address).Limit(1).Find(&podcast)
+	if q.Error != nil || q.RowsAffected != 1 || xiaoyuzhouSubscribedPodcastID(&podcast) == "" {
+		return q.Error
+	}
+	var count int64
+	if err := tx.Model(&models.PodcastFeedReview{}).Where("podcast_id=? AND public_success_at IS NOT NULL", id).Count(&count).Error; err != nil || count == 0 {
+		return err
+	}
+	return extendRecoveryWindow(tx, id, missedFeedWindow{from: from, until: until})
+}
+
+func extendRecoveryWindow(tx *gorm.DB, id uint, window missedFeedWindow) error {
+	var row models.PodcastFeedReview
+	if err := tx.First(&row, id).Error; err != nil {
+		return err
+	}
+	if row.RecoveryFrom != nil && row.RecoveryUntil != nil {
+		if !window.until.After(*row.RecoveryUntil) && !window.from.Before(*row.RecoveryFrom) {
+			return nil
+		}
+		if row.RecoveryOutcome != "covered" {
+			// 扩展未处理区间不能重置冷却时间或重试预算。
+			updates := map[string]any{}
+			if window.from.Before(*row.RecoveryFrom) {
+				updates["recovery_from"] = window.from
+			}
+			if window.until.After(*row.RecoveryUntil) {
+				updates["recovery_until"] = window.until
+			}
+			return tx.Model(&row).Updates(updates).Error
+		}
+	}
+	return tx.Model(&row).Updates(map[string]any{"recovery_from": window.from, "recovery_until": window.until,
+		"recovery_covered_from": nil, "recovery_next": time.Now().UTC(), "recovery_outcome": "pending", "recovery_attempts": 0}).Error
+}
+
 func (s *Service) runEpisodeRecoveries(ctx context.Context) {
 	var due []models.PodcastFeedReview
 	db := s.db.WithContext(ctx)
+	// 最后一次复查期间崩溃时，租约到期也要可见，不再无限重发。
+	if err := db.Model(&models.PodcastFeedReview{}).Where("recovery_attempts>=3 AND recovery_next<=?", time.Now().UTC()).Updates(map[string]any{"recovery_outcome": "manual_review", "recovery_next": nil}).Error; err != nil {
+		logger.Warnf("settle interrupted recovery: %v", err)
+		return
+	}
 	err := db.Table("podcast_feed_reviews AS r").Select("r.*").
 		Joins("JOIN podcasts p ON p.id = r.podcast_id AND p.deleted_at IS NULL AND p.is_subscribed").
-		Where("r.recovery_next <= ? AND r.recovery_from IS NOT NULL AND r.recovery_until IS NOT NULL", time.Now().UTC()).
+		Where("COALESCE(r.recovery_attempts,0)<3 AND r.recovery_next <= ? AND r.recovery_from IS NOT NULL AND r.recovery_until IS NOT NULL", time.Now().UTC()).
 		Order("r.recovery_next, r.podcast_id").Limit(2).Find(&due).Error
 	if err != nil {
 		logger.Warnf("load due episode recoveries: %v", err)
@@ -258,6 +293,12 @@ func (s *Service) runEpisodeRecoveries(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		lease := time.Now().UTC().Add(2 * time.Minute)
+		claim := db.Model(&models.PodcastFeedReview{}).Where("podcast_id=? AND recovery_next=? AND recovery_from=? AND recovery_until=? AND COALESCE(recovery_attempts,0)<3", row.PodcastID, row.RecoveryNext, row.RecoveryFrom, row.RecoveryUntil).Updates(map[string]any{"recovery_next": lease, "recovery_attempts": gorm.Expr("COALESCE(recovery_attempts,0)+1")})
+		if claim.Error != nil || claim.RowsAffected != 1 {
+			continue
+		}
+		row.RecoveryNext = &lease
 		run, cancel := context.WithTimeout(ctx, 90*time.Second)
 		result, err := s.RecoverPodcastEpisodeWindow(run, row.PodcastID, *row.RecoveryFrom, *row.RecoveryUntil, nil)
 		cancel()
@@ -278,6 +319,10 @@ func (s *Service) runEpisodeRecoveries(ctx context.Context) {
 				updates["recovery_outcome"] = "partial_coverage"
 			}
 			logger.Infof("episode recovery: podcast=%d added=%d outcome=%s", row.PodcastID, result.Created, updates["recovery_outcome"])
+		}
+		if row.RecoveryAttempts >= 2 && updates["recovery_outcome"] != "covered" {
+			updates["recovery_next"] = nil
+			updates["recovery_outcome"] = "manual_review"
 		}
 		if err := db.Model(&models.PodcastFeedReview{}).
 			Where("podcast_id = ? AND recovery_from = ? AND recovery_until = ? AND recovery_next = ?",
@@ -343,13 +388,25 @@ func (s *Service) observeAlternative(ctx context.Context, id uint, address strin
 	}
 }
 
-func (s *Service) primaryProbePlan(id uint) (due, repeatedlyDenied bool) {
+// primaryRecheckDelay 按连续明确拒绝的周期数升级复查间隔：
+// 第 2 次拒绝后 24 小时，第 3 次后 72 小时，其后 7 天封顶。
+func primaryRecheckDelay(denials int) time.Duration {
+	switch {
+	case denials <= 2:
+		return 24 * time.Hour
+	case denials == 3:
+		return 72 * time.Hour
+	default:
+		return 7 * 24 * time.Hour
+	}
+}
+
+func (s *Service) primaryProbePlan(id uint) (repeatedlyDenied, verified bool) {
 	var row models.PodcastFeedReview
 	if !s.feedReviewsEnabled || s.db.First(&row, id).Error != nil {
-		return true, false
+		return false, false
 	}
-	due = row.PrimaryProbeAfter == nil || !row.PrimaryProbeAfter.After(time.Now().UTC())
-	return due, row.PrimaryDenials >= 2
+	return row.PrimaryDenials >= 2, row.PublicSuccessAt != nil || (row.LastAlternativeSuccess != nil && row.AlternativeFailures == 0)
 }
 
 func (s *Service) observePrimary(ctx context.Context, id uint, result *feed.FetchResult, fetchErr error) {
@@ -372,14 +429,140 @@ func (s *Service) observePrimary(ctx context.Context, id uint, result *feed.Fetc
 		} else if result.Access.ErrorCategory == feed.ErrorCategoryAccessDenied {
 			updates["primary_denials"] = row.PrimaryDenials + 1
 			if row.PrimaryDenials >= 1 {
-				updates["primary_probe_after"] = time.Now().UTC().Add(23*time.Hour + time.Duration(id%60)*time.Minute)
+				// 复查错峰升级（#756 §03）：连续拒绝后按 24 小时 → 72 小时 →
+				// 7 天封顶安排复查，独立于定时抓取；分针按节目 ID 错峰。
+				updates["primary_probe_after"] = nextPrimaryProbe(id, row.PrimaryDenials+1)
 			}
-		} else if row.PrimaryProbeAfter == nil {
-			updates["primary_denials"] = 0
+		} else {
+			return nil
 		}
 		return tx.Model(&row).Updates(updates).Error
 	})
 	if err != nil {
 		logger.Warnf("record primary observation for podcast %d: %v", id, err)
+	}
+}
+
+// 回切需核对节目和最近三集的身份，禁止仅凭同名或空基线回切。
+func (s *Service) verifyPrimaryRecovery(podcast *models.Podcast, result *feed.FetchResult) bool {
+	if result == nil || result.Feed == nil || len(result.Feed.Items) == 0 || !equalIdentityText(podcast.Title, result.Feed.Title) {
+		return false
+	}
+	var local []models.Episode
+	if err := s.db.Where("podcast_id=? AND collection_only=0", podcast.ID).Order("julianday(published_date) DESC,id DESC").Limit(3).Find(&local).Error; err != nil || len(local) == 0 {
+		return false
+	}
+	seen := map[string]bool{}
+	matched := map[uint]bool{}
+	for _, item := range result.Feed.Items {
+		if item == nil || item.GUID == "" || seen[item.GUID] || item.PublishedParsed == nil {
+			return false
+		}
+		seen[item.GUID] = true
+		for _, ep := range local {
+			if ep.GUID != item.GUID && (ep.Link == "" || ep.Link != item.Link) {
+				continue
+			}
+			if matched[ep.ID] || !ep.PublishedDate.Equal(*item.PublishedParsed) {
+				return false
+			}
+			matched[ep.ID] = true
+		}
+	}
+	return len(matched) == len(local)
+}
+
+// 到期复查复用同一抓取器和来源限流。短租约随库持久化，退出后可重领。
+func (s *Service) runPrimaryProbes(ctx context.Context, fetch func(context.Context, string) (*feed.FetchResult, error)) {
+	db := s.db.WithContext(ctx)
+	now := time.Now().UTC()
+	var due []models.PodcastFeedReview
+	if err := db.Table("podcast_feed_reviews AS r").Select("r.*").Joins("JOIN podcasts p ON p.id=r.podcast_id AND p.deleted_at IS NULL AND p.is_subscribed").Where("r.primary_denials>=2 AND r.primary_probe_after<=?", now).Order("r.primary_probe_after,r.podcast_id").Limit(2).Find(&due).Error; err != nil {
+		logger.Warnf("load primary probes: %v", err)
+		return
+	}
+	for _, row := range due {
+		if !s.TryAcquirePodcastEpisodeSync(row.PodcastID) {
+			continue
+		}
+		s.probePrimary(ctx, db, row, fetch)
+	}
+}
+
+func (s *Service) probePrimary(ctx context.Context, db *gorm.DB, row models.PodcastFeedReview, fetch func(context.Context, string) (*feed.FetchResult, error)) {
+	defer s.ReleasePodcastEpisodeSync(row.PodcastID)
+	var podcast models.Podcast
+	if db.Where("is_subscribed = ?", true).First(&podcast, row.PodcastID).Error != nil {
+		return
+	}
+	lease := time.Now().UTC().Add(2 * time.Minute)
+	claim := db.Model(&models.PodcastFeedReview{}).Where("podcast_id=? AND primary_probe_after=? AND primary_denials=?", row.PodcastID, row.PrimaryProbeAfter, row.PrimaryDenials).Update("primary_probe_after", lease)
+	if claim.Error != nil || claim.RowsAffected != 1 {
+		return
+	}
+	probe, cancel := context.WithTimeout(ctx, 30*time.Second)
+	res, err := fetch(probe, podcast.FeedURL)
+	cancel()
+	if ctx.Err() != nil {
+		return
+	}
+	count := row.PrimaryDenials
+	updates := map[string]any{}
+	if err == nil && s.verifyPrimaryRecovery(&podcast, res) {
+		updates["primary_probe_after"] = nil
+		updates["primary_denials"] = 0
+	} else {
+		if err != nil && res != nil && res.Access.ErrorCategory == feed.ErrorCategoryAccessDenied && row.PrimaryCycle != time.Now().Unix()/60 {
+			updates["primary_cycle"] = time.Now().Unix() / 60
+			count++
+		}
+		next := nextPrimaryProbe(row.PodcastID, count)
+		if res != nil {
+			if delay, ok := feed.ParseRetryAfter(res.Access.RetryAfter, time.Now()); ok && time.Now().Add(delay).After(next) {
+				next = time.Now().UTC().Add(delay)
+			}
+		}
+		updates["primary_probe_after"] = next
+		updates["primary_denials"] = count
+	}
+	current := db.Model(&models.Podcast{}).Select("1").Where("id=? AND is_subscribed AND feed_url=? AND updated_at=?", podcast.ID, podcast.FeedURL, podcast.UpdatedAt)
+	if err := db.Model(&models.PodcastFeedReview{}).Where("podcast_id=? AND primary_probe_after=? AND EXISTS (?)", row.PodcastID, lease, current).Updates(updates).Error; err != nil {
+		logger.Warnf("save primary probe %d: %v", row.PodcastID, err)
+	}
+}
+
+func nextPrimaryProbe(id uint, denials int) time.Time {
+	delay := primaryRecheckDelay(denials)
+	jitter := time.Duration(id%60) * time.Minute
+	if delay >= 7*24*time.Hour {
+		jitter = -jitter
+	}
+	return time.Now().UTC().Add(delay + jitter)
+}
+
+// observePrimaryRecoveryRejected 记录恢复核对未通过：不恢复优先级，
+// 按升级节奏继续复查。
+func (s *Service) observePrimaryRecoveryRejected(ctx context.Context, id uint) {
+	cycle := scheduledFeedCycle(ctx)
+	if !s.feedReviewsEnabled || cycle == 0 {
+		return
+	}
+	s.ensureFeedReview(id)
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var row models.PodcastFeedReview
+		if err := tx.First(&row, id).Error; err != nil {
+			return err
+		}
+		if cycle <= row.PrimaryCycle {
+			return nil
+		}
+		recheck := nextPrimaryProbe(id, row.PrimaryDenials)
+		return tx.Model(&row).Updates(map[string]any{
+			"primary_cycle":       cycle,
+			"primary_probe_after": recheck,
+		}).Error
+	})
+	if err != nil {
+		logger.Warnf("record primary recovery rejection for podcast %d: %v", id, err)
 	}
 }

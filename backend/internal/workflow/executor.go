@@ -186,7 +186,12 @@ func (e *Executor) Execute(ctx context.Context, workflow *models.Workflow, trigg
 	logger.Infof("🚀 开始执行工作流 [ID=%d, Name=%s]", workflow.ID, workflow.Name)
 
 	// 1. DB-level single-active-job claim (manual / cron / compensation share it).
-	job, err := ClaimActiveJob(e.db, workflow.ID, triggeredBy)
+	var planned *time.Time
+	if (triggeredBy == "cron" || triggeredBy == "cron-catchup") && workflow.NextRunAt != nil && !workflow.NextRunAt.After(time.Now()) {
+		slot := workflow.NextRunAt.UTC()
+		planned = &slot
+	}
+	job, err := claimScheduledJob(e.db, workflow.ID, triggeredBy, planned)
 	if err != nil {
 		if errors.Is(err, ErrWorkflowJobActive) {
 			return nil, fmt.Errorf("%w: workflow_id=%d", ErrWorkflowJobActive, workflow.ID)
@@ -369,6 +374,9 @@ func (e *Executor) executeSync(
 	batchCtx = feed.WithBatchAccessGate(batchCtx, feed.NewBatchAccessGate())
 	if job.StartTime != nil && (job.TriggeredBy == "cron" || job.TriggeredBy == "cron-catchup") {
 		cycle := *job.StartTime
+		if job.PlannedAt != nil {
+			cycle = *job.PlannedAt
+		}
 		if job.TriggeredBy == "cron-catchup" && workflow.NextRunAt != nil {
 			cycle = *workflow.NextRunAt
 			from := cycle
@@ -747,14 +755,20 @@ func (e *Executor) syncPodcastWithAttempts(
 	} else if workflow.RulesConfig.TimeRange > 0 {
 		// 模式2：最近N天 - 指定天数范围
 		syncConfig.Mode = syncsvc.SyncModeIncremental
-		syncConfig.TimeRangeDays = &workflow.RulesConfig.TimeRange
+		// 定时轮次把抓取回看扩展到 N+2/N+3 天（日报 3 / 周报 10 / 14 天 17），
+		// 让晚到单集能入库；报告窗口仍按原 N 天合同（#756 §01）。
+		fetchLookbackDays := workflow.RulesConfig.TimeRange
+		if scheduledFetchLookbackExtended(&job, workflow) {
+			fetchLookbackDays = ScheduledFetchLookbackDays(fetchLookbackDays)
+		}
+		syncConfig.TimeRangeDays = &fetchLookbackDays
 		if jobErr == nil {
-			_, _, end, windowErr := jobEpisodeWindow(&job, workflow.RulesConfig.TimeRange)
+			_, _, end, windowErr := jobEpisodeWindow(&job, workflow, workflow.RulesConfig.TimeRange)
 			if windowErr == nil {
 				syncConfig.TimeRangeEnd = &end
 			}
 		}
-		logger.Infof("⏱️  时间范围: %d天 (增量模式)", workflow.RulesConfig.TimeRange)
+		logger.Infof("⏱️  时间范围: %d天 (增量模式, 抓取回看 %d 天)", workflow.RulesConfig.TimeRange, fetchLookbackDays)
 
 	} else {
 		// 模式3：全部历史数据
@@ -764,7 +778,9 @@ func (e *Executor) syncPodcastWithAttempts(
 
 	// 执行同步。同节目并发边界（#462）：等待历史同步任务释放该节目的
 	// 单集同步槽后再执行，避免并发写单集在 GUID 唯一索引上互相造成虚假
-	// 失败；等待受 30 分钟执行 ctx 约束。
+	// 失败；等待、原来源与切源共享单档时限，不能越过批次截止。
+	ctx, cancelFeed := context.WithTimeout(ctx, syncsvc.WorkflowFeedBudget)
+	defer cancelFeed()
 	slotStarted := time.Now()
 	releaseEpisodeSync, err := e.syncSvc.AcquirePodcastEpisodeSync(ctx, podcast.ID)
 	logger.Infof("workflow timing job=%d podcast=%d phase=podcast_slot_wait ms=%d ok=%t",
@@ -804,7 +820,7 @@ func (e *Executor) syncPodcastWithAttempts(
 			if days <= 0 {
 				days = 1
 			}
-			_, start, end, windowErr := jobEpisodeWindow(&job, days)
+			_, start, end, windowErr := jobEpisodeWindow(&job, workflow, days)
 			if windowErr == nil {
 				var matchedCount int64
 				if err := workflowEpisodesInWindow(e.db, start, end).
@@ -1035,8 +1051,9 @@ func (e *Executor) finalizeJob(ctx context.Context, job *models.Job, executions 
 		report, err := reportGen.GenerateForJob(ctx, job)
 		if err != nil {
 			logger.Infof("❌ 生成报告失败 [JobID=%d]: %v", job.ID, err)
-			// Even without a report row, release the lock with the terminal status.
+			terminal = models.JobStatusFailed
 		} else {
+			job.EpisodesMatched = report.MatchedCount
 			logger.Infof("✅ 报告已生成 [JobID=%d, ReportID=%d, Size=%d bytes]",
 				job.ID, report.ID, report.FileSize)
 			// completed/partial both get exactly one report; LLM failures keep
@@ -1054,7 +1071,7 @@ func (e *Executor) finalizeJob(ctx context.Context, job *models.Job, executions 
 	endTime := time.Now()
 	job.EndTime = &endTime
 	job.Status = terminal
-	if err := e.db.Save(job).Error; err != nil {
+	if err := e.db.Omit("EpisodesMatched").Save(job).Error; err != nil {
 		logger.Infof("❌ 更新Job终态失败 [JobID=%d]: %v", job.ID, err)
 	} else if job.StartTime != nil {
 		logger.Infof("✅ Job已完成 [JobID=%d, Status=%s, 总耗时=%dms]",

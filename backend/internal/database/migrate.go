@@ -11,9 +11,10 @@ import (
 	"magicpodcast/internal/models"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion = 44
+const CurrentSchemaVersion = 47
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -373,7 +374,14 @@ func migrationRegistry() []Migration {
 			Version:     37,
 			Name:        "podcast-feed-review",
 			Description: "Persist restart-safe fallback discovery and source review.",
-			Apply:       func(db *gorm.DB) error { return db.AutoMigrate(&models.PodcastFeedReview{}) },
+			Apply: func(db *gorm.DB) error {
+				// 固定第 37 版结构，避免新模型提前创建后续迁移声明的列。
+				return db.Exec(`CREATE TABLE IF NOT EXISTS podcast_feed_reviews (
+ podcast_id integer PRIMARY KEY, check_after datetime, catalog_revision text, outcome text,
+ alternative_key text, alternative_cycle integer, alternative_failures integer, last_alternative_success datetime,
+ primary_cycle integer, primary_denials integer, primary_probe_after datetime,
+ recovery_from datetime, recovery_until datetime, recovery_next datetime, recovery_covered_from datetime, recovery_outcome text)`).Error
+			},
 			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
 				{Operation: SchemaChangeCreateTable, Table: models.PodcastFeedReview{}.TableName()},
 			}},
@@ -519,6 +527,76 @@ func migrationRegistry() []Migration {
 				{Operation: SchemaChangeCreateIndex, Table: "sync_batch_tasks", Object: "idx_sync_batch_tasks_instance_id"},
 			}},
 		},
+		{
+			Version:     45,
+			Name:        "workflow-report-episode-inclusions",
+			Description: "Persist per-workflow official episode inclusions for cross-cycle report dedup, record report selection time and summary recovery facts, and reconcile existing official reports before late-arrival selection goes live (#756).",
+			Apply:       applyReportEpisodeInclusionMigration,
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeCreateTable, Table: models.ReportEpisodeInclusion{}.TableName()},
+				{Operation: SchemaChangeCreateIndex, Table: models.ReportEpisodeInclusion{}.TableName(), Object: "idx_report_episode_inclusions_workflow_episode"},
+				{Operation: SchemaChangeCreateIndex, Table: models.ReportEpisodeInclusion{}.TableName(), Object: "idx_report_episode_inclusions_report_id"},
+				{Operation: SchemaChangeCreateIndex, Table: models.ReportEpisodeInclusion{}.TableName(), Object: "idx_report_episode_inclusions_job_id"},
+				{Operation: SchemaChangeCreateIndex, Table: models.ReportEpisodeInclusion{}.TableName(), Object: "idx_report_episode_inclusions_deleted_at"},
+				{Operation: SchemaChangeAddColumn, Table: "reports", Object: "selected_at"},
+				{Operation: SchemaChangeAddColumn, Table: "reports", Object: "llm_error_kind"},
+				{Operation: SchemaChangeAddColumn, Table: "reports", Object: "llm_summary_total"},
+				{Operation: SchemaChangeAddColumn, Table: "reports", Object: "llm_summary_covered"},
+				{Operation: SchemaChangeAddColumn, Table: "reports", Object: "llm_coverage_limited"},
+				{Operation: SchemaChangeAddColumn, Table: "reports", Object: "llm_attempts"},
+				{Operation: SchemaChangeAddColumn, Table: "reports", Object: "llm_attempt_started_at"},
+				{Operation: SchemaChangeAddColumn, Table: "reports", Object: "llm_attempt_instance"},
+			}},
+		},
+		{
+			Version:     46,
+			Name:        "workflow-patrol-findings",
+			Description: "Persist merged daily patrol findings per workflow/cycle/kind/object with auto-archive state (#756 §04).",
+			Apply:       applyWorkflowPatrolFindingsMigration,
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeCreateTable, Table: models.WorkflowPatrolFinding{}.TableName()},
+				{Operation: SchemaChangeCreateIndex, Table: models.WorkflowPatrolFinding{}.TableName(), Object: "idx_patrol_finding_identity"},
+				{Operation: SchemaChangeCreateIndex, Table: models.WorkflowPatrolFinding{}.TableName(), Object: "idx_workflow_patrol_findings_status"},
+			}},
+		},
+		{Version: 47, Name: "workflow-recovery-state", Description: "Persist scheduled slots, history provenance and bounded recovery observations (#756).",
+			Apply: func(db *gorm.DB) error {
+				if db.Migrator().HasTable(&models.Workflow{}) {
+					if err := addColumnIfMissing(db, &models.Workflow{}, "schedule_since", "DATETIME"); err != nil {
+						return err
+					}
+				}
+				if db.Migrator().HasTable(&models.Job{}) {
+					if err := addColumnIfMissing(db, &models.Job{}, "planned_at", "DATETIME"); err != nil {
+						return err
+					}
+				}
+				if db.Migrator().HasTable(&models.Episode{}) {
+					if err := addColumnIfMissing(db, &models.Episode{}, "history_import", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+						return err
+					}
+				}
+				if err := addColumnIfMissing(db, &models.PodcastFeedReview{}, "recovery_attempts", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+					return err
+				}
+				if err := addColumnIfMissing(db, &models.PodcastFeedReview{}, "public_success_at", "DATETIME"); err != nil {
+					return err
+				}
+				if db.Migrator().HasTable(&models.Report{}) {
+					if err := addColumnIfMissing(db, &models.Report{}, "llm_attempt_tokens", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeAddColumn, Table: "workflows", Object: "schedule_since"},
+				{Operation: SchemaChangeAddColumn, Table: "jobs", Object: "planned_at"},
+				{Operation: SchemaChangeAddColumn, Table: "episodes", Object: "history_import"},
+				{Operation: SchemaChangeAddColumn, Table: "podcast_feed_reviews", Object: "recovery_attempts"},
+				{Operation: SchemaChangeAddColumn, Table: "podcast_feed_reviews", Object: "public_success_at"},
+				{Operation: SchemaChangeAddColumn, Table: "reports", Object: "llm_attempt_tokens"},
+			}}},
 	}
 }
 
@@ -535,7 +613,7 @@ var baselineRequiredTables = []string{
 	"episodes_tags",
 }
 
-var requiredTables = append(append([]string(nil), baselineRequiredTables...), feed.FeedSnapshotsTableName, "podcast_alternative_feeds", "job_feed_attempts", feed.FeedUserAgentGatesTableName, feed.FeedUserAgentGateAuditsTableName, feed.FeedUserAgentGateRecoveryFeedsTableName, "episode_triage_decisions", "consumption_queue_orders", "episode_completions", "episode_processing_runs", "processing_checkpoints", "episode_artifact_sets", "knowledge_deliveries", "episode_audio_assets", "processing_schedule_runs", "processing_schedule_items", models.EpisodeArtifactAudioRecovery{}.TableName(), models.Person{}.TableName(), models.PersonAlias{}.TableName(), models.EpisodeAppearance{}.TableName(), models.SpeechAttribution{}.TableName(), models.PersonUserConfirmation{}.TableName(), models.ContentSearchFragment{}.TableName(), models.ContentSearchCoverage{}.TableName(), models.PersonPreparation{}.TableName(), models.PersonAppearanceOverride{}.TableName(), models.PersonDraft{}.TableName(), models.EpisodeCollection{}.TableName(), models.EpisodeCollectionItem{}.TableName(), models.EpisodeExternalRef{}.TableName(), models.EpisodeCollectionAdoption{}.TableName(), models.PodcastHistorySyncTask{}.TableName())
+var requiredTables = append(append([]string(nil), baselineRequiredTables...), feed.FeedSnapshotsTableName, "podcast_alternative_feeds", "job_feed_attempts", feed.FeedUserAgentGatesTableName, feed.FeedUserAgentGateAuditsTableName, feed.FeedUserAgentGateRecoveryFeedsTableName, "episode_triage_decisions", "consumption_queue_orders", "episode_completions", "episode_processing_runs", "processing_checkpoints", "episode_artifact_sets", "knowledge_deliveries", "episode_audio_assets", "processing_schedule_runs", "processing_schedule_items", models.EpisodeArtifactAudioRecovery{}.TableName(), models.Person{}.TableName(), models.PersonAlias{}.TableName(), models.EpisodeAppearance{}.TableName(), models.SpeechAttribution{}.TableName(), models.PersonUserConfirmation{}.TableName(), models.ContentSearchFragment{}.TableName(), models.ContentSearchCoverage{}.TableName(), models.PersonPreparation{}.TableName(), models.PersonAppearanceOverride{}.TableName(), models.PersonDraft{}.TableName(), models.EpisodeCollection{}.TableName(), models.EpisodeCollectionItem{}.TableName(), models.EpisodeExternalRef{}.TableName(), models.EpisodeCollectionAdoption{}.TableName(), models.PodcastHistorySyncTask{}.TableName(), models.ReportEpisodeInclusion{}.TableName(), models.WorkflowPatrolFinding{}.TableName())
 
 func InspectSchema(db *gorm.DB) (SchemaStatus, error) {
 	if db == nil {
@@ -1272,6 +1350,16 @@ func addColumnIfMissing(db *gorm.DB, model any, name, ddl string) error {
 	}
 	table := ""
 	switch model.(type) {
+	case *models.Workflow:
+		table = "workflows"
+	case *models.Job:
+		table = "jobs"
+	case *models.Report:
+		table = "reports"
+	case *models.PodcastFeedReview:
+		table = "podcast_feed_reviews"
+	case *models.Episode:
+		table = "episodes"
 	case *models.JobExecution:
 		table = (models.JobExecution{}).TableName()
 	case *models.JobFeedAttempt:
@@ -1285,6 +1373,148 @@ func addColumnIfMissing(db *gorm.DB, model any, name, ddl string) error {
 		return fmt.Errorf("add %s.%s: %w", table, name, err)
 	}
 	return nil
+}
+
+// applyReportEpisodeInclusionMigration 创建跨期收录去重表并登记报告选集时刻。
+// 上线前核对旧正式报告：官方轮次（cron / cron-catchup / compensation）中带
+// 真实单集 ID 的结构化条目全部登记为已收录，避免首轮扩展抓取重新推荐旧内容
+// （#756 §01「按工作流和稳定单集身份持久去重，兼容旧报告」）。缺少结构化
+// 条目的旧报告证据不足，不登记。全部语句幂等，重放安全。
+func applyReportEpisodeInclusionMigration(db *gorm.DB) error {
+	if err := db.Exec(models.ReportEpisodeInclusionsCreateTableSQL).Error; err != nil {
+		return fmt.Errorf("create report_episode_inclusions: %w", err)
+	}
+	for _, statement := range models.ReportEpisodeInclusionsIndexSQLs {
+		if err := db.Exec(statement).Error; err != nil {
+			return fmt.Errorf("apply report episode inclusions index: %w", err)
+		}
+	}
+	if db.Migrator().HasTable("reports") && !db.Migrator().HasColumn(&models.Report{}, "SelectedAt") {
+		if err := db.Exec(`ALTER TABLE reports ADD COLUMN selected_at datetime`).Error; err != nil {
+			return fmt.Errorf("add reports.selected_at: %w", err)
+		}
+	}
+	// 摘要可恢复性事实（#756 §02）：错误类别、覆盖事实与在途标记。
+	// 旧行保持默认值（未知覆盖、无标记），展示层按 unknown 呈现。
+	summaryColumns := []struct {
+		name string
+		ddl  string
+	}{
+		{"llm_error_kind", "TEXT NOT NULL DEFAULT ''"},
+		{"llm_summary_total", "INTEGER NOT NULL DEFAULT 0"},
+		{"llm_summary_covered", "INTEGER NOT NULL DEFAULT 0"},
+		{"llm_coverage_limited", "TEXT NOT NULL DEFAULT ''"},
+		{"llm_attempts", "INTEGER NOT NULL DEFAULT 0"},
+		{"llm_attempt_started_at", "DATETIME"},
+		{"llm_attempt_instance", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, column := range summaryColumns {
+		if db.Migrator().HasColumn(&models.Report{}, column.name) {
+			continue
+		}
+		if err := db.Exec("ALTER TABLE reports ADD COLUMN " + column.name + " " + column.ddl).Error; err != nil {
+			return fmt.Errorf("add reports.%s: %w", column.name, err)
+		}
+	}
+	// 部分夹具（缺 jobs/reports 的历史库）没有可回填的正式报告，跳过回填；
+	// 完整生产库两表由 baseline 保证存在。
+	if !db.Migrator().HasTable("reports") || !db.Migrator().HasTable("jobs") {
+		return nil
+	}
+	return seedOfficialReportEpisodeInclusions(db)
+}
+
+// applyWorkflowPatrolFindingsMigration 创建每日巡检异常表：合并键唯一索引
+// 保证同一对象同一轮同类异常只一行；状态索引服务管理页过滤。全新安装由
+// baseline 建出同构表结构。
+func applyWorkflowPatrolFindingsMigration(db *gorm.DB) error {
+	if err := db.Exec(`CREATE TABLE IF NOT EXISTS "workflow_patrol_findings" (
+	"id" integer PRIMARY KEY AUTOINCREMENT,
+	"created_at" datetime,
+	"updated_at" datetime,
+	"deleted_at" datetime,
+	"workflow_id" integer NOT NULL,
+	"cycle_key" text NOT NULL,
+	"kind" text NOT NULL,
+	"object_key" text NOT NULL DEFAULT '',
+	"status" text NOT NULL DEFAULT 'open',
+	"impact" text,
+	"reason" text,
+	"last_action" text NOT NULL DEFAULT '',
+	"manual_hint" text,
+	"occurrences" integer NOT NULL DEFAULT 1,
+	"first_seen_at" datetime,
+	"last_seen_at" datetime,
+	"resolved_at" datetime
+)`).Error; err != nil {
+		return fmt.Errorf("create workflow_patrol_findings: %w", err)
+	}
+	indexes := []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS "idx_patrol_finding_identity" ON "workflow_patrol_findings"("workflow_id","cycle_key","kind","object_key")`,
+		`CREATE INDEX IF NOT EXISTS "idx_workflow_patrol_findings_status" ON "workflow_patrol_findings"("status")`,
+	}
+	for _, statement := range indexes {
+		if err := db.Exec(statement).Error; err != nil {
+			return fmt.Errorf("apply workflow patrol findings index: %w", err)
+		}
+	}
+	return nil
+}
+
+// seedOfficialReportEpisodeInclusions 把既有官方轮次报告的结构化单集登记为
+// 该工作流的正式收录。手动运行报告不登记：手动收录不抢占正式收录，下一期
+// 定时报告仍可收录同一集（#756 §01）。
+func seedOfficialReportEpisodeInclusions(db *gorm.DB) error {
+	var rows []struct {
+		models.Report
+		WorkflowID  uint   `gorm:"column:workflow_id"`
+		TriggeredBy string `gorm:"column:triggered_by"`
+	}
+	err := db.Table("reports").
+		Select("reports.id, reports.job_id, jobs.workflow_id AS workflow_id, jobs.triggered_by AS triggered_by, reports.structured_episodes").
+		Joins("JOIN jobs ON jobs.id = reports.job_id AND jobs.deleted_at IS NULL").
+		Where("reports.deleted_at IS NULL").
+		Where("jobs.triggered_by IN ?", []string{"cron", "cron-catchup", "compensation"}).
+		Scan(&rows).Error
+	if err != nil {
+		return fmt.Errorf("read existing official reports: %w", err)
+	}
+	const inclusionBatchSize = 500
+	batch := make([]models.ReportEpisodeInclusion, 0, inclusionBatchSize)
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		if err := db.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&batch, inclusionBatchSize).Error; err != nil {
+			return fmt.Errorf("backfill official report inclusions: %w", err)
+		}
+		batch = batch[:0]
+		return nil
+	}
+	for i := range rows {
+		row := &rows[i]
+		if !models.OfficialReportTrigger(row.TriggeredBy) {
+			continue
+		}
+		for _, episode := range row.StructuredEpisodes.ValidEpisodes() {
+			if episode.EpisodeID == 0 {
+				continue
+			}
+			batch = append(batch, models.ReportEpisodeInclusion{
+				WorkflowID: row.WorkflowID,
+				EpisodeID:  episode.EpisodeID,
+				ReportID:   row.Report.ID,
+				JobID:      row.Report.JobID,
+				Trigger:    row.TriggeredBy,
+			})
+			if len(batch) >= inclusionBatchSize {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return flush()
 }
 
 func requiredTablesMissing(db *gorm.DB) []string {

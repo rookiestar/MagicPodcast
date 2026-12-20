@@ -32,6 +32,10 @@ var AllModels = []interface{}{
 	JobFeedAttempt{},
 	SchedulerRun{},
 	Report{},
+	// ReportEpisodeInclusion 由版本化迁移 45 创建并回填历史收录（#756）。
+	ReportEpisodeInclusion{},
+	// WorkflowPatrolFinding 由版本化迁移 46 创建（#756 §04 每日巡检）。
+	WorkflowPatrolFinding{},
 	ImportTask{},
 	PodcastHistorySyncTask{},
 	// SyncBatchTask 由版本化迁移 42 创建（#603）；AutoMigrate 基线同步纳入。

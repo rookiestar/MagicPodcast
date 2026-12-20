@@ -451,6 +451,8 @@ func SetupRouter(options ...Option) *gin.Engine {
 			workflows.DELETE("/:id", backgroundOperation, workflowHandler.Delete)                           // 删除工作流
 			workflows.POST("/:id/toggle", backgroundOperation, workflowHandler.Toggle)                      // 启用/禁用工作流
 			workflows.GET("/:id/jobs", workflowHandler.ListJobs)                                            // 获取工作流执行历史
+			workflows.GET("/patrol/findings", workflowHandler.ListPatrolFindings)                           // 每日巡检结果（#756 §04）
+			workflows.POST("/patrol/run", backgroundOperation, workflowHandler.RunPatrolNow)                // 立即执行巡检
 			workflows.POST("/:id/podcasts/append", workflowOperation, workflowHandler.AppendPodcasts)       // 追加指定节目成员（#418）
 			workflows.POST("/:id/trigger", backgroundOperation, workflowOperation, workflowHandler.Trigger) // 手动触发工作流
 		}

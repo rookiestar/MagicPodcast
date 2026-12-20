@@ -5,6 +5,8 @@ import "time"
 // PodcastFeedReview holds restart-safe discovery work and the last independent
 // observations of each source. The verified address lives in PodcastAlternativeFeed.
 type PodcastFeedReview struct {
+	RecoveryAttempts       int
+	PublicSuccessAt        *time.Time
 	PodcastID              uint `gorm:"primaryKey;autoIncrement:false"`
 	CheckAfter             *time.Time
 	CatalogRevision        string

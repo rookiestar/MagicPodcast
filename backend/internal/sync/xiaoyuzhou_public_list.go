@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -63,7 +64,22 @@ func (s *Service) fetchEpisodeFallback(ctx context.Context, podcast *models.Podc
 	}
 	if allowPublicList {
 		if id := s.publicFallbackID(ctx, podcast); id != "" {
-			public, err := s.feedFetcher.FetchXiaoyuzhouPublicList(ctx, id)
+			fetchPublicList := s.fetchPublicListFn
+			if fetchPublicList == nil {
+				fetchPublicList = s.feedFetcher.FetchXiaoyuzhouPublicList
+			}
+			publicCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			public, err := fetchPublicList(publicCtx, id)
+			cancel()
+			if s.feedReviewsEnabled {
+				s.ensureFeedReview(podcast.ID)
+				var verified *time.Time
+				if err == nil && public != nil && public.Feed != nil {
+					now := time.Now().UTC()
+					verified = &now
+				}
+				s.db.Model(&models.PodcastFeedReview{}).Where("podcast_id=? AND EXISTS (?)", podcast.ID, s.db.Model(&models.Podcast{}).Select("1").Where("id=? AND feed_url=?", podcast.ID, podcast.FeedURL)).Update("public_success_at", verified)
+			}
 			if err == nil {
 				publicSince := since
 				if !incremental {
@@ -74,6 +90,30 @@ func (s *Service) fetchEpisodeFallback(ctx context.Context, podcast *models.Podc
 					}
 				}
 				public.SetIncrementalItems(publicSince)
+				if publicListCoversWindow(public, publicSince) {
+					return public, true
+				}
+				// 公开页成功但覆盖不足（最近列表未回溯到窗口起点）：继续核对
+				// 可信备选补齐缺口；公开页实际所得保留，同步进度不受影响
+				//（#756 §03）。
+				logger.Infof("小宇宙公开页覆盖不足（节目 %d，窗口起点 %s）: 继续核对可信备选", podcast.ID, publicSince.Format("2006-01-02 15:04"))
+				gap := missedFeedWindow{from: publicSince, until: time.Now().UTC()}
+				if ctx.Err() != nil {
+					s.queueRecoveryWindow(ctx, podcast, gap)
+					return public, true
+				}
+				fetchAlternative := s.fetchVerifiedAlternativeFn
+				if fetchAlternative == nil {
+					fetchAlternative = s.fetchVerifiedAlternative
+				}
+				if alternative, ok := fetchAlternative(ctx, podcast, publicSince, true, failure); ok {
+					if !publicListCoversWindow(alternative, publicSince) {
+						s.queueRecoveryWindow(ctx, podcast, gap)
+					}
+					return mergePublicListWithAlternative(public, alternative), true
+				}
+				s.queueRecoveryWindow(ctx, podcast, gap)
+				logger.Infof("可信备选不可用（节目 %d）: 保留公开页实际所得，缺口待后续复查", podcast.ID)
 				return public, true
 			}
 			logger.Infof("小宇宙公开单集列表不可用（节目 %d）: %v", podcast.ID, err)
@@ -86,6 +126,50 @@ func (s *Service) fetchEpisodeFallback(ctx context.Context, podcast *models.Podc
 		return alternative, false
 	}
 	return nil, false
+}
+
+// 过滤后的 NewItems 不含窗口起点之前的条目，必须用完整来源举证。
+func publicListCoversWindow(public *feed.FetchResult, since time.Time) bool {
+	if public == nil || public.Feed == nil {
+		return false
+	}
+	for _, item := range public.Feed.Items {
+		if item != nil && item.PublishedParsed != nil && !item.PublishedParsed.After(since) {
+			return true
+		}
+	}
+	return public.Feed.Custom["xyz_complete"] == "true"
+}
+
+// mergePublicListWithAlternative 合并公开页与可信备选的条目（按 GUID 与
+// 链接去重），保留双方实际所得；结果沿用公开页的访问事实，备选来源在
+// 日志与复查记录中可查。
+func mergePublicListWithAlternative(public, alternative *feed.FetchResult) *feed.FetchResult {
+	if alternative == nil || len(alternative.NewItems) == 0 {
+		return public
+	}
+	if public == nil {
+		return alternative
+	}
+	seenGUID, seenLink := map[string]bool{}, map[string]bool{}
+	merged := make([]*gofeed.Item, 0, len(public.NewItems)+len(alternative.NewItems))
+	for _, items := range [][]*gofeed.Item{public.NewItems, alternative.NewItems} {
+		for _, item := range items {
+			if item == nil || item.PublishedParsed == nil || seenGUID[item.GUID] || seenLink[item.Link] {
+				continue
+			}
+			if item.GUID != "" {
+				seenGUID[item.GUID] = true
+			}
+			if item.Link != "" {
+				seenLink[item.Link] = true
+			}
+			merged = append(merged, item)
+		}
+	}
+	sort.SliceStable(merged, func(i, j int) bool { return merged[i].PublishedParsed.After(*merged[j].PublishedParsed) })
+	public.NewItems = merged
+	return public
 }
 
 // The previous RSS and public website can use different IDs for the same
