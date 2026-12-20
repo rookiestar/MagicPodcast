@@ -78,13 +78,16 @@ describe("WorkflowReportWorkbench", () => {
     vi.unstubAllGlobals();
   });
 
-  it("retains the opening while finishing the default report", async () => {
-    const report = makeReport({ id: 110, workflow_name: "长报告", content: "开篇正文" });
-    fetchDetailMock.mockResolvedValue({ ...report, content: "开篇正文\n\n其余正文" });
+  it("omits redundant titles in both the opening and full report", async () => {
+    const overview = "## 总体概览\n\n开篇正文";
+    const content = `# 长报告\n\n## 🤖 AI智能摘要\n\n# 播客内容分析报告\n\n${overview}`;
+    const report = makeReport({ id: 110, workflow_name: "长报告", content });
+    fetchDetailMock.mockResolvedValue({ ...report, content: `${content}\n\n## 核心内容\n\n其余正文` });
     render(<WorkflowReportWorkbench todayReports={[{ ...report, opening_only: true }]} />);
 
-    expect(screen.getByTestId("markdown-body")).toHaveTextContent("开篇正文");
-    await waitFor(() => expect(screen.getByTestId("markdown-body")).toHaveTextContent("其余正文"));
+    const markdown = () => screen.getByTestId("markdown-body").textContent?.trim();
+    expect(markdown()).toBe(overview);
+    await waitFor(() => expect(markdown()).toBe(`${overview}\n\n## 核心内容\n\n其余正文`));
     expect(fetchDetailMock).toHaveBeenCalledExactlyOnceWith(report.id);
   });
 
