@@ -1479,10 +1479,11 @@ func seedOfficialReportEpisodeInclusions(db *gorm.DB) error {
 		TriggeredBy string `gorm:"column:triggered_by"`
 	}
 	err := db.Table("reports").
-		Select("reports.id, reports.job_id, jobs.workflow_id AS workflow_id, jobs.triggered_by AS triggered_by, reports.structured_episodes").
+		Select("reports.id, reports.job_id, reports.generated_at, jobs.workflow_id AS workflow_id, jobs.triggered_by AS triggered_by, reports.structured_episodes").
 		Joins("JOIN jobs ON jobs.id = reports.job_id AND jobs.deleted_at IS NULL").
 		Where("reports.deleted_at IS NULL").
 		Where("jobs.triggered_by IN ?", []string{"cron", "cron-catchup", "compensation"}).
+		Order("reports.id ASC").
 		Scan(&rows).Error
 	if err != nil {
 		return fmt.Errorf("read existing official reports: %w", err)
@@ -1493,7 +1494,7 @@ func seedOfficialReportEpisodeInclusions(db *gorm.DB) error {
 		if len(batch) == 0 {
 			return nil
 		}
-		if err := db.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&batch, inclusionBatchSize).Error; err != nil {
+		if err := db.Session(&gorm.Session{SkipHooks: true}).Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&batch, inclusionBatchSize).Error; err != nil {
 			return fmt.Errorf("backfill official report inclusions: %w", err)
 		}
 		batch = batch[:0]
@@ -1504,11 +1505,18 @@ func seedOfficialReportEpisodeInclusions(db *gorm.DB) error {
 		if !models.OfficialReportTrigger(row.TriggeredBy) {
 			continue
 		}
+		// 预检和正式执行必须生成逐字段一致的登记。缺少报告时间时
+		// 使用固定的归档时间，避免 GORM 自动填入本次迁移的系统时间。
+		recordedAt := row.GeneratedAt.UTC()
+		if recordedAt.IsZero() {
+			recordedAt = time.Unix(0, 0).UTC()
+		}
 		for _, episode := range row.StructuredEpisodes.ValidEpisodes() {
 			if episode.EpisodeID == 0 {
 				continue
 			}
 			batch = append(batch, models.ReportEpisodeInclusion{
+				BaseModel:  models.BaseModel{CreatedAt: recordedAt, UpdatedAt: recordedAt},
 				WorkflowID: row.WorkflowID,
 				EpisodeID:  episode.EpisodeID,
 				ReportID:   row.Report.ID,
