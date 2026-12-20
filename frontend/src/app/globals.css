@@ -8065,6 +8065,68 @@ textarea.editorial-field {
      封面在卡内的垂直居中位置因此与数据到达后完全一致。 */
   min-height: 71px;
 }
+/* #714：清单详情条目等待骨架——编号 + 封面 + 标题/元信息/推荐语位。 */
+.collection-item-list.is-skeleton .collection-item.is-skeleton {
+  pointer-events: none;
+}
+
+.collection-item.is-skeleton .collection-item-index.is-skeleton {
+  color: var(--editorial-muted);
+  font: 600 var(--type-meta-size)/1 var(--font-mono);
+}
+
+.collection-item.is-skeleton .collection-item-cover.is-skeleton {
+  background: var(--editorial-skeleton-cover);
+  border-radius: 3px;
+}
+
+.collection-item.is-skeleton .editorial-skeleton-line.is-item-title {
+  height: 14px;
+  display: block;
+}
+
+.collection-item.is-skeleton .editorial-skeleton-note.is-item-meta {
+  width: 62%;
+  margin: 6px 0;
+}
+
+.collection-item.is-skeleton .editorial-skeleton-note.is-item-meta.is-second {
+  width: 44%;
+}
+
+.collection-item.is-skeleton .editorial-skeleton-note.is-item-excerpt {
+  width: 88%;
+  margin: 8px 0 6px;
+}
+
+/* #714：清单详情等待骨架的描述与筛选行（计数未知显示 —）。 */
+.collection-detail-description .is-detail-desc {
+  width: 64%;
+  margin: 4px 0;
+}
+
+.collection-detail-filters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 4px;
+  border-bottom: 1px solid var(--editorial-rule);
+  padding-bottom: 4px;
+}
+
+.collection-detail-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 9px;
+  color: var(--editorial-muted);
+  font: 600 var(--type-secondary-size)/1 var(--font-body);
+}
+
+.collection-detail-filter strong {
+  font: 500 13px var(--font-mono);
+}
 
 .collection-card.is-skeleton .editorial-skeleton-line.is-collection-title {
   height: 13px;

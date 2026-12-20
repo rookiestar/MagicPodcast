@@ -17,6 +17,8 @@ import {
 import { OriginalEpisodeActions } from "@/components/common/OriginalEpisodeActions";
 import PageLayout from "@/components/layout/PageLayout";
 import PodcastCover from "@/components/podcasts/PodcastCover";
+import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
+import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
 import RichText from "@/components/RichText";
 import RefreshCollectionModal from "@/components/collections/RefreshCollectionModal";
 import { planOriginalEpisodeAccess } from "@/lib/originalEpisodeOpen";
@@ -109,6 +111,9 @@ export default function CollectionDetailContent({
         ?.scrollIntoView?.({ block: "center" });
     }
   }, [selectedItemID, data, filter]);
+
+  // #714：等待期间标题位约 1s 后补说明（hook 需无条件调用）。
+  const detailHintReady = useEditorialLoadingHint(isLoading);
 
   const confirmDelete = () => {
     const ack = requestTypedConfirmation({
@@ -234,10 +239,57 @@ export default function CollectionDetailContent({
       <PageLayout
         rootClassName="editorial-page-shell podcast-library-shell"
         className="collection-page"
+        toolbar={{
+          title: detailHintReady ? (
+            <EditorialLoadingHint>正在读取清单…</EditorialLoadingHint>
+          ) : (
+            "\u00A0"
+          ),
+          breadcrumbs: [{ label: "播客清单", href: "/collections" }],
+          rightContent: (
+            <div className="collection-toolbar-actions" aria-hidden="true">
+              <span className="editorial-quiet-action">刷新清单</span>
+            </div>
+          ),
+          className: "editorial-page-toolbar",
+        }}
       >
-        <div className="collection-empty" aria-live="polite" aria-busy="true">
-          <h3>正在读取清单…</h3>
+        <p className="collection-detail-description" aria-hidden="true">
+          <span className="editorial-skeleton-note is-detail-desc" />
+        </p>
+        <div className="collection-detail-filters" aria-hidden="true">
+          {["全部", "未收录", "已收录"].map((label) => (
+            <span
+              key={label}
+              className="collection-detail-filter is-skeleton"
+            >
+              {label}
+              <strong>—</strong>
+            </span>
+          ))}
         </div>
+        <ol className="collection-item-list is-skeleton" aria-hidden="true">
+          {COLLECTION_ITEM_SKELETON_ROWS.map((width, index) => (
+            <li key={index} className="collection-item is-skeleton">
+              <span className="collection-item-index is-skeleton">{index + 1}</span>
+              <div className="collection-item-cover is-skeleton">
+                <span className="editorial-skeleton-cover" />
+              </div>
+              <div className="collection-item-main">
+                <h3 className="collection-item-title">
+                  <span className="editorial-skeleton-line is-item-title" style={{ width }} />
+                </h3>
+                <p className="collection-item-meta">
+                  <span className="editorial-skeleton-note is-item-meta" />
+                  <span className="editorial-skeleton-note is-item-meta is-second" />
+                </p>
+                <p className="collection-excerpt">
+                  <span className="editorial-skeleton-note is-item-excerpt" />
+                </p>
+              </div>
+            </li>
+          ))}
+        </ol>
       </PageLayout>
     );
   }
@@ -498,3 +550,7 @@ export default function CollectionDetailContent({
 export function parseCollectionID(raw: string | string[] | undefined): number {
   return positiveID(Array.isArray(raw) ? raw[0] : raw) ?? 0;
 }
+
+
+// #714：清单详情骨架行标题宽度序列（有限变化，避免整屏等长）。
+const COLLECTION_ITEM_SKELETON_ROWS = ["58%", "44%", "66%", "38%", "52%", "60%", "46%", "55%"];
