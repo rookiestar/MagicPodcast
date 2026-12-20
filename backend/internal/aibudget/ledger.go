@@ -217,6 +217,28 @@ func (l Ledger) Unknown(ctx context.Context, id string) error {
 	return l.transition(ctx, id, "sent", "unknown")
 }
 
+// A total alone cannot determine cost. Keep the full hold and record only usage.
+func (l Ledger) UnknownWithTotal(ctx context.Context, id string, total int64) error {
+	if total < 0 {
+		return l.Unknown(ctx, id)
+	}
+	receipt, err := json.Marshal(struct {
+		Total int64 `json:"total_tokens"`
+	}{total})
+	if err != nil {
+		return err
+	}
+	r := l.DB.WithContext(ctx).Exec(`UPDATE ai_attempts SET state='unknown',receipt=?
+ WHERE id=? AND state='sent' AND grant_id IN (SELECT id FROM ai_grants WHERE org=? AND project=?)`, string(receipt), id, l.Org, l.Project)
+	if r.Error != nil {
+		return r.Error
+	}
+	if r.RowsAffected != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+
 // Only call on a definitive non-billable rejection.
 func (l Ledger) Rejected(ctx context.Context, id string) error {
 	return l.transition(ctx, id, "sent", "released")

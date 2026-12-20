@@ -44,7 +44,6 @@ export default function EnableDialog({
   useEffect(() => {
     if (!open) return;
     cancelRef.current?.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   useEffect(() => {

@@ -198,7 +198,7 @@ describe("启用 API（#713 T3）", () => {
     });
     // 弹窗保留，错误内联呈现
     expect(screen.getByRole("dialog", { name: /启用本期 API 试点/ })).toBeTruthy();
-    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).getByRole("alert")).toBeTruthy();
     // 勾选保留，可直接修正后重试
     expect(
       (screen.getByLabelText("人物识别 标准") as HTMLInputElement).checked,
@@ -232,6 +232,7 @@ describe("启用 API（#713 T3）", () => {
     clickTrusted(screen.getByRole("button", { name: /启用 \$3 试用/ }));
     await waitFor(() => {
       expect(screen.getByText("已启用本期试点。")).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "更新余额" }));
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     // 高级设置内可见已启用档位（默认折叠，展开核对）

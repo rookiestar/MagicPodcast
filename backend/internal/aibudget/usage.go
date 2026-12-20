@@ -6,7 +6,7 @@ import (
 )
 
 // #712 T2：按功能汇总真实 OpenAI API token 消耗。只统计直接 API 调用：
-// 订阅与其他供应商不经过账本；按同一组织、同一项目的有效已结算回执去重，
+// 订阅与其他供应商不经过账本；按同一组织、同一项目的有效用量回执去重，
 // 尝试主键唯一，重复回执不会重复计数。不保存提示词或原始回复。
 
 type UsageState string
@@ -28,17 +28,24 @@ type UsageSummary struct {
 	State  UsageState
 }
 
-// receiptTokens 从已结算回执中取总 token：输入/输出即总数（缓存读写在
+// receiptTokens 优先读取总数，旧回执使用输入加输出（缓存读写在
 // 输入内、推理在输出内，均只计一次）。缺少总数时该回执不参与相加。
 func receiptTokens(receipt string) (tokens int64, ok bool) {
 	if receipt == "" {
 		return 0, false
 	}
 	var u struct {
+		Total  *int64 `json:"total_tokens"`
 		Input  *int64 `json:"Input"`
 		Output *int64 `json:"Output"`
 	}
-	if json.Unmarshal([]byte(receipt), &u) != nil || u.Input == nil || u.Output == nil {
+	if json.Unmarshal([]byte(receipt), &u) != nil {
+		return 0, false
+	}
+	if u.Total != nil && *u.Total >= 0 {
+		return *u.Total, true
+	}
+	if u.Input == nil || u.Output == nil {
 		return 0, false
 	}
 	if *u.Input < 0 || *u.Output < 0 {
@@ -67,8 +74,6 @@ func (u *usageScan) resolve() UsageState {
 	}
 }
 
-var usageEntries = [...]string{"identity", "synthesis", "episode", "persona"}
-
 // Usage 汇总四个入口的 token 消耗。已发出（在途/结果未知）的请求计入
 // 分母；被拒绝而释放的尝试从未产生消耗，不进入统计。
 func (l Ledger) Usage(ctx context.Context) ([]UsageSummary, error) {
@@ -84,13 +89,13 @@ func (l Ledger) Usage(ctx context.Context) ([]UsageSummary, error) {
  LEFT JOIN ai_routes r ON r.entry=n.entry AND r.org=? AND r.project=?
  LEFT JOIN ai_attempts a ON a.id=r.step
  AND a.grant_id IN (SELECT id FROM ai_grants WHERE org=? AND project=?)`,
-		usageEntries[0], usageEntries[1], usageEntries[2], usageEntries[3],
+		entryNames[0], entryNames[1], entryNames[2], entryNames[3],
 		l.Org, l.Project, l.Org, l.Project).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
 	scans := map[string]*usageScan{}
-	for _, entry := range usageEntries {
+	for _, entry := range entryNames {
 		scans[entry] = &usageScan{}
 	}
 	for _, row := range rows {
@@ -99,10 +104,10 @@ func (l Ledger) Usage(ctx context.Context) ([]UsageSummary, error) {
 			continue
 		}
 		switch derefString(row.State) {
-		case "sent", "unknown":
+		case "sent":
 			// 已发出但尚无回执：计入分母，拉低完整性。
 			scan.attempted++
-		case "settled":
+		case "settled", "unknown":
 			scan.attempted++
 			if tokens, ok := receiptTokens(derefString(row.Receipt)); ok {
 				scan.tokens += tokens
@@ -110,8 +115,8 @@ func (l Ledger) Usage(ctx context.Context) ([]UsageSummary, error) {
 			}
 		}
 	}
-	result := make([]UsageSummary, 0, len(usageEntries))
-	for _, entry := range usageEntries {
+	result := make([]UsageSummary, 0, len(entryNames))
+	for _, entry := range entryNames {
 		scan := scans[entry]
 		result = append(result, UsageSummary{Entry: entry, Tokens: scan.tokens, State: scan.resolve()})
 	}

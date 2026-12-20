@@ -33,6 +33,7 @@ export default function AdvancedSettings({
   onConfirmStop: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const summaryRef = useRef<HTMLElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
 
@@ -54,11 +55,11 @@ export default function AdvancedSettings({
   const pending = grant.Pending;
   const settled = grant.Settled;
   // 预算估算剩余：与服务端一致地展示占用与上限的关系，仅作核对参考。
-  const estimated = Math.max(0, grant.Ceiling - settled - held - pending);
+  const remaining = Math.max(0, TRIAL_LIMIT - grant.PilotUsed);
 
   return (
     <details className={styles.advanced}>
-      <summary>
+      <summary ref={summaryRef}>
         <IconAdjustmentsHorizontal size={19} stroke={1.85} aria-hidden="true" />
         <b>高级设置</b>
         <span className={styles.advancedSub}>费用明细与安全控制</span>
@@ -69,15 +70,15 @@ export default function AdvancedSettings({
           <b>费用明细</b>
           <p className={styles.advancedLine}>
             累计试用占用 {usd(grant.PilotUsed)} / {usd(TRIAL_LIMIT)} ·
-            换期不重置
+            换期不重置 · 距当前上限还剩 {usd(remaining)}
           </p>
           <p className={styles.advancedLine}>
-            已结算 {usd(settled)}　·　待核账 {usd(pending)}　·　处理中{" "}
+            本期已结算 {usd(settled)}　·　待核账 {usd(pending)}　·　处理中{" "}
             {usd(held)}
           </p>
           <p className={styles.advancedNote}>
-            项目预算估算剩余 {usd(estimated)}。登记余额先预留 $2，预算最多
-            $27，再扣除项目已占用金额。实际使用还受 $3 试用上限限制。
+            项目预算估算剩余 {usd(grant.Available)}，另受累计上限和启用状态限制。
+            {grant.PilotUsed > TRIAL_LIMIT && "历史累计占用超过当前上限，已停止新增 API 支出。待核账金额不代表实际扣费。"}
           </p>
         </div>
         <div className={styles.advancedRow}>
@@ -164,6 +165,7 @@ export default function AdvancedSettings({
                 onClick={(event) => {
                   if (!event.isTrusted) return;
                   setConfirming(false);
+                  summaryRef.current?.focus();
                   onConfirmStop();
                 }}
               >

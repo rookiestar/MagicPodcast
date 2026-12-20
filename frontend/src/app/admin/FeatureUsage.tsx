@@ -12,7 +12,10 @@ import styles from "./page.module.css";
 import {
   entryProfiles,
   names,
+  options,
+  profiles as profilesById,
   optionName,
+  listCost,
   thousands,
   usageOrder,
   usd,
@@ -71,13 +74,14 @@ export default function FeatureUsage({
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
+        setRestrictStep(false);
         setDetail(null);
         triggerRef.current?.focus();
       }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [detail]);
+  }, [detail, restrictStep]);
 
   const closeDetail = () => {
     setDetail(null);
@@ -87,46 +91,35 @@ export default function FeatureUsage({
 
   const rowFor = (entry: EntryName) => entries.find((row) => row.Entry === entry);
   const usageFor = (entry: EntryName) => usage.find((row) => row.Entry === entry);
-  // 当前方式：已启用且该功能至少有一个已启用档位 → API 优先；否则订阅。
-  const apiFirst = (entry: EntryName) =>
-    pilotActive &&
-    !(rowFor(entry)?.Restricted ?? false) &&
-    entryProfiles[entry].some(
-      (p) => profiles.includes(p) || profiles.includes(p + "-fast"),
-    );
-
-  // 统计完整性的文字形态：桌面与手机读数共用同一状态处理，
-  // 缺失显示「暂无数据」、部分缺失带「部分统计」标记，不展示虚构数值。
-  const tokensText = (row: UsageRow | undefined) => {
-    if (!row || row.State === "none") return "0";
-    if (row.State === "missing") return "暂无数据";
-    return row.State === "partial"
-      ? `${thousands(row.Tokens)} · 部分统计`
-      : thousands(row.Tokens);
+  const modeFor = (entry: EntryName) => {
+    const relevant = options.filter((id) => entryProfiles[entry].includes(id.replace(/-fast$/, "")));
+    const active = pilotActive && rowFor(entry)?.Restricted === false
+      ? relevant.filter((id) => profiles.includes(id))
+      : [];
+    return {
+      active,
+      label: !active.length
+        ? "Codex 订阅"
+        : active.length === relevant.length ? "API 优先" : "部分档位 API 优先",
+    };
   };
 
-  const tokensCell = (row: UsageRow | undefined) => {
-    if (!row || row.State === "none") return <span className={styles.mono}>0</span>;
-    if (row.State === "missing")
-      return (
-        <span className={styles.usageNone} aria-label="暂无数据">
-          暂无数据
-        </span>
-      );
+  const tokensCell = (row: UsageRow | undefined, mobile = false) => {
+    if (!row || row.State === "missing") return <span className={styles.usageNone}>暂无数据</span>;
     return (
-      <span className={styles.mono}>
-        {thousands(row.Tokens)}
+      <span className={mobile ? undefined : styles.mono}>
+        {thousands(row.Tokens)}{mobile && " tokens"}
         {row.State === "partial" && (
-          <em className={styles.usageBadge} aria-label="部分统计">
-            部分统计
-          </em>
+          <em className={styles.usageBadge}>部分统计</em>
         )}
       </span>
     );
   };
 
   const detailRow = detail ? rowFor(detail) : null;
-  const detailUsage = detail ? usageFor(detail) : null;
+  const detailUsage = detail ? usageFor(detail) : undefined;
+  const mode = detail ? modeFor(detail) : null;
+  const detailSpeeds = speeds.filter((s) => s.Entry === detail);
 
   return (
     <section className={styles.featureUsage} aria-label="功能用量">
@@ -145,7 +138,8 @@ export default function FeatureUsage({
         {usageOrder.map((entry) => {
           const row = rowFor(entry);
           const Icon = entryIcons[entry];
-          const api = apiFirst(entry);
+          const { label, active } = modeFor(entry);
+          const api = active.length > 0;
           return (
             <button
               key={entry}
@@ -156,6 +150,7 @@ export default function FeatureUsage({
               aria-expanded={detail === entry}
               onClick={(event) => {
                 if (!event.isTrusted) return;
+                setRestrictStep(false);
                 setDetail(entry);
               }}
             >
@@ -166,23 +161,18 @@ export default function FeatureUsage({
                 <span className={styles.usageNameText}>
                   <b>{names[entry]}</b>
                   <span className={`${styles.usageChannelMini} ${api ? styles.good : ""}`}>
-                    {api ? "API 优先" : "Codex 订阅"}
+                    {label}
                   </span>
                 </span>
               </span>
               <span className={`${styles.usageChannel} ${api ? styles.good : ""}`}>
-                {api ? "API 优先" : "Codex 订阅"}
+                {label}
               </span>
               <span className={`${styles.right} ${styles.usageTokens}`}>{tokensCell(usageFor(entry))}</span>
               <span className={`${styles.right} ${styles.usageCostCell}`}>
-                <span className={styles.mono}>{usd(row?.Cost ?? 0)}</span>
+                <span className={styles.mono}>{row ? listCost(row.Cost) : "暂无数据"}</span>
                 <span className={styles.usageChannelMini}>
-                  {(() => {
-                    const u = usageFor(entry);
-                    if (!u || u.State === "none") return "0 tokens";
-                    if (u.State === "missing") return "暂无数据";
-                    return `${thousands(u.Tokens)} tokens${u.State === "partial" ? " · 部分统计" : ""}`;
-                  })()}
+                  {tokensCell(usageFor(entry), true)}
                 </span>
               </span>
               <span className={styles.usageArrow}>
@@ -193,8 +183,7 @@ export default function FeatureUsage({
         })}
       </div>
       <p className={styles.usageFoot}>
-        按同一组织与专用项目的有效 API 回执去重累计；订阅与其他供应商不在此列。
-        联网研究使用订阅，精选报告使用 DeepSeek，均不消耗这笔额度。
+        仅统计本项目的 OpenAI API 用量。联网研究与 DeepSeek 精选报告不消耗这笔额度。
       </p>
 
       {detail && (
@@ -214,27 +203,23 @@ export default function FeatureUsage({
             <h2 className={styles.dialogTitle}>{names[detail]}</h2>
             {detailRow && (
               <div className={styles.detailStatus}>
-                <span className={`${styles.usageChannel} ${apiFirst(detail) ? styles.good : ""}`}>
-                  {apiFirst(detail) ? "API 优先" : "Codex 订阅"}
+                <span className={mode?.active.length ? styles.good : undefined}>
+                  {mode?.label}
                 </span>
                 <span className={styles.mono}>API 成本 {usd(detailRow.Cost)}</span>
               </div>
             )}
             <p className={styles.detailLine}>
               API token 消耗　<strong className={styles.mono}>
-                {detailUsage && detailUsage.State !== "none" && detailUsage.State !== "missing"
-                  ? thousands(detailUsage.Tokens)
-                  : detailUsage?.State === "missing"
-                    ? "暂无数据"
-                    : "0"}
+                {!detailUsage || detailUsage.State === "missing" ? "暂无数据" : thousands(detailUsage.Tokens)}
               </strong>
             </p>
             {detailUsage?.State === "partial" && (
               <p className={styles.detailNote}>部分请求尚无回执或回执不完整，标记为部分统计。</p>
             )}
-            {detailUsage?.State === "missing" && (
+            {(!detailUsage || detailUsage.State === "missing") && (
               <p className={styles.detailNote}>
-                有调用记录但无可追溯的 token 回执；自本版本起新增请求会保存必要计数，历史缺失部分无法追溯。
+                缺少完整的 token 回执，无法确认消耗量。新增请求会保存必要计数。
               </p>
             )}
             {detailRow && detailRow.Pending > 0 && (
@@ -242,27 +227,34 @@ export default function FeatureUsage({
                 另有 {usd(detailRow.Pending)} 待核账费用，已计入占用，未计入上方的 API 成本。
               </p>
             )}
-            {speeds
-              .filter((s) => s.Entry === detail)
-              .map((s) => (
-                <p key={[s.Profile, s.Channel, s.Fast, s.Actual].join("-")} className={styles.detailSpeed}>
-                  {optionName(s.Profile)} ·{" "}
-                  {s.Channel === "API" ? "API" : "订阅"} · 请求{s.Fast ? " Fast" : " 标准"} · 实际{" "}
-                  {actualSpeed(s.Actual)} · {s.Attempts} 次
-                </p>
-              ))}
-            {!speeds.some((s) => s.Entry === detail) && (
+            {detailRow && <p className={styles.detailLine}>切换次数 · {detailRow.Switched} 次</p>}
+            {!!mode?.active.length && (
+              <p className={styles.detailNote}>API 档位 · {mode.active.map(optionName).join("、")}</p>
+            )}
+            {detailSpeeds.length ? (
+              <details className={styles.speedDetails}>
+                <summary>档位与速度明细</summary>
+                {detailSpeeds.map((s) => (
+                  <p key={[s.Profile, s.Channel, s.Fast, s.Actual].join("-")} className={styles.detailSpeed}>
+                    {profilesById[s.Profile] ?? "未知档位"} ·{" "}
+                    {s.Channel === "API" ? "API" : "订阅"} · 请求{s.Fast ? " Fast" : " 标准"} · 实际{" "}
+                    {actualSpeed(s.Actual)}
+                    {s.Channel === "API" && ` · ${s.Attempts} 次`}
+                  </p>
+                ))}
+              </details>
+            ) : (
               <p className={styles.detailNote}>暂无实测记录 · 实际速度未知。</p>
             )}
             <p className={styles.detailNote}>
               {detailRow?.Restricted
                 ? "此功能已限制为仅使用订阅；订阅不可用时此功能暂停处理，此页无法解除限制。"
                 : entryProfiles[detail].length > 1
-                  ? "仅已启用的档位可使用 API；后台任务仅使用标准速度。"
-                  : "仅已启用的档位可使用 API，联网研究仍使用订阅。"}
+                  ? "仅已启用的档位可使用 API，联网研究仍使用订阅。"
+                  : "后台任务仅使用标准速度。"}
             </p>
             <p className={styles.detailNote}>
-              统计不含订阅调用次数；成本仅含已结算 API 费用（美元），不含预留与待核账。
+              API 成本仅含已结算费用，未计入预留和待核账金额。
             </p>
             {!restrictStep ? (
               <div className={styles.dialogActions}>
@@ -298,6 +290,7 @@ export default function FeatureUsage({
                 </p>
                 <div className={styles.dialogActions}>
                   <button
+                    ref={cancelRef}
                     type="button"
                     className="editorial-btn"
                     onClick={(event) => {

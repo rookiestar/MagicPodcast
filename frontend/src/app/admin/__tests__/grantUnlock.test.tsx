@@ -97,7 +97,10 @@ describe("用量页锁定态（#710 T1）", () => {
     });
     expect(screen.queryByText("$0.00")).toBeNull();
     // 登记入口在卡片内，标题行不出现更新余额
-    expect(screen.getByRole("button", { name: /登记余额/ })).toBeTruthy();
+    const register = screen.getByRole("button", { name: /登记余额/ });
+    clickTrusted(register);
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(register));
     expect(screen.queryByRole("button", { name: /^更新余额$/ })).toBeNull();
   });
 

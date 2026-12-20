@@ -102,8 +102,8 @@ describe("功能用量列表（#712 T2）", () => {
     const section = usageSection();
     expect(within(section).getByText("126,840")).toBeTruthy();
     expect(within(section).getByText("41,280")).toBeTruthy();
-    // 已结算成本（微美元 → 美元，最多六位小数）
-    expect(within(section).getByText("$0.84366")).toBeTruthy(); // episode 843660
+    // 列表金额保留两位，详情保留完整精度
+    expect(within(section).getByText("$0.84")).toBeTruthy(); // episode 843660
     // persona：确无 API 调用 → 0
     const rows = within(section).getAllByRole("button");
     const persona = rows[3];
@@ -115,7 +115,7 @@ describe("功能用量列表（#712 T2）", () => {
     const section = usageSection();
     // synthesis 夹具为 partial
     expect(within(section).getByText("84,320")).toBeTruthy();
-    expect(within(section).getByText("部分统计")).toBeTruthy();
+    expect(within(section).getAllByText("部分统计")).toHaveLength(2);
   });
 
   it("暂无数据状态展示占位而非虚构数值", async () => {
@@ -137,7 +137,7 @@ describe("功能用量列表（#712 T2）", () => {
     await openWith();
     const section = usageSection();
     // synthesis 夹具为 partial：手机读数（cost 单元格内的 mini 文本）带部分统计
-    expect(within(section).getAllByText(/84,320 tokens · 部分统计/).length).toBeGreaterThanOrEqual(1);
+    expect(within(section).getByText("84,320 tokens")).toHaveTextContent("部分统计");
   });
 
   it("当前方式体现授权：已启用档位的功能显示 API 优先", async () => {
@@ -145,8 +145,8 @@ describe("功能用量列表（#712 T2）", () => {
     const section = usageSection();
     // profiles: quick/quick-fast/identity/synthesis → 四个功能都有已启用档位
     const rows = within(section).getAllByRole("button");
-    for (const row of rows) {
-      expect(within(row).getAllByText("API 优先").length).toBeGreaterThanOrEqual(1);
+    for (const [index, row] of rows.entries()) {
+      expect(within(row).getAllByText([0, 3].includes(index) ? "部分档位 API 优先" : "API 优先").length).toBeGreaterThanOrEqual(1);
     }
   });
 
@@ -171,7 +171,9 @@ describe("功能用量列表（#712 T2）", () => {
     clickTrusted(within(section).getAllByRole("button")[0]);
     const dialog = screen.getByRole("dialog", { name: /单集助手调用详情/ });
     expect(within(dialog).queryByText(/订阅 \d+ 次/)).toBeNull();
-    expect(within(dialog).getByText(/统计不含订阅调用次数/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByText("档位与速度明细"));
+    expect(within(dialog).queryByText(/订阅 · 请求.*次/)).toBeNull();
+    expect(within(dialog).getByText("切换次数 · 1 次")).toBeTruthy();
   });
 });
 
@@ -182,12 +184,12 @@ describe("功能详情（#712 T2）", () => {
     // 单集助手：有待核账 + Fast 实测 + 订阅未知速度
     clickTrusted(within(section).getAllByRole("button")[0]);
     const dialog = screen.getByRole("dialog", { name: /单集助手调用详情/ });
-    expect(within(dialog).getByText(/API 成本 \$0.84/)).toBeTruthy();
+    expect(within(dialog).getByText(/API 成本 \$0.84366/)).toBeTruthy();
     expect(within(dialog).getByText("126,840")).toBeTruthy();
     expect(within(dialog).getByText(/\$0\.21 待核账费用/)).toBeTruthy();
     expect(within(dialog).getByText(/请求 Fast · 实际 Fast/)).toBeTruthy();
     expect(within(dialog).getByText(/订阅 · 请求 标准 · 实际 未知/)).toBeTruthy();
-    expect(within(dialog).getByText(/仅已启用的档位可使用 API；后台任务仅使用标准速度/)).toBeTruthy();
+    expect(within(dialog).getByText(/仅已启用的档位可使用 API，联网研究仍使用订阅/)).toBeTruthy();
     // Escape 关闭并恢复焦点
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -208,7 +210,7 @@ describe("功能详情（#712 T2）", () => {
     clickTrusted(within(section).getAllByRole("button")[0]);
     const dialog = screen.getByRole("dialog", { name: /单集助手调用详情/ });
     expect(
-      within(dialog).getByText(/有调用记录但无可追溯的 token 回执/),
+      within(dialog).getByText(/缺少完整的 token 回执/),
     ).toBeTruthy();
     expect(within(dialog).getByText(/新增请求会保存必要计数/)).toBeTruthy();
   });
@@ -227,4 +229,13 @@ describe("功能详情（#712 T2）", () => {
     ).toBeTruthy();
     expect(within(dialog).getByText(/此页无法解除限制/)).toBeTruthy();
   });
+});
+
+it("接口缺失用量时保留真实成本，不虚构零消耗", async () => {
+  await openWith(grantPayload({ usage: [] }));
+  const row = within(usageSection()).getAllByRole("button")[0];
+  expect(within(row).getByText("$0.84")).toBeTruthy();
+  expect(within(row).getAllByText("暂无数据")).toHaveLength(2);
+  clickTrusted(row);
+  expect(within(screen.getByRole("dialog")).getByText("暂无数据")).toBeTruthy();
 });

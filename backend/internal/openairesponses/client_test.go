@@ -161,3 +161,12 @@ func TestRefusalStillCollectsTerminalUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestTotalOnlyDoesNotAuthorizeSettlement(t *testing.T) {
+	body := strings.Replace(fmt.Sprintf(done, "gpt-6.1-terra", "default", "好"), `"input_tokens":17,"output_tokens":3`, `"total_tokens":20`, 1)
+	out, err := mock(t, 200, body, nil).Run(context.Background(), fixture(), 256, nil)
+	require.ErrorIs(t, err, ErrIncomplete)
+	require.Nil(t, out.Usage)
+	require.NotNil(t, out.TotalTokens)
+	require.EqualValues(t, 20, *out.TotalTokens)
+}
