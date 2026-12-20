@@ -197,6 +197,79 @@ func TestCollectionCollagesReusesVersionAndPreservesSelection(t *testing.T) {
 	require.NotContains(t, collageRequest(reopened, "GET", "/api/v1/collections", "").Body.String(), "原顺序")
 }
 
+func TestCollectionListCompactCoverFields(t *testing.T) {
+	db := collageTestDB(t)
+	sources := []string{"https://covers.example.com/first", "https://covers.example.com/second"}
+	readyID := seedCollageCollection(t, db, "测试清单已制图", sources...)
+	pendingID := seedCollageCollection(t, db, "测试清单待制图", sources...)
+	staleID := seedCollageCollection(t, db, "测试清单封面旧版", sources...)
+	partialID := seedCollageCollection(t, db, "测试清单封面不完整", sources...)
+	emptyID := seedCollageCollection(t, db, "测试清单无封面")
+	service := collection.NewService(db)
+	cache := NewCollectionCollages(service, NewImageHandler(), t.TempDir())
+	image := testCoverJPEG(t, 0)
+	colors := []string{"#e01919", "#e01919"}
+	version := collageSourceVersion(sources)
+	require.NoError(t, cache.save(readyID, version, image, colors, true))
+	require.NoError(t, cache.save(staleID, collageSourceVersion(sources[:1]), image, colors, true))
+	require.NoError(t, cache.save(partialID, version, image, colors, false))
+	// Hold pending work at its current state so the two responses use identical cover data.
+	for _, id := range []uint{pendingID, staleID, partialID} {
+		cache.active[id] = true
+	}
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET("/api/v1/collections", NewCollectionHandler(service).WithCollages(cache).List)
+	legacyRouter := gin.New()
+	legacyRouter.GET("/api/v1/collections", NewCollectionHandler(service).List)
+
+	list := func(handler http.Handler, query string) []map[string]json.RawMessage {
+		t.Helper()
+		response := collageRequest(handler, http.MethodGet, "/api/v1/collections"+query, "")
+		require.Equal(t, http.StatusOK, response.Code)
+		var body struct {
+			Data []map[string]json.RawMessage
+		}
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+		return body.Data
+	}
+
+	legacy := list(router, "")
+	compact := list(router, "?cover_fields=compact")
+	require.Len(t, legacy, 5)
+	require.Len(t, compact, len(legacy))
+	states := map[uint]string{readyID: "ready", pendingID: "pending", staleID: "pending", partialID: "pending", emptyID: "empty"}
+	for index, fullRow := range legacy {
+		var id uint
+		var cover collectionCollageView
+		require.NoError(t, json.Unmarshal(fullRow["id"], &id))
+		require.NoError(t, json.Unmarshal(fullRow["cover_collage"], &cover))
+		require.Equal(t, states[id], cover.State)
+		require.Contains(t, fullRow, "covers")
+		require.Contains(t, fullRow, "cover_item_ids")
+		if id == staleID || id == partialID {
+			require.NotEmpty(t, cover.URL, "pending collage can still display the previous image")
+		}
+		expected := make(map[string]json.RawMessage, len(fullRow))
+		for key, value := range fullRow {
+			if id == readyID && (key == "covers" || key == "cover_item_ids") {
+				continue
+			}
+			expected[key] = value
+		}
+		require.Equal(t, expected, compact[index])
+	}
+	require.Equal(t, legacy, list(router, "?cover_fields=unrecognized"))
+	require.Equal(t, list(legacyRouter, ""), list(legacyRouter, "?cover_fields=compact"))
+
+	readyQuery := "?search=%E5%B7%B2%E5%88%B6%E5%9B%BE"
+	matches := list(router, readyQuery+"&cover_fields=compact")
+	require.Len(t, matches, 1)
+	require.NotContains(t, matches[0], "covers")
+	require.NotContains(t, matches[0], "cover_item_ids")
+	require.Equal(t, list(router, readyQuery)[0]["cover_collage"], matches[0]["cover_collage"])
+}
+
 func TestCollectionCollagesDiscardsLateWorkAndRejectsPrivateSources(t *testing.T) {
 	db := collageTestDB(t)
 	id := seedCollageCollection(t, db, "待更新", "https://covers.example.com/slow", "http://127.0.0.1/private")
