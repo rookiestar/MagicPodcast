@@ -45,9 +45,10 @@ describe("EpisodeListSection", () => {
       <EpisodeListSection {...baseProps} episodesLoading />,
     );
 
-    expect(container.querySelectorAll(".animate-pulse").length).toBeGreaterThan(
-      0,
-    );
+    // #714：骨架静态（无循环脉冲），沿用完成态行列版式。
+    expect(container.querySelectorAll(".podcast-episode-skeleton").length).toBeGreaterThan(0);
+    expect(container.querySelectorAll(".animate-pulse").length).toBe(0);
+    expect(container.querySelector('[aria-hidden="true"]')).toBeTruthy();
   });
 
   it("shows the empty state with a real sync button when the podcast has no episodes", () => {

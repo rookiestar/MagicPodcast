@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
+import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
 import { useRouter } from "next/navigation";
 import PageLayout from "@/components/layout/PageLayout";
 import {
@@ -184,6 +186,7 @@ export default function EpisodeDetailPage() {
       finishQueueAction(current.episode_id);
     }
   };
+  const hintReady = useEditorialLoadingHint(!item && !error);
   return (
     <PageLayout toolbar={false} rootClassName={styles.shell} className={styles.layout} maxWidth={false}>
       {item && item.episode_id === visibleRoute.id && !error ? (
@@ -209,10 +212,28 @@ export default function EpisodeDetailPage() {
             <div role="alert">
               <p>{error}</p>
               <button onClick={() => setRetry((value) => value + 1)}>重试</button>
-              <button onClick={close}>返回列表</button>
+              <button onClick={() => close()}>返回列表</button>
             </div>
           ) : (
-            <p role="status">正在读取单集…</p>
+            <div className="episode-pending-skeleton" aria-busy="true">
+              <span className="editorial-skeleton-line is-ep-title" aria-hidden="true" />
+              <span className="editorial-skeleton-note is-ep-meta" aria-hidden="true" />
+              <div className="editorial-skeleton-line is-ep-tabs" aria-hidden="true">
+                <span className="editorial-skeleton-note is-ep-tab is-current" />
+                <span className="editorial-skeleton-note is-ep-tab" />
+                <span className="editorial-skeleton-note is-ep-tab" />
+              </div>
+              <p className="episode-pending-hint">
+                {hintReady ? (
+                  <EditorialLoadingHint>正在读取单集…</EditorialLoadingHint>
+                ) : (
+                  "\u00A0"
+                )}
+              </p>
+              {[0, 1, 2].map((row) => (
+                <span key={row} className="editorial-skeleton-note is-ep-body" aria-hidden="true" style={{ width: `${88 - row * 14}%` }} />
+              ))}
+            </div>
           )}
         </main>
       )}

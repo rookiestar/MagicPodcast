@@ -64,7 +64,9 @@ export default function PodcastDetailPage() {
     refreshEpisodes,
   } = usePodcastEpisodes({
     podcastId: podcastId ?? 0,
-    enabled: Boolean(podcastId && !podcastLoading),
+    // #714：节目资料与单集列表分开读取（同端点，仅解除串行门），
+    // 先到的部分先可读；请求本身与顺序不变。
+    enabled: Boolean(podcastId),
     pageSize: PAGE_SIZE,
   });
 
@@ -153,7 +155,6 @@ export default function PodcastDetailPage() {
             返回列表
           </Link>
         </nav>
-        {podcastLoading && <p className="type-secondary" role="status">正在加载节目…</p>}
         {searchParams.has("episode_id") && !positiveID(targetEpisodeId) && <p role="alert">单集卡片地址无效，无法定位。</p>}
         <PodcastDetailContent
           onQueueChange={updateEpisodeQueue}

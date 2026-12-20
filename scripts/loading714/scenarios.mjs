@@ -412,54 +412,123 @@ export const SCENARIOS = {
     },
   },
 
-  // ============ P03（#717）：Inbox 与完成历史 ============
+  // ============ P02（#716）：标签 / 清单 / 工作流列表 ============
   ...Object.fromEntries(["390", "1440"].flatMap((vp) => [
-    [`inbox-${vp}`, {
-      path: "/inbox",
+    [`tags-${vp}`, {
+      path: "/tags",
       viewport: vp,
-      delay: [
-        { match: "/api/v1/consumption/queues/inbox", ms: 2200 },
-        { match: "/api/v1/consumption/queues/focus", ms: 2600 },
-        { match: "/api/v1/consumption/queues/someday", ms: 2400 },
-        { match: "/api/v1/consumption/queues/done", ms: 2800 },
-        { match: "/api/v1/consumption/summary", ms: 2000 },
-      ],
-      settleMs: 5200,
-      shotTimes: { early: 300, waiting: 1200, waitingLate: 2100, loaded: 3800 },
-      loadedMark: "firstQueueCardReal",
-      jumpMarks: ["firstQueueCard", "boardTop"],
-      shots: ["early", "waiting", "waitingLate", "loaded"],
+      delay: [{ match: "/api/v1/tags", ms: 2500 }],
+      settleMs: 5000,
+      shotTimes: { early: 300, waiting: 1200, loaded: 3400 },
+      loadedMark: "firstTagRowReal",
+      jumpMarks: ["firstTagRow", "toolbarDescription"],
+      shots: ["early", "waiting", "loaded"],
       marks: {
-        firstQueueCard: {
+        firstTagRow: {
+          selectors: [".tag-grid .tag-card:not(.is-skeleton)", ".tag-grid .tag-card.is-skeleton"],
+        },
+        firstTagRowReal: { selector: ".tag-grid .tag-card:not(.is-skeleton)" },
+        toolbarDescription: {
+          text: true,
+          selectors: [".page-toolbar-mobile-description", ".page-toolbar-description"],
+        },
+        pageTitle: { text: true, selectors: [".page-toolbar-mobile-copy h1", ".page-toolbar h1"] },
+        toolbarActions: { selector: ".tag-toolbar-actions" },
+      },
+    }],
+    [`collections-${vp}`, {
+      path: "/collections",
+      viewport: vp,
+      delay: [{ match: "/api/v1/collections", ms: 2500 }],
+      settleMs: 5000,
+      shotTimes: { early: 300, waiting: 1200, loaded: 3400 },
+      loadedMark: "firstCardReal",
+      jumpMarks: ["firstCard", "headerDescription"],
+      shots: ["early", "waiting", "loaded"],
+      marks: {
+        firstCard: {
           selectors: [
-            "[class*='coverFrame']:not([class*='coverFrameSkeleton'])",
-            "[class*='coverFrameSkeleton']",
+            ".collection-card:not(.is-skeleton) .collection-card-covers",
+            ".collection-card.is-skeleton .collection-card-covers",
           ],
         },
-        firstQueueCardReal: { selector: "[class*='coverFrame']:not([class*='coverFrameSkeleton'])" },
-        boardTop: { selector: "[class*='boardViewport']" },
-        globalHint: { text: true, selectors: ["[class*='queueGlobalHint']"] },
-        zoneNav: { selector: "[class*='mobileQueueNav']", text: true },
+        firstCardReal: { selector: ".collection-card:not(.is-skeleton) .collection-card-covers" },
+        headerDescription: {
+          text: true,
+          selectors: [".page-toolbar-description"],
+        },
+        pageTitle: { text: true, selectors: [".collection-list-header h1"] },
+        searchField: { selector: ".collection-search input" },
+      },
+    }],
+    [`workflows-${vp}`, {
+      path: "/workflows",
+      viewport: vp,
+      delay: [{ match: "/api/v1/workflows", ms: 2500 }],
+      settleMs: 5000,
+      shotTimes: { early: 300, waiting: 1200, loaded: 3400 },
+      loadedMark: "firstRowReal",
+      jumpMarks: ["firstRow", "zoneNav"],
+      shots: ["early", "waiting", "loaded"],
+      marks: {
+        firstRow: {
+          selectors: [
+            ".workflow-rhythm-row:not(.is-skeleton)",
+            ".workflow-rhythm-row.is-skeleton",
+          ],
+        },
+        firstRowReal: { selector: ".workflow-rhythm-row:not(.is-skeleton)" },
+        zoneNav: { selector: "[class*='zoneNav']" },
+        titleMeta: {
+          text: true,
+          selectors: ["[class*='titleMeta']"],
+        },
       },
     }],
   ])),
-  "history-1440": {
-    path: "/inbox/history",
-    viewport: "1440",
-    delay: [{ match: "/api/v1/consumption/completions", ms: 2500 }],
-    settleMs: 5000,
-    shotTimes: { early: 300, waiting: 1200, loaded: 3400 },
-    loadedMark: "firstHistoryRow",
-    jumpMarks: ["historyFirst"],
+
+  // ============ P04（#718）：节目详情与单集阅读 ============
+  ...Object.fromEntries(["390", "1440"].flatMap((vp) => [
+    [`podcast-detail-${vp}`, {
+      path: "/podcasts/1001",
+      viewport: vp,
+      delay: [
+        { match: "/api/v1/podcasts/1001", ms: 2400 },
+        { match: "/api/v1/podcasts/1001/episodes", ms: 2800 },
+      ],
+      settleMs: 5200,
+      shotTimes: { early: 300, waiting: 1200, waitingLate: 2100, loaded: 3800 },
+      loadedMark: "heroTitle",
+      jumpMarks: ["heroTop", "listFirst"],
+      shots: ["early", "waiting", "waitingLate", "loaded"],
+      marks: {
+        heroTitle: { text: true, selectors: [".podcast-reading-hero h1"] },
+        heroTop: { selector: ".podcast-reading-hero" },
+        listFirst: {
+          selectors: [
+            ".podcast-episode-list .podcast-episode-list > *:first-child, .podcast-episode-list > div:first-child",
+            ".podcast-episode-list.is-skeleton > div:first-child",
+          ],
+        },
+        backLink: { text: true, selectors: [".podcast-detail-back a"] },
+      },
+    }],
+  ])),
+  "episode-390": {
+    path: "/episodes/2001",
+    viewport: "390",
+    delay: [
+      { match: "/api/v1/consumption/episodes/2001", ms: 2400 },
+      { match: "/api/v1/episodes/2001", ms: 2400 },
+    ],
+    settleMs: 5200,
+    shotTimes: { early: 300, waiting: 1200, loaded: 3600 },
+    loadedMark: "detailTitleReal",
+    jumpMarks: ["pendingTop"],
     shots: ["early", "waiting", "loaded"],
     marks: {
-      historyFirst: {
-        selectors: [
-          "[class*='historyList'] article, [class*='podcastGroup']",
-          "[class*='loadingRow']",
-        ],
-      },
-      firstHistoryRow: { selector: "[class*='historyList'] article, [class*='podcastGroup']" },
+      detailTitle: { text: true, selectors: ["[class*='episodePage'] h1, [class*='detail'] h1, h1"] },
+      pendingTop: { selector: "[class*='episodePage']" },
     },
   },
 };
