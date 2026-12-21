@@ -2,7 +2,8 @@ import { act, fireEvent, render as renderView, screen, waitFor } from "@testing-
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import EpisodeDetailPage from "../EpisodeDetailPage";
 import { CompletionUndoProvider } from "../CompletionUndoProvider";
-import { navigate } from "@/lib/navigation";
+import { SearchProvider, useSearch } from "@/contexts/SearchContext";
+import { navigate, useLocationHref } from "@/lib/navigation";
 import type { ConsumptionItem } from "@/types/consumption";
 
 const mocks = vi.hoisted(() => ({
@@ -113,6 +114,41 @@ describe("independent episode page", () => {
       expect(panel).toHaveTextContent("单集 42 · notes");
     },
   );
+
+  it("restores the episode behind the drawer after a different episode replaced it", async () => {
+    function Screen({ page }: { page: number }) {
+      const { openSearch, isSearchOpen, closeSearch } = useSearch();
+      return (
+        <>
+          <button onClick={openSearch}>搜索</button>
+          {isSearchOpen && <button onClick={closeSearch}>关闭搜索</button>}
+          <EpisodeDetailPage key={page} />
+        </>
+      );
+    }
+    function App() {
+      const href = useLocationHref();
+      // Simulate Next replacing the page tree on a link and restoring it on back.
+      return <SearchProvider><Screen page={href.startsWith("/episodes/43") ? 43 : 42} /></SearchProvider>;
+    }
+    mocks.getItem.mockResolvedValueOnce(item(42)).mockResolvedValueOnce(item(43));
+    render(<App />);
+    expect(await screen.findByRole("region", { name: "单集内容" })).toHaveTextContent("单集 42 · notes");
+    fireEvent.click(screen.getByRole("button", { name: "搜索" }));
+    await screen.findByRole("button", { name: "关闭搜索" });
+
+    act(() => {
+      window.history.pushState({}, "", "/episodes/43?from=search");
+      window.dispatchEvent(new Event("magicpodcast-navigation"));
+    });
+    expect(await screen.findByRole("region", { name: "单集内容" })).toHaveTextContent("单集 43");
+    act(() => { window.history.back(); });
+    await screen.findByRole("button", { name: "关闭搜索" });
+    expect(await screen.findByRole("region", { name: "单集内容" })).toHaveTextContent("单集 42 · notes");
+    fireEvent.click(screen.getByRole("button", { name: "关闭搜索" }));
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe("/episodes/42?tab=notes"));
+    expect(mocks.getItem.mock.calls.map(([id]) => id)).toEqual([42, 43]);
+  });
 
   it("never fetches a guessed ID for an invalid resource address", async () => {
     window.history.replaceState({}, "", "/episodes/42bad");

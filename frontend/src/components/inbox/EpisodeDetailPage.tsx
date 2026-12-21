@@ -12,9 +12,11 @@ import {
 } from "@/lib/api/consumption";
 import {
   episodeHref,
+  episodeIDFromHref,
   attachEpisodeOrigin,
   closeTo,
   readEpisodeOrigin,
+  readSearchDrawerSource,
   returnToSearchOrigin,
   episodeOriginIsPrevious,
   queueEpisodeReturn,
@@ -26,11 +28,27 @@ import {
   updateQuery,
   useLocationHref,
 } from "@/lib/navigation";
+import { createEpisodeShowNotesStore, type EpisodeShowNotesStore } from "@/lib/episodeShowNotesStore";
 import type { ConsumptionItem, ConsumptionQueue } from "@/types/consumption";
 import ConsumptionDetailPanel from "./ConsumptionDetailPanel";
 import { useCompletionUndo } from "./CompletionUndoProvider";
 import FocusLimitDialog from "./FocusLimitDialog";
 import styles from "./InboxPage.module.css";
+
+// Keep the loaded source for the most recent drawer session in this tab.
+let savedDrawerEpisode: {
+  sourceHref: string;
+  openedAt: number;
+  item: ConsumptionItem;
+  showNotes: EpisodeShowNotesStore;
+} | undefined;
+
+function readSavedDrawerEpisode(source: ReturnType<typeof readSearchDrawerSource>) {
+  return source && savedDrawerEpisode?.sourceHref === source.href &&
+    savedDrawerEpisode.openedAt === source.openedAt &&
+    Date.now() - source.openedAt < 30 * 60 * 1000
+    ? savedDrawerEpisode : undefined;
+}
 
 export default function EpisodeDetailPage() {
   const router = useRouter();
@@ -38,24 +56,26 @@ export default function EpisodeDetailPage() {
   // History can point at the list before Next replaces this page. Keep the
   // last episode tab on screen, but stop its requests and URL updates.
   const episodeHrefNow = href.startsWith("/episodes/") ? href : "";
-  const [lastEpisodeHref, setLastEpisodeHref] = useState(episodeHrefNow);
-  if (episodeHrefNow && episodeHrefNow !== lastEpisodeHref) {
-    setLastEpisodeHref(episodeHrefNow);
-  }
+  const source = readSearchDrawerSource(href);
+  const background = source && episodeIDFromHref(source.href) ? source : undefined;
+  const detailHref = episodeHrefNow || background?.href || "";
+  const [lastEpisodeHref, setLastEpisodeHref] = useState(detailHref);
+  if (detailHref && detailHref !== lastEpisodeHref) setLastEpisodeHref(detailHref);
   const leaving = Boolean(href && !episodeHrefNow);
-  const route = parseEpisodeRoute(episodeHrefNow);
-  const visibleRoute = leaving ? parseEpisodeRoute(lastEpisodeHref) : route;
+  const route = parseEpisodeRoute(detailHref);
+  const visibleRoute = !detailHref ? parseEpisodeRoute(lastEpisodeHref) : route;
   const episodeParams = new URL(
     episodeHrefNow || "/episodes",
     "http://navigation.local",
   ).searchParams;
   const markReadRequested = singleParam(episodeParams, "mark_read") === "1";
-  useEffect(() => attachEpisodeOrigin(route.id), [route.id]);
+  const activeEpisodeID = episodeIDFromHref(episodeHrefNow);
+  useEffect(() => attachEpisodeOrigin(activeEpisodeID), [activeEpisodeID]);
   useEffect(() => { if (episodeHrefNow) normalizeEpisodeQuery(); }, [episodeHrefNow]);
   useEffect(() => {
-    if (!route.id || !markReadRequested) return;
+    if (!activeEpisodeID || !markReadRequested) return;
     let active = true;
-    void consumptionApi.markRead(route.id)
+    void consumptionApi.markRead(activeEpisodeID)
       .catch(() => undefined)
       .finally(() => {
         if (active) updateQuery({ mark_read: null }, true);
@@ -63,9 +83,31 @@ export default function EpisodeDetailPage() {
     return () => {
       active = false;
     };
-  }, [markReadRequested, route.id]);
-  const [item, setItem] = useState<ConsumptionItem | null>(null);
-  const [error, setError] = useState("");
+  }, [markReadRequested, activeEpisodeID]);
+  const cached = readSavedDrawerEpisode(background);
+  const [readingPosition, setReadingPosition] = useState(background);
+  if (background && background.openedAt !== readingPosition?.openedAt) {
+    setReadingPosition(background);
+  } else if (!background && readingPosition && detailHref !== readingPosition.href) {
+    setReadingPosition(undefined);
+  }
+  const [showNotesStore] = useState(() => cached?.showNotes ?? createEpisodeShowNotesStore());
+  const [item, setItem] = useState<ConsumptionItem | null>(() => cached?.item ?? null);
+  const [failure, setFailure] = useState<{ id: number | null; message: string }>();
+  const error = failure?.id === visibleRoute.id ? failure.message : "";
+  const currentItem = item?.episode_id === visibleRoute.id ? item : cached?.item;
+  const backLabel = singleParam(episodeParams, "from") === "search" ||
+    (activeEpisodeID !== null && readEpisodeOrigin(activeEpisodeID)?.href.split(/[?#]/, 1)[0] === "/search")
+    ? "返回搜索结果"
+    : "返回列表";
+
+  useEffect(() => {
+    if (background && currentItem) {
+      savedDrawerEpisode = {
+        sourceHref: background.href, openedAt: background.openedAt, item: currentItem, showNotes: showNotesStore,
+      };
+    }
+  }, [background, currentItem, showNotesStore]);
   const [retry, setRetry] = useState(0);
   const {
     busyEpisodes,
@@ -79,33 +121,34 @@ export default function EpisodeDetailPage() {
   const [focus, setFocus] = useState<{ count: number; limit: number } | null>(
     null,
   );
+  const hasDetail = Boolean(detailHref);
   useEffect(() => {
-    if (!episodeHrefNow) return;
-    if (!route.id) {
-      setError("单集地址无效。");
+    if (!hasDetail) return;
+    const id = route.id;
+    if (!id) {
+      setFailure({ id, message: "单集地址无效。" });
+      return;
+    }
+    if (currentItem) {
+      if (item !== currentItem) setItem(currentItem);
       return;
     }
     let active = true;
-    setError("");
-    consumptionApi
-      .getItem(route.id)
+    setFailure(undefined);
+    consumptionApi.getItem(id)
       .then((value) => {
         if (active) setItem(value);
       })
       .catch((reason: unknown) => {
-        if (active)
-          setError(
-            getConsumptionErrorDetails(reason).status === 404
-              ? "该单集不存在。"
-              : "单集读取失败，请重试。",
-          );
+        if (active) setFailure({
+          id,
+          message: getConsumptionErrorDetails(reason).status === 404
+            ? "该单集不存在。"
+            : "单集读取失败，请重试。",
+        });
       });
-    return () => {
-      active = false;
-    };
-    // Queries only change the view; preserve unsaved inputs and loaded content.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [route.id, retry, Boolean(episodeHrefNow)]);
+    return () => { active = false; };
+  }, [route.id, retry, hasDetail, item, currentItem]);
 
   useEffect(() => subscribeToUndo(async ({ episodeId, restoredItem }) => {
     if (route.id !== episodeId) return;
@@ -186,12 +229,15 @@ export default function EpisodeDetailPage() {
       finishQueueAction(current.episode_id);
     }
   };
-  const hintReady = useEditorialLoadingHint(!item && !error, route.id);
+  const hintReady = useEditorialLoadingHint(!currentItem && !error, route.id);
   return (
     <PageLayout toolbar={false} rootClassName={styles.shell} className={styles.layout} maxWidth={false}>
-      {item && item.episode_id === visibleRoute.id && !error ? (
+      {currentItem && !error ? (
         <ConsumptionDetailPanel
-          item={item}
+          item={currentItem}
+          showNotesCache={showNotesStore}
+          restoreScrollTop={readingPosition?.scrollTop}
+          backLabel={backLabel}
           routeState={visibleRoute}
           leaving={leaving}
           isQueueBusy={busy}
@@ -206,13 +252,13 @@ export default function EpisodeDetailPage() {
           }}
         />
       ) : (
-        <main className={styles.episodePage}>
+        <main className={styles.episodePage} inert={leaving}>
           <h1>单集详情</h1>
           {error ? (
             <div role="alert">
               <p>{error}</p>
               <button onClick={() => setRetry((value) => value + 1)}>重试</button>
-              <button onClick={() => close()}>返回列表</button>
+              <button onClick={close}>{backLabel}</button>
             </div>
           ) : (
             <div className="episode-pending-skeleton" aria-busy="true">

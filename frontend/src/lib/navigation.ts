@@ -11,10 +11,13 @@ const BEFORE = "magicpodcast-before-navigation";
 const STATE = "magicpodcastNavigation";
 export const SEARCH_EXPANSION_KEY = "magicpodcastSearchExpansion";
 
+type SearchDrawerSource = { href: string; openedAt: number; scrollTop: number };
+
 type Entry = {
   index: number;
   href: string;
   previous?: string;
+  searchDrawer?: SearchDrawerSource;
   searchReturn?: { key: string; origin?: EpisodeOrigin };
 };
 const locationHref = () =>
@@ -91,7 +94,7 @@ export function useLocationHref() {
   return useSyncExternalStore(subscribe, locationHref, serverHref);
 }
 
-export function navigate(href: string, options: { replace?: boolean } = {}) {
+export function navigate(href: string, options: { replace?: boolean; searchDrawer?: SearchDrawerSource } = {}) {
   const url = new URL(href, window.location.origin);
   if (url.origin !== window.location.origin)
     throw new Error("Navigation must remain on this site");
@@ -110,6 +113,9 @@ export function navigate(href: string, options: { replace?: boolean } = {}) {
     href: nextHref,
     previous: options.replace ? previous.previous : previous.href,
   };
+  if (url.pathname === "/search") {
+    current.searchDrawer = options.searchDrawer ?? (options.replace ? previous.searchDrawer : undefined);
+  }
   const nextState = historyData(current);
   const inheritedOrigin = window.history.state?.[ORIGIN] as EpisodeOrigin | undefined;
   const nextEpisodeID = episodeIDFromHref(nextHref);
@@ -152,6 +158,22 @@ export function closeTo(href: string) {
     return true;
   }
   return navigate(href, { replace: true });
+}
+
+export function openSearchDrawer() {
+  return navigate("/search", {
+    searchDrawer: {
+      href: locationHref(),
+      openedAt: Date.now(),
+      scrollTop: document.querySelector("[data-detail-scroll]")?.scrollTop ?? 0,
+    },
+  });
+}
+
+export function readSearchDrawerSource(href: string) {
+  if (!/^\/search(?:[?#]|$)/.test(href)) return undefined;
+  const entry: Entry | undefined = window.history.state?.[STATE];
+  return entry?.href === href ? entry.searchDrawer : undefined;
 }
 
 export function readSearchReturnKey(href: string) {
@@ -292,7 +314,7 @@ export type EpisodeOrigin = {
   scrollY: number;
   triggerID: string;
   index: number;
-  search?: { key: string; expansion: unknown };
+  search?: { key: string; expansion: unknown; drawer?: boolean };
   containers?: Array<{ levels: number; top: number; left: number }>;
 };
 const ORIGIN = "magicpodcastEpisodeOrigin";
@@ -315,7 +337,11 @@ export function rememberEpisodeOrigin(episodeID: number, triggerID: string) {
   const origin: EpisodeOrigin = { episodeID, href, scrollY: window.scrollY, triggerID, index: entry.index, containers };
   const searchKey = readSearchReturnKey(href);
   if (searchKey) {
-    origin.search = { key: searchKey, expansion: window.history.state[SEARCH_EXPANSION_KEY] };
+    origin.search = {
+      key: searchKey,
+      expansion: window.history.state[SEARCH_EXPANSION_KEY],
+      drawer: Boolean(readSearchDrawerSource(href)),
+    };
   }
   pendingEpisodeOrigin = origin;
   const sourceEntry = entry.searchReturn
@@ -357,7 +383,14 @@ export function returnToSearchOrigin(origin: EpisodeOrigin) {
       entries(): Array<Pick<NavigationHistoryEntry, "index" | "url">>;
     };
   };
-  if (!navigation?.currentEntry) return false;
+  if (!navigation?.currentEntry) {
+    // The adjacent drawer entry can also be restored on browsers without the Navigation API.
+    if (origin.search.drawer && distance === 1 && entry.previous === origin.href) {
+      closeTo(origin.href);
+      return true;
+    }
+    return false;
+  }
   const sourceIndex = navigation.currentEntry.index - distance;
   const source = navigation.entries().find((item) => item.index === sourceIndex);
   if (source?.url !== new URL(origin.href, window.location.origin).href) return false;
