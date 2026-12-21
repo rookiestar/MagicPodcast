@@ -162,3 +162,4 @@ backend/api_server.pid
 
 __pycache__/
 *.pyc
+backend/expert-eval
