@@ -277,11 +277,11 @@ func TestExpertAPIByPersonAndUnknownField(t *testing.T) {
 	})
 	id := int(created["data"].(map[string]any)["id"].(float64))
 
-	status, payload := doExpertJSON(t, env.router, http.MethodGet, "/api/v1/experts/by-person/3", nil)
+	status, payload := doExpertJSON(t, env.router, http.MethodGet, "/api/v1/experts/by-person/3?episode_id=2", nil)
 	require.Equal(t, http.StatusOK, status)
 	require.EqualValues(t, id, payload["data"].(map[string]any)["expert"].(map[string]any)["id"].(float64))
 
-	status, payload = doExpertJSON(t, env.router, http.MethodGet, "/api/v1/experts/by-person/404", nil)
+	status, payload = doExpertJSON(t, env.router, http.MethodGet, "/api/v1/experts/by-person/404?episode_id=2", nil)
 	require.Equal(t, http.StatusOK, status)
 	require.Nil(t, payload["data"].(map[string]any)["expert"])
 

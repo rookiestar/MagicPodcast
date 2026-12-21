@@ -303,6 +303,18 @@ export default function ExpertDetailPage() {
     [reload],
   );
 
+  // 撤销建档会删除档案本身（后端随之返回 404）：按成功处理并返回列表。
+  const undoCreate = useCallback(async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await expertApi.undo(expertID);
+    } catch {
+      // 档案已随撤销删除：404 属预期结果。
+    }
+    router.push("/experts");
+  }, [expertID, router]);
+
   const loadSplitPreview = useCallback(async () => {
     if (!detail) return;
     const target = dialog.kind === "split" ? dialog.appearances.map((row) => row.id) : [];
@@ -816,7 +828,11 @@ export default function ExpertDetailPage() {
                 type="button"
                 className="editorial-btn editorial-btn--primary"
                 disabled={busy || !undoPreview?.operation}
-                onClick={() => void run(() => expertApi.undo(detail.id), "已撤销")}
+                onClick={() =>
+                  undoPreview?.operation?.kind === "create"
+                    ? void undoCreate()
+                    : void run(() => expertApi.undo(detail.id), "已撤销")
+                }
               >
                 确认撤销
               </button>

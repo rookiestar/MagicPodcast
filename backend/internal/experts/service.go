@@ -42,7 +42,9 @@ type Module interface {
 	PreviewUndo(ctx Ctx, expertID uint) (UndoPreview, error)
 	Undo(ctx Ctx, expertID uint) (ExpertDetail, error)
 	Delete(ctx Ctx, expertID uint) error
-	ExpertForPerson(ctx Ctx, personID uint) (*ExpertRef, error)
+	// ExpertForPerson 按（单集, 人物）精确配对查询持有档案；episodeID=0 时退化为
+	// 仅按人物查询（兼容旧调用方，面板必须传单集以避免跨集误判）。
+	ExpertForPerson(ctx Ctx, personID uint, episodeID uint) (*ExpertRef, error)
 }
 
 // PeopleSource 专家库依赖的人物事实来源。personidentity.Module 天然满足该接口；
@@ -994,9 +996,13 @@ func (s *Service) Delete(ctx Ctx, expertID uint) error {
 	})
 }
 
-// ExpertForPerson 查询持有该人物出场的生效档案（人物面板与单集 @ 使用）。
-func (s *Service) ExpertForPerson(ctx Ctx, personID uint) (*ExpertRef, error) {
+// ExpertForPerson 查询持有该出场（单集, 人物）的生效档案（人物面板与单集 @ 使用）。
+// 人物模块允许同一人物编号跨集复用，因此带 episodeID 时必须按精确配对查询。
+func (s *Service) ExpertForPerson(ctx Ctx, personID uint, episodeID uint) (*ExpertRef, error) {
 	_ = ctx
+	if episodeID > 0 {
+		return s.holderForPair(ctx, episodeID, personID)
+	}
 	var row models.ExpertAppearance
 	err := s.db.Where("person_id = ? AND status = ?", personID, models.ExpertAppearanceActive).
 		Order("updated_at DESC").First(&row).Error

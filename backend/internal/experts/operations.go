@@ -617,6 +617,22 @@ func (s *Service) Undo(ctx context.Context, expertID uint) (ExpertDetail, error)
 			if err := json.Unmarshal([]byte(op.Payload), &payload); err != nil {
 				return fmt.Errorf("experts: decode remove payload: %w", err)
 			}
+			var row models.ExpertAppearance
+			if err := tx.First(&row, payload.AppearanceID).Error; err != nil {
+				return fmt.Errorf("experts: undo remove load: %w", err)
+			}
+			// 撤销前核对配对当前持有者：若（单集,人物）已被其他档案关联，
+			// 恢复将造成双重归属，回滚并要求用户重新核对（ADR 0011 排他约定）。
+			var taken int64
+			if err := tx.Model(&models.ExpertAppearance{}).
+				Where("episode_id = ? AND person_id = ? AND expert_id <> ? AND status = ? AND deleted_at IS NULL",
+					row.EpisodeID, row.PersonID, expertID, models.ExpertAppearanceActive).
+				Count(&taken).Error; err != nil {
+				return fmt.Errorf("experts: undo remove holder check: %w", err)
+			}
+			if taken > 0 {
+				return fmt.Errorf("%w: 该出场已被其他档案关联，撤销移出将造成重复归属，请先处理那笔关联", ErrSourcesChanged)
+			}
 			if err := tx.Model(&models.ExpertAppearance{}).Where("id = ?", payload.AppearanceID).
 				Updates(map[string]any{"status": models.ExpertAppearanceActive, "withdrawn_reason": ""}).Error; err != nil {
 				return fmt.Errorf("experts: undo remove: %w", err)
@@ -632,6 +648,10 @@ func (s *Service) Undo(ctx context.Context, expertID uint) (ExpertDetail, error)
 					Updates(map[string]any{"expert_id": payload.SourceID, "added_via": moved.FromAddedVia})
 				if result.Error != nil {
 					return fmt.Errorf("experts: undo merge move: %w", result.Error)
+				}
+				if result.RowsAffected != 1 {
+					// 出场在合并后被移出/再拆分：撤销无法恢复原状，回滚并要求重新核对。
+					return fmt.Errorf("%w: 合并后的出场已被移动，撤销无法恢复原状，请重新核对", ErrSourcesChanged)
 				}
 			}
 			for _, aliasID := range payload.CopiedAliasIDs {
@@ -661,6 +681,10 @@ func (s *Service) Undo(ctx context.Context, expertID uint) (ExpertDetail, error)
 					Updates(map[string]any{"expert_id": expertID, "added_via": moved.FromAddedVia})
 				if result.Error != nil {
 					return fmt.Errorf("experts: undo split move: %w", result.Error)
+				}
+				if result.RowsAffected != 1 {
+					// 出场在拆分后被移出/再拆分：撤销无法恢复原状，回滚并要求重新核对。
+					return fmt.Errorf("%w: 拆分后的出场已被移动，撤销无法恢复原状，请重新核对", ErrSourcesChanged)
 				}
 			}
 			if payload.CreatedTarget {

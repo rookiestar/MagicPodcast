@@ -275,9 +275,10 @@ export const expertApi = {
     await api.delete(`/api/v1/experts/${id}`);
   },
 
-  byPerson: async (personId: number): Promise<ExpertRef | null> => {
+  byPerson: async (personId: number, episodeId?: number): Promise<ExpertRef | null> => {
     const response = await api.get<ApiResponse<{ expert: ExpertRef | null }>>(
       `/api/v1/experts/by-person/${personId}`,
+      { params: episodeId ? { episode_id: episodeId } : undefined },
     );
     const data = handleResponse(response);
     return data.expert ?? null;

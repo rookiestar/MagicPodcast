@@ -202,7 +202,7 @@ export function useTranscriptPeople(
     let cancelled = false;
     confirmed.forEach((person) => {
       void expertApi
-        .byPerson(person.id)
+        .byPerson(person.id, episodeId)
         .then((ref) => {
           if (!cancelled) {
             setExpertLinks((current) => ({ ...current, [person.id]: ref }));
@@ -1044,7 +1044,7 @@ export function useTranscriptPeople(
                 if (people && episodeId) {
                   const confirmed = people.people.filter((person) => person.status === "confirmed");
                   confirmed.forEach((person) => {
-                    void expertApi.byPerson(person.id).then((ref) => {
+                    void expertApi.byPerson(person.id, episodeId).then((ref) => {
                       setExpertLinks((current) => ({ ...current, [person.id]: ref }));
                     });
                   });

@@ -1,0 +1,17 @@
+{
+  "comment": "#767 @人物问答基线题集（固定题集，可在同批材料重跑）。题数受授权限制（少量）；拒答探针不计入正确率分母。",
+  "runs": [
+    {"id": "q1-quikai-infra", "episode": 61834, "person": 32, "profile": "quick",
+     "question": "这一集里曲凯对 AI Infra 竞争格局的核心判断是什么？", "expect": "grounded"},
+    {"id": "q2-quikai-pmf", "episode": 61875, "person": 32, "profile": "quick",
+     "question": "曲凯怎么看待连续创业者的 PMF 选择？", "expect": "grounded"},
+    {"id": "q3-albert-model", "episode": 61887, "person": 34, "profile": "quick",
+     "question": "Albert 在这一集对模型能力的现状和局限是怎么判断的？", "expect": "grounded"},
+    {"id": "q4-yibo-infra", "episode": 61834, "person": 39, "profile": "quick",
+     "question": "朱亦博在这集里怎么解释基础设施和模型之间的关系？", "expect": "grounded"},
+    {"id": "q5-abstention-remote", "episode": 61834, "person": 32, "profile": "quick",
+     "question": "曲凯在这一集里对远程办公制度说了什么？", "expect": "abstention"},
+    {"id": "q6-untracked-person", "episode": 63021, "person": 35, "profile": "quick",
+     "question": "Albert 对融资节奏有什么建议？", "expect": "grounded"}
+  ]
+}

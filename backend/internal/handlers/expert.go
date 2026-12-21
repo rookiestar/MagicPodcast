@@ -475,7 +475,8 @@ func (h *ExpertHandler) Delete(c *gin.Context) {
 	middleware.SuccessResponseWithMessage(c, "档案已删除；原节目与人物确认保留", gin.H{"deleted": true})
 }
 
-// ByPerson 查询持有该人物出场的档案（人物面板联动）。
+// ByPerson 查询持有该出场（单集, 人物）的档案（人物面板联动）。
+// episode_id 必填：同一人物编号可跨集复用，必须按精确配对判定本集是否已关联。
 func (h *ExpertHandler) ByPerson(c *gin.Context) {
 	if !h.available(c) {
 		return
@@ -485,7 +486,12 @@ func (h *ExpertHandler) ByPerson(c *gin.Context) {
 		middleware.BadRequestResponse(c, "INVALID_EXPERT_REQUEST", "人物 ID 不合法")
 		return
 	}
-	ref, err := h.module.ExpertForPerson(c.Request.Context(), uint(personID))
+	episodeID, err := strconv.ParseUint(c.Query("episode_id"), 10, 64)
+	if err != nil || episodeID == 0 {
+		middleware.BadRequestResponse(c, "INVALID_EXPERT_REQUEST", "缺少 episode_id：必须按（单集, 人物）配对查询")
+		return
+	}
+	ref, err := h.module.ExpertForPerson(c.Request.Context(), uint(personID), uint(episodeID))
 	if err != nil {
 		h.writeError(c, err)
 		return

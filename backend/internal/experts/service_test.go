@@ -17,9 +17,9 @@ import (
 
 // fakePeople 可控的人物事实来源。
 type fakePeople struct {
-	episodes map[uint]personidentity.EpisodePeople
-	speech   map[string][]personidentity.AttributionFact
-	listCalls int
+	episodes    map[uint]personidentity.EpisodePeople
+	speech      map[string][]personidentity.AttributionFact
+	listCalls   int
 	speechCalls int
 }
 
@@ -658,7 +658,7 @@ func TestDeleteExpertKeepsEpisodeData(t *testing.T) {
 	var episode models.Episode
 	require.NoError(t, env.db.First(&episode, episodeID).Error)
 	require.NoError(t, env.db.First(&models.Podcast{}).Error)
-	ref, err := env.svc.ExpertForPerson(context.Background(), 3)
+	ref, err := env.svc.ExpertForPerson(context.Background(), 3, 2)
 	require.NoError(t, err)
 	require.Nil(t, ref, "档案删除后人物不再关联任何专家")
 }
@@ -690,13 +690,13 @@ func TestExpertForPerson(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ref, err := env.svc.ExpertForPerson(context.Background(), 3)
+	ref, err := env.svc.ExpertForPerson(context.Background(), 3, 2)
 	require.NoError(t, err)
 	require.NotNil(t, ref)
 	require.Equal(t, detail.ID, ref.ID)
 	require.Equal(t, "李四", ref.DisplayName)
 
-	ref, err = env.svc.ExpertForPerson(context.Background(), 999)
+	ref, err = env.svc.ExpertForPerson(context.Background(), 999, 2)
 	require.NoError(t, err)
 	require.Nil(t, ref)
 }
@@ -777,4 +777,99 @@ func (e *errorPeople) ListEpisodePeople(_ context.Context, _ uint) (personidenti
 
 func (e *errorPeople) ReliableSpeech(_ context.Context, _, _ uint) ([]personidentity.AttributionFact, error) {
 	return nil, errors.New("boom")
+}
+
+// —— 评审回归（#774 Codex 审查）——
+
+// P1：移出后配对被其他档案接管时，撤销移出必须回滚并报来源变化，不得造成双重归属。
+func TestUndoRemoveConflictsWhenPairTakenByOther(t *testing.T) {
+	env := setup(t)
+	known := personView(3, "李四", personidentity.StatusConfirmed, 1, 0)
+	env.seedEpisode(t, 2, "artifact-1", known)
+	first, err := env.svc.Create(context.Background(), CreateRequest{
+		DisplayName: "李四甲",
+		Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}},
+	})
+	require.NoError(t, err)
+	_, err = env.svc.RemoveAppearance(context.Background(), first.ID, first.Appearances[0].ID, "误移出")
+	require.NoError(t, err)
+
+	// 另一档案接管同一配对。
+	_, err = env.svc.Create(context.Background(), CreateRequest{
+		DisplayName: "李四乙",
+		Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}},
+	})
+	require.NoError(t, err)
+
+	_, err = env.svc.Undo(context.Background(), first.ID)
+	require.ErrorIs(t, err, ErrSourcesChanged)
+	// 原状保持：甲档案仍无出场，乙档案持有配对，操作未被标记撤销。
+	detail, err := env.svc.Get(context.Background(), first.ID)
+	require.NoError(t, err)
+	require.Empty(t, detail.Appearances)
+	preview, err := env.svc.PreviewUndo(context.Background(), first.ID)
+	require.NoError(t, err)
+	require.NotNil(t, preview.Operation, "撤销失败后操作仍可重试")
+}
+
+// P2：撤销拆分时目标出场已被移动，必须回滚并报来源变化，不得静默空转。
+func TestUndoSplitFailsWhenTargetAppearanceMoved(t *testing.T) {
+	env := setup(t)
+	known := personView(3, "李四", personidentity.StatusConfirmed, 1, 0)
+	known2 := personView(8, "李四", personidentity.StatusConfirmed, 2, 0)
+	env.seedEpisode(t, 2, "artifact-1", known)
+	env.seedEpisode(t, 3, "artifact-2", known2)
+	source, err := env.svc.Create(context.Background(), CreateRequest{
+		DisplayName: "李四",
+		Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}, {EpisodeID: 3, PersonID: 8}},
+	})
+	require.NoError(t, err)
+	var episode3ID uint
+	for _, view := range source.Appearances {
+		if view.EpisodeID == 3 {
+			episode3ID = view.ID
+		}
+	}
+	_, err = env.svc.Split(context.Background(), source.ID, SplitRequest{
+		AppearanceIDs: []uint{episode3ID},
+		NewExpert:     &CreateRequest{DisplayName: "李四（同名）"},
+	})
+	require.NoError(t, err)
+	list, err := env.svc.List(context.Background(), ListQuery{Query: "同名"})
+	require.NoError(t, err)
+	targetID := list.Items[0].ID
+	target, err := env.svc.Get(context.Background(), targetID)
+	require.NoError(t, err)
+	// 拆分目标上的出场被移出 → 撤销拆分无法恢复原状。
+	_, err = env.svc.RemoveAppearance(context.Background(), targetID, target.Appearances[0].ID, "验收")
+	require.NoError(t, err)
+	_, err = env.svc.Undo(context.Background(), source.ID)
+	require.ErrorIs(t, err, ErrSourcesChanged)
+	// 原状保持：来源仍无该出场，撤销未标记完成。
+	preview, err := env.svc.PreviewUndo(context.Background(), source.ID)
+	require.NoError(t, err)
+	require.NotNil(t, preview.Operation)
+}
+
+// P2：ExpertForPerson 带单集时按精确配对；跨集不误判。
+func TestExpertForPersonPairPrecise(t *testing.T) {
+	env := setup(t)
+	known := personView(3, "李四", personidentity.StatusConfirmed, 1, 0)
+	known2 := personView(8, "李四", personidentity.StatusConfirmed, 2, 0)
+	env.seedEpisode(t, 2, "artifact-1", known)
+	env.seedEpisode(t, 3, "artifact-2", known2)
+	detail, err := env.svc.Create(context.Background(), CreateRequest{
+		DisplayName: "李四",
+		Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}},
+	})
+	require.NoError(t, err)
+
+	// 本集配对已关联 → 返回档案；同一人物在未关联的单集 → nil。
+	ref, err := env.svc.ExpertForPerson(context.Background(), 3, 2)
+	require.NoError(t, err)
+	require.NotNil(t, ref)
+	require.Equal(t, detail.ID, ref.ID)
+	ref, err = env.svc.ExpertForPerson(context.Background(), 3, 3)
+	require.NoError(t, err)
+	require.Nil(t, ref, "同一人物在未关联单集不应视为已关联")
 }
