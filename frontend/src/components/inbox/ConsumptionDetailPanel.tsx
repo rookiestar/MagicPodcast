@@ -34,7 +34,7 @@ import {
   originalEpisodeAccessText,
   planOriginalEpisodeAccess,
 } from "@/lib/originalEpisodeOpen";
-import { createEpisodeShowNotesStore } from "@/lib/episodeShowNotesStore";
+import { createEpisodeShowNotesStore, type EpisodeShowNotesStore } from "@/lib/episodeShowNotesStore";
 import { pickTagCreationColor } from "@/lib/tagInputState";
 import type { Tag } from "@/types";
 import type { EpisodeCopilotProfileID } from "@/types/episodeCopilot";
@@ -70,6 +70,9 @@ interface ConsumptionDetailPanelProps {
   onRetryRead?: () => void;
   routeState?: EpisodeRoute;
   leaving?: boolean;
+  showNotesCache?: EpisodeShowNotesStore;
+  restoreScrollTop?: number;
+  backLabel?: string;
   item: ConsumptionItem;
   isQueueBusy: boolean;
   queueMoveFailure?: ReactNode;
@@ -718,6 +721,9 @@ export default function ConsumptionDetailPanel({
   onOpenSourceEpisode,
   routeState,
   leaving,
+  showNotesCache,
+  restoreScrollTop,
+  backLabel = "返回列表",
   readFailure,
   onRetryRead,
 }: ConsumptionDetailPanelProps) {
@@ -789,13 +795,18 @@ export default function ConsumptionDetailPanel({
     [item.original_url],
   );
   const showNotesStore = useMemo(
-    () => createEpisodeShowNotesStore(episodeApi.getShowNotes),
-    [],
+    () => showNotesCache ?? createEpisodeShowNotesStore(episodeApi.getShowNotes),
+    [showNotesCache],
   );
 
   const loadShowNotes = useCallback(async () => {
     const episodeId = item.episode_id;
     const requestSequence = ++showNotesRequestSequence.current;
+    const cached = showNotesStore.get(episodeId);
+    if (cached) {
+      setLoadedShowNotes({ episodeId, status: "success", document: cached });
+      return;
+    }
     setLoadedShowNotes({ episodeId, status: "loading" });
     try {
       const document = await showNotesStore.load(episodeId);
@@ -850,6 +861,31 @@ export default function ConsumptionDetailPanel({
       showNotesRequestSequence.current += 1;
     };
   }, [loadShowNotes]);
+
+  useLayoutEffect(() => {
+    const scroller = detailScrollRef.current;
+    if (!scroller || !restoreScrollTop) return;
+    const restore = () => {
+      scroller.scrollTop = restoreScrollTop;
+      return Math.abs(scroller.scrollTop - restoreScrollTop) < 2;
+    };
+    if (restore()) return;
+    // The active tab may not have rendered enough content to reach the saved position.
+    const observer = new ResizeObserver(() => {
+      if (restore()) observer.disconnect();
+    });
+    for (const child of scroller.children) observer.observe(child);
+    const stop = () => observer.disconnect();
+    scroller.addEventListener("wheel", stop, { passive: true });
+    scroller.addEventListener("pointerdown", stop);
+    scroller.addEventListener("keydown", stop);
+    return () => {
+      stop();
+      scroller.removeEventListener("wheel", stop);
+      scroller.removeEventListener("pointerdown", stop);
+      scroller.removeEventListener("keydown", stop);
+    };
+  }, [restoreScrollTop, activeTab, item.episode_id]);
 
   useEffect(() => {
     if (routeState) return;
@@ -1115,11 +1151,11 @@ export default function ConsumptionDetailPanel({
           type="button"
           className={`editorial-quiet-action editorial-back-link ${styles.detailBack}`}
           onClick={onClose}
-          aria-label="返回列表"
-          title="返回列表"
+          aria-label={backLabel}
+          title={backLabel}
         >
           <IconArrowLeft size={20} stroke={1.8} aria-hidden="true" />
-          <span>返回列表</span>
+          <span>{backLabel}</span>
         </button>
         {isMobileViewport && (
           <div className={styles.detailTools} role="group" aria-label="单集操作">
