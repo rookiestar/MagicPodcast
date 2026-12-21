@@ -45,6 +45,15 @@ type Module interface {
 	// ExpertForPerson 按（单集, 人物）精确配对查询持有档案；episodeID=0 时退化为
 	// 仅按人物查询（兼容旧调用方，面板必须传单集以避免跨集误判）。
 	ExpertForPerson(ctx Ctx, personID uint, episodeID uint) (*ExpertRef, error)
+	// Timeline 观点与履历时间线（失效引文即时退出）。
+	Timeline(ctx Ctx, expertID uint) (TimelineDetail, error)
+	// ExtractStatements 整理一次出场的观点（幂等；失败可重试；额度暂停可恢复）。
+	ExtractStatements(ctx Ctx, expertID, episodeID uint) (ExpertDetail, error)
+	// RebuildStatements 从有效来源重建（只重算受影响；用户撤销不复活）。
+	RebuildStatements(ctx Ctx, expertID uint) (TimelineDetail, error)
+	// WithdrawStatement / RestoreStatement 用户对单条观点的撤销与恢复。
+	WithdrawStatement(ctx Ctx, expertID, statementID uint, reason string) (TimelineDetail, error)
+	RestoreStatement(ctx Ctx, expertID, statementID uint) (TimelineDetail, error)
 }
 
 // PeopleSource 专家库依赖的人物事实来源。personidentity.Module 天然满足该接口；
@@ -56,9 +65,17 @@ type PeopleSource interface {
 
 // Service 专家库服务。
 type Service struct {
-	db     *gorm.DB
-	people PeopleSource
-	now    func() time.Time
+	db        *gorm.DB
+	people    PeopleSource
+	now       func() time.Time
+	extractor StatementExtractor
+}
+
+// WithStatementExtractor 注入观点整理实现（trial+codexruntime 真实实现；测试用替身）。
+// 未注入时整理接口返回 ErrExtractionUnavailable，其余功能不受影响。
+func (s *Service) WithStatementExtractor(extractor StatementExtractor) *Service {
+	s.extractor = extractor
+	return s
 }
 
 // NewService 构建服务。people 为人物模块，出场校验与发言样本均经它核对。

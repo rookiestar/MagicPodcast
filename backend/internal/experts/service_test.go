@@ -70,6 +70,7 @@ func setup(t *testing.T) *testEnv {
 	require.NoError(t, db.AutoMigrate(
 		&models.Podcast{}, &models.Episode{},
 		&models.Expert{}, &models.ExpertAlias{}, &models.ExpertAppearance{}, &models.ExpertOperation{},
+		&models.ExpertStatement{}, &models.ExpertCareerEvent{}, &models.ExpertExtraction{},
 	))
 	people := &fakePeople{
 		episodes: map[uint]personidentity.EpisodePeople{},

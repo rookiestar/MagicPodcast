@@ -284,3 +284,113 @@ export const expertApi = {
     return data.expert ?? null;
   },
 };
+
+/** 观点时间线（#769）。 */
+export interface ExpertStatementView {
+  id: number;
+  expert_id: number;
+  episode_id: number;
+  person_id: number;
+  source_version: string;
+  topic: string;
+  kind: string;
+  statement: string;
+  conditions: string;
+  quote: string;
+  fragment_orders: number[];
+  start_ms: number;
+  published_at: string;
+  status: string;
+  withdrawn_reason?: string;
+  extraction_version: string;
+  valid: boolean;
+  relation_label?: string;
+}
+
+export interface ExpertTopicTimeline {
+  topic: string;
+  statements: ExpertStatementView[];
+}
+
+export interface ExpertCareerView {
+  id: number;
+  title: string;
+  org: string;
+  period_start: string;
+  period_end: string;
+  precision: string;
+  source_note: string;
+  episode_id: number;
+  status: string;
+}
+
+export interface ExpertExtractionView {
+  expert_id: number;
+  episode_id: number;
+  person_id: number;
+  person_name: string;
+  episode_title: string;
+  podcast_title: string;
+  source_version: string;
+  status: string;
+  attempts: number;
+  last_error?: string;
+  stale: boolean;
+  statement_count: number;
+}
+
+export interface ExpertTimelineDetail {
+  expert_id: number;
+  topics: ExpertTopicTimeline[];
+  career: ExpertCareerView[];
+  extractions: ExpertExtractionView[];
+  needs_recompute: number;
+}
+
+/** 观点类别展示标签。 */
+export const EXPERT_STATEMENT_KINDS: Record<string, string> = {
+  viewpoint: "观点",
+  condition: "条件",
+  negation: "否定",
+  hypothesis: "假设",
+  question: "提问",
+  paraphrase: "转述",
+  quote: "引用",
+};
+
+export const timelineApi = {
+  get: async (id: number): Promise<ExpertTimelineDetail> => {
+    const response = await api.get<ApiResponse<ExpertTimelineDetail>>(`/api/v1/experts/${id}/timeline`, {
+      headers: { "Cache-Control": "no-cache" },
+    });
+    return handleResponse(response);
+  },
+
+  extract: async (id: number, episodeId: number): Promise<ExpertDetail> => {
+    const response = await api.post<ApiResponse<ExpertDetail>>(`/api/v1/experts/${id}/extract`, {
+      episode_id: episodeId,
+    });
+    return handleResponse(response);
+  },
+
+  rebuild: async (id: number): Promise<ExpertTimelineDetail> => {
+    const response = await api.post<ApiResponse<ExpertTimelineDetail>>(`/api/v1/experts/${id}/rebuild`, {});
+    return handleResponse(response);
+  },
+
+  withdraw: async (id: number, statementId: number, reason = ""): Promise<ExpertTimelineDetail> => {
+    const response = await api.post<ApiResponse<ExpertTimelineDetail>>(
+      `/api/v1/experts/${id}/statements/${statementId}/withdraw`,
+      { reason },
+    );
+    return handleResponse(response);
+  },
+
+  restore: async (id: number, statementId: number): Promise<ExpertTimelineDetail> => {
+    const response = await api.post<ApiResponse<ExpertTimelineDetail>>(
+      `/api/v1/experts/${id}/statements/${statementId}/restore`,
+      {},
+    );
+    return handleResponse(response);
+  },
+};

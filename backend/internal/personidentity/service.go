@@ -23,6 +23,34 @@ type Service struct {
 	reader    processing.ArtifactReader
 	suggester CandidateSuggester
 	search    contentsearch.Module
+	observers []FactsObserver
+}
+
+// FactsObserver 接收人物事实变化通知（发言归属改判/确认/换版/删除后触发）。
+// 观察者不得阻塞用户操作；实现应自行限流与容错（专家库据此标记重算）。
+type FactsObserver interface {
+	PersonFactsChanged(episodeID uint)
+}
+
+// WithFactsObserver 注册事实变化观察者（提交后尽力通知，失败仅忽略）。
+func (s *Service) WithFactsObserver(observer FactsObserver) *Service {
+	if observer != nil {
+		s.observers = append(s.observers, observer)
+	}
+	return s
+}
+
+// notifyFactsChanged 提交后调用；观察者失败不影响人物操作结果。
+func (s *Service) notifyFactsChanged(episodeID uint) {
+	if len(s.observers) == 0 || episodeID == 0 {
+		return
+	}
+	for _, observer := range s.observers {
+		func() {
+			defer func() { _ = recover() }()
+			observer.PersonFactsChanged(episodeID)
+		}()
+	}
 }
 
 func NewService(db *gorm.DB, suggester CandidateSuggester, searchers ...contentsearch.Module) (*Service, error) {
@@ -412,6 +440,7 @@ func (s *Service) CorrectName(ctx context.Context, episodeID uint, correction Na
 	if err != nil {
 		return EpisodePeople{}, err
 	}
+	s.notifyFactsChanged(episodeID)
 	return s.ListEpisodePeople(ctx, episodeID)
 }
 
@@ -543,6 +572,7 @@ func (s *Service) CorrectAttribution(ctx context.Context, episodeID uint, correc
 	if err != nil {
 		return EpisodePeople{}, err
 	}
+	s.notifyFactsChanged(episodeID)
 	return s.ListEpisodePeople(ctx, episodeID)
 }
 
@@ -553,21 +583,28 @@ func (s *Service) IndexPublishedTranscript(
 	showNotes string,
 	segments []processing.TranscriptSegment,
 ) error {
-
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		src := EpisodeSources{EpisodeID: episodeID, SourceKind: SourceTranscript, SourceVersion: sourceVersion, Segments: SegmentsFromTranscript(segments)}
 		if err := s.applyMatches(ctx, tx, src, nil); err != nil {
 			return err
 		}
 		return s.reindexSearchTransaction(ctx, tx, episodeID)
 	})
+	if err == nil {
+		s.notifyFactsChanged(episodeID)
+	}
+	return err
 }
 
 func (s *Service) RemoveIndexedEpisode(ctx context.Context, episodeID uint) error {
 	if s.search == nil || episodeID == 0 {
 		return nil
 	}
-	return s.search.RemoveEpisode(ctx, episodeID)
+	if err := s.search.RemoveEpisode(ctx, episodeID); err != nil {
+		return err
+	}
+	s.notifyFactsChanged(episodeID)
+	return nil
 }
 
 // Identity facts and their search copies share SQLite, so publish them in one

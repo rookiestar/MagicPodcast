@@ -242,6 +242,9 @@ func (s *Service) Review(ctx context.Context, episodeID uint, request ReviewRequ
 	if err != nil {
 		return EpisodePeople{}, err
 	}
+	if apply {
+		s.notifyFactsChanged(episodeID)
+	}
 	return s.ListEpisodePeople(ctx, episodeID)
 }
 func validateReview(matches, stored []ReviewMatch, src EpisodeSources) error {
@@ -498,5 +501,6 @@ func (s *Service) ApplyManual(ctx context.Context, episodeID uint, request Manua
 	if err != nil {
 		return EpisodePeople{}, err
 	}
+	s.notifyFactsChanged(episodeID)
 	return s.ListEpisodePeople(ctx, episodeID)
 }

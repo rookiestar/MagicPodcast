@@ -343,6 +343,14 @@ func main() {
 		if err != nil {
 			logger.Fatalf("Failed to initialize expert library: %v", err)
 		}
+		// 观点整理走 identity 档位（用量计入 identity 条目）；人物事实变化回调解发重算标记。
+		expertLibrary = expertLibrary.
+			WithStatementExtractor(&experts.TrialExtractor{
+				Trial:    trial,
+				Runtime:  runtimeHost,
+				WorkRoot: cfg.Processing.Runtime.WorkRoot,
+			})
+		personIdentity.WithFactsObserver(expertLibrary)
 		routerOptions = append(
 			routerOptions,
 			router.WithProcessingModule(

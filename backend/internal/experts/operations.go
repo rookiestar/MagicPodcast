@@ -23,10 +23,10 @@ func recordOperation(tx *gorm.DB, expertID uint, kind, summary, payload string) 
 
 // opMovedAppearance 合并/拆分移动过的出场行。
 type opMovedAppearance struct {
-	ID            uint   `json:"id"`
-	FromAddedVia  string `json:"from_added_via"`
-	EpisodeID     uint   `json:"episode_id"`
-	PersonID      uint   `json:"person_id"`
+	ID           uint   `json:"id"`
+	FromAddedVia string `json:"from_added_via"`
+	EpisodeID    uint   `json:"episode_id"`
+	PersonID     uint   `json:"person_id"`
 }
 
 type opPayloadMerge struct {
@@ -103,12 +103,12 @@ func (s *Service) PreviewMerge(ctx context.Context, targetID, sourceID uint) (Me
 		return MergePreview{}, err
 	}
 	preview := MergePreview{
-		Target: ExpertRef{ID: targetModel.ID, DisplayName: targetModel.DisplayName, Affiliation: targetModel.Affiliation},
-		Source: ExpertRef{ID: sourceModel.ID, DisplayName: sourceModel.DisplayName, Affiliation: sourceModel.Affiliation},
+		Target:       ExpertRef{ID: targetModel.ID, DisplayName: targetModel.DisplayName, Affiliation: targetModel.Affiliation},
+		Source:       ExpertRef{ID: sourceModel.ID, DisplayName: sourceModel.DisplayName, Affiliation: sourceModel.Affiliation},
 		NameConflict: sourceModel.DisplayName != targetModel.DisplayName,
-		Move:        []SeedPreview{},
-		Duplicated:  []SeedPreview{},
-		Aliases:     []string{},
+		Move:         []SeedPreview{},
+		Duplicated:   []SeedPreview{},
+		Aliases:      []string{},
 	}
 	for _, row := range previews {
 		if targetPairs[pairKey(row.EpisodeID, row.PersonID)] {
@@ -228,8 +228,8 @@ func (s *Service) Merge(ctx context.Context, targetID, sourceID uint) (ExpertDet
 			}
 			original := row.AddedVia
 			if err := tx.Model(&models.ExpertAppearance{}).Where("id = ?", row.ID).Updates(map[string]any{
-				"expert_id":  targetID,
-				"added_via":  "merge",
+				"expert_id": targetID,
+				"added_via": "merge",
 			}).Error; err != nil {
 				return fmt.Errorf("experts: move appearance: %w", err)
 			}
@@ -753,6 +753,28 @@ func (s *Service) Undo(ctx context.Context, expertID uint) (ExpertDetail, error)
 			}
 			if err := tx.Model(&models.Expert{}).Where("id = ?", expertID).Update("status", payload.Before).Error; err != nil {
 				return fmt.Errorf("experts: undo status: %w", err)
+			}
+		case models.ExpertOperationWithdrawStatement:
+			var payload struct {
+				StatementID uint `json:"statement_id"`
+			}
+			if err := json.Unmarshal([]byte(op.Payload), &payload); err != nil {
+				return fmt.Errorf("experts: decode withdraw payload: %w", err)
+			}
+			if err := tx.Model(&models.ExpertStatement{}).Where("id = ?", payload.StatementID).
+				Updates(map[string]any{"status": models.ExpertStatementActive, "withdrawn_reason": ""}).Error; err != nil {
+				return fmt.Errorf("experts: undo withdraw statement: %w", err)
+			}
+		case models.ExpertOperationRestoreStatement:
+			var payload struct {
+				StatementID uint `json:"statement_id"`
+			}
+			if err := json.Unmarshal([]byte(op.Payload), &payload); err != nil {
+				return fmt.Errorf("experts: decode restore payload: %w", err)
+			}
+			if err := tx.Model(&models.ExpertStatement{}).Where("id = ?", payload.StatementID).
+				Updates(map[string]any{"status": models.ExpertStatementWithdrawn, "withdrawn_reason": "撤销恢复操作"}).Error; err != nil {
+				return fmt.Errorf("experts: undo restore statement: %w", err)
 			}
 		default:
 			return fmt.Errorf("%w: 该变更不支持撤销", ErrInvalidExpertRequest)

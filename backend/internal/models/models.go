@@ -41,6 +41,10 @@ var AllModels = []interface{}{
 	ExpertAlias{},
 	ExpertAppearance{},
 	ExpertOperation{},
+	// ExpertStatement / ExpertCareerEvent / ExpertExtraction 由版本化迁移 49 创建（#766 #769）。
+	ExpertStatement{},
+	ExpertCareerEvent{},
+	ExpertExtraction{},
 	ImportTask{},
 	PodcastHistorySyncTask{},
 	// SyncBatchTask 由版本化迁移 42 创建（#603）；AutoMigrate 基线同步纳入。
