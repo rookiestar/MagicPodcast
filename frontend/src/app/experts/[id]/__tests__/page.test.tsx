@@ -1,0 +1,281 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ExpertAppearanceView, ExpertDetail } from "@/lib/api/expert";
+
+const getMock = vi.hoisted(() => vi.fn());
+const updateMock = vi.hoisted(() => vi.fn());
+const setStatusMock = vi.hoisted(() => vi.fn());
+const removeAppearanceMock = vi.hoisted(() => vi.fn());
+const mergePreviewMock = vi.hoisted(() => vi.fn());
+const mergeMock = vi.hoisted(() => vi.fn());
+const splitPreviewMock = vi.hoisted(() => vi.fn());
+const splitMock = vi.hoisted(() => vi.fn());
+const operationsMock = vi.hoisted(() => vi.fn());
+const undoPreviewMock = vi.hoisted(() => vi.fn());
+const undoMock = vi.hoisted(() => vi.fn());
+const deleteMock = vi.hoisted(() => vi.fn());
+const listMock = vi.hoisted(() => vi.fn());
+const pushMock = vi.hoisted(() => vi.fn());
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: pushMock, back: vi.fn(), replace: vi.fn() }),
+  usePathname: () => "/experts/1",
+  useParams: () => ({ id: "1" }),
+}));
+
+vi.mock("@/components/layout/PageLayout", () => ({
+  default: ({ children }: any) => <div>{children}</div>,
+}));
+
+vi.mock("@/lib/api/expert", () => ({
+  expertApi: {
+    get: getMock,
+    update: updateMock,
+    setStatus: setStatusMock,
+    removeAppearance: removeAppearanceMock,
+    mergePreview: mergePreviewMock,
+    merge: mergeMock,
+    splitPreview: splitPreviewMock,
+    split: splitMock,
+    operations: operationsMock,
+    undoPreview: undoPreviewMock,
+    undo: undoMock,
+    delete: deleteMock,
+    list: listMock,
+    previewSeeds: vi.fn(),
+    create: vi.fn(),
+    addAppearances: vi.fn(),
+    byPerson: vi.fn(),
+  },
+}));
+
+import ExpertDetailPage from "../page";
+
+function appearance(overrides: Partial<ExpertAppearanceView> = {}): ExpertAppearanceView {
+  return {
+    id: 11,
+    expert_id: 1,
+    episode_id: 2,
+    person_id: 3,
+    person_name: "李四",
+    role: "guest",
+    basis: "user_confirmed",
+    status: "active",
+    added_via: "single_episode",
+    source_version: "artifact-5",
+    episode_title: "第十期：增长从哪里来",
+    podcast_id: 7,
+    podcast_title: "甲播客",
+    published_at: "2026-12-01",
+    validity: "valid",
+    valid: true,
+    confirmed_speech: 2,
+    pending_speech: 0,
+    samples: [
+      {
+        fragment_order: 12,
+        start_ms: 1020000,
+        text: "我认为验证需求之前不要急着扩招。",
+        source_version: "artifact-5",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function detail(overrides: Partial<ExpertDetail> = {}): ExpertDetail {
+  return {
+    id: 1,
+    display_name: "李四",
+    affiliation: "甲公司",
+    disambiguation_note: "常谈增长话题",
+    aliases: ["老李"],
+    status: "active",
+    appearances: [appearance()],
+    stats: { episode_count: 1, valid_count: 1, needs_review_count: 0 },
+    created_at: "2026-12-20T00:00:00Z",
+    updated_at: "2026-12-20T00:00:00Z",
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  getMock.mockResolvedValue(detail());
+  window.history.replaceState({}, "", "/experts/1");
+});
+
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+describe("expert detail page (#768)", () => {
+  it("renders profile info, stats and appearance with jump links", async () => {
+    render(<ExpertDetailPage />);
+    await settle();
+
+    expect(screen.getByRole("heading", { name: "李四" })).toBeInTheDocument();
+    expect(screen.getByText("甲公司")).toBeInTheDocument();
+    expect(screen.getByText("老李")).toBeInTheDocument();
+    expect(screen.getByText(/关联 1 集 · 可用 1 · 待核对 0/)).toBeInTheDocument();
+    expect(screen.getByText(/第十期：增长从哪里来/)).toBeInTheDocument();
+    expect(screen.getByText("可用")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "跳到原文 17:00" }),
+    ).toHaveAttribute(
+      "href",
+      "/episodes/2?tab=transcript&artifact=transcript&source=artifact-5&fragment=12",
+    );
+    expect(screen.getByText(/验证需求之前不要急着扩招/)).toBeInTheDocument();
+  });
+
+  it("marks invalid appearances as needing review without samples", async () => {
+    getMock.mockResolvedValue(
+      detail({
+        appearances: [
+          appearance({
+            validity: "attribution_changed",
+            valid: false,
+            validity_reason: "人物确认已失效，需重新核对",
+            samples: [],
+          }),
+        ],
+        stats: { episode_count: 1, valid_count: 0, needs_review_count: 1 },
+      }),
+    );
+    render(<ExpertDetailPage />);
+    await settle();
+
+    expect(screen.getByText("待核对")).toBeInTheDocument();
+    expect(screen.getByText("人物确认已失效，需重新核对")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /跳到原文/ })).not.toBeInTheDocument();
+  });
+
+  it("removes an appearance with a reason and refreshes the detail", async () => {
+    removeAppearanceMock.mockResolvedValue(detail({ appearances: [] }));
+    const { baseElement } = render(<ExpertDetailPage />);
+    await settle();
+
+    // 出场行的「移出」按钮打开对话框。
+    const rowButton = baseElement.querySelector(".expert-appearance-actions button") as HTMLButtonElement;
+    fireEvent.click(rowButton);
+    await settle();
+    expect(screen.getByRole("dialog")).toHaveTextContent(/从本档案移出/);
+    expect(screen.getByText(/人物确认与发言归属不受影响/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText("例如：认错人了"), {
+      target: { value: "认错人了" },
+    });
+    // 对话框底部的确认按钮。
+    const dialog = screen.getByRole("dialog");
+    const confirm = Array.from(dialog.querySelectorAll("button")).find(
+      (button) => button.textContent === "移出",
+    ) as HTMLButtonElement;
+    fireEvent.click(confirm);
+    await waitFor(() => {
+      expect(removeAppearanceMock).toHaveBeenCalledWith(1, 11, "认错人了");
+    });
+  });
+
+  it("previews undo and executes it", async () => {
+    undoPreviewMock.mockResolvedValue({
+      operation: {
+        id: 5,
+        kind: "remove_appearance",
+        summary: "移出一个出场（认错人了）",
+        created_at: "2026-12-20T00:00:00Z",
+        undone_at: null,
+        undoable: true,
+      },
+      effect: "撤销移出：恢复该出场关联",
+      appearance_ids: [11],
+    });
+    undoMock.mockResolvedValue(detail());
+    render(<ExpertDetailPage />);
+    await settle();
+
+    fireEvent.click(screen.getByRole("button", { name: "撤销变更" }));
+    await settle();
+    await waitFor(() => {
+      expect(screen.getByText(/将撤销：移出一个出场/)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "确认撤销" }));
+    await waitFor(() => {
+      expect(undoMock).toHaveBeenCalledWith(1);
+    });
+  });
+
+  it("explains delete scope and deletes the profile", async () => {
+    deleteMock.mockResolvedValue(undefined);
+    render(<ExpertDetailPage />);
+    await settle();
+
+    fireEvent.click(screen.getByRole("button", { name: "删除档案" }));
+    await settle();
+    expect(screen.getByText(/原节目、单集、人物确认与发言归属全部保留/)).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "删除档案" }).at(-1)!);
+    await waitFor(() => {
+      expect(deleteMock).toHaveBeenCalledWith(1);
+      expect(pushMock).toHaveBeenCalledWith("/experts");
+    });
+  });
+
+  it("pauses tracking via the status toggle", async () => {
+    setStatusMock.mockResolvedValue(detail({ status: "paused" }));
+    render(<ExpertDetailPage />);
+    await settle();
+
+    fireEvent.click(screen.getByRole("button", { name: "暂停追踪" }));
+    await waitFor(() => {
+      expect(setStatusMock).toHaveBeenCalledWith(1, "paused");
+    });
+  });
+
+  it("shows merge preview before merging another profile", async () => {
+    listMock.mockResolvedValue({
+      items: [
+        {
+          id: 2,
+          display_name: "李四（同名）",
+          affiliation: "乙大学",
+          disambiguation_note: "",
+          aliases: [],
+          status: "active",
+          episode_count: 2,
+          created_at: "2026-12-20T00:00:00Z",
+          updated_at: "2026-12-20T00:00:00Z",
+        },
+      ],
+      total: 1,
+    });
+    mergePreviewMock.mockResolvedValue({
+      target: { id: 1, display_name: "李四" },
+      source: { id: 2, display_name: "李四（同名）", affiliation: "乙大学" },
+      move: [],
+      duplicated: [],
+      aliases: ["老李", "李四（同名）"],
+      name_conflict: true,
+      source_ops: 3,
+    });
+    mergeMock.mockResolvedValue(detail());
+    render(<ExpertDetailPage />);
+    await settle();
+
+    fireEvent.click(screen.getByRole("button", { name: "合并其他档案" }));
+    await settle();
+    fireEvent.change(screen.getByLabelText(/来源档案/), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "预览变更" }));
+    await waitFor(() => {
+      expect(mergePreviewMock).toHaveBeenCalledWith(1, 2);
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/来源展示名将并入别名/)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "确认合并" }));
+    await waitFor(() => {
+      expect(mergeMock).toHaveBeenCalledWith(1, 2);
+    });
+  });
+});

@@ -21,6 +21,7 @@ import (
 	"magicpodcast/internal/contentsearch"
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/episodecopilot"
+	"magicpodcast/internal/experts"
 	"magicpodcast/internal/feed"
 	"magicpodcast/internal/handlers"
 	"magicpodcast/internal/logger"
@@ -338,6 +339,10 @@ func main() {
 		if err != nil {
 			logger.Fatalf("Failed to initialize episode Copilot: %v", err)
 		}
+		expertLibrary, err := experts.NewService(db, personIdentity)
+		if err != nil {
+			logger.Fatalf("Failed to initialize expert library: %v", err)
+		}
 		routerOptions = append(
 			routerOptions,
 			router.WithProcessingModule(
@@ -347,6 +352,7 @@ func main() {
 			),
 			router.WithEpisodeCopilotModule(episodeCopilot),
 			router.WithPersonIdentityModule(personIdentity),
+			router.WithExpertsModule(expertLibrary),
 		)
 	}
 	r := router.SetupRouter(routerOptions...)

@@ -8,6 +8,28 @@ import TranscriptAudioPlayer, {
 } from "../TranscriptAudioPlayer";
 import { type EpisodeRoute, parseEpisodeRoute } from "@/lib/navigation";
 import type { MinutesChapter, TranscriptSegment } from "@/types/processing";
+vi.mock("@/lib/api/expert", () => ({
+  expertApi: {
+    list: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    previewSeeds: vi.fn().mockResolvedValue({ previews: [] }),
+    create: vi.fn(),
+    get: vi.fn(),
+    update: vi.fn(),
+    setStatus: vi.fn(),
+    addAppearances: vi.fn(),
+    removeAppearance: vi.fn(),
+    mergePreview: vi.fn(),
+    merge: vi.fn(),
+    splitPreview: vi.fn(),
+    split: vi.fn(),
+    operations: vi.fn().mockResolvedValue({ operations: [] }),
+    undoPreview: vi.fn(),
+    undo: vi.fn(),
+    delete: vi.fn(),
+    byPerson: vi.fn().mockResolvedValue(null),
+  },
+}));
+
 
 const segments: TranscriptSegment[] = [
   { order: 1, speaker: "主持人", start_ms: 0, text: "开场内容" },

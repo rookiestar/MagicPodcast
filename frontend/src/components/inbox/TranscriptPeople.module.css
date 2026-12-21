@@ -362,3 +362,56 @@
 .match > details { margin-top: 10px; }
 .match > .match { padding: 14px 0 0; border: 0; border-top: 1px solid var(--rule, #d9d2c6); border-radius: 0; }
 .editor { min-width: 0; overflow-wrap: anywhere; }
+
+/* 专家库联动（#768） */
+.expertSection {
+  margin: 10px 0 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--editorial-rule, #d8cfc0);
+}
+.expertSection summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: #51493f;
+}
+.expertHint {
+  margin: 8px 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--editorial-muted, #6f6559);
+}
+.expertList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.expertList li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  font-size: 13px;
+}
+.expertList a,
+.expertList button {
+  font-size: 13px;
+  color: var(--link, #1a5fb4);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  background: none;
+  border: none;
+  padding: 8px 4px;
+  cursor: pointer;
+}
+.expertList a {
+  text-decoration: underline;
+}
+.expertList button:disabled {
+  color: var(--editorial-muted, #6f6559);
+  cursor: default;
+  text-decoration: none;
+}

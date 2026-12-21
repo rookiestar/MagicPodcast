@@ -81,13 +81,22 @@ describe("tags page editorial chrome (#53)", () => {
     expect(window.location.search).toBe("?sort_by=alphabetical");
   });
 
-  it("adopts the editorial shell, toolbar and section classes", async () => {
+  it("adopts the management shell chrome with tags as the current zone (#768)", async () => {
     const { container } = render(<TagsPage />);
     await settleAsyncEffects();
 
     expect(container.querySelector(".editorial-page-shell")).toBeTruthy();
-    expect(container.querySelector(".editorial-page-toolbar")).toBeTruthy();
     expect(container.querySelector(".tag-page")).toBeTruthy();
+    // 标签管理移入管理分区：分区导航存在且 /tags 是当前分区。
+    const zoneNav = container.querySelector("nav[aria-label='管理分区']");
+    expect(zoneNav).toBeTruthy();
+    const current = zoneNav?.querySelector("[aria-current='page']");
+    expect(current).toBeTruthy();
+    expect(current?.textContent).toContain("标签管理");
+    // 标题与操作区由 ManagementShell 承担，不再重复页面级工具栏。
+    expect(container.querySelector(".editorial-page-toolbar")).toBeNull();
+    expect(screen.getByRole("heading", { name: "标签管理" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "新建" })).toBeInTheDocument();
   });
 
   it("does not repeat the global home navigation in the page toolbar", async () => {

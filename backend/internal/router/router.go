@@ -16,6 +16,7 @@ import (
 	"magicpodcast/internal/logger"
 	"magicpodcast/internal/middleware"
 	"magicpodcast/internal/notifier"
+	"magicpodcast/internal/experts"
 	"magicpodcast/internal/personidentity"
 	"magicpodcast/internal/processing"
 	"magicpodcast/internal/repository"
@@ -46,6 +47,7 @@ type routerDependencies struct {
 	processingScheduler processing.ScheduleStatusProvider
 	episodeCopilot      episodecopilot.Module
 	personIdentity      personidentity.Module
+	experts             experts.Module
 	startBackground     func(func() error)
 	backgroundReady     func() bool
 	localAdminPort      int
@@ -90,6 +92,13 @@ func WithEpisodeCopilotModule(module episodecopilot.Module) Option {
 func WithPersonIdentityModule(module personidentity.Module) Option {
 	return func(dependencies *routerDependencies) {
 		dependencies.personIdentity = module
+	}
+}
+
+// WithExpertsModule 注入专家库模块（#766 #768）。
+func WithExpertsModule(module experts.Module) Option {
+	return func(dependencies *routerDependencies) {
+		dependencies.experts = module
 	}
 }
 
@@ -314,6 +323,31 @@ func SetupRouter(options ...Option) *gin.Engine {
 		v1.POST("/episodes/:id/people/:personId/corrections", personHandler.CorrectName)
 		v1.POST("/episodes/:id/people/:personId/appearance-corrections", personHandler.CorrectAppearance)
 		v1.POST("/episodes/:id/attributions/corrections", personHandler.CorrectAttribution)
+
+		// 专家库路由（#766 #768）。依赖人物模块，未注入时统一 503。
+		expertHandler := handlers.NewExpertHandler(dependencies.experts)
+		expertsGroup := v1.Group("/experts")
+		{
+			{
+				expertsGroup.GET("", expertHandler.List)
+				expertsGroup.POST("", expertHandler.Create)
+				expertsGroup.POST("/preview-seeds", expertHandler.PreviewSeeds)
+				expertsGroup.GET("/by-person/:personId", expertHandler.ByPerson)
+				expertsGroup.GET("/:id", expertHandler.Get)
+				expertsGroup.PATCH("/:id", expertHandler.Update)
+				expertsGroup.POST("/:id/status", expertHandler.SetStatus)
+				expertsGroup.POST("/:id/appearances", expertHandler.AddAppearances)
+				expertsGroup.POST("/:id/appearances/:appearanceId/remove", expertHandler.RemoveAppearance)
+				expertsGroup.POST("/:id/merge/preview", expertHandler.MergePreview)
+				expertsGroup.POST("/:id/merge", expertHandler.Merge)
+				expertsGroup.POST("/:id/split/preview", expertHandler.SplitPreview)
+				expertsGroup.POST("/:id/split", expertHandler.Split)
+				expertsGroup.GET("/:id/operations", expertHandler.Operations)
+				expertsGroup.POST("/:id/undo/preview", expertHandler.UndoPreview)
+				expertsGroup.POST("/:id/undo", expertHandler.Undo)
+				expertsGroup.DELETE("/:id", expertHandler.Delete)
+			}
+		}
 
 		// Podcast 路由
 		podcastHandler := handlers.NewPodcastHandler()

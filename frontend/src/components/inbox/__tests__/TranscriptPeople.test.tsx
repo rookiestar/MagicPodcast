@@ -18,6 +18,29 @@ import type {
 import { empty, proposal } from "./fixtures/TranscriptPeople";
 import TranscriptAudioPlayer from "../TranscriptAudioPlayer";
 
+vi.mock("@/lib/api/expert", () => ({
+  expertApi: {
+    list: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    previewSeeds: vi.fn().mockResolvedValue({ previews: [] }),
+    create: vi.fn(),
+    get: vi.fn(),
+    update: vi.fn(),
+    setStatus: vi.fn(),
+    addAppearances: vi.fn(),
+    removeAppearance: vi.fn(),
+    mergePreview: vi.fn(),
+    merge: vi.fn(),
+    splitPreview: vi.fn(),
+    split: vi.fn(),
+    operations: vi.fn().mockResolvedValue({ operations: [] }),
+    undoPreview: vi.fn(),
+    undo: vi.fn(),
+    delete: vi.fn(),
+    byPerson: vi.fn().mockResolvedValue(null),
+  },
+}));
+
+
 vi.mock("@/lib/api/episodeCopilot", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/episodeCopilot")>()),
   episodeCopilotApi: {
@@ -945,5 +968,40 @@ describe("整集人物与发言", () => {
     await waitFor(() => expect(episodeCopilotApi.reviewPeople).toHaveBeenCalledWith(7, expect.objectContaining({
       matches: [{...matches[0], selected: false}, matches[1]],
     }), true));
+  });
+});
+
+describe("专家库联动 (#768)", () => {
+  it("列出已确认人物并提供建档入口，建档对话框不自动建档", async () => {
+    const { expertApi } = await import("@/lib/api/expert");
+    vi.mocked(expertApi.byPerson).mockResolvedValue(null);
+    vi.mocked(episodeCopilotApi.getPeople).mockResolvedValue(applied);
+    render(<Player />);
+    await screen.findAllByRole("button", { name: "林老师" });
+    fireEvent.click(screen.getByRole("button", { name: "继续核对" }));
+    const panel = await screen.findByRole("dialog", { name: "人物与发言核对" });
+    const section = within(panel).getByTestId("expert-library-section");
+    expect(within(section).getByText("林老师")).toBeInTheDocument();
+    const create = within(section).getByRole("button", { name: "建立专家档案" });
+    fireEvent.click(create);
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: /建立专家档案/ })).toBeInTheDocument();
+    });
+    // 对话框预置了本集该人物的出场，不自动建档：提交前必须显式确认。
+    expect(expertApi.create).not.toHaveBeenCalled();
+  });
+
+  it("已建档人物显示查看档案入口", async () => {
+    const { expertApi } = await import("@/lib/api/expert");
+    vi.mocked(expertApi.byPerson).mockResolvedValue({ id: 5, display_name: "林老师" });
+    vi.mocked(episodeCopilotApi.getPeople).mockResolvedValue(applied);
+    render(<Player />);
+    await screen.findAllByRole("button", { name: "林老师" });
+    fireEvent.click(screen.getByRole("button", { name: "继续核对" }));
+    const panel = await screen.findByRole("dialog", { name: "人物与发言核对" });
+    const section = within(panel).getByTestId("expert-library-section");
+    const link = await within(section).findByRole("link", { name: /查看档案「林老师」/ });
+    expect(link).toHaveAttribute("href", "/experts/5");
+    expect(within(section).queryByRole("button", { name: "建立专家档案" })).not.toBeInTheDocument();
   });
 });

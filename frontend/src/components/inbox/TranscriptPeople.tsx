@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import Link from "next/link";
 import { IconPencil, IconUsers, IconX } from "@tabler/icons-react";
 import {
   episodeCopilotApi,
@@ -24,6 +25,8 @@ import type {
 import type { TranscriptSegment } from "@/types/processing";
 import { type EpisodeRoute, parseEpisodeRoute, updateQuery, useUnsavedNavigation } from "@/lib/navigation";
 import EpisodePersonEvidence, { personEvidence } from "./EpisodePersonEvidence";
+import ExpertCreateDialog from "@/components/experts/ExpertCreateDialog";
+import { expertApi } from "@/lib/api/expert";
 import ReadingGroup, { ReadingPreview, readingRange } from "./ReadingGroup";
 import SpeakerRelationReview from "./SpeakerRelationReview";
 import styles from "./TranscriptPeople.module.css";
@@ -135,6 +138,9 @@ export function useTranscriptPeople(
   const [draft, setDraft] = useState<PersonReviewDraft | null>(null);
   const [history, setHistory] = useState<PersonReviewDraft[]>([]);
   const [localOpen, setLocalOpen] = useState(false);
+  const [expertLinks, setExpertLinks] = useState<Record<number, { id: number; display_name: string } | null>>({});
+  const [expertSeeds, setExpertSeeds] = useState<{ episode_id: number; person_id: number }[] | null>(null);
+  const [expertDialogOpen, setExpertDialogOpen] = useState(false);
   const open = routeState?.peopleOpen ?? localOpen;
   const setOpen = useCallback((value: boolean) => {
     if (routeState) {
@@ -190,6 +196,26 @@ export function useTranscriptPeople(
     if (panelBodyElement.current) panelBodyElement.current.scrollTop = panelScroll.current;
     return () => previous?.focus();
   }, [open]);
+  useEffect(() => {
+    if (!open || !people || !episodeId) return;
+    const confirmed = people.people.filter((person) => person.status === "confirmed");
+    let cancelled = false;
+    confirmed.forEach((person) => {
+      void expertApi
+        .byPerson(person.id, episodeId)
+        .then((ref) => {
+          if (!cancelled) {
+            setExpertLinks((current) => ({ ...current, [person.id]: ref }));
+          }
+        })
+        .catch(() => {
+          /* 专家库不可用时不阻塞人物面板 */
+        });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, people, episodeId]);
   const editing = editor !== null;
   useEffect(() => {
     if (!editing) return;
@@ -932,6 +958,42 @@ export function useTranscriptPeople(
             {draft && draft.matches.length === 0 && (
               <p>没有识别出可核对的人物，可直接编辑逐字稿中的 Speaker。</p>
             )}
+            {people && episodeId && !readOnly && (
+              people.people.filter((person) => person.status === "confirmed").length > 0 && (
+              <details className={styles.expertSection} data-testid="expert-library-section">
+                <summary>专家库</summary>
+                <p className={styles.expertHint}>
+                  将已确认人物跨集追踪为专家档案；档案可从专家库一级入口浏览。
+                </p>
+                <ul className={styles.expertList}>
+                  {people.people
+                    .filter((person) => person.status === "confirmed")
+                    .map((person) => {
+                      const link = expertLinks[person.id];
+                      return (
+                        <li key={person.id} data-expert-person={person.id}>
+                          <span>{person.display_name}</span>
+                          {link ? (
+                            <Link href={`/experts/${link.id}`} prefetch={false}>查看档案「{link.display_name}」</Link>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!!busy}
+                              onClick={() => {
+                                setExpertSeeds([{ episode_id: episodeId, person_id: person.id }]);
+                                setExpertDialogOpen(true);
+                              }}
+                            >
+                              建立专家档案
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
+                </ul>
+              </details>
+              )
+            )}
             {!!people?.excluded_people?.length && (
               <details>
                 <summary>已排除人物（{people.excluded_people.length}）</summary>
@@ -967,6 +1029,29 @@ export function useTranscriptPeople(
             )}
             </div>
           </div>
+          {expertDialogOpen && (
+            <ExpertCreateDialog
+              isOpen={expertDialogOpen}
+              onClose={() => {
+                setExpertDialogOpen(false);
+                setExpertSeeds(null);
+              }}
+              initialSeeds={expertSeeds ?? undefined}
+              entry="single_episode"
+              redirectToDetail={false}
+              zIndex={1300}
+              onCreated={() => {
+                if (people && episodeId) {
+                  const confirmed = people.people.filter((person) => person.status === "confirmed");
+                  confirmed.forEach((person) => {
+                    void expertApi.byPerson(person.id, episodeId).then((ref) => {
+                      setExpertLinks((current) => ({ ...current, [person.id]: ref }));
+                    });
+                  });
+                }
+              }}
+            />
+          )}
           {progress ? <footer className={styles.progressFooter}>
             <span>收起后，识别会继续。</span>
             <button type="button" onClick={cancelPreparation}>取消识别</button>

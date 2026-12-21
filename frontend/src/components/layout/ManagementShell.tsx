@@ -1,8 +1,8 @@
 "use client";
 
-// #696 方案 A 管理页外壳：桌面左侧目录（工作流 / 节目维护三项 / AI 用量与额度），
-// 约 925px 及以下转顶部横排，标题与主要操作同排。一次只显示一个当前分区。
-// 本组件只负责导航与标题行，不发起任何请求或写入。
+// #696 方案 A 管理页外壳：桌面左侧目录（工作流 / 节目维护四项 / AI 用量与额度），
+// 约 925px 及以下转顶部横排两行三项（#768 六分区），标题与主要操作同排。
+// 一次只显示一个当前分区。本组件只负责导航与标题行，不发起任何请求或写入。
 
 import Link from "next/link";
 import React from "react";
@@ -11,24 +11,28 @@ import {
   IconFileImport,
   IconRefresh,
   IconHistory,
+  IconTags,
   IconWallet,
 } from "@tabler/icons-react";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import PageLayout from "@/components/layout/PageLayout";
 import styles from "./ManagementShell.module.css";
 
+// #768 专家库一级入口上线后，标签管理移入管理分区：位于「历史补录」与
+// 「AI 用量与额度」之间，保留 /tags 原网址与参数。
 export const MANAGEMENT_ZONES = [
   { href: "/workflows", label: "工作流", icon: IconCalendarTime },
   { href: "/import", label: "导入订阅", icon: IconFileImport },
   { href: "/sync", label: "同步节目", icon: IconRefresh },
   { href: "/backfill", label: "历史补录", icon: IconHistory },
+  { href: "/tags", label: "标签管理", icon: IconTags },
   { href: "/admin", label: "AI 用量与额度", icon: IconWallet },
 ] as const;
 
 export type ManagementZoneHref = (typeof MANAGEMENT_ZONES)[number]["href"];
 
-/** 桌面目录在这些位置插入细线分组：工作流｜导入/同步/补录｜用量与额度。 */
-const GROUP_BREAKS: ReadonlyArray<number> = [1, 4];
+/** 桌面目录在这些位置插入细线分组：工作流｜导入/同步/补录/标签｜用量与额度。 */
+const GROUP_BREAKS: ReadonlyArray<number> = [1, 5];
 
 export function isManagementPath(pathname: string) {
   return MANAGEMENT_ZONES.some(

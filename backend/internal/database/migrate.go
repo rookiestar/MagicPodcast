@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion = 47
+const CurrentSchemaVersion = 48
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -605,6 +605,26 @@ func migrationRegistry() []Migration {
 				{Operation: SchemaChangeAddColumn, Table: "podcast_feed_reviews", Object: "public_success_at"},
 				{Operation: SchemaChangeAddColumn, Table: "reports", Object: "llm_attempt_tokens"},
 			}}},
+		{
+			Version:     48,
+			Name:        "expert-library-foundation",
+			Description: "Create expert profiles, aliases, per-episode appearance links and the expert change journal for the expert library entry (#766 #768).",
+			Apply:       applyExpertLibraryMigration,
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeCreateTable, Table: models.Expert{}.TableName()},
+				{Operation: SchemaChangeCreateIndex, Table: models.Expert{}.TableName(), Object: "idx_experts_deleted_at"},
+				{Operation: SchemaChangeCreateIndex, Table: models.Expert{}.TableName(), Object: "idx_experts_status"},
+				{Operation: SchemaChangeCreateTable, Table: models.ExpertAlias{}.TableName()},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertAlias{}.TableName(), Object: "uniq_expert_aliases_expert_alias"},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertAlias{}.TableName(), Object: "idx_expert_aliases_alias"},
+				{Operation: SchemaChangeCreateTable, Table: models.ExpertAppearance{}.TableName()},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertAppearance{}.TableName(), Object: "uniq_expert_appearances_pair"},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertAppearance{}.TableName(), Object: "idx_expert_appearances_expert"},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertAppearance{}.TableName(), Object: "idx_expert_appearances_episode"},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertAppearance{}.TableName(), Object: "idx_expert_appearances_episode_person"},
+				{Operation: SchemaChangeCreateTable, Table: models.ExpertOperation{}.TableName()},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertOperation{}.TableName(), Object: "idx_expert_operations_expert"},
+			}}},
 	}
 }
 
@@ -621,7 +641,7 @@ var baselineRequiredTables = []string{
 	"episodes_tags",
 }
 
-var requiredTables = append(append([]string(nil), baselineRequiredTables...), feed.FeedSnapshotsTableName, "podcast_alternative_feeds", "job_feed_attempts", feed.FeedUserAgentGatesTableName, feed.FeedUserAgentGateAuditsTableName, feed.FeedUserAgentGateRecoveryFeedsTableName, "episode_triage_decisions", "consumption_queue_orders", "episode_completions", "episode_processing_runs", "processing_checkpoints", "episode_artifact_sets", "knowledge_deliveries", "episode_audio_assets", "processing_schedule_runs", "processing_schedule_items", models.EpisodeArtifactAudioRecovery{}.TableName(), models.Person{}.TableName(), models.PersonAlias{}.TableName(), models.EpisodeAppearance{}.TableName(), models.SpeechAttribution{}.TableName(), models.PersonUserConfirmation{}.TableName(), models.ContentSearchFragment{}.TableName(), models.ContentSearchCoverage{}.TableName(), models.PersonPreparation{}.TableName(), models.PersonAppearanceOverride{}.TableName(), models.PersonDraft{}.TableName(), models.EpisodeCollection{}.TableName(), models.EpisodeCollectionItem{}.TableName(), models.EpisodeExternalRef{}.TableName(), models.EpisodeCollectionAdoption{}.TableName(), models.PodcastHistorySyncTask{}.TableName(), models.ReportEpisodeInclusion{}.TableName(), models.WorkflowPatrolFinding{}.TableName())
+var requiredTables = append(append([]string(nil), baselineRequiredTables...), feed.FeedSnapshotsTableName, "podcast_alternative_feeds", "job_feed_attempts", feed.FeedUserAgentGatesTableName, feed.FeedUserAgentGateAuditsTableName, feed.FeedUserAgentGateRecoveryFeedsTableName, "episode_triage_decisions", "consumption_queue_orders", "episode_completions", "episode_processing_runs", "processing_checkpoints", "episode_artifact_sets", "knowledge_deliveries", "episode_audio_assets", "processing_schedule_runs", "processing_schedule_items", models.EpisodeArtifactAudioRecovery{}.TableName(), models.Person{}.TableName(), models.PersonAlias{}.TableName(), models.EpisodeAppearance{}.TableName(), models.SpeechAttribution{}.TableName(), models.PersonUserConfirmation{}.TableName(), models.ContentSearchFragment{}.TableName(), models.ContentSearchCoverage{}.TableName(), models.PersonPreparation{}.TableName(), models.PersonAppearanceOverride{}.TableName(), models.PersonDraft{}.TableName(), models.EpisodeCollection{}.TableName(), models.EpisodeCollectionItem{}.TableName(), models.EpisodeExternalRef{}.TableName(), models.EpisodeCollectionAdoption{}.TableName(), models.PodcastHistorySyncTask{}.TableName(), models.ReportEpisodeInclusion{}.TableName(), models.WorkflowPatrolFinding{}.TableName(), models.Expert{}.TableName(), models.ExpertAlias{}.TableName(), models.ExpertAppearance{}.TableName(), models.ExpertOperation{}.TableName())
 
 func InspectSchema(db *gorm.DB) (SchemaStatus, error) {
 	if db == nil {
@@ -1464,6 +1484,28 @@ func applyWorkflowPatrolFindingsMigration(db *gorm.DB) error {
 	for _, statement := range indexes {
 		if err := db.Exec(statement).Error; err != nil {
 			return fmt.Errorf("apply workflow patrol findings index: %w", err)
+		}
+	}
+	return nil
+}
+
+// applyExpertLibraryMigration 创建专家库基础表（#766 #768）。
+func applyExpertLibraryMigration(db *gorm.DB) error {
+	statements := []struct{ name, sql string }{
+		{"experts", models.ExpertsCreateTableSQL},
+		{"expert_aliases", models.ExpertAliasesCreateTableSQL},
+		{"expert_appearances", models.ExpertAppearancesCreateTableSQL},
+		{"expert_operations", models.ExpertOperationsCreateTableSQL},
+	}
+	for _, statement := range statements {
+		if err := db.Exec(statement.sql).Error; err != nil {
+			return fmt.Errorf("create %s: %w", statement.name, err)
+		}
+	}
+	indexes := append(append(append(append([]string{}, models.ExpertsIndexSQLs...), models.ExpertAliasesIndexSQLs...), models.ExpertAppearancesIndexSQLs...), models.ExpertOperationsIndexSQLs...)
+	for _, statement := range indexes {
+		if err := db.Exec(statement).Error; err != nil {
+			return fmt.Errorf("apply expert library index: %w", err)
 		}
 	}
 	return nil
