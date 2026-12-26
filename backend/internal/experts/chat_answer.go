@@ -178,33 +178,40 @@ var (
 	citation = regexp.MustCompile(`\[([0-9]+)\]`)
 	// A speaker may explicitly compare two alternatives in one verified
 	// passage. Independent originals are required for cross-source comparisons.
-	comparison       = regexp.MustCompile("多次访谈|不同来源|两个来源|两篇|两次采访|不同时间|不同阶段|前后变化|有何变化|如何变化|怎么变化|改变了|变化了吗")
-	comparePeriods   = regexp.MustCompile("(对比|相比|比较|分别|变化|改变|不同|转变)")
-	periodMarker     = regexp.MustCompile("以前|之前|早期|后来|当年|[12][0-9]{3}年|去年|上次|当时|过去|历年|最初|前后")
-	followUpDate     = regexp.MustCompile("当时|那时|那个时候|彼时|那一年|那年|为什么|具体呢|还有呢")
-	resetDate        = regexp.MustCompile("后来|之后|最新|如今|现在|今天|最近|今年|当前|从那以后")
-	thisEpisode      = regexp.MustCompile("本期|本集|这一期|这一集|这期|这集|这档单集")
-	multipleEpisodes = regexp.MustCompile("不同单集|不同期|跨集|跨期|两集|两期|这几期|历次|多期|多集")
-	otherEpisode     = regexp.MustCompile("(上|下)一?[集期]|(前|后|另)一[集期]|往期|前几期|其他单集|其他几?[集期]|以往的节目")
-	memoryQuestion   = regexp.MustCompile("(我|我们|咱们)(上次|之前|当时|此前|最近|已经|的|最后|刚才|共同|对.{1,14}的)*(怎么定|做了什么决定|决定|决策|结论|定的|判断|确认了|记下了|沉淀过)|上次.{0,10}(结论|决定|怎么定|定了)")
-	saveCommand      = regexp.MustCompile("^(请|请你|麻烦|帮我|请帮我|麻烦帮我|我想|我希望|我想请你)?((把|将).{1,100}|刚才.{0,60}|这次.{0,60}|以上.{0,60}|本次.{0,60}|第[零一二三四五六七八九十0-9]+[点条项])?(记下来|记一下|记到|记入|保存|写入|存入|存下来|沉淀|更新到|收录)(.{0,100})$")
-	expertQuestion   = regexp.MustCompile("(?i)他上次|她上次|TA上次|上次他|上次她|上次TA|本人|嘉宾")
-	careerQuestion   = regexp.MustCompile("履历|经历|简历|职业|职位|职务|就职|工作|担任|任职|曾任|任命|入职|离职|创办|创立|毕业|教育|学历|学位|机构|公司|学校|研究所|院长|教授|研究员|简介|介绍|身份|背景|是谁")
-	notCommand       = regexp.MustCompile("[“”‘’「」『』《》\"'？?]|不要|不用|不必|别|如果|假设|例如|比如|举例|怎么|能否|能不能|引用|表示|是什么意思|说了|的话|不是|不能|不得|千万不")
-	savePoint        = regexp.MustCompile("第[零一二三四五六七八九十0-9]+[点条项]")
+	comparison         = regexp.MustCompile("多次访谈|不同来源|两个来源|两篇|两次采访|不同时间|不同阶段|前后变化|有何变化|如何变化|怎么变化|改变了|变化了吗")
+	comparePeriods     = regexp.MustCompile("(对比|相比|比较|分别|变化|改变|不同|转变)")
+	periodMarker       = regexp.MustCompile("以前|之前|早期|后来|当年|[12][0-9]{3}年|去年|上次|当时|过去|历年|最初|前后")
+	previousComparison = regexp.MustCompile("(与|和|跟|较)(他|她|TA)?(上一次|上次|之前|以前|此前|以往|去年|当初|过去)(相比|对比|比较|不同)|对比(上一次|上次|此前|以前|过去)")
+	followUpDate       = regexp.MustCompile("当时|那时|那个时候|彼时|那一年|那年|为什么|具体呢|还有呢")
+	resetDate          = regexp.MustCompile("后来|之后|最新|如今|现在|今天|最近|今年|当前|从那以后")
+	thisEpisode        = regexp.MustCompile("本期|本集|这一期|这一集|这期|这集|这档单集|本次节目|这次节目|本次访谈")
+	multipleEpisodes   = regexp.MustCompile("不同单集|不同期|跨集|跨期|两集|两期|这几期|历次|多期|多集")
+	otherEpisode       = regexp.MustCompile("(上|下)一?[集期]|(前|后|另)一[集期]|往期|前几期|其他单集|其他几?[集期]|其他(节目|播客|访谈|采访)|(上一次|上次|前一次|另一次|第一次|之前|此前|以前|过去|以往|往年|去年|上回|早先|先前|早期)的?(访谈|采访|播客|节目|专访|对话|出场|分享|发言|观点|看法|表述|回答|演讲|文章|说法|讨论)|两次采访|多次访谈")
+	memoryQuestion     = regexp.MustCompile("(我|我们|咱们)(上次|之前|当时|此前|最近|已经|的|最后|刚才|共同|对.{1,14}的)*(怎么定|做了什么决定|决定|决策|结论|定的|判断|确认了|记下了|沉淀过)|上次.{0,10}(结论|决定|怎么定|定了)")
+	saveCommand        = regexp.MustCompile("^(请|请你|麻烦|帮我|请帮我|麻烦帮我|我想|我希望|我想请你)?((把|将).{1,100}|刚才.{0,60}|这次.{0,60}|以上.{0,60}|本次.{0,60}|第[零一二三四五六七八九十0-9]+[点条项])?(记下来|记一下|记到|记入|保存|写入|存入|存下来|沉淀|更新到|收录)(.{0,100})$")
+	expertQuestion     = regexp.MustCompile("(?i)他上次|她上次|TA上次|上次他|上次她|上次TA|本人|嘉宾")
+	careerQuestion     = regexp.MustCompile("履历|经历|简历|职业|职位|职务|就职|工作|担任|任职|曾任|任命|入职|离职|创办|创立|毕业|教育|学历|学位|机构|公司|学校|研究所|院长|教授|研究员|简介|介绍|身份|背景|是谁")
+	notCommand         = regexp.MustCompile("[“”‘’「」『』《》\"'？?]|不要|不用|不必|别|如果|假设|例如|比如|举例|怎么|能否|能不能|引用|表示|是什么意思|说了|的话|不是|不能|不得|千万不")
+	savePoint          = regexp.MustCompile("第[零一二三四五六七八九十0-9]+[点条项]")
 )
 
 // LimitToCurrentEpisode distinguishes comparisons of ideas within one
 // appearance from explicit requests to compare different appearances.
 func LimitToCurrentEpisode(question string) bool {
-	return thisEpisode.MatchString(question) && !multipleEpisodes.MatchString(question) && !otherEpisode.MatchString(question)
+	return thisEpisode.MatchString(question) && !multipleEpisodes.MatchString(question) && !mentionsOtherAppearance(question)
+}
+
+func mentionsOtherAppearance(question string) bool {
+	// A comparison can name the prior appearance without a number or even
+	// a noun ("与上次相比"). Do not widen a local comparison on its verb alone.
+	return otherEpisode.MatchString(question) || previousComparison.MatchString(question)
 }
 
 func needsIndependentOriginals(question string) bool {
 	if comparison.MatchString(question) || multipleEpisodes.MatchString(question) {
 		return true
 	}
-	if thisEpisode.MatchString(question) && otherEpisode.MatchString(question) {
+	if thisEpisode.MatchString(question) && mentionsOtherAppearance(question) {
 		return true
 	}
 	return comparePeriods.MatchString(question) && (periodMarker.MatchString(question) || otherEpisode.MatchString(question))
