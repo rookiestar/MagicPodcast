@@ -533,8 +533,6 @@ func TestHistorySyncManagerDefersWhileWorkflowSyncHoldsSlot(t *testing.T) {
 
 	podcast := importCursorPodcast(t, service, server.URL)
 	allowAllCoverage(t)
-	m := newTestHistoryManager(t, db, service)
-
 	// 模拟周期工作流正在同步同一节目：历史任务领取后立即归还，保持待同步。
 	require.True(t, service.TryAcquirePodcastEpisodeSync(podcast.ID))
 	// 导入保存已原子登记；EnsureHistoryTasks 幂等，不重复创建。
@@ -542,9 +540,11 @@ func TestHistorySyncManagerDefersWhileWorkflowSyncHoldsSlot(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, created)
 	task := activeHistoryTaskFor(t, db, podcast.ID)
-	m.enqueue(podcast.ID)
-
-	time.Sleep(300 * time.Millisecond)
+	// start() 会扫描导入时登记的待同步任务。先在工作流已占用的情况下
+	// 同步走完一次领取与归还，避免启动扫描抢跑或固定等待掩盖尚未执行。
+	m := newHistorySyncManager(db, service)
+	t.Cleanup(m.Stop)
+	m.processPodcast(podcast.ID)
 	var deferred models.PodcastHistorySyncTask
 	require.NoError(t, db.First(&deferred, task.ID).Error)
 	assert.Equal(t, models.HistorySyncStatusPending, deferred.Status, "工作流持有同步槽时历史任务不得执行")
@@ -553,8 +553,9 @@ func TestHistorySyncManagerDefersWhileWorkflowSyncHoldsSlot(t *testing.T) {
 
 	// 工作流释放后任务正常执行。
 	service.ReleasePodcastEpisodeSync(podcast.ID)
-	m.enqueue(podcast.ID)
-	waitForHistoryTaskStatus(t, db, task.ID, models.HistorySyncStatusCompleted)
+	m.start()
+	completed := waitForHistoryTaskStatus(t, db, task.ID, models.HistorySyncStatusCompleted)
+	require.Equal(t, 1, completed.Attempts)
 	assert.Equal(t, int64(2), countEpisodesForPodcast(t, db, podcast.ID))
 }
 
