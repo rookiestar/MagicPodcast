@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"github.com/stretchr/testify/require"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -394,9 +393,23 @@ func (e *testError) Error() string {
 	return e.msg
 }
 
-func TestPatrolRunsAtStartupWithNoEnabledSchedules(t *testing.T) {
+func setupPatrolDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	db := setupTestDB(t)
+	// 巡检在各批次间归还连接。SQLite 临时表和触发器仅属于创建它们的连接，
+	// 与生产一致限制为单连接，保证并发轮询后仍能读到同一份版本记录。
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(&models.JobExecution{}, &models.Report{}, &models.SyncConfig{}, &models.WorkflowPatrolFinding{}))
+	return db
+}
+
+func TestPatrolRunsAtStartupWithNoEnabledSchedules(t *testing.T) {
+	db := setupPatrolDB(t)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	require.Equal(t, 1, pool.Stats().MaxOpenConnections, "并发轮询不能让巡检切换 SQLite 连接")
 	wf := createTestWorkflow(t, db, 9, false, "0 30 7 * * *")
 	job := models.Job{WorkflowID: wf.ID, TriggeredBy: "manual", Status: models.JobStatusCompleted}
 	require.NoError(t, db.Create(&job).Error)
@@ -405,13 +418,14 @@ func TestPatrolRunsAtStartupWithNoEnabledSchedules(t *testing.T) {
 	defer scheduler.Stop()
 	require.Eventually(t, func() bool {
 		var n int64
-		return db.Model(&models.WorkflowPatrolFinding{}).Where("kind=? AND workflow_id=?", models.PatrolKindReportMissing, wf.ID).Count(&n).Error == nil && n == 1
+		result := db.Model(&models.WorkflowPatrolFinding{}).
+			Where("kind=? AND workflow_id=?", models.PatrolKindReportMissing, wf.ID).Count(&n)
+		return result.Error == nil && n == 1
 	}, 3*time.Second, 10*time.Millisecond)
 }
 
 func TestDailyPatrolRequiresStableOwnerAndSurvivesRestart(t *testing.T) {
-	db := setupTestDB(t)
-	require.NoError(t, db.AutoMigrate(&models.JobExecution{}, &models.Report{}, &models.SyncConfig{}, &models.WorkflowPatrolFinding{}))
+	db := setupPatrolDB(t)
 	path := t.TempDir() + "/ownership"
 	t.Setenv("MAGICPODCAST_BACKGROUND_ACTIVATION", path)
 	require.False(t, workflow.PatrolReady())
@@ -427,17 +441,36 @@ func TestDailyPatrolRequiresStableOwnerAndSurvivesRestart(t *testing.T) {
 	require.Zero(t, count)
 	require.NoError(t, os.WriteFile(path+".stable", []byte(owner), 0600))
 	require.Eventually(t, func() bool {
-		var cfg models.SyncConfig
-		return db.Limit(1).Find(&cfg).RowsAffected == 1 && strings.Contains(cfg.ConfigValue, time.Now().Format(time.DateOnly)) && strings.Contains(cfg.ConfigValue, fmt.Sprintf("%q:%q", "Day", time.Now().Format(time.DateOnly)))
+		_, finished, pending, err := workflow.PatrolProgress(db)
+		return err == nil && !finished.IsZero() && pending.IsZero()
 	}, 4*time.Second, 20*time.Millisecond)
 	s.Stop()
 	var saved models.SyncConfig
 	require.NoError(t, db.First(&saved).Error)
+
+	// 重启后旧记录已经存在，等后台巡检读完进度并计算下次检查时间再比较。
+	// 首次读取用于判断当天是否已完成，随后 NextPatrolCheck 再读一次。
+	reads := make(chan struct{}, 2)
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:patrol_restart", func(tx *gorm.DB) {
+		if tx.Statement.Table == (models.SyncConfig{}).TableName() && tx.RowsAffected == 1 {
+			select {
+			case reads <- struct{}{}:
+			default:
+			}
+		}
+	}))
 	second := NewScheduler(db, nil)
 	second.startDailyPatrol()
 	defer second.Stop()
-	require.Eventually(t, func() bool {
-		var row models.SyncConfig
-		return db.First(&row).Error == nil && row.ConfigValue == saved.ConfigValue
-	}, time.Second, time.Millisecond*10)
+	for range cap(reads) {
+		select {
+		case <-reads:
+		case <-time.After(time.Second):
+			t.Fatal("重启后未完成巡检进度检查")
+		}
+	}
+	second.Stop()
+	var row models.SyncConfig
+	require.NoError(t, db.First(&row).Error)
+	require.Equal(t, saved.ConfigValue, row.ConfigValue)
 }

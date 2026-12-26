@@ -100,8 +100,6 @@ func TestPatrolSelectionScale(t *testing.T) {
 func TestPatrolPersistedCalendar(t *testing.T) {
 	db := newPatrolDB(t)
 	wf := patrolWorkflow(t, db, "日报", true)
-	sqlDB, _ := db.DB()
-	sqlDB.SetMaxOpenConns(1)
 	now := patrolNow
 	run := func(at time.Time, automatic bool) bool {
 		r, err := runPatrol(t.Context(), db, at, automatic)
@@ -123,8 +121,6 @@ func TestPatrolPersistedCalendar(t *testing.T) {
 
 func TestPatrolRetryAndConcurrentReport(t *testing.T) {
 	db := newPatrolDB(t)
-	pool, _ := db.DB()
-	pool.SetMaxOpenConns(1)
 	wf := patrolWorkflow(t, db, "日报", false)
 	var jobs []models.Job
 	for j := 0; j < 70; j++ {
@@ -166,8 +162,6 @@ func TestPatrolRetryAndConcurrentReport(t *testing.T) {
 
 func TestPatrolYieldsDuringCompute(t *testing.T) {
 	db := newPatrolDB(t)
-	pool, _ := db.DB()
-	pool.SetMaxOpenConns(1)
 	wf := patrolWorkflow(t, db, "日报", false)
 	job := patrolJob(t, db, wf.ID, "manual", patrolNow.Add(-time.Hour), models.JobStatusCompleted, time.Minute)
 	paused := make(chan struct{})
@@ -273,8 +267,6 @@ func TestPatrolLostLeaseAndFailure(t *testing.T) {
 
 func TestPatrolNewEvidenceInvalidatesPlan(t *testing.T) {
 	db := newPatrolDB(t)
-	pool, _ := db.DB()
-	pool.SetMaxOpenConns(1)
 	wf := patrolWorkflow(t, db, "已补齐报告", false)
 	job := patrolJob(t, db, wf.ID, "manual", patrolNow.Add(-time.Hour), models.JobStatusCompleted, time.Minute)
 	var changed bool
@@ -402,7 +394,6 @@ func TestPatrolMeasuredWaitAndHold(t *testing.T) {
 	db := newPatrolDB(t)
 	pool, err := db.DB()
 	require.NoError(t, err)
-	pool.SetMaxOpenConns(1)
 	conn, err := pool.Conn(t.Context())
 	require.NoError(t, err)
 	start := make(chan struct{})
@@ -429,9 +420,6 @@ func TestPatrolMeasuredWaitAndHold(t *testing.T) {
 
 func TestPatrolHistoryProgressDoesNotStarveReportChecks(t *testing.T) {
 	db := newPatrolDB(t)
-	pool, err := db.DB()
-	require.NoError(t, err)
-	pool.SetMaxOpenConns(1)
 	wf := patrolWorkflow(t, db, "持续历史进度", false)
 	patrolJob(t, db, wf.ID, "manual", patrolNow.Add(-time.Hour), models.JobStatusCompleted, time.Minute)
 	require.NoError(t, db.Exec("CREATE TABLE fixture_sync_progress(id INTEGER PRIMARY KEY, progress INTEGER)").Error)

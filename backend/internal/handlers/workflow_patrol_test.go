@@ -20,6 +20,10 @@ import (
 // 跳转目标；立即巡检入口返回汇总。
 func TestListPatrolFindingsAndRun(t *testing.T) {
 	db, _ := setupReportAPI(t, nil)
+	// 巡检各批次需要复用保存 SQLite 临时版本表的连接。
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(&models.SyncConfig{}, &models.WorkflowPatrolFinding{}))
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
