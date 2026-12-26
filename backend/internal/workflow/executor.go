@@ -832,7 +832,16 @@ func (e *Executor) syncPodcastWithAttempts(
 	if err != nil {
 		execution.Status = models.ExecutionStatusFailed
 		execution.ErrorMessage = fmt.Sprintf("等待节目同步槽失败: %v", err)
-		return &execution, nil
+		execution.ProcessingTime = int(time.Since(startTime).Milliseconds())
+		applyFeedAccessOutcome(&execution, &feed.AccessOutcome{
+			ErrorCategory: feed.ErrorCategoryUnattempted, FailurePhase: feed.FailurePhaseNotObserved, SourceType: feed.AccessSourceUnknown,
+		})
+		// The admission context already expired. Persist the terminal projection
+		// on the executor's independent DB handle so retries can find it.
+		if saveErr := e.db.Save(&execution).Error; saveErr != nil {
+			logger.Errorf("同步等待超时后无法写入分项终态 job=%d podcast=%d: %v", jobID, podcast.ID, saveErr)
+		}
+		return &execution, collector.Observations()
 	}
 	defer releaseEpisodeSync()
 

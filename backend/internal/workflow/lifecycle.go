@@ -80,17 +80,40 @@ func SettleInterruptedJobs(db *gorm.DB) (jobsSettled, executionsSettled int, err
 			}
 			executionsSettled += int(res.RowsAffected)
 
-			job.Status = models.JobStatusCancelled
+			// A committed report already owns its formal inclusions. Restore its
+			// visibility without invoking the summarizer or delivery services.
+			terminal := models.JobStatusCancelled
+			if job.Status == models.JobStatusFinalizing && tx.Migrator().HasTable(&models.Report{}) {
+				var report models.Report
+				found := tx.Where("job_id=?", job.ID).Limit(1).Find(&report)
+				if found.Error != nil {
+					return found.Error
+				}
+				if found.RowsAffected == 1 && report.Content != "" && !report.GeneratedAt.IsZero() {
+					var succeeded, failed int64
+					for status, count := range map[models.ExecutionStatus]*int64{models.ExecutionStatusSuccess: &succeeded, models.ExecutionStatusFailed: &failed} {
+						if err := tx.Model(&models.JobExecution{}).Where("job_id=? AND status=?", job.ID, status).Count(count).Error; err != nil {
+							return err
+						}
+					}
+					if succeeded > 0 {
+						terminal = finalJobStatus(int(succeeded), int(failed), int(succeeded+failed))
+						job.ErrorCount = int(failed)
+						job.EpisodesMatched = report.MatchedCount
+					}
+				}
+			}
+			job.Status = terminal
 			job.EndTime = &now
-			if job.ErrorCount == 0 {
+			if job.Status == models.JobStatusCancelled && job.ErrorCount == 0 {
 				job.ErrorCount = 1
 			}
 			if err := tx.Save(job).Error; err != nil {
 				return err
 			}
 			jobsSettled++
-			logger.Infof("🧹 收口遗留 Job [JobID=%d, WorkflowID=%d] → cancelled/%s",
-				job.ID, job.WorkflowID, ProcessInterruptedReason)
+			logger.Infof("🧹 收口遗留 Job [JobID=%d, WorkflowID=%d] → %s/%s",
+				job.ID, job.WorkflowID, job.Status, ProcessInterruptedReason)
 		}
 		return nil
 	})
