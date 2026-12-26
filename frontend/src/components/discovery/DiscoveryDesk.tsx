@@ -280,15 +280,29 @@ export default function DiscoveryDesk({
   const pageRequest = useSWR(path, (url: string) =>
     fetchDiscoveryCandidatesWithRetry(fetch, [], undefined, undefined, url), options);
   const currentCandidates = useMemo(() => {
-    if (!path || !pageRequest.data) return candidates;
+    if (!path) return candidates;
+    if (!pageRequest.data) return null;
     return pageRequest.data.map((item) => {
       const state = changes?.[item.episode_id];
       return state ? { ...item, read_at: state.read_at, queue_state: state.queue_state, dismissed_at: state.dismissed_at } : item;
     });
   }, [candidates, changes, path, pageRequest.data]);
   const countsPending = candidatesIncomplete || Boolean(recentUntil && !totals.data);
-  const [displayCandidates, setDisplayCandidates] = useState(currentCandidates);
-  const [appliedCandidates, setAppliedCandidates] = useState(currentCandidates);
+  // Keep the applied rows, page number and filter together. A URL change
+  // starts a request, but only a usable response replaces the list.
+  const [displayCandidates, setDisplayCandidates] = useState(currentCandidates ?? candidates);
+  const [appliedPage, setAppliedPage] = useState({
+    rows: currentCandidates ?? candidates,
+    page: currentCandidates ? remotePage : 0,
+    filter: currentCandidates ? activeFilter : ("all" as RecentFilter),
+  });
+  const appliedCandidates = appliedPage.rows;
+  const changingPage = Boolean(recentUntil && (
+    !currentCandidates || appliedCandidates !== currentCandidates ||
+    appliedPage.page !== remotePage || appliedPage.filter !== activeFilter
+  ));
+  const shownFilter = changingPage ? appliedPage.filter : activeFilter;
+  const shownCount = counts?.[shownFilter];
   const visibleCandidatesRef = useRef<DiscoveryCandidate[]>([]);
   const selectedIDRef = useRef<number | null>(null);
   const recentPageParamRef = useRef(requestedRecentPage);
@@ -299,7 +313,8 @@ export default function DiscoveryDesk({
   } | null>(null);
 
   useEffect(() => {
-    setAppliedCandidates(currentCandidates);
+    if (!currentCandidates) return;
+    setAppliedPage({ rows: currentCandidates, page: recentUntil ? remotePage : 0, filter: activeFilter });
     setDisplayCandidates((previous) => {
       const currentByEpisodeID = new Map(
         previous.map((candidate) => [candidate.episode_id, candidate]),
@@ -317,7 +332,7 @@ export default function DiscoveryDesk({
         };
       });
     });
-  }, [currentCandidates]);
+  }, [currentCandidates, recentUntil, remotePage, activeFilter]);
 
   const filterCounts = useMemo(
     () => ({
@@ -333,13 +348,13 @@ export default function DiscoveryDesk({
   const visibleCandidates = useMemo(
     () =>
       displayCandidates.filter((candidate) => {
-        if (activeFilter === "unread") return !candidate.read_at;
-        if (activeFilter === "uncollected") {
+        if (shownFilter === "unread") return !candidate.read_at;
+        if (shownFilter === "uncollected") {
           return !candidate.queue_state && !candidate.dismissed_at;
         }
         return true;
       }),
-    [activeFilter, displayCandidates],
+    [shownFilter, displayCandidates],
   );
   visibleCandidatesRef.current = visibleCandidates;
   selectedIDRef.current = selectedID;
@@ -414,9 +429,9 @@ export default function DiscoveryDesk({
   }, [selectedID, visibleCandidates, recentPageSize, recentUntil]);
   const recentPageCount = Math.max(
     1,
-    Math.ceil((count ?? visibleCandidates.length) / recentPageSize),
+    Math.ceil((shownCount ?? visibleCandidates.length) / recentPageSize),
   );
-  const safeRecentPage = recentUntil ? remotePage : Math.min(
+  const safeRecentPage = recentUntil ? appliedPage.page : Math.min(
     Math.max(recentPage, 0),
     recentPageCount - 1,
   );
@@ -427,12 +442,12 @@ export default function DiscoveryDesk({
   );
 
   useEffect(() => {
-    if (restoringLocation || candidatesLoading || appliedCandidates !== currentCandidates || countsPending || (!recentUntil && visibleCandidates.length === 0)) return;
+    if (restoringLocation || changingPage || candidatesLoading || appliedCandidates !== currentCandidates || countsPending || (!recentUntil && visibleCandidates.length === 0)) return;
     const normalizedPage = safeRecentPage > 0 ? String(safeRecentPage + 1) : null;
     const currentPage = pageParam === null ? (rawPage === null ? null : "invalid") : String(pageParam);
     if (currentPage === normalizedPage) return;
     updateQuery({ page: normalizedPage }, true);
-  }, [restoringLocation, candidatesLoading, currentCandidates, countsPending, recentUntil, appliedCandidates, pageParam, rawPage, safeRecentPage, visibleCandidates.length]);
+  }, [restoringLocation, changingPage, candidatesLoading, currentCandidates, countsPending, recentUntil, appliedCandidates, pageParam, rawPage, safeRecentPage, visibleCandidates.length]);
 
   const setRecentPage = (page: number) => {
     if (candidatesIncomplete) onRequestFullCandidates?.();
@@ -498,10 +513,10 @@ export default function DiscoveryDesk({
   }, [selected?.episode_id]);
 
   useEffect(() => {
-    if (!candidatesLoading && appliedCandidates === currentCandidates && recentPage !== safeRecentPage) {
+    if (!changingPage && !candidatesLoading && appliedCandidates === currentCandidates && recentPage !== safeRecentPage) {
       dispatchRecentPagination({ type: "set-page", page: safeRecentPage });
     }
-  }, [activeFilter, candidatesLoading, currentCandidates, appliedCandidates, recentPage, safeRecentPage]);
+  }, [activeFilter, changingPage, candidatesLoading, currentCandidates, appliedCandidates, recentPage, safeRecentPage]);
 
   const selectedEpisodeID = selected?.episode_id;
   const selectedMetadataOnly = Boolean(selected?.metadata_only);
@@ -699,16 +714,16 @@ export default function DiscoveryDesk({
       });
   };
 
-  const listSize = count ?? displayCandidates.length;
-  const position = selectedIndex < 0 ? -1 : selectedIndex + (recentUntil ? offset : 0);
+  const listSize = shownCount ?? displayCandidates.length;
+  const position = selectedIndex < 0 ? -1 : selectedIndex + (recentUntil ? recentPageStart : 0);
   const [adjacentError, setAdjacentError] = useState("");
   const selectCandidateAt = async (index: number) => {
     setAdjacentError("");
-    const target = offset + index;
+    const target = recentPageStart + index;
     if (recentUntil && (index < 0 || index >= recentPageSize) && target >= 0 && target < listSize) {
       try {
         const [next] = await fetchDiscoveryCandidatesWithRetry(fetch, [], undefined, undefined,
-          `${windowPath}&view=summary&filter=${activeFilter}&offset=${target}&limit=1`);
+          `${windowPath}&view=summary&filter=${shownFilter}&offset=${target}&limit=1`);
         if (selectedIDRef.current !== selectedID) return;
         const page = Math.floor(target / recentPageSize);
         if (!next || !updateQuery({ episode: String(next.episode_id), page: page ? String(page+1) : null })) return;
@@ -775,8 +790,8 @@ export default function DiscoveryDesk({
     if (safeRecentPage > 0) {
       query.set("return_page", String(safeRecentPage + 1));
     }
-    if (activeFilter !== "all") {
-      query.set("return_filter", activeFilter);
+    if (shownFilter !== "all") {
+      query.set("return_filter", shownFilter);
     }
     return `/episodes/${episodeID}?${query.toString()}`;
   };
@@ -853,13 +868,16 @@ export default function DiscoveryDesk({
             data-testid="discovery-candidate-viewport"
           >
             {path && pageRequest.error ? (
-              <p role="alert">本页读取失败。<button type="button" onClick={() => void pageRequest.mutate()}>重试</button></p>
-            ) : path && (!pageRequest.data || appliedCandidates !== currentCandidates) ? (
+              <p role="alert">
+                本页读取失败。<button type="button" onClick={() => void pageRequest.mutate()}>重试</button>
+              </p>
+            ) : changingPage ? (
               <p role="status">正在读取本页…</p>
-            ) : candidatesIncomplete && (requestedRecentPage > safeRecentPage ||
+            ) : null}
+            {candidatesIncomplete && (requestedRecentPage > safeRecentPage ||
               (activeFilter !== "all" && visibleCandidates.length === 0)) ? (
               <p className="discovery-inline-empty" role="status">正在加载完整的最近更新…</p>
-            ) : countsPending && !visibleCandidates.length ? (
+            ) : changingPage && !visibleCandidates.length ? null : countsPending && !visibleCandidates.length ? (
               <p role="status">正在核对最近更新…</p>
             ) : (counts?.all ?? displayCandidates.length) === 0 ? (
               <div className="discovery-inline-empty" aria-live="polite">
@@ -1047,7 +1065,7 @@ export default function DiscoveryDesk({
 
           <footer className="discovery-list-footer">
             {recentUntil && totals.error ? <button type="button" onClick={() => void totals.mutate()}>总数读取失败，重试</button> :
-            <span>{countsPending ? "正在读取总数…" : `共 ${String(count ?? visibleCandidates.length).padStart(2, "0")} 集`}</span>}
+            <span>{countsPending ? "正在读取总数…" : `共 ${String(shownCount ?? visibleCandidates.length).padStart(2, "0")} 集`}</span>}
             <div
               className="discovery-list-pagination"
               role="group"
@@ -1070,7 +1088,7 @@ export default function DiscoveryDesk({
                 <span className="sr-only">
                   {countsPending
                     ? "完整页数正在加载"
-                    : `当前筛选${recentFilterLabels[activeFilter]}，共${count ?? visibleCandidates.length} 集，第 ${safeRecentPage + 1} 页，共${recentPageCount} 页，本页显示 ${pagedCandidates.length} 集`}
+                    : `当前筛选${recentFilterLabels[shownFilter]}，共${shownCount ?? visibleCandidates.length} 集，第 ${safeRecentPage + 1} 页，共${recentPageCount} 页，本页显示 ${pagedCandidates.length} 集`}
                 </span>
               </span>
               <button
@@ -1078,7 +1096,7 @@ export default function DiscoveryDesk({
                 className="editorial-quiet-action editorial-quiet-action--icon"
                 aria-label="下一页"
                 title="下一页"
-                disabled={countsPending ? !candidatesIncomplete || requestedRecentPage > safeRecentPage : safeRecentPage >= recentPageCount - 1}
+                disabled={changingPage || (countsPending ? !candidatesIncomplete || requestedRecentPage > safeRecentPage : safeRecentPage >= recentPageCount - 1)}
                 onClick={() => setRecentPage(safeRecentPage + 1)}
               >
                 <IconChevronRight aria-hidden="true" />

@@ -455,6 +455,64 @@ describe("DiscoveryDesk", () => {
     expect(screen.queryByRole("separator")).not.toBeInTheDocument();
   });
 
+  it("keeps the last usable page through slow reads, failure and retry", async () => {
+    const rows = makePagedCandidates(12);
+    let rejectPage!: (error: Error) => void;
+    const slow = new Promise<Response>((_, reject) => { rejectPage = reject; });
+    let requests = 0;
+    const request = vi.fn(async (url: string) => {
+      if (url.includes("view=counts")) return Response.json({ success: true, counts: { all: 12, unread: 12, uncollected: 12 } });
+      const start = Number(new URL(url, "http://local").searchParams.get("offset"));
+      if (start === 8 && ++requests === 1) return slow;
+      return Response.json({ success: true, data: rows.slice(start, start + 4) });
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      render(<DiscoveryDesk candidates={rows.slice(0,8)} recentUntil={1711000100223} />);
+      const next = screen.getByRole("button", { name: "下一页" });
+      await waitFor(() => expect(next).toBeEnabled());
+      fireEvent.click(next);
+      expect(await screen.findByText("分页单集 5")).toBeInTheDocument();
+      fireEvent.click(next);
+      await waitFor(() => expect(requests).toBe(1));
+      expect(screen.getByText("分页单集 5")).toBeVisible();
+      expect(screen.getByText("2 / 3")).toBeVisible();
+      rejectPage(new Error("offline"));
+      expect(await screen.findByText(/本页读取失败/)).toBeInTheDocument();
+      expect(screen.getByText("分页单集 5")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "重试" }));
+      expect(await screen.findByText("分页单集 9")).toBeVisible();
+      expect(screen.getByText("3 / 3")).toBeVisible();
+      expect(screen.queryByText("分页单集 5")).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps a cached page visible when its background refresh fails", async () => {
+    const rows = makePagedCandidates(12);
+    const request = vi.fn(async (url: string) => url.includes("view=counts")
+      ? Response.json({ success: true, counts: { all: 12, unread: 12, uncollected: 12 } })
+      : new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", request);
+    const until = 1711000300333;
+    const key = `/api/v1/discovery/candidates?paged=1&until=${until}&v=0&view=summary&filter=all&offset=4&limit=4`;
+    try {
+      window.history.replaceState({}, "", "/discovery?page=2");
+      render(
+        <SWRConfig value={{ fallback: { [key]: rows.slice(4, 8) } }}>
+          <DiscoveryDesk candidates={rows.slice(0, 8)} recentUntil={until} />
+        </SWRConfig>,
+      );
+      expect(await screen.findByText(/本页读取失败/)).toBeVisible();
+      expect(screen.getByText("分页单集 5")).toBeVisible();
+      expect(screen.getByText("2 / 3")).toBeVisible();
+      expect(screen.queryByText("分页单集 1")).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("loads a page beyond episode 1000 inside the original window", async () => {
     const request = vi.fn(async (url: string) => Response.json(url.includes("view=counts")
       ? { success: true, counts: { all: 1001, unread: 999, uncollected: 997 } }
