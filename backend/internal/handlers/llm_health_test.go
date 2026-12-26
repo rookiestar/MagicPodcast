@@ -8,8 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"magicpodcast/internal/testconfig"
+
 	"github.com/gin-gonic/gin"
-	"magicpodcast/internal/config"
 )
 
 func TestLLMHealthIsPassiveWhenConfigured(t *testing.T) {
@@ -31,11 +32,7 @@ llm:
 	if err := os.WriteFile(configPath, configText, 0600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
-	previous := config.Get()
-	t.Cleanup(func() { config.SetTestConfig(previous) })
-	if _, err := config.Load(configPath); err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	testconfig.Load(t, configPath)
 
 	router := gin.New()
 	router.GET("/health", NewLLMHealthHandler(nil).GetHealth)

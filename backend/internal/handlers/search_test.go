@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"magicpodcast/internal/services"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +15,8 @@ import (
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/handlers"
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/services"
+	"magicpodcast/internal/testconfig"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -40,9 +41,7 @@ type searchHandlerTestResponse struct {
 
 func setupSearchTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	previous := config.Get()
-	config.SetTestConfig(nil)
-	t.Cleanup(func() { config.SetTestConfig(previous) })
+	testconfig.Set(t, nil)
 
 	dbName := fmt.Sprintf("file:search_handler_%d?mode=memory&cache=shared", time.Now().UnixNano())
 	db, err := gorm.Open(sqlite.Open(dbName), &gorm.Config{})
@@ -317,7 +316,7 @@ func TestSearchHandler_WhitespaceFieldsAndSnippets(t *testing.T) {
 
 func TestSearchHandler_UsesDefaultsForMissingSearchConfig(t *testing.T) {
 	db := setupSearchTestDB(t)
-	config.SetTestConfig(&config.Config{Search: config.SearchConfig{DefaultPageSize: 20}})
+	testconfig.Set(t, &config.Config{Search: config.SearchConfig{DefaultPageSize: 20}})
 	p := createSearchFixture(t, db)
 	require.NoError(t, db.Model(&p).Update("title", "42章经").Error)
 	result := searchWhitespaceResponse(t, setupSearchTestRouter(), "q=42+章经")
