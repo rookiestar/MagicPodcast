@@ -84,7 +84,6 @@ func TestSearchIndexAudit(t *testing.T) {
 
 func TestSearchStableAcrossPageSizes(t *testing.T) {
 	s := newSearchServiceForAllEquivalenceTest(t)
- s.db=s.db.Debug()
 	var pod models.Podcast
 	require.NoError(t, s.db.First(&pod).Error)
 	at := time.Now()

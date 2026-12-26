@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"magicpodcast/internal/config"
 	"magicpodcast/internal/models"
@@ -69,7 +70,24 @@ func searchPodcastPredicate(db *gorm.DB, keyword, pattern string) clause.Express
 	return clause.Expr{SQL: "LOWER(podcasts.title) LIKE ? OR LOWER(podcasts.author) LIKE ? OR podcasts.description LIKE ?", Vars: []interface{}{pattern, pattern, pattern}}
 }
 
+// Removing Han/Latin boundary spaces cannot create a new all-Han match.
+// Byte search keeps embedded punctuation and avoids decoding long notes.
+func onlyHan(keyword string) bool {
+	if keyword == "" {
+		return false
+	}
+	for _, r := range keyword {
+		if !unicode.Is(unicode.Han, r) {
+			return false
+		}
+	}
+	return true
+}
+
 func searchEpisodePredicate(db *gorm.DB, keyword, pattern string) clause.Expression {
+	if onlyHan(keyword) {
+		return hanCandidate(keyword)
+	}
 	if hasSearchHan(keyword) {
 		score := searchScoreExpression(db, keyword, true)
 		score.SQL += " > 0"
@@ -78,7 +96,7 @@ func searchEpisodePredicate(db *gorm.DB, keyword, pattern string) clause.Express
 	if tokenQuery(keyword) {
 		return sourceTokenPredicate(keyword, []string{"episodes.title", "episodes.show_notes"})
 	}
-	return clause.Expr{SQL: "LOWER(episodes.title) LIKE ? OR episodes.show_notes LIKE ?", Vars: []interface{}{pattern, pattern}}
+	return clause.Expr{SQL: "episodes.title LIKE ? OR episodes.show_notes LIKE ?", Vars: []interface{}{pattern, pattern}}
 }
 
 func searchScoreExpression(db *gorm.DB, keyword string, episode bool) clause.Expr {
@@ -99,6 +117,19 @@ func searchScoreExpression(db *gorm.DB, keyword string, episode bool) clause.Exp
 // scorer. Wildcards only replace optional Han/ASCII boundaries; SQL metacharacters
 // in the user's query remain literal. The scorer rejects all extra matches.
 func searchCandidatePredicate(keyword string, episode bool) clause.Expr {
+	if episode {
+		// Any normalized match still contains every consecutive Han run.
+		// Use the longest fixed one to reject rows without interpreting wildcards.
+		var anchor string
+		for _, part := range strings.FieldsFunc(keyword, func(r rune) bool { return !unicode.Is(unicode.Han, r) }) {
+			if len(part) > len(anchor) {
+				anchor = part
+			}
+		}
+		if anchor != "" {
+			return hanCandidate(anchor)
+		}
+	}
 	runes := []rune(normalizeSearchText(keyword))
 	var pattern strings.Builder
 	pattern.WriteByte('%')
@@ -141,10 +172,24 @@ func sourceTokenPredicate(keyword string, fields []string) clause.Expression {
 }
 
 func searchPrefix(value, term string) bool {
-	for _, word := range strings.FieldsFunc(value, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) && !unicode.Is(unicode.Co, r)
-	}) {
-		if len(word) >= len(term) && strings.EqualFold(word[:len(term)], term) {
+	// Fallback terms are lowercase ASCII. Read the preceding rune at a
+	// potential match instead of allocating a slice of all words in the notes.
+	if term == "" {
+		return false
+	}
+	for i := 0; i+len(term) <= len(value); i++ {
+		c := value[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != term[0] || !strings.EqualFold(value[i:i+len(term)], term) {
+			continue
+		}
+		if i == 0 {
+			return true
+		}
+		r, _ := utf8.DecodeLastRuneInString(value[:i])
+		if !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) && !unicode.Is(unicode.Co, r) {
 			return true
 		}
 	}
@@ -168,4 +213,8 @@ func orderedMatches(query *gorm.DB, keyword string, episode bool, page, size int
 		WithoutParentheses: true,
 	}
 	return query.Clauses(clause.OrderBy{Expression: expr}).Offset((page - 1) * size).Limit(size + 1)
+}
+
+func hanCandidate(keyword string) clause.Expr {
+	return clause.Expr{SQL: "instr(CAST(episodes.title AS blob),CAST(? AS blob))>0 OR instr(CAST(episodes.show_notes AS blob),CAST(? AS blob))>0", Vars: []interface{}{keyword, keyword}}
 }
