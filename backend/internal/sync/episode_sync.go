@@ -665,12 +665,20 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				// 内容变化后先回到 unknown；只有本批成功探测才恢复终态，
 				// 避免下架或链接变化后继续展示陈旧的「看视频」。
 				episode.ID = existing.ID
-				episode.Notes = existing.Notes
-				episode.MyRate = existing.MyRate
 				episode.VideoAvailability = ""
-				episode.CreatedAt = existing.CreatedAt
 
-				if err := s.db.Save(episode).Error; err != nil {
+				// Only update feed-owned columns. A note or rating saved after
+				// the batch read belongs to the user, even if it was cleared.
+				update := s.db.WithContext(ctx).Model(&models.Episode{}).
+					Where("id = ? AND podcast_id = ? AND guid = ?", existing.ID, podcast.ID, existing.GUID).
+					Select("EpisodeNo", "Title", "MediumURL", "ShowNotes", "PublishedDate",
+						"Duration", "Link", "Content", "ImageURL", "EnclosureType", "EnclosureLength",
+						"UpdatedDate", "GUID", "FetchedAt", "VideoAvailability").Updates(episode)
+				err := update.Error
+				if err == nil && update.RowsAffected != 1 {
+					err = fmt.Errorf("单集 %d 已删除或归属发生变化，请重新同步", existing.ID)
+				}
+				if err != nil {
 					logger.Infof("   ❌ 更新episode失败: %s - %v", item.Title, err)
 					result.Errors++
 					if firstWriteErr == nil {
