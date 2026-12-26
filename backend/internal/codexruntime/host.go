@@ -543,20 +543,35 @@ writing:
 		}
 	}
 
+	return h.waitForStart(ctx, execution, timer.C)
+}
+
+func (h *ProcessHost) waitForStart(
+	ctx context.Context,
+	execution *managedExecution,
+	timeout <-chan time.Time,
+) (ExecutionSnapshot, error) {
 	select {
 	case <-execution.started:
 		return h.snapshot(execution), nil
 	case <-execution.terminal:
-		return ExecutionSnapshot{}, h.snapshotError(execution)
+		// A fast turn may have already ended before the caller resumes.
+		// Once started, hand off its ID so subscribers can read the outcome.
+		select {
+		case <-execution.started:
+			return h.snapshot(execution), nil
+		default:
+			return ExecutionSnapshot{}, h.snapshotError(execution)
+		}
 	case <-ctx.Done():
 		cancelCtx, cancel := context.WithTimeout(
 			context.Background(),
 			h.config.NativeCancelTimeout+h.config.TerminateTimeout+h.config.KillTimeout,
 		)
-		_, _ = h.CancelExecution(cancelCtx, executionID)
+		_, _ = h.CancelExecution(cancelCtx, h.snapshot(execution).ID)
 		cancel()
 		return ExecutionSnapshot{}, ctx.Err()
-	case <-timer.C:
+	case <-timeout:
 		h.failExecution(
 			execution,
 			ErrorRuntimeUnavailable,
