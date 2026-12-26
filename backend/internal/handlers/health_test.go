@@ -15,6 +15,7 @@ import (
 	"magicpodcast/internal/config"
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/runtimeprofile"
+	"magicpodcast/internal/testconfig"
 	"magicpodcast/internal/testdb"
 )
 
@@ -36,9 +37,7 @@ func TestRuntimeMetadataUsesReleaseEnvironment(t *testing.T) {
 }
 
 func TestRuntimeMetadataDefaultsToUnknown(t *testing.T) {
-	previous := config.Get()
-	config.SetTestConfig(nil)
-	t.Cleanup(func() { config.SetTestConfig(previous) })
+	testconfig.Set(t, nil)
 
 	t.Setenv("MAGICPODCAST_RELEASE_ID", "")
 	t.Setenv("MAGICPODCAST_FRONTEND_BUILD_ID", "")
@@ -72,10 +71,9 @@ func TestReadinessIncludesManagedProfileWithoutDatabasePath(t *testing.T) {
 	}
 	database.SetTestDB(db)
 	t.Cleanup(database.ResetDB)
-	config.SetTestConfig(&config.Config{
+	testconfig.Set(t, &config.Config{
 		Database: config.DatabaseConfig{Path: fixturePath},
 	})
-	t.Cleanup(func() { config.SetTestConfig(nil) })
 	t.Setenv("MAGICPODCAST_SERVER_MODE", "debug")
 	t.Setenv("MAGICPODCAST_DATA_PROFILE", "fixture")
 	t.Setenv("MAGICPODCAST_DATA_PROFILE_HOME", root)
@@ -116,11 +114,10 @@ func TestReadinessFailsWhenManagedProfileMetadataIsInvalid(t *testing.T) {
 	}
 	database.SetTestDB(db)
 	t.Cleanup(database.ResetDB)
-	config.SetTestConfig(&config.Config{
+	testconfig.Set(t, &config.Config{
 		Server:   config.ServerConfig{Mode: "debug"},
 		Database: config.DatabaseConfig{Path: "/outside/production.db"},
 	})
-	t.Cleanup(func() { config.SetTestConfig(nil) })
 	t.Setenv("MAGICPODCAST_DATA_PROFILE", "fixture")
 	t.Setenv("MAGICPODCAST_DATA_PROFILE_HOME", t.TempDir())
 	t.Setenv("MAGICPODCAST_DATA_PROFILE_INSTANCE_ID", "fixture-instance")
@@ -147,11 +144,10 @@ func TestHealthFailsWhenManagedProfileMetadataIsInvalid(t *testing.T) {
 	}
 	database.SetTestDB(db)
 	t.Cleanup(database.ResetDB)
-	config.SetTestConfig(&config.Config{
+	testconfig.Set(t, &config.Config{
 		Server:   config.ServerConfig{Mode: "debug"},
 		Database: config.DatabaseConfig{Path: "/outside/production.db"},
 	})
-	t.Cleanup(func() { config.SetTestConfig(nil) })
 	t.Setenv("MAGICPODCAST_DATA_PROFILE", "fixture")
 	t.Setenv("MAGICPODCAST_DATA_PROFILE_HOME", t.TempDir())
 	t.Setenv("MAGICPODCAST_DATA_PROFILE_INSTANCE_ID", "fixture-instance")

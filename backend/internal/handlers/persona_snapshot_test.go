@@ -19,13 +19,13 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 	"magicpodcast/internal/codexruntime"
-	"magicpodcast/internal/config"
 	"magicpodcast/internal/contentsearch"
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/episodecopilot"
 	"magicpodcast/internal/personidentity"
 	"magicpodcast/internal/processing"
 	"magicpodcast/internal/router"
+	"magicpodcast/internal/testconfig"
 )
 
 // Serve the real episode UI against frozen transcripts and the normal answering
@@ -39,8 +39,7 @@ func TestPersonaFrozenSnapshotBrowser(t *testing.T) {
 	t.Setenv("MAGICPODCAST_DISABLE_SCHEDULER", "1")
 	_, here, _, _ := runtime.Caller(0)
 	backend := filepath.Join(filepath.Dir(here), "..", "..")
-	_, err := config.Load(filepath.Join(backend, "configs", "config.example.yaml"))
-	require.NoError(t, err)
+	testconfig.Load(t, filepath.Join(backend, "configs", "config.example.yaml"))
 	databasePath := filepath.Join(root, "replay.sqlite")
 	params := "mode=ro&_query_only=on&_foreign_keys=on"
 	if os.Getenv("PERSONA_MUTATION_REPLAY") == "1" {

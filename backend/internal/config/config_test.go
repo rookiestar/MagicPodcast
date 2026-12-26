@@ -27,12 +27,19 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestLoadAppliesRuntimeEnvOverrides(t *testing.T) {
+func isolateConfig(t *testing.T) {
+	t.Helper()
+	previous := cfg
 	t.Cleanup(func() {
-		cfg = nil
+		cfg = previous
 		viper.Reset()
 	})
+	cfg = nil
 	viper.Reset()
+}
+
+func TestLoadAppliesRuntimeEnvOverrides(t *testing.T) {
+	isolateConfig(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv("MAGICPODCAST_SERVER_MODE", "release")
@@ -91,11 +98,7 @@ xyz_api:
 }
 
 func TestLoadDefaultsLLMMaxTokensPerRequest(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	writeTestConfig(t, configPath, minimalBaseConfigYAML+`
@@ -134,11 +137,7 @@ func TestValidateWorkflowLLMConfigsAllowsInheritedAndDisabledBudgets(t *testing.
 }
 
 func TestLoadAppliesProcessingEnvOverrides(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv("MAGICPODCAST_PROCESSING_ENABLED", "true")
@@ -189,11 +188,7 @@ processing:
 }
 
 func TestLoadDefaultsServerHostToLoopback(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	writeTestConfig(t, configPath, `
@@ -287,11 +282,7 @@ func TestAssertManagedProfileSafeRejectsCredentialAndIntegrationOverrides(t *tes
 }
 
 func TestLoadManagedProfileConfigStaysInert(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 	t.Setenv("MAGICPODCAST_DATA_PROFILE", "fixture")
 	t.Setenv("MAGICPODCAST_SKIP_DOTENV", "1")
 	t.Setenv("MAGICPODCAST_DISABLE_SCHEDULER", "1")
@@ -423,11 +414,7 @@ func writeFeedTestConfig(t *testing.T, feedSection string) string {
 }
 
 func TestLoadFeedYAMLPopulatesFeedConfig(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := writeFeedTestConfig(t, `
 feed:
@@ -500,11 +487,7 @@ feed:
 }
 
 func TestLoadFeedDefaultsWhenSectionAbsent(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := writeFeedTestConfig(t, "")
 	loaded, err := Load(configPath)
@@ -529,11 +512,7 @@ func TestLoadFeedDefaultsWhenSectionAbsent(t *testing.T) {
 }
 
 func TestLoadFeedENVOverridesFeedConfig(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	t.Setenv("MAGICPODCAST_FEED_USER_AGENT", "MagicPodcast-ENV/2.0")
 	t.Setenv("MAGICPODCAST_FEED_DIAGNOSTICS_CONFIGURED_EGRESS_LABEL", "fixed-egress")
@@ -566,11 +545,7 @@ func TestLoadFeedENVOverridesFeedConfig(t *testing.T) {
 }
 
 func TestLoadFeedENVTakesPrecedenceOverYAML(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	t.Setenv("MAGICPODCAST_FEED_USER_AGENT", "MagicPodcast-Wins/3.0")
 	configPath := writeFeedTestConfig(t, `
@@ -587,11 +562,7 @@ feed:
 }
 
 func TestLoadFeedENVDecodesCollectionOverrides(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	t.Setenv("MAGICPODCAST_FEED_CIRCUIT_THRESHOLDS_PER_CATEGORY", `{"service_unavailable":2,"timeout":3}`)
 	t.Setenv("MAGICPODCAST_FEED_DOMAIN_POLICIES", `[{"domain":"feed.example.com","max_concurrency":2,"min_refresh_interval":"30m","evidence_window":"5m"}]`)
@@ -613,11 +584,7 @@ func TestLoadFeedENVDecodesCollectionOverrides(t *testing.T) {
 }
 
 func TestLoadFeedENVRejectsInvalidCollectionOverride(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	t.Setenv("MAGICPODCAST_FEED_CIRCUIT_THRESHOLDS_PER_CATEGORY", `{"timeout":`)
 	_, err := Load(writeFeedTestConfig(t, ""))
@@ -627,11 +594,7 @@ func TestLoadFeedENVRejectsInvalidCollectionOverride(t *testing.T) {
 }
 
 func TestLoadFeedRejectsInvalidBudget(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := writeFeedTestConfig(t, `
 feed:
@@ -648,11 +611,7 @@ feed:
 }
 
 func TestLoadFeedRejectsNegativeTimeout(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := writeFeedTestConfig(t, `
 feed:

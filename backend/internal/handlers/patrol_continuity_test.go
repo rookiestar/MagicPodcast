@@ -3,6 +3,8 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"magicpodcast/internal/config"
+	"magicpodcast/internal/testconfig"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +20,6 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
-	"magicpodcast/internal/config"
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/services"
@@ -47,8 +48,7 @@ func TestPatrolContinuityFixture(t *testing.T) {
 	require.NoError(t, database.ApplyMigrations(db))
 	database.SetTestDB(db)
 	defer database.ResetDB()
-	config.SetTestConfig(&config.Config{Database: config.DatabaseConfig{Path: path}})
-	defer config.SetTestConfig(nil)
+	testconfig.Set(t, &config.Config{Database: config.DatabaseConfig{Path: path}})
 	t.Setenv("MAGICPODCAST_SERVER_MODE", "debug")
 	t.Setenv("MAGICPODCAST_DATA_PROFILE", "fixture")
 	t.Setenv("MAGICPODCAST_DATA_PROFILE_HOME", root)

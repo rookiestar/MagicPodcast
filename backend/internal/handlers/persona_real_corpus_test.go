@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"magicpodcast/internal/codexruntime"
-	"magicpodcast/internal/config"
 	"magicpodcast/internal/contentsearch"
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/episodecopilot"
@@ -21,6 +20,7 @@ import (
 	"magicpodcast/internal/personidentity"
 	"magicpodcast/internal/processing"
 	"magicpodcast/internal/router"
+	"magicpodcast/internal/testconfig"
 
 	"github.com/stretchr/testify/require"
 )
@@ -50,8 +50,7 @@ func TestPersonaRealCorpus(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(data, &sources))
 	_, here, _, _ := runtime.Caller(0)
-	_, err = config.Load(filepath.Join(filepath.Dir(here), "..", "..", "configs", "config.example.yaml"))
-	require.NoError(t, err)
+	testconfig.Load(t, filepath.Join(filepath.Dir(here), "..", "..", "configs", "config.example.yaml"))
 	python := filepath.Join(os.Getenv("HOME"), ".codex", "venv-openai-codex-0.172.0", "bin", "python")
 	workRoot := t.TempDir()
 	host, err := codexruntime.NewProcessHost(codexruntime.ProcessHostConfig{Command: []string{python, filepath.Join(filepath.Dir(here), "..", "codexruntime", "runtime_host.py")}, WorkRoot: workRoot, Profiles: codexruntime.DefaultProfiles(), Environment: map[string]string{"PATH": filepath.Dir(python) + string(os.PathListSeparator) + os.Getenv("PATH")}})
@@ -261,8 +260,7 @@ func TestPersonaPublicWebCapability(t *testing.T) {
 	require.NotEmpty(t, result.Quote)
 	// Verify the complete persona API path with a clearly synthetic episode,
 	// requiring an actual public original rather than library evidence.
-	_, err = config.Load(filepath.Join(filepath.Dir(here), "..", "..", "configs", "config.example.yaml"))
-	require.NoError(t, err)
+	testconfig.Load(t, filepath.Join(filepath.Dir(here), "..", "..", "configs", "config.example.yaml"))
 	db := openLaunchDB(t)
 	search, err := contentsearch.NewService(db)
 	require.NoError(t, err)

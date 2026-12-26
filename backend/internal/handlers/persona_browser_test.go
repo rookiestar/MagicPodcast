@@ -19,7 +19,6 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 	"magicpodcast/internal/codexruntime"
-	"magicpodcast/internal/config"
 	"magicpodcast/internal/contentsearch"
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/episodecopilot"
@@ -27,6 +26,7 @@ import (
 	"magicpodcast/internal/personidentity"
 	"magicpodcast/internal/processing"
 	"magicpodcast/internal/router"
+	"magicpodcast/internal/testconfig"
 )
 
 // Opt-in real browser harness: imports original transcripts, never identity
@@ -54,8 +54,7 @@ func TestPersonaRealBrowser(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(raw, &sources))
 	_, here, _, _ := runtime.Caller(0)
-	_, err = config.Load(filepath.Join(filepath.Dir(here), "..", "..", "configs", "config.example.yaml"))
-	require.NoError(t, err)
+	testconfig.Load(t, filepath.Join(filepath.Dir(here), "..", "..", "configs", "config.example.yaml"))
 	db, err := gorm.Open(sqlite.Open(filepath.Join(root, "browser.db")+"?_foreign_keys=on"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	require.NoError(t, err)
 	sqlDB, _ := db.DB()

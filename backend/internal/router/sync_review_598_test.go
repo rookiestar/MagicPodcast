@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"magicpodcast/internal/config"
 	"magicpodcast/internal/database"
+	"magicpodcast/internal/testconfig"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -25,9 +25,7 @@ func setupReviewRouterDB(t *testing.T, name string) *gorm.DB {
 		t.Fatal("runtime.Caller failed")
 	}
 	configPath := filepath.Join(filepath.Dir(sourceFile), "..", "..", "configs", "config.example.yaml")
-	if _, err := config.Load(configPath); err != nil {
-		t.Fatalf("load test config: %v", err)
-	}
+	testconfig.Load(t, configPath)
 	t.Setenv("MAGICPODCAST_DISABLE_SCHEDULER", "1")
 	dsn := fmt.Sprintf("file:%s_%d?mode=memory&cache=shared", name, time.Now().UnixNano())
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})

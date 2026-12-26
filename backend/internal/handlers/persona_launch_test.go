@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"magicpodcast/internal/codexruntime"
-	"magicpodcast/internal/config"
 	"magicpodcast/internal/contentsearch"
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/episodecopilot"
@@ -26,6 +25,7 @@ import (
 	"magicpodcast/internal/personidentity"
 	"magicpodcast/internal/processing"
 	"magicpodcast/internal/router"
+	"magicpodcast/internal/testconfig"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -36,8 +36,7 @@ func TestPersonaIsolatedLaunchAskTwice(t *testing.T) {
 	_, sourceFile, _, ok := runtime.Caller(0)
 	require.True(t, ok)
 	configPath := filepath.Join(filepath.Dir(sourceFile), "..", "..", "configs", "config.example.yaml")
-	_, err := config.Load(configPath)
-	require.NoError(t, err)
+	testconfig.Load(t, configPath)
 	db := openLaunchDB(t)
 	search, err := contentsearch.NewService(db)
 	require.NoError(t, err)
@@ -209,8 +208,7 @@ func TestPersonaRuntimeE2E(t *testing.T) {
 	_, sourceFile, _, ok := runtime.Caller(0)
 	require.True(t, ok)
 	configPath := filepath.Join(filepath.Dir(sourceFile), "..", "..", "configs", "config.example.yaml")
-	_, err := config.Load(configPath)
-	require.NoError(t, err)
+	testconfig.Load(t, configPath)
 	hostScript := filepath.Join(filepath.Dir(sourceFile), "..", "codexruntime", "runtime_host.py")
 	require.FileExists(t, hostScript)
 	workRoot := t.TempDir()

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"magicpodcast/internal/config"
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/testconfig"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -25,9 +25,7 @@ func TestFrontendAPIContractRoutesRegistered(t *testing.T) {
 		t.Fatal("runtime.Caller failed")
 	}
 	configPath := filepath.Join(filepath.Dir(sourceFile), "..", "..", "configs", "config.example.yaml")
-	if _, err := config.Load(configPath); err != nil {
-		t.Fatalf("load test config: %v", err)
-	}
+	testconfig.Load(t, configPath)
 
 	dsn := fmt.Sprintf("file:frontend_api_contract_%d?mode=memory&cache=shared", time.Now().UnixNano())
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
@@ -169,9 +167,7 @@ func TestSetupRouterLeavesProcessingRecoveryToExplicitWorker(t *testing.T) {
 		t.Fatal("runtime.Caller failed")
 	}
 	configPath := filepath.Join(filepath.Dir(sourceFile), "..", "..", "configs", "config.example.yaml")
-	if _, err := config.Load(configPath); err != nil {
-		t.Fatalf("load test config: %v", err)
-	}
+	testconfig.Load(t, configPath)
 	t.Setenv("MAGICPODCAST_DISABLE_SCHEDULER", "1")
 
 	dsn := fmt.Sprintf("file:router_read_only_%d?mode=memory&cache=shared", time.Now().UnixNano())
