@@ -143,7 +143,7 @@ func TestMetadataSyncPassesDeadlineToVideoProbe(t *testing.T) {
       <title>Video Episode</title>
       <guid>metadata-deadline-video</guid>
       <link>https://www.xiaoyuzhoufm.com/episode/6a734c29ab3a91c24a1067fa</link>
-      <pubDate>Wed, 16 Dec 2026 15:23:52 GMT</pubDate>
+      <pubDate>`+time.Now().UTC().Add(-time.Hour).Format(time.RFC1123Z)+`</pubDate>
       <description>Video episode</description>
       <enclosure url="https://media.example.invalid/episode.m4a" type="audio/mp4" />
     </item>
