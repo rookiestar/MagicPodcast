@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"github.com/stretchr/testify/require"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/workflow"
 
 	"github.com/robfig/cron/v3"
 	"gorm.io/driver/sqlite"
@@ -394,7 +396,7 @@ func (e *testError) Error() string {
 
 func TestPatrolRunsAtStartupWithNoEnabledSchedules(t *testing.T) {
 	db := setupTestDB(t)
-	require.NoError(t, db.AutoMigrate(&models.JobExecution{}, &models.Report{}, &models.WorkflowPatrolFinding{}))
+	require.NoError(t, db.AutoMigrate(&models.JobExecution{}, &models.Report{}, &models.SyncConfig{}, &models.WorkflowPatrolFinding{}))
 	wf := createTestWorkflow(t, db, 9, false, "0 30 7 * * *")
 	job := models.Job{WorkflowID: wf.ID, TriggeredBy: "manual", Status: models.JobStatusCompleted}
 	require.NoError(t, db.Create(&job).Error)
@@ -405,4 +407,37 @@ func TestPatrolRunsAtStartupWithNoEnabledSchedules(t *testing.T) {
 		var n int64
 		return db.Model(&models.WorkflowPatrolFinding{}).Where("kind=? AND workflow_id=?", models.PatrolKindReportMissing, wf.ID).Count(&n).Error == nil && n == 1
 	}, 3*time.Second, 10*time.Millisecond)
+}
+
+func TestDailyPatrolRequiresStableOwnerAndSurvivesRestart(t *testing.T) {
+	db := setupTestDB(t)
+	require.NoError(t, db.AutoMigrate(&models.JobExecution{}, &models.Report{}, &models.SyncConfig{}, &models.WorkflowPatrolFinding{}))
+	path := t.TempDir() + "/ownership"
+	t.Setenv("MAGICPODCAST_BACKGROUND_ACTIVATION", path)
+	require.False(t, workflow.PatrolReady())
+	require.NoError(t, os.WriteFile(path+".stable", []byte("wrong-owner"), 0600))
+	require.False(t, workflow.PatrolReady())
+	owner := fmt.Sprint(os.Getpid())
+	require.NoError(t, os.WriteFile(path+".owner", []byte(owner), 0600))
+	s := NewScheduler(db, nil)
+	s.startDailyPatrol()
+	defer s.Stop()
+	var count int64
+	require.NoError(t, db.Model(&models.SyncConfig{}).Count(&count).Error)
+	require.Zero(t, count)
+	require.NoError(t, os.WriteFile(path+".stable", []byte(owner), 0600))
+	require.Eventually(t, func() bool {
+		var cfg models.SyncConfig
+		return db.Limit(1).Find(&cfg).RowsAffected == 1 && strings.Contains(cfg.ConfigValue, time.Now().Format(time.DateOnly)) && strings.Contains(cfg.ConfigValue, fmt.Sprintf("%q:%q", "Day", time.Now().Format(time.DateOnly)))
+	}, 4*time.Second, 20*time.Millisecond)
+	s.Stop()
+	var saved models.SyncConfig
+	require.NoError(t, db.First(&saved).Error)
+	second := NewScheduler(db, nil)
+	second.startDailyPatrol()
+	defer second.Stop()
+	require.Eventually(t, func() bool {
+		var row models.SyncConfig
+		return db.First(&row).Error == nil && row.ConfigValue == saved.ConfigValue
+	}, time.Second, time.Millisecond*10)
 }

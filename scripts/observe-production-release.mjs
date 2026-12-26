@@ -37,9 +37,9 @@ async function load(url, format = 'json', timeoutMs = 2500) {
   return format === 'text' ? response.text() : response.json();
 }
 
-function checkReady(ready, release) {
+function checkReady(ready, release, fixture = false) {
   if (ready.status !== 'ok' || ready.database !== 'ok' ||
-      ready.data_profile !== 'production' || ready.build_mode !== 'release' ||
+      ready.data_profile !== (fixture ? 'fixture' : 'production') || (!fixture && ready.build_mode !== 'release') ||
       ready.release_id !== release.release_id || ready.frontend_build_id !== release.frontend_build_id) {
     throw new Error('Production readiness or release identity did not match the baseline');
   }
@@ -119,7 +119,7 @@ export async function capture(run, sha, {
 }
 
 export async function observe(baseline, run, {
-  readProcess = () => backendProcess(baseline.backendPort ?? 8080), get = load, now = () => performance.now(), delay = sleep, log = console.log,
+  fixture = false, readProcess = () => backendProcess(baseline.backendPort ?? 8080), get = load, now = () => performance.now(), delay = sleep, log = console.log,
 } = {}) {
   checkBaseline(baseline, run);
   const backendPort = baseline.backendPort ?? 8080;
@@ -158,7 +158,7 @@ export async function observe(baseline, run, {
     outcomes.forEach((outcome, index) => {
       try {
         if (outcome.status === 'rejected') throw outcome.reason;
-        if (index === 1 || index === 2) checkReady(outcome.value, release);
+        if (index === 1 || index === 2) checkReady(outcome.value, release, fixture);
         if (index > 0) passed += 1;
       } catch (error) {
         const label = index === 0 ? 'backend process' : checks[index - 1][0];

@@ -125,6 +125,10 @@ func objectKeyID(objectKey, prefix string) (uint, bool) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/workflows/patrol/run [post]
 func (h *WorkflowHandler) RunPatrolNow(c *gin.Context) {
+	if !workflow.PatrolReady() {
+		middleware.ConflictResponse(c, "PATROL_BUSY", "后台尚未稳定接管，请稍后重试")
+		return
+	}
 	summary, err := workflow.RunDailyPatrol(c.Request.Context(), database.GetDB(), time.Now())
 	if err == workflow.ErrPatrolBusy {
 		middleware.ConflictResponse(c, "PATROL_BUSY", "巡检正在进行中")

@@ -12,7 +12,6 @@ import (
 	"magicpodcast/internal/feed"
 	"magicpodcast/internal/logger"
 	"magicpodcast/internal/models"
-	syncsvc "magicpodcast/internal/sync"
 	"magicpodcast/internal/utils"
 
 	"github.com/robfig/cron/v3"
@@ -58,33 +57,18 @@ type patrolFinding struct {
 	Impact     string
 	Reason     string
 	ManualHint string
+	recovery   *patrolRecovery
 }
 
 var patrolLock sync.Mutex
 var ErrPatrolBusy = errors.New("巡检正在运行")
 
-// RunDailyPatrol 在同一事务内核对、登记安全恢复和归档。
-// 手动与定时入口互斥，缺证不视为恢复；外发、计费未知或身份不明只提示人工。
+// RunDailyPatrol 手动入口与每日调度共用互斥和断点。
 func RunDailyPatrol(ctx context.Context, db *gorm.DB, now time.Time) (PatrolRunSummary, error) {
-	if !patrolLock.TryLock() {
-		return PatrolRunSummary{}, ErrPatrolBusy
-	}
-	defer patrolLock.Unlock()
-	if db == nil {
-		return PatrolRunSummary{}, errors.New("database is nil")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	var summary PatrolRunSummary
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var err error
-		summary, err = runPatrolSnapshot(ctx, tx, now)
-		return err
-	})
-	return summary, err
+	return runPatrol(ctx, db, now, false)
 }
-func runPatrolSnapshot(ctx context.Context, db *gorm.DB, now time.Time) (PatrolRunSummary, error) {
+
+func (run *patrolRun) inspect(ctx context.Context, db *gorm.DB, now time.Time) (PatrolRunSummary, error) {
 	now = now.UTC()
 	windowStart := now.Add(-PatrolWindow)
 	summary := PatrolRunSummary{
@@ -95,16 +79,14 @@ func runPatrolSnapshot(ctx context.Context, db *gorm.DB, now time.Time) (PatrolR
 		ManualNotCount: -1,
 	}
 
-	var workflows []models.Workflow
-	if err := db.Find(&workflows).Error; err != nil {
-		return summary, fmt.Errorf("加载工作流失败: %w", err)
+	workflows, err := patrolPages[models.Workflow](db, func(row models.Workflow) uint { return row.ID })
+	if err != nil {
+		return summary, err
 	}
 	summary.Workflows = len(workflows)
-
-	var windowJobs []models.Job
-	if err := db.Where("julianday(created_at) BETWEEN julianday(?) AND julianday(?) AND deleted_at IS NULL", windowStart, now).
-		Order("id ASC").Find(&windowJobs).Error; err != nil {
-		return summary, fmt.Errorf("加载窗口任务失败: %w", err)
+	windowJobs, err := patrolPages[models.Job](db.Where("julianday(created_at) BETWEEN julianday(?) AND julianday(?)", windowStart, now), func(row models.Job) uint { return row.ID })
+	if err != nil {
+		return summary, err
 	}
 	summary.ManualNotCount = 0
 
@@ -115,30 +97,39 @@ func runPatrolSnapshot(ctx context.Context, db *gorm.DB, now time.Time) (PatrolR
 		workflow := &workflows[i]
 		workflowJobs := jobsForWorkflow(windowJobs, workflow.ID)
 		summary.ManualNotCount += countByTrigger(workflowJobs, "manual")
+		run.phase("compute", workflow.ID)
 		if workflow.IsEnabled {
 			detected = append(detected, patrolSlotFindings(workflow, workflowJobs, windowStart, now)...)
 		}
-		evidence, err := patrolEvidenceFindings(ctx, db, workflow, workflowJobs, summary.FixedBudgets)
-		if err != nil {
-			return summary, err
+		run.phase("workflow", workflow.ID)
+		for len(workflowJobs) > 0 {
+			n := min(len(workflowJobs), patrolPageSize)
+			batch := workflowJobs[:n]
+			evidence, err := patrolEvidenceFindings(ctx, db, workflow, batch, summary.FixedBudgets)
+			if err != nil {
+				return summary, err
+			}
+			detected = append(detected, evidence...)
+			gaps, err := patrolCoverageGaps(db, batch)
+			if err != nil {
+				return summary, err
+			}
+			detected = append(detected, gaps...)
+			workflowJobs = workflowJobs[n:]
 		}
-		detected = append(detected, evidence...)
 	}
+	run.phase("reports", 0)
 	summaries, err := patrolSummaryFindings(ctx, db, windowStart, now)
 	if err != nil {
 		return summary, err
 	}
+	detected = append(detected, summaries...)
+	run.phase("late", 0)
 	late, err := patrolLateArrivalFindings(ctx, db, workflows)
 	if err != nil {
 		return summary, err
 	}
-	detected = append(detected, summaries...)
 	detected = append(detected, late...)
-	gaps, err := patrolCoverageGaps(db, windowJobs)
-	if err != nil {
-		return summary, err
-	}
-	detected = append(detected, gaps...)
 
 	summary.Detected = len(detected)
 	for _, finding := range detected {
@@ -149,47 +140,9 @@ func runPatrolSnapshot(ctx context.Context, db *gorm.DB, now time.Time) (PatrolR
 	if err != nil {
 		return summary, err
 	}
-	detectedIndex := make(map[string]patrolFinding, len(detected))
-	for _, finding := range detected {
-		detectedIndex[findingIdentity(finding)] = finding
-	}
-	// 持续异常更新原记录；未再次发现的异常也必须单独核实恢复。
-	for identity, existing := range open {
-		if finding, ok := detectedIndex[identity]; ok {
-			updated, err := updateRecurringFinding(db, existing, finding, now)
-			if err != nil {
-				return summary, err
-			}
-			if updated {
-				summary.Updated++
-			}
-			delete(detectedIndex, identity)
-			continue
-		}
-		resolved, err := patrolResolved(db, existing)
-		if err != nil {
-			return summary, err
-		}
-		if !resolved {
-			continue
-		}
-		archived, err := archiveFinding(db, existing, now, "已核实恢复，自动归档")
-		if err != nil {
-			return summary, err
-		}
-		if archived {
-			summary.Archived++
-		}
-	}
-	// 新检测项：归档过则重开（恢复后再次发生），否则新建。
-	for _, finding := range detectedIndex {
-		reopened, err := reopenOrCreateFinding(db, finding, now)
-		if err != nil {
-			return summary, err
-		}
-		if reopened {
-			summary.Reopened++
-		}
+	run.phase("plan", 0)
+	if err := run.commitFindings(db, open, detected, &summary); err != nil {
+		return summary, err
 	}
 	logger.Infof("🔍 每日巡检完成：工作流 %d，检测 %d，更新 %d，归档 %d，重开 %d",
 		summary.Workflows, summary.Detected, summary.Updated, summary.Archived, summary.Reopened)
@@ -294,9 +247,8 @@ func patrolEvidenceFindings(ctx context.Context, db *gorm.DB, workflow *models.W
 	}
 
 	// 节目失败：窗口任务中最终失败的执行（按节目合并）。
-	var failedExecs []models.JobExecution
-	if err := db.Where("job_id IN ? AND status = ? AND podcast_id IS NOT NULL", jobIDs, models.ExecutionStatusFailed).
-		Order("id ASC").Find(&failedExecs).Error; err != nil {
+	failedExecs, err := patrolPages[models.JobExecution](db.Where("job_id IN ? AND status = ? AND podcast_id IS NOT NULL", jobIDs, models.ExecutionStatusFailed), func(row models.JobExecution) uint { return row.ID })
+	if err != nil {
 		return nil, err
 	}
 	for _, exec := range failedExecs {
@@ -311,6 +263,7 @@ func patrolEvidenceFindings(ctx context.Context, db *gorm.DB, workflow *models.W
 		if resolved {
 			continue
 		}
+		var recovery *patrolRecovery
 		// 仅从已结束的定时任务取原报告区间，不依据当前改动后的时间范围回填。
 		for _, job := range jobs {
 			if job.ID != exec.JobID || models.IsActiveJobStatus(job.Status) || (job.TriggeredBy != "cron" && job.TriggeredBy != "cron-catchup") {
@@ -320,11 +273,10 @@ func patrolEvidenceFindings(ctx context.Context, db *gorm.DB, workflow *models.W
 			if err := db.Select("time_range_start", "time_range_end").Where("job_id=?", job.ID).Limit(1).Find(&report).Error; err != nil {
 				return nil, err
 			}
-			if err := syncsvc.QueueVerifiedRecovery(db, *exec.PodcastID, exec.PodcastFeedURL, report.TimeRangeStart, report.TimeRangeEnd); err != nil {
-				return nil, err
-			}
+			recovery = &patrolRecovery{*exec.PodcastID, exec.PodcastFeedURL, report.TimeRangeStart, report.TimeRangeEnd}
 		}
 		findings = append(findings, patrolFinding{
+			recovery:   recovery,
 			WorkflowID: workflow.ID,
 			CycleKey:   jobCycleKeyByIDs(jobs, exec.JobID),
 			Kind:       models.PatrolKindFeedFailed,
@@ -362,9 +314,8 @@ func patrolEvidenceFindings(ctx context.Context, db *gorm.DB, workflow *models.W
 // patrolSummaryFindings 核对窗口内报告的摘要失败与部分覆盖。主动抽样是
 // 设计内行为，不作为异常；已发送结果未知（待核实）只提示人工。
 func patrolSummaryFindings(ctx context.Context, db *gorm.DB, windowStart, now time.Time) ([]patrolFinding, error) {
-	var reports []models.Report
-	if err := db.Where("julianday(generated_at) BETWEEN julianday(?) AND julianday(?) AND deleted_at IS NULL", windowStart, now).
-		Find(&reports).Error; err != nil {
+	reports, err := patrolPages[models.Report](db.Where("julianday(generated_at) BETWEEN julianday(?) AND julianday(?)", windowStart, now), func(row models.Report) uint { return row.ID })
+	if err != nil {
 		return nil, err
 	}
 	findings := make([]patrolFinding, 0, 2)
@@ -419,6 +370,9 @@ func patrolLateArrivalFindings(ctx context.Context, db *gorm.DB, workflows []mod
 	findings := make([]patrolFinding, 0, 2)
 	for i := range workflows {
 		workflow := &workflows[i]
+		if run, ok := db.Statement.Context.Value(runContextKey{}).(*patrolRun); ok {
+			run.phase("late", workflow.ID)
+		}
 		if !scheduledLateArrivalEnabled(&models.Job{TriggeredBy: "cron"}, workflow, utils.TimeRangeModeDaily) {
 			continue
 		}
@@ -479,8 +433,8 @@ func findingIdentity(finding patrolFinding) string {
 }
 
 func loadOpenFindings(db *gorm.DB) (map[string]models.WorkflowPatrolFinding, error) {
-	var rows []models.WorkflowPatrolFinding
-	if err := db.Where("status = ? AND deleted_at IS NULL", models.PatrolStatusOpen).Find(&rows).Error; err != nil {
+	rows, err := patrolPages[models.WorkflowPatrolFinding](db.Where("status = ?", models.PatrolStatusOpen), func(row models.WorkflowPatrolFinding) uint { return row.ID })
+	if err != nil {
 		return nil, err
 	}
 	out := make(map[string]models.WorkflowPatrolFinding, len(rows))
@@ -647,7 +601,7 @@ func jobCycleKeyByIDs(jobs []models.Job, jobID uint) string {
 // slowRunThreshold 计算慢任务阈值：同工作流同触发方式的近期成功样本中位数
 // ×2；样本不足 3 个时用固定预算（10 分钟批次窗口）并注明依据。
 func slowRunThreshold(db *gorm.DB, workflowID uint, triggeredBy string, fixedBudgets map[string]string) (time.Duration, string) {
-	since := time.Now().UTC().AddDate(0, 0, -14)
+	since := patrolReferenceTime(db).UTC().AddDate(0, 0, -14)
 	var jobs []models.Job
 	if err := db.Where("workflow_id = ? AND triggered_by = ? AND status IN ? AND start_time IS NOT NULL AND end_time IS NOT NULL AND created_at >= ?",
 		workflowID, triggeredBy, []models.JobStatus{models.JobStatusCompleted}, since).

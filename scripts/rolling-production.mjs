@@ -236,6 +236,7 @@ async function startPair(pair, { activate = false } = {}) {
   const web = join(stage, 'web');
   await access(join(web, '.ready'));
   const activation = activationFile(pair);
+  if (!activate) await rm(activation + '.stable', { force: true });
   if (activate) await writeFile(activation, '', { mode: 0o600 });
   const env = {
     ...productionEnv(process.env), MAGICPODCAST_RELEASE_ID: pair.releaseId,
@@ -268,6 +269,17 @@ async function startPair(pair, { activate = false } = {}) {
     await Promise.all(started.map(stopOwned));
     throw error;
   }
+}
+
+async function permitPatrol(pair) {
+  if (isLegacy(pair)) return;
+  const backend = await identify(pair.backendPort, backendDir);
+  const marker = activationFile(pair);
+  if (!backend || (await readFile(marker + '.owner', 'utf8')).trim() !== String(backend.pid)) {
+    throw new Error('Patrol requires the verified background owner');
+  }
+  await replaceFile(marker + '.stable', String(backend.pid));
+  await rm(marker + '.patrol-waiting', { force: true });
 }
 
 async function activatePair(pair) {
@@ -444,15 +456,25 @@ export async function promotePair(previous, candidate, {
   }
 }
 
-async function switchPair(previous, candidate) {
+async function switchPair(previous, candidate, phase = () => {}) {
   const saved = await readState();
   const incumbent = { ...previous, processes: await pairProcesses(previous) };
   const publish = (active, previousPair, retiring) => replaceFile(trafficFile, encodeState(active,
     previousPair, retiring && incumbent));
+  phase('publish');
   await promotePair(previous, candidate, {
-    publish, verify: verifyIngress, drain: () => waitForDrain(incumbent),
-    retire: () => retirePair(incumbent), activate: activatePair,
-    rollback: (_, abandoned) => replaceFile(trafficFile, encodeState(saved, saved.previous, abandoned)),
+    publish, verify: verifyIngress,
+    drain: () => { phase('drain'); return waitForDrain(incumbent); },
+    retire: () => { phase('retire'); return retirePair(incumbent); },
+    activate: async pair => {
+      phase('activate');
+      await activatePair(pair);
+      phase('verify_owner');
+    },
+    rollback: (_, abandoned) => {
+      phase('restore');
+      return replaceFile(trafficFile, encodeState(saved, saved.previous, abandoned));
+    },
     abandon: async abandoned => {
       await waitForDrain(abandoned, { workflows: false });
       await retirePair(abandoned);
@@ -460,16 +482,23 @@ async function switchPair(previous, candidate) {
     },
   });
   console.log(`Production traffic and background tasks switched to ${candidate.releaseId}`);
+  await permitPatrol(candidate);
 }
 
-async function observeCutover(transition) {
+async function observeCutover(transition, target) {
   const reportPath = process.env.MAGICPODCAST_CUTOVER_REPORT;
   if (!reportPath) return transition();
+  let stage;
+  const phase = value => { stage = value; };
   const report = await recordContinuity(origin(productionIngress), reportPath, async () => {
-    await transition();
-    return 0;
+    try {
+      await transition(phase);
+      return 0;
+    } finally {
+      stage = undefined;
+    }
   }, {
-    extraOrigins: [origin(clientIngress)],
+    extraOrigins: [origin(clientIngress)], target, phase: () => stage,
     followupMs: 3000,
     requireHealthyStart: true,
   });
@@ -560,6 +589,7 @@ async function main() {
     await replaceFile(trafficFile, encodeState(candidate));
     await activatePair(candidate);
     await verifyIngress(candidate);
+    await permitPatrol(candidate);
     return;
   }
   if (command === 'verify') {
@@ -570,6 +600,12 @@ async function main() {
       const backend = await identify(active.backendPort, backendDir);
       if (!backend || (await readFile(activationFile(active) + '.owner', 'utf8')).trim() !== String(backend.pid)) {
         throw new Error('Current release does not own the background jobs');
+      }
+      // 老版本没有巡检许可。新版进程在拿到后台锁后创建等待标记。
+      const waiting = await readFile(activationFile(active) + '.patrol-waiting', 'utf8')
+        .catch(error => { if (error.code !== 'ENOENT') throw error; return ''; });
+      if (waiting.trim() === String(backend.pid)) {
+        throw new Error('Daily patrol is waiting for verified handoff');
       }
     }
     return;
@@ -584,7 +620,7 @@ async function main() {
     await withCandidate(candidate, async () => {
       const active = exists ? old : await bootstrap();
       await ensureProxy();
-      await observeCutover(async () => {
+      await observeCutover(async phase => {
         if (isLegacy(active)) {
           // The first reload points both upstreams back to the same incumbent.
           // Let old nginx workers finish direct connections before any retirement.
@@ -592,8 +628,8 @@ async function main() {
           await drainBootstrapWorkers();
           await exec('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/com.magicpodcast.supervisor`]);
         }
-        await switchPair(active, candidate);
-      });
+        await switchPair(active, candidate, phase);
+      }, candidate.releaseId);
     });
   } else if (command === 'rollback') {
     const active = await readState();
@@ -603,6 +639,8 @@ async function main() {
     if (active.previous.schemaVersion !== active.schemaVersion) throw new Error('Rollback schema mismatch');
     await rm(activationFile(active.previous), { force: true });
     await rm(activationFile(active.previous) + '.owner', { force: true });
+    await rm(activationFile(active.previous) + '.stable', { force: true });
+    await rm(activationFile(active.previous) + '.patrol-waiting', { force: true });
     await ensureProxy();
     await withCandidate(active.previous, () => switchPair(active, active.previous));
   } else if (command === 'recover') {
@@ -620,7 +658,17 @@ async function main() {
     await startPair(active, { activate: true });
     await activatePair(active);
     await verifyIngress(active);
-    if (active.retiring) await replaceFile(trafficFile, encodeState(active, active.previous));
+    if (active.retiring) {
+      const recoveredAt = new Date().toISOString();
+      const path = join(releaseRoot, 'diagnostics', 'recovery-' + Date.now() + '-' + process.pid, 'recheck.json');
+      const recheck = await recordContinuity(origin(productionIngress), path, async () => 0, {
+        extraOrigins: [origin(clientIngress)], target: active.releaseId, phase: () => 'recovery',
+      });
+      console.log(`Recovery ${active.releaseId} at ${recoveredAt}: ${recheck.requests} requests, ${recheck.failedRequests} failures`);
+      if (recheck.failedRequests) throw new Error('Recovery verification failed');
+      await replaceFile(trafficFile, encodeState(active, active.previous));
+    }
+    await permitPatrol(active);
   } else {
     throw new Error('Usage: rolling-production.mjs deploy|rollback|recover|ports');
   }

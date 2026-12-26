@@ -408,6 +408,8 @@ func main() {
 			return runBackgroundTasks(backgroundContext, func() error {
 				backgroundReady.Store(true)
 				if activation != "" {
+					// 新版本握手。若接管进程在签发许可前退出，守护进程能识别未完成状态。
+					if err:=os.WriteFile(activation+".patrol-waiting",[]byte(strconv.Itoa(os.Getpid())),0600);err!=nil{return err}
 					return os.WriteFile(activation+".owner", []byte(strconv.Itoa(os.Getpid())), 0600)
 				}
 				return nil

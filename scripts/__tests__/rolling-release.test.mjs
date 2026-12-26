@@ -137,6 +137,7 @@ test('samples before, during and after deployment, records 502 and returns the o
     return 7;
   }, { interval: 20 });
   assert.equal(report.deploymentExit, 7);
+  assert.equal(report.samples.length,report.requests);
   assert.equal(report.previousAssetChecked, true);
   assert.ok(report.rounds >= 3);
   assert.deepEqual(report.failures.map(item => [item.route, item.status]), [['/ready', 502], [assetFor('old'), 404]]);
@@ -324,4 +325,57 @@ test('real nginx keeps requests, previous assets and streams available through c
   await switchReleasePair({ ...config, previous: candidate.pair, candidate: incumbent.pair });
   await traffic;
   assert.equal((await (await fetch(url(ingressPort, '/ready'))).json()).release_id, 'old');
+});
+
+test('both origins retain every result beyond the former 24 example limit', async t => {
+  const root = await temp(t);
+  let total = 0;
+  let finish;
+  const deployed = new Promise(resolve => { finish = resolve; });
+  const fixture = await listen(t, async (req, res) => {
+    const id = ++total;
+    if (id === 42) finish(0);
+    if (id === 7) await sleep(150);
+    if (id > 6 && id <= 42) {
+      res.statusCode = 503;
+      return res.end('private-payload');
+    }
+    if (id === 49) res.statusCode = 404;
+    if (req.url === '/discovery') return res.end('<script src="' + assetFor('old') + '"></script>');
+    res.end(JSON.stringify({ status: 'ok', release_id: 'old', success: true, data: {counts:{}} }));
+  });
+  const other = await listen(t, fixture.listeners('request')[0]);
+  const file = join(root, 'full.json');
+  const report = await recordContinuity(url(fixture.address().port, '/?private-query'),file,()=>deployed,{
+    extraOrigins:[url(other.address().port,'/')],interval:5,timeout:80,requireHealthyStart:true,
+  });
+  assert.equal(report.requests,50);
+  assert.equal(report.failedRequests,37);
+  assert.equal(report.failures.length,37);
+  assert.equal(report.samples.length,50);
+  assert.equal(report.samples.filter(x=>!x.ok).length,37);
+  assert.equal(report.samples.filter(x=>x.status===503).length,35);
+  assert.ok(report.samples.some(x=>x.error==='TimeoutError'));
+  assert.ok(report.samples.some(x=>x.phase==='asset' && x.status===404));
+  const content=await readFile(file,'utf8');
+  assert.doesNotMatch(content,/private-query|private-payload/);
+  assert.deepEqual(JSON.parse(content),report);
+});
+
+test('wrong version and deployment exceptions remain visible in separate observations', async t => {
+  const root = await temp(t);
+  const fixture = await listen(t,(req,res)=>{
+    if(req.url==='/discovery')return res.end('<script src="'+assetFor('old')+'"></script>');
+    res.end(JSON.stringify({status:'ok',release_id:'old',success:true,data:{counts:{}}}));
+  });
+  const base=url(fixture.address().port,'/');
+  const wrong=await recordContinuity(base,join(root,'wrong.json'),async()=>0,{target:'new'});
+  assert.equal(wrong.failedRequests,2);
+  assert.ok(wrong.failures.every(x=>x.error==='wrong_release'));
+  const failure=join(root,'failed.json');
+  await assert.rejects(recordContinuity(base,failure,async()=>{throw Error('deployment exception');}),/deployment exception/);
+  assert.equal(JSON.parse(await readFile(failure,'utf8')).deploymentExit,1);
+  const recovered=await recordContinuity(base,join(root,'recovered.json'),async()=>0,{target:'old'});
+  assert.equal(recovered.failedRequests,0);
+  assert.equal(JSON.parse(await readFile(failure,'utf8')).deploymentExit,1);
 });
