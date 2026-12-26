@@ -436,7 +436,7 @@ export default function EpisodeCopilotPanel({
 
   // The reading area keeps the source honest: when the cited episode's facts
   // change underneath, close it instead of showing withdrawn text.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!crossReading) return;
     let alive = true;
     let revision = 0;

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { StrictMode } from "react";
+import { Profiler, StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import EpisodeCopilotPanel from "../EpisodeCopilotPanel";
 import { parseEpisodeRoute } from "@/lib/navigation";
@@ -320,6 +320,36 @@ describe("cross-episode reading keeps the original question alive", () => {
     expect(screen.getAllByRole("dialog").length).toBe(1);
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await act(async () => {
+      releaseAsk!();
+    });
+  });
+
+  it("refreshes a speaker correction dispatched as soon as the reader opens", async () => {
+    copilotMocks.getPeople.mockResolvedValue(factsFor202());
+    const updated = factsFor202();
+    updated.attributions[1].reading_speaker = "Speaker 5";
+    let sent = false;
+    // Dispatch after layout, before the first passive effects of the open dialog.
+    const onRender = () => {
+      if (sent || !screen.queryByRole("dialog")) return;
+      sent = true;
+      copilotMocks.getPeople.mockResolvedValue(updated);
+      window.dispatchEvent(new CustomEvent("episode-people-changed", { detail: 202 }));
+    };
+    render(
+      <Profiler id="reader" onRender={onRender}>
+        <EpisodeCopilotPanel item={item} />
+      </Profiler>,
+    );
+    const onEvent = await submit("那次外访？", [otherHit]);
+    const base = { transcript_used: true, private_note_included: false };
+    await act(async () => {
+      onEvent({ ...base, type: "library_evidence", semantic_status: "ready", evidence: [otherHit] });
+    });
+    fireEvent.click(screen.getByRole("button", { name: /打开来源 .* 另一期访谈/ }));
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("邻段 · Speaker 5"));
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("邻段 · Speaker 2");
     await act(async () => {
       releaseAsk!();
     });
