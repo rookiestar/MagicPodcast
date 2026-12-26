@@ -282,7 +282,7 @@ func TestRebuildDoesNotRestoreResizedWithdrawal(t *testing.T) {
 	_, err = env.svc.WithdrawStatement(t.Context(), id, old.ID, "观点归纳有误")
 	require.NoError(t, err)
 	output := statementOutput("扩张节奏", "验证需求之前不要急着扩招，先小步验证。", "我认为验证需求之前不要急着扩招。", []int{4})
-	other := statementOutput("工程效率", "工程效率不等于人数。", "很多公司把工程效率误解为人数问题。", []int{9})
+	other := statementOutput("工程效率", "很多公司把工程效率误解为人数问题。", "很多公司把工程效率误解为人数问题。", []int{9})
 	output.Statements = append(output.Statements, other.Statements...)
 	ext.outputs = append(ext.outputs, output)
 	env.setSpeech(2, 3, fact(4, 40_000, "我认为验证需求之前不要急着扩招。尤其是在早期。"), fact(9, 95_000, "很多公司把工程效率误解为人数问题。"))
@@ -290,4 +290,24 @@ func TestRebuildDoesNotRestoreResizedWithdrawal(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, after.Topics, 1)
 	require.Equal(t, "工程效率", after.Topics[0].Statements[0].Topic)
+}
+
+func TestExpertRejectsReversedStanceAcrossEntrypoints(t *testing.T) {
+	ctx := t.Context()
+	env, ext := extractTestEnv(t)
+	env.setSpeech(2, 3, fact(4, 40_000, "我不赞成无限制加班。"))
+	bindChatSpeech(env, 2, 3)
+	expert, err := env.svc.Create(ctx, CreateRequest{DisplayName: "李四", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}}})
+	require.NoError(t, err)
+	ext.outputs = append(ext.outputs, statementOutput("工作时长", "他赞成无限制加班。", "赞成无限制加班。", []int{4}))
+	_, err = env.svc.ExtractStatements(ctx, expert.ID, 2)
+	require.ErrorIs(t, err, ErrStatementGrounding)
+	env.svc.WithChatGenerator(chatGeneratorFunc(func(context.Context, string) (string, error) { return "他赞成无限制加班 [1]。", nil }))
+	for _, scope := range []uint{0, 2} {
+		answer, refs, err := env.svc.AnswerPersona(ctx, expert.ID, "他赞成无限制加班吗？", scope)
+		require.NoError(t, err)
+		require.NotContains(t, answer, "他赞成无限制加班")
+		require.Contains(t, answer, "我不赞成无限制加班")
+		require.Len(t, refs, 1)
+	}
 }

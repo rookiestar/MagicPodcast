@@ -21,6 +21,7 @@ import (
 	"magicpodcast/internal/codexruntime"
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/personidentity"
+	"magicpodcast/internal/stance"
 )
 
 // StatementExtractionVersion 观点整理规则版本；升级后旧结果按需重算。
@@ -401,6 +402,9 @@ func (s *Service) publishExtraction(ctx Ctx, expertID uint, target *models.Exper
 		if !found {
 			return fmt.Errorf("%w: 引文无法在可靠发言中逐字定位（topic=%s）", ErrStatementGrounding, st.Topic)
 		}
+		if !stance.AttributedClaim(byOrder[anchorOrder].Text, quote, st.Statement) {
+			return fmt.Errorf("%w: 原文无法支持该观点，请核对上下文", ErrStatementGrounding)
+		}
 		orders, _ := json.Marshal([]int{anchorOrder})
 		validated = append(validated, models.ExpertStatement{
 			ExpertID: expertID, EpisodeID: target.EpisodeID, PersonID: target.PersonID,
@@ -703,6 +707,7 @@ func (s *Service) Timeline(ctx Ctx, expertID uint) (TimelineDetail, error) {
 		}
 		sources[key{a.EpisodeID, a.PersonID, pv.version}] = m
 	}
+	needsReview := 0
 	validStatements := make([]models.ExpertStatement, 0, len(rows))
 	for _, row := range rows {
 		if withdrawnClaim(removed, row) {
@@ -712,7 +717,13 @@ func (s *Service) Timeline(ctx Ctx, expertID uint) (TimelineDetail, error) {
 		if json.Unmarshal([]byte(row.FragmentOrders), &orders) != nil || len(orders) == 0 {
 			continue
 		}
-		if _, _, ok := locateQuote(row.Quote, sources[key{row.EpisodeID, row.PersonID, row.SourceVersion}], orders); !ok {
+		facts := sources[key{row.EpisodeID, row.PersonID, row.SourceVersion}]
+		order, _, ok := locateQuote(row.Quote, facts, orders)
+		if !ok {
+			continue
+		}
+		if !stance.AttributedClaim(facts[order].Text, row.Quote, row.Statement) {
+			needsReview++
 			continue
 		}
 		validStatements = append(validStatements, row)
@@ -770,7 +781,7 @@ func (s *Service) Timeline(ctx Ctx, expertID uint) (TimelineDetail, error) {
 	}
 	return TimelineDetail{
 		ExpertID: expertID, Topics: topics, Career: career,
-		Extractions: extractions, NeedsRecompute: needsRecompute,
+		Extractions: extractions, NeedsRecompute: needsRecompute + needsReview,
 	}, nil
 }
 

@@ -15,6 +15,7 @@ import (
 	"magicpodcast/internal/airouting"
 	"magicpodcast/internal/codexruntime"
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/stance"
 )
 
 type ChatGenerator interface {
@@ -391,8 +392,42 @@ func (s *Service) chatAnswer(ctx Ctx, id uint, e chatEvidence, question, topic, 
 		}
 		return single.String(), cited, nil
 	}
+	// Validate the final answer before either chat entry point can render it.
+	if !answerSupported(text, cited) {
+		var original strings.Builder
+		original.WriteString(prefix + "暂时无法核对回答中的判断，请结合上下文查看原文。")
+		for i, source := range cited {
+			fmt.Fprintf(&original, "\n原文 [%d] %s", i+1, source.Quote)
+		}
+		return original.String(), cited, nil
+	}
 	if e.incomplete {
 		text += "\n部分资料尚未处理或暂时无法核验，以上只依据已核实的部分。"
 	}
 	return prefix + text, cited, nil
+}
+
+var trailingExpertReferences = regexp.MustCompile(`([。？！；])([ \t]*(?:\[\d+\])+)`)
+
+func answerSupported(text string, cited []ChatSource) bool {
+	text = trailingExpertReferences.ReplaceAllString(text, "${2}${1}")
+	// Work on the original sentence including its own citations. Numbers
+	// in a citation are not part of the claim.
+	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。？！；\n", r) }) {
+		claim := strings.TrimSpace(citation.ReplaceAllString(sentence, ""))
+		if claim == "" {
+			continue
+		}
+		references := citation.FindAllStringSubmatch(sentence, -1)
+		if len(references) == 0 {
+			return false
+		}
+		for _, match := range references {
+			n, _ := strconv.Atoi(match[1])
+			if n < 1 || n > len(cited) || !stance.SentenceSupported(cited[n-1].Quote, claim) {
+				return false
+			}
+		}
+	}
+	return true
 }
