@@ -15,14 +15,17 @@ import {
 } from "react";
 import useSWR from "swr";
 import {
+  IconAdjustmentsHorizontal,
   IconBookmarkFilled,
   IconBookmarkPlus,
   IconChevronLeft,
   IconChevronRight,
   IconChevronDown,
   IconHistory,
+  IconSearch,
   IconX,
 } from "@tabler/icons-react";
+import { acquireDocumentScrollLock } from "@/lib/documentScrollLock";
 import { closeTo, positiveID, singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
 import { useEditorialLoadingHint } from "@/hooks/useEditorialLoadingStage";
 import EditorialLoadingHint from "@/components/ui/EditorialLoadingHint";
@@ -38,9 +41,7 @@ import {
   formatReportDate,
   formatReportTime,
   reportDayKey,
-  reportTypeClassName,
   reportTypeLabel,
-  HOMEPAGE_HISTORY_METADATA_LIMIT,
 } from "@/lib/discoveryReports";
 import {
   buildWorkflowFilterOptions,
@@ -293,8 +294,6 @@ export default function WorkflowReportWorkbench({
     if (query.has("report_history") && singleParam(query, "report_history") !== "1") patch.report_history = null;
     if (Object.keys(patch).length) updateQuery(patch, true);
   }, [query, workflowFilterIds]);
-  const [workflowFilterOpen, setWorkflowFilterOpen] = useState(false);
-  const [workflowFilterKeyword, setWorkflowFilterKeyword] = useState("");
   const [expandedEpisodeIDs, setExpandedEpisodeIDs] = useState<Set<number>>(
     () => new Set(),
   );
@@ -561,13 +560,9 @@ export default function WorkflowReportWorkbench({
     const parent = new URL(window.location.href);
     parent.searchParams.delete("report_history");
     closeTo(parent.pathname + parent.search + parent.hash);
-    // Filter lifecycle on close (#144): keep selections for the page visit,
-    // but collapse the panel and drop the transient keyword.
-    setWorkflowFilterOpen(false);
-    setWorkflowFilterKeyword("");
     // Restore focus to trigger after close (#94).
     requestAnimationFrame(() => {
-      historyTriggerRef.current?.focus();
+      historyTriggerRef.current?.focus({ preventScroll: true });
     });
   }, []);
 
@@ -590,22 +585,16 @@ export default function WorkflowReportWorkbench({
       [report.job_id]: current[report.job_id] ?? report,
     }));
     updateQuery({ report: String(report.job_id), report_history: null });
-    setWorkflowFilterOpen(false);
-    setWorkflowFilterKeyword("");
-    requestAnimationFrame(() => historyTriggerRef.current?.focus());
+    requestAnimationFrame(() => historyTriggerRef.current?.focus({ preventScroll: true }));
   };
   const clearHistorySelection = () => updateQuery({ report: defaultReportBeforeHistory.current ? String(defaultReportBeforeHistory.current) : null });
 
   const historyFilter = {
-            options: workflowFilterOptions,
-            selectedIds: effectiveWorkflowFilterIds,
-            keyword: workflowFilterKeyword,
-            open: workflowFilterOpen,
-            onToggleOpen: () => setWorkflowFilterOpen((open) => !open),
-            onKeywordChange: setWorkflowFilterKeyword,
-            onToggleSelection: toggleWorkflowFilterSelection,
-            onClearSelection: clearWorkflowFilterSelection,
-          };
+    options: workflowFilterOptions,
+    selectedIds: effectiveWorkflowFilterIds,
+    onToggleSelection: toggleWorkflowFilterSelection,
+    onClearSelection: clearWorkflowFilterSelection,
+  };
 
   const historyDrawer = historyOpen ? (
     <HistoryDrawer
@@ -1027,12 +1016,25 @@ export default function WorkflowReportWorkbench({
 interface HistoryDrawerFilter {
   options: WorkflowFilterOption[];
   selectedIds: ReadonlySet<number>;
-  keyword: string;
-  open: boolean;
-  onToggleOpen: () => void;
-  onKeywordChange: (keyword: string) => void;
   onToggleSelection: (workflowId: number, checked: boolean) => void;
   onClearSelection: () => void;
+}
+
+function workflowSelectionSummary(names: string[], count: number) {
+  if (!count) return { label: "全部工作流" };
+  if (!names.length) return { label: `已选 ${count} 项` };
+  if (count === 1) return { label: names[0] };
+
+  const [first, second] = names.slice(0, 2).map(
+    (name) => name.match(/^【([^】]+)】/)?.[1] ?? name,
+  );
+  if (!second || first === second || first.length + second.length > 9) {
+    return { label: names[0], suffix: `另 ${count - 1} 项` };
+  }
+  return {
+    label: `${first}、${second}`,
+    suffix: count > 2 ? `等 ${count} 项` : undefined,
+  };
 }
 
 // Exported for component tests that exercise the drawer's rendering
@@ -1059,25 +1061,37 @@ export function HistoryDrawer({
   const {
     options: filterOptions,
     selectedIds: filterSelectedIds,
-    keyword: filterKeyword,
-    open: filterOpen,
-    onToggleOpen: onToggleFilterOpen,
-    onKeywordChange: onFilterKeywordChange,
     onToggleSelection: onToggleFilterSelection,
     onClearSelection: onClearFilterSelection,
   } = filter;
+  // Only selections belong in the URL. A collapsed or unmounted filter has no search draft.
+  const [filterKeyword, setFilterKeyword] = useState<string | null>(null);
+  const filterOpen = filterKeyword !== null;
   const titleId = useId();
   const filterPanelId = useId();
   const drawerRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const currentReportRef = useRef<HTMLButtonElement>(null);
 
+  const filterSummaryId = useId();
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const filterButtonRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const historyCount = filterOptions.reduce((sum, option) => sum + option.reportCount, 0);
+  const selectedNames = filterOptions
+    .filter((option) => filterSelectedIds.has(option.workflowId))
+    .map((option) => option.label);
   const hasFilterSelection = filterSelectedIds.size > 0;
+  const filterSummary = workflowSelectionSummary(selectedNames, filterSelectedIds.size);
+  const selectionDescription = [
+    `已选 ${filterSelectedIds.size} 项`,
+    ...selectedNames,
+  ].join("，");
   const showFilterEntry = filterOptions.length >= 2 || hasFilterSelection;
   const visibleFilterOptions = useMemo(
     () =>
       filterOptions.filter((option) =>
-        workflowOptionMatchesKeyword(option, filterKeyword),
+        workflowOptionMatchesKeyword(option, filterKeyword ?? ""),
       ),
     [filterOptions, filterKeyword],
   );
@@ -1115,25 +1129,57 @@ export function HistoryDrawer({
     return result;
   }, [ordered, timezone]);
 
+  // Locate once on opening, including when the directory arrives later.
+  // Changing the selection starts a new list. Toggling the panel keeps its place.
+  const selectionKey = [...filterSelectedIds].join(",");
+  const lastSelection = useRef(selectionKey);
+  const shouldLocate = useRef(true);
   useEffect(() => {
-    if (currentReportId == null || !currentReportRef.current) return;
-    // Keep the current report and its immediate neighbors in view without
-    // changing focus away from the drawer close button (#153).
-    currentReportRef.current.scrollIntoView({
-      behavior: "auto",
-      block: "center",
-    });
-  }, [currentReportId, reports]);
+    const list = resultsRef.current;
+    if (!list) return;
+    if (selectionKey !== lastSelection.current) {
+      lastSelection.current = selectionKey;
+      shouldLocate.current = false;
+      list.scrollTop = 0;
+      return;
+    }
+    const current = currentReportRef.current;
+    if (!shouldLocate.current || !current) return;
+    shouldLocate.current = false;
+    const group = current.closest<HTMLElement>("section");
+    if (!group || !list.clientHeight || group.offsetHeight > list.clientHeight) {
+      current.scrollIntoView({ behavior: "auto", block: "center" });
+    } else if (group.offsetTop + group.offsetHeight > list.clientHeight) {
+      list.scrollTop = group.offsetTop;
+    }
+  }, [currentReportId, reports, selectionKey]);
 
   useEffect(() => {
     const previouslyFocused = document.activeElement as HTMLElement | null;
+    const unlock = acquireDocumentScrollLock({ lockDocumentElement: true });
     closeButtonRef.current?.focus({ preventScroll: true });
+    return () => {
+      unlock();
+      previouslyFocused?.focus?.({ preventScroll: true });
+    };
+  }, []);
 
+  useEffect(() => {
+    if (filterOpen) searchRef.current?.focus({ preventScroll: true });
+  }, [filterOpen]);
+
+  useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.isComposing) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        if (filterOpen) {
+          setFilterKeyword(null);
+          filterButtonRef.current?.focus();
+        } else {
+          onClose();
+        }
         return;
       }
       // Block background report arrow keys while drawer is open (#94).
@@ -1164,10 +1210,10 @@ export function HistoryDrawer({
     window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("keydown", onKey, true);
-      previouslyFocused?.focus?.();
     };
-  }, [onClose]);
+  }, [filterOpen, onClose]);
 
+  const yearPrefix = reportDayKey(new Date().toISOString(), timezone).slice(0, 4) + "年";
   return (
     <div className="workflow-report-history-overlay" role="presentation">
       <button
@@ -1185,11 +1231,14 @@ export function HistoryDrawer({
         aria-labelledby={titleId}
       >
         <header className="workflow-report-history-header">
-          <EditorialTitle as="h2" id={titleId}>往期报告</EditorialTitle>
+          <EditorialTitle as="h2" className="type-page-title" id={titleId}>往期报告</EditorialTitle>
+          {historyCount > 0 && (
+            <span className="workflow-report-history-scope">最近 {historyCount} 份</span>
+          )}
           <button
             ref={closeButtonRef}
             type="button"
-            className="editorial-modal-close"
+            className="editorial-quiet-action editorial-quiet-action--icon"
             onClick={onClose}
             aria-label="关闭"
             title="关闭"
@@ -1205,16 +1254,25 @@ export function HistoryDrawer({
             <div className="workflow-report-history-filter-bar">
               <button
                 type="button"
-                className="workflow-report-history-filter-toggle"
+                className="workflow-report-history-filter-toggle editorial-quiet-action"
+                ref={filterButtonRef}
+                aria-label="筛选工作流"
+                aria-describedby={hasFilterSelection ? filterSummaryId : undefined}
+                title={selectedNames.join("、") || "筛选工作流"}
+                data-filtered={hasFilterSelection}
                 aria-expanded={filterOpen}
                 aria-controls={filterPanelId}
-                onClick={onToggleFilterOpen}
+                onClick={() => setFilterKeyword(filterOpen ? null : "")}
               >
-                筛选工作流
+                <IconAdjustmentsHorizontal size={18} aria-hidden />
+                <span className="workflow-report-history-filter-summary">
+                  {filterSummary.label}
+                </span>
+                {filterSummary.suffix && (
+                  <span className="workflow-report-history-extra">{filterSummary.suffix}</span>
+                )}
                 {hasFilterSelection && (
-                  <span className="workflow-report-history-filter-badge">
-                    已选 {filterSelectedIds.size}
-                  </span>
+                  <span id={filterSummaryId} className="sr-only">{selectionDescription}</span>
                 )}
                 <IconChevronDown
                   size={16}
@@ -1223,13 +1281,24 @@ export function HistoryDrawer({
                 />
               </button>
               {hasFilterSelection && (
-                <button
-                  type="button"
-                  className="workflow-report-history-filter-clear"
-                  onClick={onClearFilterSelection}
-                >
-                  清除筛选
-                </button>
+                <>
+                  <span className="workflow-report-history-results" role="status">
+                    {reports.length} 份
+                  </span>
+                  <button
+                    type="button"
+                    className="workflow-report-history-filter-clear editorial-quiet-action"
+                    aria-label="清除筛选"
+                    onClick={() => {
+                      onClearFilterSelection();
+                      if (filterOpen) setFilterKeyword("");
+                      const target = filterOptions.length >= 2 ? filterButtonRef : closeButtonRef;
+                      target.current?.focus({ preventScroll: true });
+                    }}
+                  >
+                    清除
+                  </button>
+                </>
               )}
             </div>
             {filterOpen && (
@@ -1237,19 +1306,17 @@ export function HistoryDrawer({
                 id={filterPanelId}
                 className="workflow-report-history-filter-panel"
               >
-                <p className="workflow-report-history-filter-scope">
-                  筛选最近 {HOMEPAGE_HISTORY_METADATA_LIMIT} 份报告
-                </p>
-                <input
-                  type="search"
-                  className="workflow-report-history-filter-search editorial-field-focus"
-                  value={filterKeyword}
-                  onChange={(event) =>
-                    onFilterKeywordChange(event.target.value)
-                  }
-                  placeholder="搜索工作流"
-                  aria-label="搜索工作流"
-                />
+                <label className="workflow-report-history-filter-search editorial-search-focus">
+                  <IconSearch size={18} aria-hidden />
+                  <input
+                    ref={searchRef}
+                    type="search"
+                    value={filterKeyword}
+                    onChange={(event) => setFilterKeyword(event.target.value)}
+                    placeholder="搜索工作流名称"
+                    aria-label="搜索工作流名称"
+                  />
+                </label>
                 {visibleFilterOptions.length === 0 ? (
                   <p className="workflow-report-history-filter-empty">
                     没有匹配的工作流。
@@ -1289,100 +1356,80 @@ export function HistoryDrawer({
             )}
           </section>
         )}
-        {loading ? (
-          <p role="status">正在读取往期报告…</p>
-        ) : onRetry ? (
-          <div role="alert">
-            <p>往期报告暂时无法读取。</p>
-            <button type="button" onClick={onRetry}>重新尝试</button>
-          </div>
-        ) : reports.length === 0 && hasFilterSelection ? (
-          <div className="workflow-report-history-filter-noresults">
-            <p>没有符合所选工作流的报告。</p>
-            <button
-              type="button"
-              className="workflow-report-history-filter-clear"
-              onClick={onClearFilterSelection}
-            >
-              清除筛选
-            </button>
-          </div>
-        ) : groups.length === 0 ? (
-          <p className="workflow-report-history-empty">暂无往期报告。</p>
-        ) : (
-          <div className="workflow-report-history-groups">
-            {groups.map((group) => (
-              <section
-                key={group.key}
-                className="workflow-report-history-group"
-                aria-label={group.label}
-              >
-                <header className="workflow-report-history-day">
-                  <h3>
-                    <time dateTime={group.key}>{group.label}</time>
-                  </h3>
-                  <span>{group.reports.length} 份</span>
-                </header>
-                <ul className="workflow-report-history-list">
-                  {group.reports.map((report) => {
-                    const isCurrent = report.id === currentReportId;
-                    return (
-                      <li key={report.id}>
-                        <button
-                          ref={isCurrent ? currentReportRef : undefined}
-                          type="button"
-                          className={`workflow-report-history-item${
-                            isCurrent ? " is-current" : ""
-                          }`}
-                          onClick={() => onSelect(report)}
-                          aria-current={isCurrent ? "true" : undefined}
-                        >
-                          <span className="workflow-report-history-item-main">
-                            <span
-                              className={`workflow-report-type ${reportTypeClassName(
-                                report.report_type,
-                              )}`}
-                            >
-                              {reportTypeLabel(report.report_type)}
-                            </span>
-                            <span className="workflow-report-history-title-row">
-                              <EditorialTitle as="span"
-                                className="workflow-report-history-name"
-                                data-editorial-display-text="true"
-                              >
-                                {report.workflow_name}
-                              </EditorialTitle>
-                              {isCurrent && (
-                                <span
-                                  className="workflow-report-history-current"
-                                  aria-hidden="true"
-                                >
-                                  当前查看
-                                </span>
-                              )}
-                            </span>
-                          </span>
-                          <span className="workflow-report-history-meta">
-                            <time
-                              className="workflow-report-history-date"
-                              dateTime={report.completed_at}
-                            >
+        <div ref={resultsRef} className="workflow-report-history-results-pane">
+          {loading ? (
+            <p role="status">正在读取往期报告…</p>
+          ) : onRetry ? (
+            <div role="alert">
+              <p>往期报告暂时无法读取。</p>
+              <button type="button" className="editorial-quiet-action" onClick={onRetry}>重新尝试</button>
+            </div>
+          ) : reports.length === 0 && hasFilterSelection ? (
+            <div className="workflow-report-history-filter-noresults">
+              <p>没有符合所选工作流的报告。</p>
+            </div>
+          ) : groups.length === 0 ? (
+            <p className="workflow-report-history-empty">暂无往期报告。</p>
+          ) : (
+            <>
+              {groups.map((group) => (
+                <section
+                  key={group.key}
+                  className="workflow-report-history-group"
+                  aria-label={group.label}
+                >
+                  <header className="workflow-report-history-day">
+                    <h3>
+                      <time dateTime={group.key}>
+                        {group.label.startsWith(yearPrefix) ? group.label.slice(yearPrefix.length) : group.label}
+                      </time>
+                    </h3>
+                    <span>{group.reports.length} 份</span>
+                  </header>
+                  <ul className="workflow-report-history-list">
+                    {group.reports.map((report) => {
+                      const isCurrent = report.id === currentReportId;
+                      return (
+                        <li key={report.id}>
+                          <button
+                            ref={isCurrent ? currentReportRef : undefined}
+                            type="button"
+                            className={`workflow-report-history-item${
+                              isCurrent ? " is-current" : ""
+                            }`}
+                            onClick={isCurrent ? onClose : () => onSelect(report)}
+                            aria-current={isCurrent ? "true" : undefined}
+                          >
+                            <time dateTime={report.completed_at}>
                               {formatReportTime(report.completed_at, timezone)}
                             </time>
-                            <span aria-hidden>·</span>
-                            <span className="workflow-report-history-count">
-                              {report.episode_count} 条单集
+                            <EditorialTitle
+                              as="span"
+                              className="workflow-report-history-name"
+                              data-editorial-display-text="true"
+                            >
+                              {report.workflow_name}
+                            </EditorialTitle>
+                            <span className="workflow-report-history-meta">
+                              {isCurrent ? (
+                                <span className="workflow-report-history-current">
+                                  当前查看
+                                </span>
+                              ) : (
+                                <>{reportTypeLabel(report.report_type)} · </>
+                              )}
+                              {report.episode_count} 集
                             </span>
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </section>
-            ))}
-          </div>
-        )}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              ))}
+            </>
+          )}
+        </div>
       </aside>
     </div>
   );
