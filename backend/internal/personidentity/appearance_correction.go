@@ -66,5 +66,6 @@ func (s *Service) CorrectAppearance(ctx context.Context, episodeID uint, correct
 	if err != nil {
 		return EpisodePeople{}, err
 	}
+	s.notifyFactsChanged(episodeID)
 	return s.ListEpisodePeople(ctx, episodeID)
 }

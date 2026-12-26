@@ -22,6 +22,7 @@ const copilotMocks = vi.hoisted(() => ({
   getContext: vi.fn(),
   ask: vi.fn(),
   getPeople: vi.fn(),
+  getExpertEvidence: vi.fn(),
   correctName: vi.fn(),
   correctAttribution: vi.fn(),
  correctAppearance: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock("@/lib/api/episodeCopilot", () => ({
     getContext: copilotMocks.getContext,
     ask: copilotMocks.ask,
     getPeople: copilotMocks.getPeople,
+    getExpertEvidence: copilotMocks.getExpertEvidence,
     correctName: copilotMocks.correctName,
     correctAttribution: copilotMocks.correctAttribution,
  correctAppearance: copilotMocks.correctAppearance,
@@ -1064,6 +1066,36 @@ describe("EpisodeCopilotPanel", () => {
     expect(
       await screen.findByText("这期节目，想聊点什么？"),
     ).toBeInTheDocument();
+  });
+
+  it("rechecks system-verified Wiki quotes and opens the actual speech without requiring a manual confirmation", async () => {
+    const person = { id: 41, display_name: "陈晨", aliases: [], identity_note: "", role: "guest", status: "confirmed", status_reason: "" };
+    const quote = {
+      expert_id: 99, person_id: 41, episode_id: 202, episode_title: "复盘", podcast_title: "测试节目",
+      source_version: "artifact-9", fragment_order: 3, start_ms: 72000, published_at: "2025-05-01", text: "每次复盘都先听原话。",
+    };
+    copilotMocks.getContext.mockResolvedValue({ ...scopeForEpisode(201), people: [person], index_ready: true });
+    copilotMocks.getExpertEvidence.mockResolvedValue({
+      people: [person], source_version: "artifact-9", episode_id: 202,
+      attributions: [{ ...quote, source_kind: "transcript", status: "confirmed", user_confirmed: false, evidence_kind: "expert_verified", speaker_label: "A" }],
+    });
+    copilotMocks.ask.mockImplementation(async (_id, _request, onEvent: (e: EpisodeCopilotStreamEvent) => void) => {
+      const base = { transcript_used: true, private_note_included: false };
+      onEvent({ ...base, type: "library_evidence", evidence: [quote] });
+      onEvent({ ...base, type: "answer_delta", message: "AI 模拟推演 [1]\n\n## 库内来源\n\n- [库内 S1] 单集 202 · 2025-05-01 · 片段 3 · 版本 artifact-9 · 标题 复盘\n\n## 公开外部来源\n\n机构报道" });
+      onEvent({ ...base, type: "complete", message: "回答完成" });
+    });
+    render(<EpisodeCopilotPanel item={item} />);
+    const input = await screen.findByRole("textbox", { name: "向单集助手提问" });
+    fireEvent.change(input, { target: { value: "@陈" } });
+    fireEvent.click(await screen.findByRole("option", { name: "选择陈晨" }));
+    fireEvent.change(input, { target: { value: "你怎么复盘？" } });
+    fireEvent.click(screen.getByRole("button", { name: "提问" }));
+    fireEvent.click(await screen.findByRole("button", { name: /每次复盘都先听原话/ }));
+    expect(await screen.findByText(/陈晨 · 系统核验/)).toBeInTheDocument();
+    expect(copilotMocks.getExpertEvidence).toHaveBeenCalledWith(99, 202);
+    expect(screen.queryByText(/库内 S1/)).not.toBeInTheDocument();
+    expect(screen.getByText(/机构报道/)).toBeInTheDocument();
   });
 
   it("shows up to three confirmed excerpts before the answer and retracts them when attribution changes", async () => {

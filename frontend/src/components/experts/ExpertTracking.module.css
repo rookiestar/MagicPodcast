@@ -1,0 +1,34 @@
+.panel {
+  min-width: 0;
+  padding-block: 18px;
+  border-top: 1px solid var(--editorial-rule, #d8cfc0);
+  overflow-wrap: anywhere;
+}
+.panel ul {
+  margin-block: 12px;
+}
+.reason {
+  margin: 5px 0;
+  color: var(--editorial-muted, #6f6559);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.panel input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--editorial-ink, #28231e);
+}
+.player {
+  margin-block: 8px;
+  width: min(100%, 360px);
+}
+.panel button {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+@media (max-width: 640px) {
+  .panel button {
+    min-height: 40px;
+  }
+}

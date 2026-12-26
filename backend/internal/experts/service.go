@@ -45,6 +45,15 @@ type Module interface {
 	// ExpertForPerson 按（单集, 人物）精确配对查询持有档案；episodeID=0 时退化为
 	// 仅按人物查询（兼容旧调用方，面板必须传单集以避免跨集误判）。
 	ExpertForPerson(ctx Ctx, personID uint, episodeID uint) (*ExpertRef, error)
+	// Timeline 观点与履历时间线（失效引文即时退出）。
+	Timeline(ctx Ctx, expertID uint) (TimelineDetail, error)
+	// ExtractStatements 整理一次出场的观点（幂等；失败可重试；额度暂停可恢复）。
+	ExtractStatements(ctx Ctx, expertID, episodeID uint) (ExpertDetail, error)
+	// RebuildStatements 从有效来源重建（只重算受影响；用户撤销不复活）。
+	RebuildStatements(ctx Ctx, expertID uint) (TimelineDetail, error)
+	// WithdrawStatement / RestoreStatement 用户对单条观点的撤销与恢复。
+	WithdrawStatement(ctx Ctx, expertID, statementID uint, reason string) (TimelineDetail, error)
+	RestoreStatement(ctx Ctx, expertID, statementID uint) (TimelineDetail, error)
 }
 
 // PeopleSource 专家库依赖的人物事实来源。personidentity.Module 天然满足该接口；
@@ -56,9 +65,19 @@ type PeopleSource interface {
 
 // Service 专家库服务。
 type Service struct {
-	db     *gorm.DB
-	people PeopleSource
-	now    func() time.Time
+	chat      ChatGenerator
+	public    *PublicWorker
+	db        *gorm.DB
+	people    PeopleSource
+	now       func() time.Time
+	extractor StatementExtractor
+}
+
+// WithStatementExtractor 注入观点整理实现（trial+codexruntime 真实实现；测试用替身）。
+// 未注入时整理接口返回 ErrExtractionUnavailable，其余功能不受影响。
+func (s *Service) WithStatementExtractor(extractor StatementExtractor) *Service {
+	s.extractor = extractor
+	return s
 }
 
 // NewService 构建服务。people 为人物模块，出场校验与发言样本均经它核对。
@@ -537,9 +556,47 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 	q := strings.TrimSpace(query.Query)
 	if q != "" {
 		pattern := "%" + q + "%"
+		var candidates, matches []uint
+		if err := s.db.Model(&models.ExpertStatement{}).Where("topic LIKE ? AND status = ?", pattern, models.ExpertStatementActive).Distinct("expert_id").Pluck("expert_id", &candidates).Error; err != nil {
+			return ExpertList{}, err
+		}
+		var publicIDs []uint
+		if err := s.db.Model(&models.ExpertPublicSource{}).Where("topic LIKE ? AND status = 'active'", pattern).Distinct("expert_id").Pluck("expert_id", &publicIDs).Error; err != nil {
+			return ExpertList{}, err
+		}
+		for _, id := range publicIDs {
+			sources, err := s.PublicEvidence(ctx, id)
+			if errors.Is(err, ErrExpertNotFound) {
+				continue
+			}
+			if err != nil {
+				return ExpertList{}, err
+			}
+			for _, source := range sources {
+				if strings.Contains(strings.ToLower(source.Topic), strings.ToLower(q)) {
+					matches = append(matches, id)
+					break
+				}
+			}
+		}
+		for _, id := range candidates {
+			tl, err := s.Timeline(ctx, id)
+			if errors.Is(err, ErrExpertNotFound) {
+				continue
+			}
+			if err != nil {
+				return ExpertList{}, err
+			}
+			for _, topic := range tl.Topics {
+				if strings.Contains(strings.ToLower(topic.Topic), strings.ToLower(q)) {
+					matches = append(matches, id)
+					break
+				}
+			}
+		}
 		base = base.Where(
-			"display_name LIKE ? OR affiliation LIKE ? OR disambiguation_note LIKE ? OR id IN (SELECT expert_id FROM expert_aliases WHERE alias LIKE ?)",
-			pattern, pattern, pattern, pattern,
+			"display_name LIKE ? OR affiliation LIKE ? OR disambiguation_note LIKE ? OR id IN (SELECT expert_id FROM expert_aliases WHERE alias LIKE ?) OR id IN ?",
+			pattern, pattern, pattern, pattern, matches,
 		)
 	}
 	var total int64
@@ -579,6 +636,23 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 		for _, row := range counts {
 			countMap[row.ExpertID] = row.Total
 		}
+		type progress struct {
+			ExpertID  uint
+			Completed int
+			Last      string
+		}
+		var totals []progress
+		if err := s.db.Table("expert_extractions x").
+			Select("x.expert_id,count(distinct x.episode_id) as completed,max(date(x.finished_at)) as last").
+			Joins("join expert_appearances a on a.expert_id=x.expert_id and a.person_id=x.person_id and a.episode_id=x.episode_id and a.deleted_at is null and a.status=?", models.ExpertAppearanceActive).
+			Where("x.expert_id in ? and x.status=?", ids, models.ExpertExtractionCompleted).
+			Group("x.expert_id").Scan(&totals).Error; err != nil {
+			return ExpertList{}, err
+		}
+		byID := map[uint]progress{}
+		for _, item := range totals {
+			byID[item.ExpertID] = item
+		}
 		for _, expert := range experts {
 			itemAliases := aliasMap[expert.ID]
 			if itemAliases == nil {
@@ -592,8 +666,9 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 				Aliases:            itemAliases,
 				Status:             expert.Status,
 				EpisodeCount:       countMap[expert.ID],
-				CreatedAt:          expert.CreatedAt,
-				UpdatedAt:          expert.UpdatedAt,
+				CompletedCount:     byID[expert.ID].Completed, LastExtraction: byID[expert.ID].Last,
+				CreatedAt: expert.CreatedAt,
+				UpdatedAt: expert.UpdatedAt,
 			})
 		}
 	}
@@ -984,6 +1059,9 @@ func (s *Service) Delete(ctx Ctx, expertID uint) error {
 		return fmt.Errorf("experts: load expert: %w", err)
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := clearExpertData(tx, expertID); err != nil {
+			return err
+		}
 		if err := tx.Delete(&expert).Error; err != nil {
 			return fmt.Errorf("experts: delete expert: %w", err)
 		}
@@ -1020,4 +1098,14 @@ func (s *Service) ExpertForPerson(ctx Ctx, personID uint, episodeID uint) (*Expe
 		return nil, fmt.Errorf("experts: load expert: %w", err)
 	}
 	return &ExpertRef{ID: expert.ID, DisplayName: expert.DisplayName, Affiliation: expert.Affiliation}, nil
+}
+
+// Permanent deletion, unlike a reversible merge, also forgets private history.
+func clearExpertData(tx *gorm.DB, id uint) error {
+	for _, row := range []any{&models.ExpertChatWorkspace{}, &models.ExpertTracking{}, &models.ExpertPublicSource{}, &models.ExpertPublicCheck{}, &models.ExpertStatement{}, &models.ExpertCareerEvent{}, &models.ExpertExtraction{}} {
+		if err := tx.Unscoped().Where("expert_id=?", id).Delete(row).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

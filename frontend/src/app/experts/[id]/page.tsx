@@ -3,6 +3,9 @@
 // 专家详情页（#766 #768）：出场列表按当前事实实时判定有效性，样本可回跳原文；
 // 支持编辑资料、暂停/恢复、合并、拆分、移出出场与撤销最近一次变更；删除档案说明影响范围。
 
+import ExpertChat, {TopicConclusions} from "@/components/experts/ExpertChat";
+import ExpertPublic from "@/components/experts/ExpertPublic";
+import { ExpertTracking } from "@/components/experts/ExpertTracking";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -10,11 +13,14 @@ import { IconX } from "@tabler/icons-react";
 import PageLayout from "@/components/layout/PageLayout";
 import {
   expertApi,
+  timelineApi,
+  EXPERT_STATEMENT_KINDS,
   type ExpertAppearanceView,
   type ExpertDetail,
   type ExpertListItem,
   type ExpertMergePreview,
   type ExpertSplitPreview,
+  type ExpertTimelineDetail,
   type ExpertUndoPreview,
 } from "@/lib/api/expert";
 import { getApiErrorMessage } from "@/lib/api/errorHandler";
@@ -31,6 +37,38 @@ function fragmentHref(appearance: ExpertAppearanceView, fragmentOrder: number, s
   return `/episodes/${appearance.episode_id}?tab=transcript&artifact=transcript&source=${encodeURIComponent(
     sourceVersion || appearance.source_version,
   )}&fragment=${fragmentOrder}`;
+}
+
+function careerDate(value: string, precision: string) {
+  if (!value || /^(0001|1970)-01-01/.test(value)) return "";
+  return value.slice(0, precision === "year" ? 4 : precision === "month" ? 7 : 10);
+}
+
+function Chronology({timeline}:{timeline: ExpertTimelineDetail}) {
+  const entries = [
+    ...timeline.career.map(item => ({
+      date: careerDate(item.period_start,item.precision),
+      kind: "经历",
+      text: [item.org,item.title].filter(Boolean).join(" · "),
+      anchor: `career-${item.id}`,
+    })),
+    ...timeline.topics.flatMap(topic => topic.statements.map(item=>({
+      date: careerDate(item.published_at,"day"),
+      kind: "节目发布",
+      text: topic.topic + " · " + item.statement,
+      anchor: `statement-${item.id}`,
+    }))),
+  ].sort((a,b)=>(a.date||"9999").localeCompare(b.date||"9999"));
+  return <details className="expert-chronology">
+    <summary>按时间对照观点与履历</summary>
+    <p className="expert-detail-stats">节目按发布日期排列，录制时间未核实。经历按原文可确认的时间列出。</p>
+    <ol>
+      {entries.map(item=><li key={item.anchor}>
+        <span>{item.date || "日期未详"} · {item.kind}</span>
+        <a href={`#${item.anchor}`}>{item.text}</a>
+      </li>)}
+    </ol>
+  </details>;
 }
 
 function formatMS(startMS: number) {
@@ -68,7 +106,7 @@ function ExpertAppearanceRow({
           {appearance.role === "host" ? " · 主播" : appearance.role === "guest" ? " · 嘉宾" : ""}
           {appearance.published_at ? ` · ${appearance.published_at}` : ""}
           <span className="expert-appearance-count">
-            {appearance.valid ? ` · ${appearance.confirmed_speech} 段已确认发言` : ""}
+            {appearance.valid ? ` · ${appearance.confirmed_speech} 段${appearance.basis==="system_verified" ? "系统核验" : "已确认"}发言` : ""}
             {appearance.valid && appearance.pending_speech > 0
               ? ` · ${appearance.pending_speech} 段待核对`
               : ""}
@@ -201,6 +239,9 @@ export default function ExpertDetailPage() {
   const router = useRouter();
   const expertID = Number(params?.id);
   const [detail, setDetail] = useState<ExpertDetail | null>(null);
+  const [conversation, setConversation] = useState<{topic:string} | null>(null);
+  const [withdrawn, setWithdrawn] = useState<number | null>(null);
+  const [timeline, setTimeline] = useState<ExpertTimelineDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<DialogState>({ kind: "none" });
@@ -233,8 +274,10 @@ export default function ExpertDetailPage() {
   const reload = useCallback(async () => {
     if (!expertID) return;
     try {
-      const data = await expertApi.get(expertID);
+      const [data, tl] = await Promise.all([expertApi.get(expertID), timelineApi.get(expertID)]);
       setDetail(data);
+      setTimeline(tl);
+      window.dispatchEvent(new CustomEvent("expert-public-changed",{detail:expertID}));
       setError(null);
     } catch (cause) {
       setError(getApiErrorMessage(cause));
@@ -244,6 +287,14 @@ export default function ExpertDetailPage() {
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  useEffect(() => {
+    if(!detail || detail.status === "paused" || busy) return;
+    const refresh = () => { if (document.visibilityState === "visible") void reload(); };
+    const interval = window.setInterval(refresh, 30000);
+    window.addEventListener("focus",refresh);
+    return () => {window.clearInterval(interval); window.removeEventListener("focus", refresh);};
+  }, [detail,busy,reload]);
 
   const openDialog = useCallback((next: DialogState) => {
     setNotice(null);
@@ -302,6 +353,68 @@ export default function ExpertDetailPage() {
     },
     [reload],
   );
+
+  // 单条观点撤销/恢复。
+  const toggleStatement = useCallback(
+    async (statementID: number, withdraw: boolean) => {
+      setBusy(true);
+      setNotice(null);
+      try {
+        let reason = "";
+        if (withdraw) {
+          const input = window.prompt("撤销原因（可选）");
+          if (input === null) return;
+          reason = input;
+        }
+        const next = withdraw
+          ? await timelineApi.withdraw(expertID, statementID, reason)
+          : await timelineApi.restore(expertID, statementID);
+        setTimeline(next);
+        window.dispatchEvent(new CustomEvent("expert-public-changed",{detail:expertID}));
+        setWithdrawn(withdraw ? statementID : null);
+        setNotice(withdraw ? "已撤销该观点" : "已恢复该观点");
+      } catch (cause) {
+        setNotice(getApiErrorMessage(cause));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [expertID],
+  );
+
+  // 整理指定出场 / 重建全部受影响出场。
+  const extractEpisode = useCallback(
+    async (episodeID: number) => {
+      setBusy(true);
+      setNotice(null);
+      try {
+        await timelineApi.extract(expertID, episodeID);
+        await reload();
+        setNotice("整理完成");
+      } catch (cause) {
+        setNotice(getApiErrorMessage(cause));
+        await reload().catch(() => {});
+      } finally {
+        setBusy(false);
+      }
+    },
+    [expertID, reload],
+  );
+
+  const rebuildTimeline = useCallback(async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const next = await timelineApi.rebuild(expertID);
+      setTimeline(next);
+      setNotice("已按有效原文重新整理");
+    } catch (cause) {
+      setNotice(getApiErrorMessage(cause));
+      await reload().catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  }, [expertID, reload]);
 
   // 撤销建档会删除档案本身（后端随之返回 404）：按成功处理并返回列表。
   const undoCreate = useCallback(async () => {
@@ -371,7 +484,7 @@ export default function ExpertDetailPage() {
 
   return (
     <PageLayout rootClassName="editorial-page-shell" className="expert-page">
-      <div className="expert-shell">
+      <div className="expert-shell" style={{maxWidth: "960px", marginInline:"auto",width:"100%"}}>
         <nav className="expert-detail-nav" aria-label="返回">
           <Link
             href={backHref}
@@ -468,9 +581,151 @@ export default function ExpertDetailPage() {
         {notice && (
           <p className="expert-notice" role="status">
             {notice}
+            {withdrawn !== null && <button type="button" className="editorial-quiet-action" onClick={()=>void toggleStatement(withdrawn, false)}>恢复该观点</button>}
           </p>
         )}
 
+        <ExpertChat key={expertID} id={expertID} name={detail.display_name} start={conversation} wikiTopics={timeline?.topics.map(t=>t.topic)}>
+        <section aria-label="观点与时间线" className="expert-timeline" data-testid="expert-timeline">
+          <div className="expert-section-head">
+            <h2 className="expert-section-title">观点与时间线</h2>
+            <button type="button" className="editorial-btn editorial-btn--primary" onClick={()=>setConversation({topic:""})}>和 TA 对话</button>
+            {timeline && timeline.needs_recompute > 0 && (
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--ghost"
+                disabled={busy}
+                onClick={() => void rebuildTimeline()}
+              >
+                重建受影响内容（{timeline.needs_recompute}）
+              </button>
+            )}
+          </div>
+          {timeline && (timeline.career.length>0 || timeline.extractions.length>1) && <Chronology timeline={timeline}/>}
+          {timeline && timeline.topics.length === 0 && (
+            <p className="expert-empty-hint">
+              还没有整理出的观点。对下方出场点「整理」，将从该集已确认发言提炼带出处的观点、条件与否定。
+            </p>
+          )}
+          {timeline?.topics.map((topic) => (
+            <div key={topic.topic} className="expert-topic">
+              <div className="expert-section-head">
+                <h3 className="expert-topic-title">{topic.topic}</h3>
+                <button type="button" className="editorial-quiet-action" onClick={()=>setConversation({topic:topic.topic})}>就此追问 ↗</button>
+              </div>
+              <ol className="expert-statements">
+                {topic.statements.map((statement) => (
+                  <li key={statement.id} id={`statement-${statement.id}`} className={`expert-statement is-${statement.kind}`}>
+                    <div className="expert-statement-head">
+                      <span className={`expert-kind-badge is-${statement.kind}`}>
+                        {EXPERT_STATEMENT_KINDS[statement.kind] ?? statement.kind}
+                      </span>
+                      <span className="expert-statement-time">发布于 {statement.published_at?.slice(0, 10)}</span>
+                      {statement.relation_label && (
+                        <span className="expert-relation-badge">{statement.relation_label}</span>
+                      )}
+                      {detail.appearances.some(a=>a.episode_id===statement.episode_id && a.person_id===statement.person_id && a.basis==="system_verified") && <span className="expert-relation-badge">系统核验</span>}
+                      <span className="expert-statement-source">
+                        {timeline.extractions.find(item => item.episode_id===statement.episode_id)?.episode_title || "节目原文"} · 片段 {statement.fragment_orders.join("、")}
+                      </span>
+                    </div>
+                    {timeline.career.filter(event => {
+                      const start = careerDate(event.period_start, event.precision);
+                      const end = careerDate(event.period_end, event.precision);
+                      const published = statement.published_at ?? "";
+                      return start && end && start <= published && end >= published.slice(0, end.length);
+                    }).map(event => <p className="expert-career-period" key={event.id}>发布时的履历 · {event.org} {event.title}</p>)}
+                    <p className="expert-statement-text">{statement.statement}</p>
+                    {statement.conditions && (
+                      <p className="expert-statement-conditions">适用条件：{statement.conditions}</p>
+                    )}
+                    {statement.quote && (
+                      <blockquote className="expert-statement-quote">
+                        「{statement.quote}」
+                        <Link
+                          href={`/episodes/${statement.episode_id}?tab=transcript&artifact=transcript&source=${encodeURIComponent(statement.source_version)}&fragment=${statement.fragment_orders[0] ?? 0}`}
+                          prefetch={false}
+                          className="expert-sample-jump"
+                        >
+                          {formatMS(statement.start_ms)} ↗
+                        </Link>
+                      </blockquote>
+                    )}
+                    <div className="expert-statement-actions">
+                      <button
+                        type="button"
+                        className="editorial-quiet-action"
+                        disabled={busy}
+                        onClick={() => void toggleStatement(statement.id, true)}
+                      >
+                        撤销
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+              <TopicConclusions topic={topic.topic}/>
+            </div>
+          ))}
+
+          {timeline && timeline.career.length > 0 && (
+            <div className="expert-career">
+              <h3 className="expert-topic-title">履历</h3>
+              <ul className="expert-career-list">
+                {timeline.career.map((event) => (
+                  <li key={event.id} id={`career-${event.id}`} className="expert-career-item">
+                    <span className="expert-career-title">
+                      {event.title}
+                      {event.org ? ` · ${event.org}` : ""}
+                    </span>
+                    <span className="expert-career-period">
+                      {careerDate(event.period_start, event.precision) || "发生时间未详"}
+                      {careerDate(event.period_end, event.precision) && ` – ${careerDate(event.period_end,event.precision)}`}
+                    </span>
+                    {event.source_note && (
+                      <span className="expert-career-note">{event.source_note}
+                        {event.source_version && event.fragment_order != null && <Link prefetch={false} href={`/episodes/${event.episode_id}?tab=transcript&artifact=transcript&source=${encodeURIComponent(event.source_version)}&fragment=${event.fragment_order}`}> 核对原话 ↗</Link>}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {timeline && timeline.extractions.length > 0 && (
+            <div className="expert-extractions">
+              <h3 className="expert-topic-title">整理状态</h3>
+              <ul className="expert-extraction-list">
+                {timeline.extractions.map((item) => (
+                  <li key={`${item.episode_id}:${item.person_id}`} className="expert-extraction-item">
+                    <span>
+                      {item.podcast_title} · {item.episode_title}
+                    </span>
+                    <span className={`expert-extraction-status is-${item.status}${item.stale ? " is-stale" : ""}`}>
+                      {item.stale ? "需重算" : item.status === "completed" ? "已整理" : item.status === "failed" ? "失败" : item.status === "paused" ? "额度暂停" : item.status === "running" ? "整理中" : item.status === "stale" ? "需重算" : "待整理"}
+                    </span>
+                    {item.last_error && (
+                      <span className="expert-extraction-error" role="alert">{item.last_error}</span>
+                    )}
+                    <button
+                      type="button"
+                      className="editorial-quiet-action"
+                      disabled={busy || item.status === "running" || (!item.stale && item.status === "completed")}
+                      onClick={() => void extractEpisode(item.episode_id)}
+                    >
+                      {item.stale ? "重算" : item.status === "completed" ? "已完成" : "整理"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+
+        </ExpertChat>
+        <ExpertTracking key={`tracking-${expertID}`} expertId={expertID} onChange={reload}/>
+        <ExpertPublic key={detail.updated_at} expertID={expertID}/>
         <section aria-label="出场列表" className="expert-appearances">
           <h2 className="expert-section-title">出场</h2>
           {detail.appearances.length === 0 && (
@@ -882,7 +1137,7 @@ export default function ExpertDetailPage() {
           }
         >
           <p className="expert-modal-text">
-            将删除档案「{detail.display_name}」及其 {detail.stats.episode_count} 个出场关联。
+            将删除档案「{detail.display_name}」及其 {detail.stats.episode_count} 个出场关联，同时清除该档案的私人对话与结论。
           </p>
           <p className="expert-modal-text">
             原节目、单集、人物确认与发言归属全部保留，不受影响；单集 @ 与普通人物功能不变。

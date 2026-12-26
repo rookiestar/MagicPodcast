@@ -1,0 +1,85 @@
+.chat {
+  scroll-margin-top: 80px;
+  overflow-wrap: anywhere;
+  color: var(--editorial-ink, #28231e);
+  font-size: 15px;
+  line-height: 1.75;
+}
+.chat fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.chat p {
+  white-space: pre-wrap;
+  margin: 6px 0;
+}
+.chat small,
+.pick,
+.chat summary {
+  color: var(--editorial-muted, #6f6559);
+  font-size: 13px;
+}
+.chat summary,
+.pick {
+  cursor: pointer;
+  padding: 4px 0;
+}
+.chat article,
+.saved {
+  border-top: 1px solid var(--editorial-rule, #d8cfc0);
+  padding: 14px 0;
+  scroll-margin: 90px;
+}
+.chat article:target {
+  background: var(--editorial-surface, #fffaf2);
+}
+.chat blockquote {
+  margin: 6px 0;
+  border-left: 2px solid var(--editorial-rule, #d8cfc0);
+  padding-left: 12px;
+  font-size: 14px;
+}
+.chat a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.chat textarea {
+  resize: vertical;
+  line-height: 1.65;
+}
+.chat select,
+.chat textarea,
+.chat input:not([type="checkbox"]) {
+  font-size: 16px;
+  max-width: 100%;
+  min-width: 0;
+  display: block;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+.row select {
+  flex: 1;
+}
+.preview {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 16px;
+  background: var(--editorial-surface, #fffaf2);
+  border: 1px solid var(--editorial-rule, #d8cfc0);
+  border-radius: 10px;
+  scroll-margin: 80px;
+}
+.preview h3 {
+  margin: 0;
+  font-family: var(--font-display);
+}

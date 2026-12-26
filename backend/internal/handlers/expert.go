@@ -498,3 +498,120 @@ func (h *ExpertHandler) ByPerson(c *gin.Context) {
 	}
 	middleware.SuccessResponse(c, gin.H{"expert": ref})
 }
+
+// —— 观点与履历时间线（#766 #769）——
+
+type expertExtractRequest struct {
+	EpisodeID uint `json:"episode_id"`
+}
+
+// Timeline 档案观点与履历时间线。
+func (h *ExpertHandler) Timeline(c *gin.Context) {
+	if !h.available(c) {
+		return
+	}
+	id, ok := h.expertID(c)
+	if !ok {
+		return
+	}
+	timeline, err := h.module.Timeline(c.Request.Context(), id)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	middleware.SuccessResponse(c, timeline)
+}
+
+// ExtractStatements 整理一次出场的观点（幂等；失败可重试）。
+func (h *ExpertHandler) ExtractStatements(c *gin.Context) {
+	if !h.available(c) {
+		return
+	}
+	id, ok := h.expertID(c)
+	if !ok {
+		return
+	}
+	var body expertExtractRequest
+	if !decodeExpertBody(c, &body) {
+		return
+	}
+	if body.EpisodeID == 0 {
+		middleware.BadRequestResponse(c, "INVALID_EXPERT_REQUEST", "缺少 episode_id")
+		return
+	}
+	detail, err := h.module.ExtractStatements(c.Request.Context(), id, body.EpisodeID)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	middleware.SuccessResponse(c, detail)
+}
+
+// RebuildStatements 从有效来源重建（只重算受影响内容；保留用户撤销）。
+func (h *ExpertHandler) RebuildStatements(c *gin.Context) {
+	if !h.available(c) {
+		return
+	}
+	id, ok := h.expertID(c)
+	if !ok {
+		return
+	}
+	timeline, err := h.module.RebuildStatements(c.Request.Context(), id)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	middleware.SuccessResponse(c, timeline)
+}
+
+type expertWithdrawStatementRequest struct {
+	Reason string `json:"reason"`
+}
+
+// WithdrawStatement 撤销一条观点（重建不复活）。
+func (h *ExpertHandler) WithdrawStatement(c *gin.Context) {
+	if !h.available(c) {
+		return
+	}
+	id, ok := h.expertID(c)
+	if !ok {
+		return
+	}
+	statementID, err := strconv.ParseUint(c.Param("statementId"), 10, 64)
+	if err != nil || statementID == 0 {
+		middleware.BadRequestResponse(c, "INVALID_EXPERT_REQUEST", "观点 ID 不合法")
+		return
+	}
+	var body expertWithdrawStatementRequest
+	if c.Request.ContentLength > 0 && !decodeExpertBody(c, &body) {
+		return
+	}
+	timeline, err := h.module.WithdrawStatement(c.Request.Context(), id, uint(statementID), body.Reason)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	middleware.SuccessResponse(c, timeline)
+}
+
+// RestoreStatement 恢复一条已撤销的观点。
+func (h *ExpertHandler) RestoreStatement(c *gin.Context) {
+	if !h.available(c) {
+		return
+	}
+	id, ok := h.expertID(c)
+	if !ok {
+		return
+	}
+	statementID, err := strconv.ParseUint(c.Param("statementId"), 10, 64)
+	if err != nil || statementID == 0 {
+		middleware.BadRequestResponse(c, "INVALID_EXPERT_REQUEST", "观点 ID 不合法")
+		return
+	}
+	timeline, err := h.module.RestoreStatement(c.Request.Context(), id, uint(statementID))
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	middleware.SuccessResponse(c, timeline)
+}

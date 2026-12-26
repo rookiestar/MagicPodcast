@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion = 48
+const CurrentSchemaVersion = 50
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -625,6 +625,39 @@ func migrationRegistry() []Migration {
 				{Operation: SchemaChangeCreateTable, Table: models.ExpertOperation{}.TableName()},
 				{Operation: SchemaChangeCreateIndex, Table: models.ExpertOperation{}.TableName(), Object: "idx_expert_operations_expert"},
 			}}},
+		{
+			Version:     49,
+			Name:        "expert-statements-timeline",
+			Description: "Persist per-episode expert statements with verbatim quotes, career events, and the resumable extraction ledger for incremental recompute (#766 #769).",
+			Apply:       applyExpertStatementsMigration,
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeCreateTable, Table: models.ExpertStatement{}.TableName()},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertStatement{}.TableName(), Object: "idx_expert_statements_expert"},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertStatement{}.TableName(), Object: "idx_expert_statements_episode"},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertStatement{}.TableName(), Object: "idx_expert_statements_status"},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertStatement{}.TableName(), Object: "idx_expert_statements_expert_episode_version"},
+				{Operation: SchemaChangeCreateTable, Table: models.ExpertCareerEvent{}.TableName()},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertCareerEvent{}.TableName(), Object: "idx_expert_career_expert"},
+				{Operation: SchemaChangeCreateTable, Table: models.ExpertExtraction{}.TableName()},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertExtraction{}.TableName(), Object: "uniq_expert_extraction"},
+			}}},
+		{
+			Version:     50,
+			Name:        "expert-tracking-research-workspaces",
+			Description: "Track episode decisions and public evidence separately from private expert conversations (#766).",
+			Apply:       applyExpertWorkspaceMigration,
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeAddColumn, Table: "expert_career_events", Object: "person_id"},
+				{Operation: SchemaChangeAddColumn, Table: "expert_career_events", Object: "source_version"},
+				{Operation: SchemaChangeAddColumn, Table: "expert_career_events", Object: "fragment_order"},
+				{Operation: SchemaChangeCreateTable, Table: models.ExpertTracking{}.TableName()},
+				{Operation: SchemaChangeCreateTable, Table: models.ExpertPublicSource{}.TableName()},
+				{Operation: SchemaChangeCreateTable, Table: models.ExpertPublicCheck{}.TableName()},
+				{Operation: SchemaChangeCreateTable, Table: models.ExpertChatWorkspace{}.TableName()},
+
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertTracking{}.TableName(), Object: "uniq_expert_tracking_episode"},
+				{Operation: SchemaChangeCreateIndex, Table: models.ExpertTracking{}.TableName(), Object: "idx_expert_tracking_episode"},
+			}}},
 	}
 }
 
@@ -641,7 +674,7 @@ var baselineRequiredTables = []string{
 	"episodes_tags",
 }
 
-var requiredTables = append(append([]string(nil), baselineRequiredTables...), feed.FeedSnapshotsTableName, "podcast_alternative_feeds", "job_feed_attempts", feed.FeedUserAgentGatesTableName, feed.FeedUserAgentGateAuditsTableName, feed.FeedUserAgentGateRecoveryFeedsTableName, "episode_triage_decisions", "consumption_queue_orders", "episode_completions", "episode_processing_runs", "processing_checkpoints", "episode_artifact_sets", "knowledge_deliveries", "episode_audio_assets", "processing_schedule_runs", "processing_schedule_items", models.EpisodeArtifactAudioRecovery{}.TableName(), models.Person{}.TableName(), models.PersonAlias{}.TableName(), models.EpisodeAppearance{}.TableName(), models.SpeechAttribution{}.TableName(), models.PersonUserConfirmation{}.TableName(), models.ContentSearchFragment{}.TableName(), models.ContentSearchCoverage{}.TableName(), models.PersonPreparation{}.TableName(), models.PersonAppearanceOverride{}.TableName(), models.PersonDraft{}.TableName(), models.EpisodeCollection{}.TableName(), models.EpisodeCollectionItem{}.TableName(), models.EpisodeExternalRef{}.TableName(), models.EpisodeCollectionAdoption{}.TableName(), models.PodcastHistorySyncTask{}.TableName(), models.ReportEpisodeInclusion{}.TableName(), models.WorkflowPatrolFinding{}.TableName(), models.Expert{}.TableName(), models.ExpertAlias{}.TableName(), models.ExpertAppearance{}.TableName(), models.ExpertOperation{}.TableName())
+var requiredTables = append(append([]string(nil), baselineRequiredTables...), feed.FeedSnapshotsTableName, "podcast_alternative_feeds", "job_feed_attempts", feed.FeedUserAgentGatesTableName, feed.FeedUserAgentGateAuditsTableName, feed.FeedUserAgentGateRecoveryFeedsTableName, "episode_triage_decisions", "consumption_queue_orders", "episode_completions", "episode_processing_runs", "processing_checkpoints", "episode_artifact_sets", "knowledge_deliveries", "episode_audio_assets", "processing_schedule_runs", "processing_schedule_items", models.EpisodeArtifactAudioRecovery{}.TableName(), models.Person{}.TableName(), models.PersonAlias{}.TableName(), models.EpisodeAppearance{}.TableName(), models.SpeechAttribution{}.TableName(), models.PersonUserConfirmation{}.TableName(), models.ContentSearchFragment{}.TableName(), models.ContentSearchCoverage{}.TableName(), models.PersonPreparation{}.TableName(), models.PersonAppearanceOverride{}.TableName(), models.PersonDraft{}.TableName(), models.EpisodeCollection{}.TableName(), models.EpisodeCollectionItem{}.TableName(), models.EpisodeExternalRef{}.TableName(), models.EpisodeCollectionAdoption{}.TableName(), models.PodcastHistorySyncTask{}.TableName(), models.ReportEpisodeInclusion{}.TableName(), models.WorkflowPatrolFinding{}.TableName(), models.Expert{}.TableName(), models.ExpertAlias{}.TableName(), models.ExpertAppearance{}.TableName(), models.ExpertOperation{}.TableName(), models.ExpertStatement{}.TableName(), models.ExpertCareerEvent{}.TableName(), models.ExpertExtraction{}.TableName(), models.ExpertTracking{}.TableName(), models.ExpertPublicSource{}.TableName(), models.ExpertPublicCheck{}.TableName(), models.ExpertChatWorkspace{}.TableName())
 
 func InspectSchema(db *gorm.DB) (SchemaStatus, error) {
 	if db == nil {
@@ -1489,6 +1522,27 @@ func applyWorkflowPatrolFindingsMigration(db *gorm.DB) error {
 	return nil
 }
 
+// applyExpertStatementsMigration 创建观点/履历/整理状态表（#766 #769）。
+func applyExpertStatementsMigration(db *gorm.DB) error {
+	statements := []struct{ name, sql string }{
+		{"expert_statements", models.ExpertStatementsCreateTableSQL},
+		{"expert_career_events", models.ExpertCareerCreateTableSQL},
+		{"expert_extractions", models.ExpertExtractionsCreateTableSQL},
+	}
+	for _, statement := range statements {
+		if err := db.Exec(statement.sql).Error; err != nil {
+			return fmt.Errorf("create %s: %w", statement.name, err)
+		}
+	}
+	indexes := append(append(models.ExpertStatementsIndexSQLs, models.ExpertCareerIndexSQLs...), models.ExpertExtractionsIndexSQLs...)
+	for _, statement := range indexes {
+		if err := db.Exec(statement).Error; err != nil {
+			return fmt.Errorf("apply expert statements index: %w", err)
+		}
+	}
+	return nil
+}
+
 // applyExpertLibraryMigration 创建专家库基础表（#766 #768）。
 func applyExpertLibraryMigration(db *gorm.DB) error {
 	statements := []struct{ name, sql string }{
@@ -1846,6 +1900,25 @@ func applyImportTaskRetryParentMigration(db *gorm.DB) error {
 	if !db.Migrator().HasIndex("import_tasks", "idx_import_tasks_parent_task_id") {
 		if err := db.Exec("CREATE INDEX IF NOT EXISTS idx_import_tasks_parent_task_id ON import_tasks(parent_task_id)").Error; err != nil {
 			return fmt.Errorf("create idx_import_tasks_parent_task_id: %w", err)
+		}
+	}
+	return nil
+}
+
+func applyExpertWorkspaceMigration(db *gorm.DB) error {
+	for _, col := range []struct{ name, definition string }{
+		{"person_id", "integer NOT NULL DEFAULT 0"}, {"source_version", "text NOT NULL DEFAULT ''"}, {"fragment_order", "integer NOT NULL DEFAULT 0"},
+	} {
+		if !db.Migrator().HasColumn("expert_career_events", col.name) {
+			if err := db.Exec("ALTER TABLE expert_career_events ADD COLUMN " + col.name + " " + col.definition).Error; err != nil {
+				return err
+			}
+		}
+	}
+	statements := []string{models.ExpertTrackingCreateTableSQL, models.ExpertPublicSourceCreateTableSQL, models.ExpertPublicCheckCreateTableSQL, models.ExpertChatWorkspacesCreateTableSQL}
+	for _, stmt := range append(statements, models.ExpertTrackingIndexSQLs...) {
+		if err := db.Exec(stmt).Error; err != nil {
+			return fmt.Errorf("create expert workspace: %w", err)
 		}
 	}
 	return nil

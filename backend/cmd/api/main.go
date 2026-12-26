@@ -145,6 +145,7 @@ func main() {
 	// 设置路由
 	logger.Info("🔧 Setting up routes...")
 	var (
+		expertLibrary       *experts.Service
 		processingWorker    *processing.Worker
 		processingScheduler *processing.Scheduler
 		processingRuntime   codexruntime.Runtime
@@ -330,18 +331,28 @@ func main() {
 		if err != nil {
 			logger.Fatalf("Failed to initialize episode Copilot context: %v", err)
 		}
+		expertPeople := experts.TrackingPeople(db, personIdentity)
+		expertLibrary, err = experts.NewService(db, expertPeople)
+		if err != nil {
+			logger.Fatalf("Failed to initialize expert library: %v", err)
+		}
+		// 观点整理走 订阅通道，人物事实变化后重新核对。
+		expertLibrary = expertLibrary.WithPublicResearch(trial, runtimeHost, cfg.Processing.Runtime.WorkRoot).
+			WithChatGenerator(&experts.SubscriptionChat{Trial: trial, Runtime: runtimeHost, WorkRoot: cfg.Processing.Runtime.WorkRoot}).
+			WithStatementExtractor(&experts.TrialExtractor{
+				Trial:    trial,
+				Runtime:  runtimeHost,
+				WorkRoot: cfg.Processing.Runtime.WorkRoot,
+			})
+		personIdentity.WithFactsObserver(expertLibrary)
 		episodeCopilot, err := episodecopilot.NewService(
 			copilotContextLoader,
 			runtimeHost,
 			cfg.Processing.Runtime.WorkRoot,
-			episodecopilot.WithTrial(trial), episodecopilot.WithLibrary(personIdentity, librarySearch),
+			episodecopilot.WithExperts(expertLibrary, expertPeople), episodecopilot.WithTrial(trial), episodecopilot.WithLibrary(personIdentity, librarySearch),
 		)
 		if err != nil {
 			logger.Fatalf("Failed to initialize episode Copilot: %v", err)
-		}
-		expertLibrary, err := experts.NewService(db, personIdentity)
-		if err != nil {
-			logger.Fatalf("Failed to initialize expert library: %v", err)
 		}
 		routerOptions = append(
 			routerOptions,
@@ -383,6 +394,11 @@ func main() {
 				}
 			}
 			var tasks []func(context.Context) error
+			if expertLibrary != nil {
+				for _, worker := range []func(context.Context){expertLibrary.RunTracking, expertLibrary.RunPublicResearch} {
+					tasks = append(tasks, func(ctx context.Context) error { worker(ctx); return nil })
+				}
+			}
 			if processingWorker != nil {
 				tasks = append(tasks, processingWorker.Run)
 			}

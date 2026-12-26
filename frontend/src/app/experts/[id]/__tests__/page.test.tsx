@@ -17,6 +17,10 @@ const deleteMock = vi.hoisted(() => vi.fn());
 const listMock = vi.hoisted(() => vi.fn());
 const pushMock = vi.hoisted(() => vi.fn());
 
+vi.mock("@/components/experts/ExpertTracking", () => ({ExpertTracking:()=>null}));
+vi.mock("@/components/experts/ExpertPublic", () => ({default:()=>null}));
+vi.mock("@/components/experts/ExpertChat", () => ({default:({children}: {children: React.ReactNode})=>children, TopicConclusions:()=>null}));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: pushMock, back: vi.fn(), replace: vi.fn() }),
   usePathname: () => "/experts/1",
@@ -26,6 +30,11 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/components/layout/PageLayout", () => ({
   default: ({ children }: any) => <div>{children}</div>,
 }));
+
+const timelineGetMock = vi.hoisted(() => vi.fn());
+const timelineWithdrawMock = vi.hoisted(() => vi.fn());
+const timelineRestoreMock = vi.hoisted(() => vi.fn());
+const timelineRebuildMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/api/expert", () => ({
   expertApi: {
@@ -46,6 +55,17 @@ vi.mock("@/lib/api/expert", () => ({
     create: vi.fn(),
     addAppearances: vi.fn(),
     byPerson: vi.fn(),
+  },
+  timelineApi: {
+    get: timelineGetMock,
+    withdraw: timelineWithdrawMock,
+    restore: timelineRestoreMock,
+    rebuild: timelineRebuildMock,
+    extract: vi.fn(),
+  },
+  EXPERT_STATEMENT_KINDS: {
+    viewpoint: "观点", condition: "条件", negation: "否定", hypothesis: "假设",
+    question: "提问", paraphrase: "转述", quote: "引用",
   },
 }));
 
@@ -102,6 +122,13 @@ function detail(overrides: Partial<ExpertDetail> = {}): ExpertDetail {
 beforeEach(() => {
   vi.clearAllMocks();
   getMock.mockResolvedValue(detail());
+  timelineGetMock.mockResolvedValue({
+    expert_id: 1,
+    topics: [],
+    career: [],
+    extractions: [],
+    needs_recompute: 0,
+  });
   window.history.replaceState({}, "", "/experts/1");
 });
 
@@ -230,6 +257,109 @@ describe("expert detail page (#768)", () => {
     fireEvent.click(screen.getByRole("button", { name: "暂停追踪" }));
     await waitFor(() => {
       expect(setStatusMock).toHaveBeenCalledWith(1, "paused");
+    });
+  });
+
+  it("renders topic timeline with kind badges, quotes and withdraw (#769)", async () => {
+    timelineGetMock.mockResolvedValue({
+      expert_id: 1,
+      topics: [
+        {
+          topic: "扩张节奏",
+          statements: [
+            {
+              id: 31,
+              expert_id: 1,
+              episode_id: 2,
+              person_id: 3,
+              source_version: "artifact-5",
+              topic: "扩张节奏",
+              kind: "viewpoint",
+              statement: "验证需求之前不要急着扩招，先小步验证。",
+              conditions: "早期公司",
+              quote: "验证需求之前不要急着扩招。",
+              fragment_orders: [4],
+              start_ms: 40000,
+              published_at: "2025-08-02T00:00:00Z",
+              status: "active",
+              extraction_version: "expert-statements-v1",
+              valid: true,
+              relation_label: "",
+            },
+            {
+              id: 32,
+              expert_id: 1,
+              episode_id: 3,
+              person_id: 8,
+              source_version: "artifact-6",
+              topic: "扩张节奏",
+              kind: "condition",
+              statement: "现金流紧张时更要小步验证。",
+              conditions: "",
+              quote: "现金流紧张时验证需求之前不要急着扩招。",
+              fragment_orders: [2],
+              start_ms: 20000,
+              published_at: "2025-09-16T00:00:00Z",
+              status: "active",
+              extraction_version: "expert-statements-v1",
+              valid: true,
+              relation_label: "条件差异",
+            },
+          ],
+        },
+      ],
+      career: [
+        {
+          id: 9,
+          title: "连续创业者",
+          org: "42章经",
+          period_start: "2023-01-01T00:00:00Z",
+          period_end: "",
+          precision: "year",
+          source_note: "本集自述",
+          episode_id: 2,
+          status: "active",
+        },
+      ],
+      extractions: [
+        {
+          expert_id: 1,
+          episode_id: 2,
+          person_id: 3,
+          person_name: "李四",
+          episode_title: "单集",
+          podcast_title: "节目",
+          source_version: "artifact-5",
+          status: "completed",
+          attempts: 1,
+          stale: true,
+          statement_count: 1,
+        },
+      ],
+      needs_recompute: 1,
+    });
+    timelineWithdrawMock.mockResolvedValue({ topics: [], career: [], extractions: [], needs_recompute: 0 });
+    render(<ExpertDetailPage />);
+    await settle();
+
+    expect(screen.getByText("观点与时间线")).toBeInTheDocument();
+    expect(screen.getByText("扩张节奏")).toBeInTheDocument();
+    expect(screen.getByText("观点")).toBeInTheDocument();
+    expect(screen.getByText("条件")).toBeInTheDocument();
+    expect(screen.getByText("条件差异")).toBeInTheDocument();
+    expect(screen.getByText(/验证需求之前不要急着扩招，先小步验证/, {selector:"p"})).toBeInTheDocument();
+    fireEvent.click(screen.getByText("按时间对照观点与履历"));
+    expect(screen.getByRole("link",{name:/验证需求之前不要急着扩招，先小步验证/})).toHaveAttribute("href","#statement-31");
+    expect(screen.getByText(/适用条件：早期公司/)).toBeInTheDocument();
+    expect(screen.getByText(/连续创业者/, {selector:".expert-career-title"})).toBeInTheDocument();
+    expect(screen.getByText("需重算")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /重建受影响内容/ })).toBeInTheDocument();
+
+    // 撤销一条观点。
+    window.prompt = vi.fn(() => "不认同");
+    fireEvent.click(screen.getAllByRole("button", { name: "撤销" })[0]);
+    await waitFor(() => {
+      expect(timelineWithdrawMock).toHaveBeenCalledWith(1, 31, "不认同");
     });
   });
 

@@ -10,6 +10,7 @@
 //   BASE_URL=http://127.0.0.1:18330 OUT_DIR=... \
 //   NODE_PATH=<playwright 所在目录> node persona-baseline.mjs [--skip-jump]
 //
+// --report-only 仅读取现有结果并打印摘要，不请求模型、不写文件、不重新计算用量。
 // 跳转计时需要 playwright-core（与浏览器验收同一安装）；--skip-jump 可跳过。
 
 import fs from "node:fs";
@@ -20,7 +21,8 @@ const BASE = process.env.BASE_URL || "http://127.0.0.1:18330";
 const OUT = process.env.OUT_DIR || "/Users/rookiestar/.local/share/magicpodcast/expert766/shots";
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const questions = JSON.parse(fs.readFileSync(path.join(HERE, "baseline-questions.json"), "utf8")).runs;
-fs.mkdirSync(OUT, { recursive: true });
+const reportOnly = process.argv.includes("--report-only");
+if (!reportOnly) fs.mkdirSync(OUT, { recursive: true });
 
 const skipJump = process.argv.includes("--skip-jump");
 
@@ -199,8 +201,17 @@ async function collectUsage(since) {
 const resultsPath = path.join(OUT, "baseline-runs.json");
 let results = [];
 const startedAt = Math.floor(Date.now() / 1000) - 5;
-if (process.argv.includes("--report-only") && fs.existsSync(resultsPath)) {
-  results = JSON.parse(fs.readFileSync(resultsPath, "utf8"));
+let previous;
+if (reportOnly) {
+  const saved = path.join(OUT, "baseline-report.json");
+  if (fs.existsSync(saved)) previous = JSON.parse(fs.readFileSync(saved, "utf8"));
+  results = previous?.runs ?? (fs.existsSync(resultsPath)
+    ? JSON.parse(fs.readFileSync(resultsPath, "utf8"))
+    : null);
+  if (!Array.isArray(results) || !results.length) {
+    console.error("--report-only 缺少既有结果，未发起任何请求。");
+    process.exit(2);
+  }
   for (const r of results) {
     if (r.answerText) {
       r.abstained = /不足以完整回答|无法核实|没有找到|未检索到|无法回答|没有相关/.test(r.answerText);
@@ -228,8 +239,8 @@ if (process.argv.includes("--report-only") && fs.existsSync(resultsPath)) {
 
 const grounded = results.filter((r) => r.expect === "grounded" && r.ok);
 const summary = {
-  generatedAt: new Date().toISOString(),
-  base: BASE,
+  generatedAt: reportOnly ? previous?.generatedAt ?? "未记录" : new Date().toISOString(),
+  base: reportOnly ? previous?.base ?? "未记录" : BASE,
   runs: results,
   metrics: {
     evidenceMedian: median(grounded.map((r) => r.firstEvidenceMs)),
@@ -244,13 +255,13 @@ const summary = {
       : null,
     aiSimulatedBanners: results.filter((r) => r.ok).every((r) => r.aiSimulatedBanner),
   },
-  usage: await collectUsage(startedAt),
+  usage: reportOnly ? previous?.usage ?? null : await collectUsage(startedAt),
 };
 
-fs.writeFileSync(path.join(OUT, "baseline-report.json"), JSON.stringify(summary, null, 2));
+if (!reportOnly) fs.writeFileSync(path.join(OUT, "baseline-report.json"), JSON.stringify(summary, null, 2));
 const md = [
   "# #767 @人物问答基线\n",
-  `- 生成时间：${summary.generatedAt}；栈：${BASE}；题数：${results.length}（授权限量）`,
+  `- 生成时间：${summary.generatedAt}；栈：${summary.base}；题数：${results.length}（其中有对照且成功 ${grounded.length} 题）`,
   `- 指标（有对照题）：首条证据 ${fmtMs(summary.metrics.evidenceMedian)} / P95 ${fmtMs(summary.metrics.evidenceP95)}；首段 ${fmtMs(summary.metrics.firstAnswerMedian)} / P95 ${fmtMs(summary.metrics.firstAnswerP95)}；完整回答 ${fmtMs(summary.metrics.totalMedian)} / P95 ${fmtMs(summary.metrics.totalP95)}；失败 ${summary.metrics.failures}`,
   `- 拒答探针：${JSON.stringify(summary.metrics.abstentionProbe)}`,
   `- 全部回答带「AI 模拟/非本人回复」标识：${summary.metrics.aiSimulatedBanners}`,
@@ -260,5 +271,5 @@ const md = [
   "|---|---|---|---|---|---|---|",
   ...results.map((r) => `| ${r.id} | ${fmtMs(r.firstEvidenceMs)} | ${fmtMs(r.firstAnswerMs)} | ${fmtMs(r.totalMs)} | ${r.citations} | ${r.evidenceCount} | ${r.ok ? (r.abstained ? "拒答/说明缺口" : "回答") : "失败 " + r.failure} |`),
 ].join("\n");
-fs.writeFileSync(path.join(OUT, "baseline-report.md"), md);
+if (!reportOnly) fs.writeFileSync(path.join(OUT, "baseline-report.md"), md);
 console.log("\n" + md);

@@ -1,0 +1,274 @@
+package experts
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"magicpodcast/internal/models"
+	"magicpodcast/internal/personidentity"
+)
+
+// scriptedExtractor 可控的整理替身：先按序消费错误，再按序消费输出（两条独立序列）。
+type scriptedExtractor struct {
+	outputs  []ExtractOutput
+	errs     []error
+	calls    int
+	errIndex int
+	outIndex int
+	inputs   []ExtractInput
+}
+
+func (s *scriptedExtractor) Extract(_ context.Context, in ExtractInput) (ExtractOutput, error) {
+	s.calls++
+	s.inputs = append(s.inputs, in)
+	if s.errIndex < len(s.errs) {
+		err := s.errs[s.errIndex]
+		s.errIndex++
+		return ExtractOutput{}, err
+	}
+	if s.outIndex < len(s.outputs) {
+		out := s.outputs[s.outIndex]
+		s.outIndex++
+		return out, nil
+	}
+	return ExtractOutput{}, nil
+}
+
+func statementOutput(topic, statement, quote string, orders []int) ExtractOutput {
+	// 与真实模型一致：整数数组的 JSON 编码。
+	raw, err := json.Marshal(orders)
+	if err != nil {
+		panic(err)
+	}
+	return ExtractOutput{Statements: []ExtractedStatement{{
+		Topic: topic, Kind: models.ExpertStatementViewpoint,
+		Statement: statement, Quote: quote, FragOrdersRaw: json.RawMessage(raw),
+	}}}
+}
+
+func extractTestEnv(t *testing.T) (*testEnv, *scriptedExtractor) {
+	t.Helper()
+	env := setup(t)
+	known := personView(3, "李四", personidentity.StatusConfirmed, 2, 0)
+	env.seedEpisode(t, 2, "artifact-1", known)
+	env.setSpeech(2, 3,
+		fact(4, 40_000, "我认为验证需求之前不要急着扩招。"),
+		fact(9, 95_000, "很多公司把工程效率误解为人数问题。"),
+	)
+	ext := &scriptedExtractor{}
+	env.svc.WithStatementExtractor(ext)
+	return env, ext
+}
+
+// 建档 + 指纹一致的整理。
+func prepareExtractedExpert(t *testing.T, env *testEnv, ext *scriptedExtractor) uint {
+	t.Helper()
+	detail, err := env.svc.Create(context.Background(), CreateRequest{
+		DisplayName: "李四",
+		Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}},
+	})
+	require.NoError(t, err)
+	ext.outputs = append(ext.outputs, statementOutput("扩张节奏", "验证需求之前不要急着扩招，先小步验证。",
+		"验证需求之前不要急着扩招。", []int{4}))
+	_, err = env.svc.ExtractStatements(context.Background(), detail.ID, 2)
+	require.NoError(t, err)
+	return detail.ID
+}
+
+func TestExtractStatementsGrounding(t *testing.T) {
+	env, ext := extractTestEnv(t)
+	detail, err := env.svc.Create(context.Background(), CreateRequest{
+		DisplayName: "李四",
+		Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}},
+	})
+	require.NoError(t, err)
+	// 引文改写：未逐字出现 → 整理被拒绝且不落库。
+	ext.outputs = append(ext.outputs, statementOutput("扩张节奏", "验证需求之前不要急着扩招。",
+		"验证需求之前应该慢慢扩招。", []int{4}))
+	_, err = env.svc.ExtractStatements(context.Background(), detail.ID, 2)
+	require.ErrorIs(t, err, ErrStatementGrounding)
+	timeline, err := env.svc.Timeline(context.Background(), detail.ID)
+	require.NoError(t, err)
+	require.Empty(t, timeline.Topics)
+	require.Len(t, timeline.Extractions, 1)
+	require.Equal(t, models.ExpertExtractionFailed, timeline.Extractions[0].Status)
+	require.Contains(t, timeline.Extractions[0].LastError, "逐字定位")
+
+	// 合法引文 → 落库并可读。
+	ext.outputs = append(ext.outputs, statementOutput("扩张节奏", "验证需求之前不要急着扩招，先小步验证。",
+		"验证需求之前不要急着扩招。", []int{4}))
+	_, err = env.svc.ExtractStatements(context.Background(), detail.ID, 2)
+	require.NoError(t, err)
+	timeline, err = env.svc.Timeline(context.Background(), detail.ID)
+	require.NoError(t, err)
+	require.Len(t, timeline.Topics, 1)
+	require.Equal(t, "扩张节奏", timeline.Topics[0].Topic)
+	require.Len(t, timeline.Topics[0].Statements, 1)
+	view := timeline.Topics[0].Statements[0]
+	require.Equal(t, []int{4}, view.FragOrders)
+	require.EqualValues(t, 40_000, view.StartMS)
+	require.True(t, view.Valid)
+	require.Equal(t, models.ExpertStatementActive, view.Status)
+}
+
+func TestExtractStatementsIdempotent(t *testing.T) {
+	env, ext := extractTestEnv(t)
+	expertID := prepareExtractedExpert(t, env, ext)
+	callsBefore := ext.calls
+	// 同指纹重跑：幂等跳过，不调用模型。
+	_, err := env.svc.ExtractStatements(context.Background(), expertID, 2)
+	require.NoError(t, err)
+	require.Equal(t, callsBefore, ext.calls)
+	timeline, err := env.svc.Timeline(context.Background(), expertID)
+	require.NoError(t, err)
+	require.Len(t, timeline.Topics[0].Statements, 1, "不重复落库")
+}
+
+func TestExtractFingerprintChangeMarksStaleAndRebuilds(t *testing.T) {
+	env, ext := extractTestEnv(t)
+	expertID := prepareExtractedExpert(t, env, ext)
+
+	// 发言内容变化（换版/改判）→ stale，需要重算。
+	env.setSpeech(2, 3,
+		fact(4, 40_000, "我认为验证需求之前不要急着扩招，尤其是现金流紧的时候。"),
+		fact(9, 95_000, "很多公司把工程效率误解为人数问题。"),
+	)
+	timeline, err := env.svc.Timeline(context.Background(), expertID)
+	require.NoError(t, err)
+	require.Len(t, timeline.Extractions, 1)
+	require.True(t, timeline.Extractions[0].Stale)
+	require.Equal(t, 1, timeline.NeedsRecompute)
+
+	// 重建：只重算该出场；产出新版本。
+	ext.outputs = append(ext.outputs, statementOutput("扩张节奏", "现金流紧张时更要小步验证需求。",
+		"不要急着扩招，尤其是现金流紧的时候。", []int{4}))
+	timeline, err = env.svc.RebuildStatements(context.Background(), expertID)
+	require.NoError(t, err)
+	require.Zero(t, timeline.NeedsRecompute)
+	require.Len(t, timeline.Topics[0].Statements, 1)
+	require.Contains(t, timeline.Topics[0].Statements[0].Statement, "现金流")
+}
+
+func TestRebuildPreservesUserWithdrawals(t *testing.T) {
+	env, ext := extractTestEnv(t)
+	expertID := prepareExtractedExpert(t, env, ext)
+	timeline, err := env.svc.Timeline(context.Background(), expertID)
+	require.NoError(t, err)
+	statementID := timeline.Topics[0].Statements[0].ID
+
+	timeline, err = env.svc.WithdrawStatement(context.Background(), expertID, statementID, "我不认同这条归纳")
+	require.NoError(t, err)
+	require.Empty(t, timeline.Topics, "撤销后观点退出时间线")
+
+	// 重建不复活用户撤销的语句。
+	ext.outputs = append(ext.outputs, statementOutput("扩张节奏", "验证需求之前不要急着扩招。",
+		"验证需求之前不要急着扩招。", []int{4}))
+	env.setSpeech(2, 3,
+		fact(4, 40_000, "我认为验证需求之前不要急着扩招。尤其是在早期。"),
+		fact(9, 95_000, "很多公司把工程效率误解为人数问题。"),
+	)
+	timeline, err = env.svc.RebuildStatements(context.Background(), expertID)
+	require.NoError(t, err)
+	require.Empty(t, timeline.Topics, "用户撤销的语句不得在重建中复活")
+
+	// 恢复后重新可见。
+	timeline, err = env.svc.RestoreStatement(context.Background(), expertID, statementID)
+	require.NoError(t, err)
+	require.NotEmpty(t, timeline.Topics)
+	require.Len(t, timeline.Topics[0].Statements, 1, "恢复后重新可见")
+}
+
+func TestExtractionFailureThenResume(t *testing.T) {
+	env, ext := extractTestEnv(t)
+	detail, err := env.svc.Create(context.Background(), CreateRequest{
+		DisplayName: "李四",
+		Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}},
+	})
+	require.NoError(t, err)
+
+	ext.outputs = append(ext.outputs, statementOutput("扩张节奏", "验证需求之前不要急着扩招。",
+		"验证需求之前不要急着扩招。", []int{4}))
+	ext.errs = append(ext.errs, errors.New("runtime 超时"))
+	_, err = env.svc.ExtractStatements(context.Background(), detail.ID, 2)
+	require.Error(t, err)
+	timeline, err := env.svc.Timeline(context.Background(), detail.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.ExpertExtractionFailed, timeline.Extractions[0].Status)
+	require.Contains(t, timeline.Extractions[0].LastError, "超时")
+
+	// 恢复：重试成功。
+	_, err = env.svc.ExtractStatements(context.Background(), detail.ID, 2)
+	require.NoError(t, err)
+	timeline, err = env.svc.Timeline(context.Background(), detail.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.ExpertExtractionCompleted, timeline.Extractions[0].Status)
+	require.Len(t, timeline.Topics, 1)
+}
+
+func TestInvalidFactsImmediateExitAndObserver(t *testing.T) {
+	env, ext := extractTestEnv(t)
+	_ = prepareExtractedExpert(t, env, ext)
+	expertID := func() uint {
+		list, err := env.svc.List(context.Background(), ListQuery{})
+		require.NoError(t, err)
+		return list.Items[0].ID
+	}()
+
+	// 人物确认失效：时间线立即退出该语句（读时判定）。
+	view := env.people.episodes[2]
+	view.People[0].Status = personidentity.StatusPending
+	env.people.episodes[2] = view
+	timeline, err := env.svc.Timeline(context.Background(), expertID)
+	require.NoError(t, err)
+	require.Empty(t, timeline.Topics, "人物确认失效后观点立即退出")
+	require.True(t, timeline.Extractions[0].Stale || timeline.Extractions[0].Status == models.ExpertExtractionStale || timeline.Extractions[0].Status == models.ExpertExtractionCompleted)
+
+	// 观察者：人物事实变化回调把整理状态标 stale（等待重算）。
+	env.svc.PersonFactsChanged(2)
+	timeline, err = env.svc.Timeline(context.Background(), expertID)
+	require.NoError(t, err)
+	require.Equal(t, models.ExpertExtractionStale, timeline.Extractions[0].Status)
+}
+
+func TestRelationLabelsInTimeline(t *testing.T) {
+	env, ext := extractTestEnv(t)
+	_ = prepareExtractedExpert(t, env, ext)
+
+	// 第二个同议题出场：重申/条件差异标签。
+	known2 := personView(8, "李四", personidentity.StatusConfirmed, 1, 0)
+	env.seedEpisode(t, 3, "artifact-2", known2)
+	env.setSpeech(3, 8, fact(2, 20_000, "现金流紧张时验证需求之前不要急着扩招。"))
+	list, err := env.svc.List(context.Background(), ListQuery{})
+	require.NoError(t, err)
+	detail, err := env.svc.AddAppearances(context.Background(), list.Items[0].ID, []AppearanceSeed{{EpisodeID: 3, PersonID: 8}})
+	require.NoError(t, err)
+	ext.outputs = append(ext.outputs, statementOutput("扩张节奏", "现金流紧张时更要坚持先验证需求再扩张。",
+		"现金流紧张时验证需求之前不要急着扩招。", []int{2}))
+	_, err = env.svc.ExtractStatements(context.Background(), detail.ID, 3)
+	require.NoError(t, err)
+	timeline, err := env.svc.Timeline(context.Background(), detail.ID)
+	require.NoError(t, err)
+	require.Len(t, timeline.Topics, 1)
+	statements := timeline.Topics[0].Statements
+	require.Len(t, statements, 2)
+	require.Contains(t, []string{"重申", "条件差异", "表述变化 · 分歧待核对"}, statements[1].RelationLabel)
+}
+
+func TestExtractionUnavailableWithoutExtractor(t *testing.T) {
+	env := setup(t)
+	known := personView(3, "李四", personidentity.StatusConfirmed, 1, 0)
+	env.seedEpisode(t, 2, "artifact-1", known)
+	detail, err := env.svc.Create(context.Background(), CreateRequest{
+		DisplayName: "李四",
+		Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}},
+	})
+	require.NoError(t, err)
+	_, err = env.svc.ExtractStatements(context.Background(), detail.ID, 2)
+	require.ErrorIs(t, err, ErrExtractionUnavailable)
+	_, err = env.svc.RebuildStatements(context.Background(), detail.ID)
+	require.ErrorIs(t, err, ErrExtractionUnavailable)
+}

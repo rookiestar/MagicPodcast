@@ -78,6 +78,8 @@ func routed(ctx context.Context) bool { return ctx.Value(questionKey{}) != nil }
 func WithTrial(v *airouting.Live) ServiceOption { return func(s *Service) { s.trial = v } }
 
 type Service struct {
+	wiki            expertReader
+	wikiPeople      participantReader
 	trial           *airouting.Live
 	comparisonDraft chan struct{}
 	retrievalMode   contentsearch.RetrievalMode
@@ -293,6 +295,9 @@ func (s *Service) run(
 	}
 	if request.TargetPersonID != 0 {
 		contextMessage += "；本次为人物模拟回答"
+	}
+	if request.TargetPersonID != 0 && s.answerExpert(ctx, request, episodeContext, baseEvent, events, startedAt) {
+		return
 	}
 	if !emit(ctx, events, withEvent(baseEvent, EventTypeContext, StageReadContext, contextMessage)) {
 		return

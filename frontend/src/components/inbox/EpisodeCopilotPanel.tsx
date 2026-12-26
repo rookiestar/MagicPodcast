@@ -91,6 +91,7 @@ interface CapturedSelection {
 // Independent reading area for another episode's quotation. Opening it never
 // changes the route, so the original question and a running answer survive.
 interface CrossEpisodeReading {
+  expertId?: number;
   episodeId: number;
   sourceVersion: string;
   fragmentOrder: number;
@@ -121,14 +122,14 @@ function readingFragments(
       fact.source_version === version && Math.abs(fact.fragment_order - order) <= 2)
     .sort((a, b) => a.fragment_order - b.fragment_order)
     .map((fact) => {
-      const name = fact.status === "confirmed" && fact.user_confirmed
+      const name = fact.status === "confirmed" && (fact.user_confirmed || fact.evidence_kind === "expert_verified")
         ? facts.people.find((person) => person.id === fact.person_id)?.display_name ?? fact.display_name
         : undefined;
       // Older responses may still carry the internal label without its alias.
       const legacy = /^第\s*\d+\s*段\s*·/.test(fact.speaker_label) ? "待核对说话人" : fact.speaker_label;
       return {
         order: fact.fragment_order,
-        speaker: name || fact.reading_speaker || legacy,
+        speaker: name && !fact.user_confirmed ? name + " · 系统核验" : name || fact.reading_speaker || legacy,
         text: fact.text,
         startMs: fact.start_ms,
         isTarget: fact.fragment_order === order,
@@ -442,7 +443,9 @@ export default function EpisodeCopilotPanel({
     const check = async () => {
       const requested = ++revision;
       try {
-        const facts = await episodeCopilotApi.getPeople(crossReading.episodeId);
+        const facts = crossReading.expertId
+          ? await episodeCopilotApi.getExpertEvidence(crossReading.expertId, crossReading.episodeId)
+          : await episodeCopilotApi.getPeople(crossReading.episodeId);
         if (!alive || requested !== revision) return;
         const invalid = facts.source_version !== crossReading.sourceVersion ||
           (crossReading.personId != null && !facts.people.some((person) =>
@@ -451,7 +454,7 @@ export default function EpisodeCopilotPanel({
             fact.source_kind === "transcript" &&
             fact.fragment_order === crossReading.fragmentOrder &&
             fact.source_version === crossReading.sourceVersion &&
-            fact.status === "confirmed" && fact.user_confirmed &&
+            fact.status === "confirmed" && (crossReading.expertId ? fact.evidence_kind === "expert_verified" : fact.user_confirmed) &&
             (crossReading.personId === undefined || fact.person_id === crossReading.personId) &&
             (crossReading.citedText === undefined || fact.text === crossReading.citedText));
         if (invalid) {
@@ -871,7 +874,9 @@ export default function EpisodeCopilotPanel({
     let facts: EpisodePeoplePayload | null = null;
     if (hit) {
       try {
-        facts = await episodeCopilotApi.getPeople(source.episodeId);
+        facts = hit.expert_id
+          ? await episodeCopilotApi.getExpertEvidence(hit.expert_id, source.episodeId)
+          : await episodeCopilotApi.getPeople(source.episodeId);
       } catch {
         if (clickedReading === crossReadingToken.current) {
           setSourceNotice("该出处暂时无法核对，请稍后重试。");
@@ -884,7 +889,7 @@ export default function EpisodeCopilotPanel({
           fact.source_kind === "transcript" &&
           fact.fragment_order === hit.fragment_order && fact.person_id === hit.person_id &&
           fact.source_version === hit.source_version && fact.status === "confirmed" &&
-          fact.user_confirmed && fact.text === hit.text);
+          (hit.expert_id ? fact.evidence_kind === "expert_verified" : fact.user_confirmed) && fact.text === hit.text);
       if (invalid) {
         withdrawCitation(hit);
         return;
@@ -951,6 +956,13 @@ export default function EpisodeCopilotPanel({
     const answerDepends = (text: string, evidence: EpisodeLibraryEvidence[]) => {
       const cut = text.indexOf("## 模拟说明");
       const body = cut >= 0 ? text.slice(0, cut) : text;
+      if (hit.expert_id) {
+        // Expert answers append only the sources actually used. Early
+        // previews can include additional hits and must not erase the answer.
+        return evidence.some(dead) && parseLibrarySources(text).some((source) =>
+          source.episodeId === hit.episode_id && source.sourceVersion === hit.source_version &&
+          source.fragmentOrder === hit.fragment_order);
+      }
       const cited = [...body.matchAll(/\[库内 S(\d+)\]/g)].map((m) => Number(m[1]));
       return cited.some((n) => n >= 1 && n <= evidence.length && dead(evidence[n - 1]));
     };
@@ -1011,7 +1023,7 @@ export default function EpisodeCopilotPanel({
       episodeId,
       sourceVersion: version,
       fragmentOrder: order,
-      ...(hit ? { personId: hit.person_id, citedText: hit.text } : {}),
+      ...(hit ? { expertId: hit.expert_id, personId: hit.person_id, citedText: hit.text } : {}),
       title: hit?.episode_title ?? source.title ?? `单集 ${episodeId}`,
       date: hit?.published_at ?? source.date ?? "",
       personName:
@@ -1027,7 +1039,7 @@ export default function EpisodeCopilotPanel({
   };
   const renderLibrarySource = (source: LibrarySource, hit?: EpisodeLibraryEvidence) => {
     const title = source.title || `单集 ${source.episodeId}`;
-    const location = `${source.date} · 片段 ${source.fragmentOrder}`;
+    const location = `${source.date.split("T")[0]} · 片段 ${source.fragmentOrder}`;
     return (
       <button key={hit ? `${source.episodeId}/${source.sourceVersion}/${source.fragmentOrder}` : source.index}
         type="button" className={styles.copilotSourceLink}
@@ -1042,7 +1054,7 @@ export default function EpisodeCopilotPanel({
           <span className={styles.copilotEvidenceContent}>
             <span className={styles.copilotEvidenceMeta}>
               <span className={styles.copilotEvidenceTitle} title={title}>打开来源 · {title}</span>
-              <span>{location} · {formatPlaybackTime(hit.start_ms / 1000)}</span>
+              <span>{hit.expert_id ? `[${source.index}] ` : ""}{location} · {formatPlaybackTime(hit.start_ms / 1000)}</span>
             </span>
             <span className={styles.copilotEvidenceText}>{scope?.people?.find((person) => person.id === hit.person_id)?.display_name}　{hit.text}</span>
           </span>
@@ -1051,6 +1063,12 @@ export default function EpisodeCopilotPanel({
     );
   };
   const renderAnswer = (text: string, completed: boolean, sources: EpisodeLibraryEvidence[]) => {
+    const library = parseLibrarySources(text);
+    // Expert answers already have numbered citations. Show the podcast
+    // appendix once, as clickable excerpts, and keep any public references.
+    const content = completed && sources.some((entry) => entry.expert_id) && library.length
+      ? text.replace(/\n\n## 库内来源\n\n(?:- \[库内 S\d+\] 单集 [^\n]+\n?)+/u, "\n")
+      : text;
     const timestamps = [...new Set(text.match(/\b(?:\d{1,2}:)?\d{1,2}:[0-5]\d\b/gu))].slice(0, 4);
     return (
       <>
@@ -1058,7 +1076,7 @@ export default function EpisodeCopilotPanel({
           <EpisodeCopilotMark size={21} />
           单集助手
         </div>
-        <MarkdownViewer content={text} density="reading" />
+        <MarkdownViewer content={content} density="reading" />
         {completed && (
           <div className={styles.copilotSourceLinks}>
             {onOpenEpisodeMaterial && scope?.show_notes_available && /\[Show Notes L\d+/i.test(text) && (
@@ -1081,7 +1099,7 @@ export default function EpisodeCopilotPanel({
                 逐字稿
               </button>
             )}
-            {parseLibrarySources(text).map((source) => {
+            {library.map((source) => {
               const hit = sources.find((entry) => entry.episode_id === source.episodeId &&
                 entry.source_version === source.sourceVersion && entry.fragment_order === source.fragmentOrder);
               return renderLibrarySource(source, hit);
@@ -1358,10 +1376,11 @@ export default function EpisodeCopilotPanel({
                         onClick={() => selectPerson(person)}
                       >
                         <strong>{person.display_name}</strong>
-                        {person.aliases.length ? `（${person.aliases.join("、")}）` : ""}
+                        {person.aliases?.length ? `（${person.aliases.join("、")}）` : ""}
                         · <span id={`copilot-person-description-${person.id}`}>
                           {roleLabel(person.role)}
                           {person.identity_note ? ` · ${person.identity_note}` : ""}
+                          {person.evidence_kind === "system_verified" ? " · 系统核验" : ""}
                           {person.status === "pending" ? " · 身份待确认" : ""}
                         </span>
                       </button>

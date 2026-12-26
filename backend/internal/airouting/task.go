@@ -81,3 +81,14 @@ func (r *Router) Bind(ctx context.Context, id, grant string, authorized func() b
 	}
 	return WithTask(ctx, task)
 }
+
+type subscriptionOnlyKey struct{}
+
+// SubscriptionOnly prevents this operation and any nested model step from using API credit.
+func SubscriptionOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, subscriptionOnlyKey{}, true)
+}
+
+func (t Task) ExecuteSubscription(ctx context.Context, step string, req codexruntime.ExecutionRequest, sel codexruntime.Selection, persona bool, output int64, delta func(string) error) (json.RawMessage, error) {
+	return t.Execute(SubscriptionOnly(ctx), step, req, sel, persona, output, delta)
+}
