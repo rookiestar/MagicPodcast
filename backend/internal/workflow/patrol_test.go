@@ -22,6 +22,11 @@ func newPatrolDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:patrol_%d?mode=memory&cache=shared", time.Now().UnixNano())), &gorm.Config{})
 	require.NoError(t, err)
+	// SQLite 巡检版本表只在创建它的连接上可见，保持与运行时相同的单连接配置。
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
 	require.NoError(t, db.AutoMigrate(
 		&models.Workflow{}, &models.Job{}, &models.JobExecution{}, &models.Report{},
 		&models.Podcast{}, &models.Episode{}, &models.ReportEpisodeInclusion{},
