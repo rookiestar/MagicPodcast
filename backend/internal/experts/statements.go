@@ -82,7 +82,7 @@ type StatementExtractor interface {
 	Extract(ctx Ctx, in ExtractInput) (ExtractOutput, error)
 }
 
-// TrialExtractor 基于 airouting 任务通道的真实整理实现（balanced 档位）。
+// TrialExtractor 基于 airouting 任务通道的真实整理实现（quick 档位）。
 type TrialExtractor struct {
 	Trial    *airouting.Live
 	Runtime  codexruntime.Runtime
@@ -553,7 +553,6 @@ func locateQuote(quote string, byOrder map[int]personidentity.AttributionFact, o
 			return order, fact.StartMS, true
 		}
 	}
-	// 引文可能跨越片段边界（摘要截断）：放宽到「引文首 12 字定位」仅用于获取时间点，逐字校验仍以整体为准。
 	return 0, 0, false
 }
 
@@ -737,14 +736,19 @@ func (s *Service) Timeline(ctx Ctx, expertID uint) (TimelineDetail, error) {
 }
 
 // relationLabel 同议题相邻两次表达的对照标签（重申/条件差异/表述变化）。
-// 「明确改口」必须有本人明确表述才标——由 extraction 阶段的 kind/conditions 无法确证，
-// 这里只标注机械可比的三类，改口留给人工与 #770/#771 的证据。
+// Only literal first-person retractions count. The generated summary never proves a reversal.
 func relationLabel(prev, curr *models.ExpertStatement) string {
 	if prev.Kind != models.ExpertStatementViewpoint || curr.Kind != models.ExpertStatementViewpoint {
 		return ""
 	}
-	for _, cue := range []string{"我改变了看法", "我收回", "我改主意了", "我以前错了", "我现在不再认为"} {
-		if strings.Contains(curr.Quote, cue) {
+	if originalText(prev.Quote) == originalText(curr.Quote) && prev.Quote != "" {
+		return "原话重复 · 不作独立依据"
+	}
+	if prev.EpisodeID == curr.EpisodeID {
+		return "同集补充"
+	}
+	for _, cue := range []string{"我改变了看法", "我收回之前的说法", "我改主意了", "我以前错了", "我现在不再认为"} {
+		if strings.HasPrefix(strings.TrimSpace(curr.Quote), cue) && !strings.ContainsAny(curr.Quote, "？?") {
 			return "明确改口"
 		}
 	}

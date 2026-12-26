@@ -61,6 +61,7 @@ type Request struct {
 }
 
 type Hit struct {
+	ExpertID          uint   `json:"expert_id,omitempty"`
 	EpisodeTitle      string `json:"episode_title"`
 	PodcastTitle      string `json:"podcast_title"`
 	EpisodeID         uint   `json:"episode_id"`

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -68,6 +69,12 @@ func (h *ExpertHandler) serveChat(c *gin.Context, post bool) {
 		middleware.ConflictResponse(c, "EXPERT_CHAT_CONFLICT", err.Error())
 	case errors.Is(err, experts.ErrChatUnavailable):
 		middleware.ServiceUnavailableResponse(c, "EXPERT_CHAT_UNAVAILABLE", err.Error())
+	case errors.Is(err, experts.ErrInvalidExpertRequest):
+		message := strings.TrimPrefix(err.Error(), experts.ErrInvalidExpertRequest.Error()+"：")
+		if message == err.Error() {
+			message = "请检查对话内容、长度和选取的消息后重试。"
+		}
+		middleware.BadRequestResponse(c, "INVALID_EXPERT_CHAT", message)
 	case err != nil:
 		h.writeError(c, err)
 	default:

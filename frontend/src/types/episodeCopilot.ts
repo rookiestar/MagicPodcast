@@ -153,6 +153,7 @@ export interface EpisodePeoplePayload {
 }
 
 export interface EpisodeLibraryEvidence {
+  expert_id?: number;
   episode_id: number;
   episode_title: string;
   podcast_title: string;

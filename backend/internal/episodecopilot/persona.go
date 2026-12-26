@@ -47,7 +47,7 @@ func (s *Service) attachPeople(ctx context.Context, scope *ContextScope) error {
 			RoleUserConfirmed: person.RoleUserConfirmed,
 			ID:                person.ID,
 			DisplayName:       person.DisplayName,
-			Aliases:           person.Aliases,
+			Aliases:           append([]string{}, person.Aliases...),
 			IdentityNote:      person.IdentityNote,
 			Role:              person.Role,
 			Status:            person.Status,

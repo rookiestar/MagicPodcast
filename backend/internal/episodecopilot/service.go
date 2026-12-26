@@ -296,6 +296,9 @@ func (s *Service) run(
 	if request.TargetPersonID != 0 {
 		contextMessage += "；本次为人物模拟回答"
 	}
+	if request.TargetPersonID != 0 && s.answerExpert(ctx, request, episodeContext, baseEvent, events, startedAt) {
+		return
+	}
 	if !emit(ctx, events, withEvent(baseEvent, EventTypeContext, StageReadContext, contextMessage)) {
 		return
 	}
@@ -313,9 +316,6 @@ func (s *Service) run(
 		resolved, targetErr := s.resolveTargetPerson(ctx, request, episodeContext)
 		if targetErr != nil {
 			emitFailure(ctx, events, baseEvent, "person_attribution_changed", "人物归属已更新，请重新选择人物。", true)
-			return
-		}
-		if s.answerExpert(ctx, request, episodeContext, baseEvent, events, startedAt) {
 			return
 		}
 		personaPerson = resolved

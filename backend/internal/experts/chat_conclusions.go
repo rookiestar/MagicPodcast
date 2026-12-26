@@ -188,6 +188,9 @@ func (w *chatState) deleteThread(r ChatRequest) error {
 	for _, turn := range thread.Turns {
 		delete(w.Recalled, turn.ID)
 	}
+	if w.ActiveThread == r.ThreadID {
+		w.ActiveThread = ""
+	}
 	w.Threads = slices.DeleteFunc(w.Threads, func(t ChatThread) bool { return t.ID == r.ThreadID })
 	for i := range w.Conclusions {
 		c := &w.Conclusions[i]

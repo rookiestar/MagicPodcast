@@ -86,6 +86,9 @@ func (s *Service) PreviewMerge(ctx context.Context, targetID, sourceID uint) (Me
 	if err != nil {
 		return MergePreview{}, err
 	}
+	if err := ensureMovableTracking(s.db.WithContext(ctx), sourceAppearances); err != nil {
+		return MergePreview{}, err
+	}
 	targetAppearances, err := s.activeAppearances(targetID)
 	if err != nil {
 		return MergePreview{}, err
@@ -208,6 +211,9 @@ func (s *Service) Merge(ctx context.Context, targetID, sourceID uint) (ExpertDet
 		var sourceRows []models.ExpertAppearance
 		if err := tx.Where("expert_id = ? AND status = ?", sourceID, models.ExpertAppearanceActive).Order("id").Find(&sourceRows).Error; err != nil {
 			return fmt.Errorf("experts: load source appearances: %w", err)
+		}
+		if err := ensureMovableTracking(tx, sourceRows); err != nil {
+			return err
 		}
 		var targetRows []models.ExpertAppearance
 		if err := tx.Where("expert_id = ? AND status = ?", targetID, models.ExpertAppearanceActive).Find(&targetRows).Error; err != nil {
@@ -353,7 +359,7 @@ func (s *Service) splitMoveRows(expertID uint, appearanceIDs []uint) ([]models.E
 	if len(rows) != len(ids) {
 		return nil, fmt.Errorf("%w: 部分出场不属于当前档案或已移出", ErrInvalidExpertRequest)
 	}
-	return rows, nil
+	return rows, ensureMovableTracking(s.db, rows)
 }
 
 // Split 把选中出场移动到另一档案（已有或新建）。
@@ -425,6 +431,9 @@ func (s *Service) Split(ctx context.Context, expertID uint, request SplitRequest
 		targetName = targetModel.DisplayName
 	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if err := ensureMovableTracking(tx, moves); err != nil {
+			return err
+		}
 		for _, row := range moves {
 			// 目标已有同配对 → 冲突，保留原状。
 			var count int64

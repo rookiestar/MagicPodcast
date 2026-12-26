@@ -24,6 +24,9 @@ func (w *wikiFixture) ExpertForPerson(_ context.Context, p, e uint) (*experts.Ex
 func (w *wikiFixture) ChatSourcesCurrent(context.Context, uint, []experts.ChatSource) bool {
 	return w.valid
 }
+func (w *wikiFixture) PersonaSources(_ context.Context, id uint, q string, only uint) ([]experts.ChatSource, error) {
+	return []experts.ChatSource{{Kind: "podcast", EpisodeID: 81, PersonID: 9, SourceVersion: "artifact-1", FragmentOrder: 3}}, nil
+}
 func (w *wikiFixture) AnswerPersona(_ context.Context, id uint, q string, only uint) (string, []experts.ChatSource, error) {
 	w.scope = only
 	w.question = q
@@ -44,7 +47,9 @@ func TestExpertMentionChecksCurrentEpisodeAndEvidence(t *testing.T) {
 				result.WriteString(ev.Message)
 			}
 		}
-		require.EqualValues(t, 81, w.scope)
+		if valid {
+			require.EqualValues(t, 81, w.scope)
+		}
 		require.NotContains(t, w.question, "私人内容")
 		if valid {
 			require.Contains(t, result.String(), "[库内 S1] 单集 81")

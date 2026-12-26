@@ -79,9 +79,7 @@ func (s *Service) trackBatch(ctx Ctx) error {
 			failures = append(failures, err)
 			continue
 		}
-		if err := s.scanTracking(ctx, p, profile, episodes); err != nil {
-			failures = append(failures, err)
-		}
+		// Give a new seed its first Wiki before spending the last slot on history.
 		allowance, err := s.trackingAllowance(ctx)
 		if err != nil {
 			return err
@@ -91,6 +89,10 @@ func (s *Service) trackBatch(ctx Ctx) error {
 				failures = append(failures, err)
 			}
 		}
+		if err := s.scanTracking(ctx, p, profile, episodes); err != nil {
+			failures = append(failures, err)
+		}
+
 	}
 	return errors.Join(failures...)
 }
@@ -109,13 +111,7 @@ func (s *Service) scanTracking(ctx Ctx, p *trackedPeople, profile trackingProfil
 	if err := db.Where("expert_id=?", profile.ExpertID).Find(&links).Error; err != nil {
 		return err
 	}
-	blocked := map[uint]bool{}
-	for _, a := range links {
-		if a.Status == models.ExpertAppearanceActive && a.AddedVia != "tracking" ||
-			a.Status == models.ExpertAppearanceWithdrawn && a.WithdrawnReason != "tracking:invalidated" {
-			blocked[a.EpisodeID] = true
-		}
-	}
+	blocked := trackingBlocks(links, rows)
 	hash := trackingDigest(profile)
 	remaining := 8
 	allowance, err := s.trackingAllowance(ctx)
@@ -322,4 +318,49 @@ func (s *Service) extractNext(ctx Ctx, id uint) error {
 		return nil
 	}
 	return nil
+}
+
+// Decisions made only within one expert must not follow a move or become
+// evidence for a second person. Fully applied local speech can be transferred.
+// Recheck under the move transaction to fence a concurrent rescind or re-scan.
+func ensureMovableTracking(db *gorm.DB, links []models.ExpertAppearance) error {
+	for _, a := range links {
+		if a.AddedVia != "tracking" {
+			continue
+		}
+		var row models.ExpertTracking
+		if err := db.Where("expert_id=? AND episode_id=? AND appearance_id=?", a.ExpertID, a.EpisodeID, a.ID).Find(&row).Error; err != nil {
+			return err
+		}
+		d := decisionOf(row)
+		if row.Status != trackConfirmed || !d.Existing || d.PersonID != a.PersonID {
+			return fmt.Errorf("%w: 追踪结果仅对当前档案有效，请先在单集「人物与发言」确认，或移出这次出场", ErrExpertConflict)
+		}
+		if _, err := currentTrackingEpisode(db, a.EpisodeID, row.Snapshot); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Keep the old decision dormant while a link is moved so undo can restore
+// it. A moved or manually removed link must not get scanned back into scope.
+func trackingBlocks(links []models.ExpertAppearance, rows map[uint]models.ExpertTracking) map[uint]bool {
+	blocked, active := map[uint]bool{}, map[uint]bool{}
+	for _, a := range links {
+		if a.Status == models.ExpertAppearanceActive {
+			active[a.ID] = true
+			if a.AddedVia != "tracking" {
+				blocked[a.EpisodeID] = true
+			}
+		} else if a.WithdrawnReason != "tracking:invalidated" {
+			blocked[a.EpisodeID] = true
+		}
+	}
+	for _, r := range rows {
+		if r.AppearanceID != 0 && !active[r.AppearanceID] {
+			blocked[r.EpisodeID] = true
+		}
+	}
+	return blocked
 }

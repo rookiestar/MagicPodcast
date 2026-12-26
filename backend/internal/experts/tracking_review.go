@@ -88,13 +88,7 @@ func (s *Service) Tracking(ctx Ctx, id uint) (TrackingOverview, error) {
 	if err := db.Where("expert_id=?", id).Find(&links).Error; err != nil {
 		return result, err
 	}
-	skip := map[uint]bool{}
-	for _, a := range links {
-		if a.Status == models.ExpertAppearanceActive && a.AddedVia != "tracking" ||
-			a.Status == models.ExpertAppearanceWithdrawn && a.WithdrawnReason != "tracking:invalidated" {
-			skip[a.EpisodeID] = true
-		}
-	}
+	skip := trackingBlocks(links, rows)
 	profile, err := p.profile(ctx, id)
 	if err != nil {
 		return result, err

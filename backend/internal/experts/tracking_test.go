@@ -224,3 +224,68 @@ func TestTrackingNoDraftRespectsBudgetAndDeduplicates(t *testing.T) {
 	require.NoError(t, env.db.Model(&models.PersonDraft{}).Count(&drafts).Error)
 	require.Zero(t, drafts)
 }
+
+func TestTrackingMoveNeedsEpisodeReviewAndUndoRestoresScope(t *testing.T) {
+	ctx := context.Background()
+	env, id := setupTracking(t, 2)
+	env.seedEpisode(t, 3, "artifact-3", personView(8, "李四同名", pi.StatusConfirmed, 1, 0))
+	env.setSpeech(3, 8, fact(0, 0, "我在别的实验室。"))
+	target, err := env.svc.Create(ctx, CreateRequest{DisplayName: "李四同名", Appearances: []AppearanceSeed{{EpisodeID: 3, PersonID: 8}}})
+	require.NoError(t, err)
+	require.NoError(t, env.svc.trackBatch(ctx))
+	getLink := func() uint {
+		var a models.ExpertAppearance
+		require.NoError(t, env.db.Where("expert_id=? AND episode_id=2 AND status='active'", id).First(&a).Error)
+		return a.ID
+	}
+	req := SplitRequest{TargetExpertID: target.ID, AppearanceIDs: []uint{getLink()}}
+	_, err = env.svc.Split(ctx, id, req)
+	require.ErrorIs(t, err, ErrExpertConflict)
+	_, err = env.svc.Merge(ctx, target.ID, id)
+	require.ErrorIs(t, err, ErrExpertConflict)
+
+	// Explicit application under the current transcript turns this into a
+	// local fact. Moving it and undoing the move no longer needs the overlay.
+	v := env.people.episodes[2]
+	v.People = []pi.PersonView{personView(7, "李四", pi.StatusConfirmed, 2, 0)}
+	pid := uint(7)
+	for i := range v.Attributions {
+		v.Attributions[i].PersonID = &pid
+		v.Attributions[i].Status = pi.StatusConfirmed
+		v.Attributions[i].UserConfirmed = true
+	}
+	env.people.episodes[2] = v
+	env.setSpeech(2, 7, fact(0, 1000, v.Attributions[0].Text), fact(1, 2000, v.Attributions[1].Text))
+	require.NoError(t, env.db.Create(&models.PersonPreparation{EpisodeID: 2, Revision: 2}).Error)
+	require.NoError(t, env.svc.trackBatch(ctx))
+	req.AppearanceIDs = []uint{getLink()}
+	_, err = env.svc.Split(ctx, id, req)
+	require.NoError(t, err)
+	require.NoError(t, env.svc.trackBatch(ctx))
+	overview, err := env.svc.Tracking(ctx, id)
+	require.NoError(t, err)
+	require.Empty(t, overview.Items)
+	_, err = env.svc.Undo(ctx, id)
+	require.NoError(t, err)
+	overview, err = env.svc.Tracking(ctx, id)
+	require.NoError(t, err)
+	require.Len(t, overview.Items, 1)
+	require.Equal(t, trackConfirmed, overview.Items[0].Status)
+}
+
+func TestCitationRechecksSystemVerifiedSpeechWithoutPromotingIt(t *testing.T) {
+	env, id := setupTracking(t, 2)
+	ctx := t.Context()
+	require.NoError(t, env.svc.trackBatch(ctx))
+	read, err := env.svc.EvidencePeople(ctx, id, 2)
+	require.NoError(t, err)
+	require.Nil(t, read.Draft)
+	require.Equal(t, "expert_verified", read.Attributions[1].EvidenceKind)
+	require.Equal(t, uint(7), *read.Attributions[1].PersonID)
+	require.False(t, read.Attributions[1].UserConfirmed)
+	require.Nil(t, env.people.episodes[2].Attributions[1].PersonID)
+	env.people.episodes[2].Attributions[1].UserConfirmed = true
+	invalid, err := env.svc.EvidencePeople(ctx, id, 2)
+	require.NoError(t, err)
+	require.NotEqual(t, "expert_verified", invalid.Attributions[1].EvidenceKind)
+}

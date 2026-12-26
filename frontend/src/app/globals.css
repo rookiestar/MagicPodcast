@@ -10517,3 +10517,40 @@ select.expert-create-input {
   font-size: 12px;
   color: #a1361c;
 }
+
+.expert-chronology {
+  margin: 6px 0 18px;
+  border-block: 1px solid var(--editorial-rule, #d8cfc0);
+  padding: 10px 0;
+}
+.expert-chronology summary {
+  font-size: 14px;
+  cursor: pointer;
+}
+.expert-chronology ol {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+}
+.expert-chronology li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 8px 0;
+}
+.expert-chronology span {
+  color: var(--editorial-muted, #6f6559);
+  font-size: 13px;
+  min-width: 162px;
+}
+.expert-chronology a {
+  flex: 1 1 320px;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.expert-chronology a:hover { text-decoration: underline; }
+.expert-statement, .expert-career-item { scroll-margin-top: 96px; }
+.expert-statement:target, .expert-career-item:target {
+  outline: 1px solid var(--editorial-ink, #28231e);
+  outline-offset: 3px;
+}

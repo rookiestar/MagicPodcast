@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/stretchr/testify/require"
 	"testing"
+	"time"
 )
 
 func TestReview766(t *testing.T) {
@@ -67,4 +68,22 @@ func TestReview766(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRepostedExcerptIsNotAnIndependentComparison(t *testing.T) {
+	e := chatEvidence{sources: []ChatSource{{EpisodeID: 1, Quote: "先验证，再扩招。"}, {EpisodeID: 2, Quote: "先验证 再扩招！"}}}
+	require.Len(t, e.selectSources("扩招", "", time.Time{}), 1)
+}
+
+func TestTopicSearchDropsReassignedSpeech(t *testing.T) {
+	env, ext := extractTestEnv(t)
+	id := prepareExtractedExpert(t, env, ext)
+	results, err := env.svc.List(t.Context(), ListQuery{Query: "扩张节奏"})
+	require.NoError(t, err)
+	require.Len(t, results.Items, 1)
+	require.Equal(t, id, results.Items[0].ID)
+	env.setSpeech(2, 3, fact(9, 95000, "很多公司把工程效率误解为人数问题。"))
+	results, err = env.svc.List(t.Context(), ListQuery{Query: "扩张节奏"})
+	require.NoError(t, err)
+	require.Empty(t, results.Items)
 }

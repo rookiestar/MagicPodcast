@@ -3,7 +3,7 @@
 // 专家详情页（#766 #768）：出场列表按当前事实实时判定有效性，样本可回跳原文；
 // 支持编辑资料、暂停/恢复、合并、拆分、移出出场与撤销最近一次变更；删除档案说明影响范围。
 
-import ExpertChat from "@/components/experts/ExpertChat";
+import ExpertChat, {TopicConclusions} from "@/components/experts/ExpertChat";
 import ExpertPublic from "@/components/experts/ExpertPublic";
 import { ExpertTracking } from "@/components/experts/ExpertTracking";
 import Link from "next/link";
@@ -44,6 +44,33 @@ function careerDate(value: string, precision: string) {
   return value.slice(0, precision === "year" ? 4 : precision === "month" ? 7 : 10);
 }
 
+function Chronology({timeline}:{timeline: ExpertTimelineDetail}) {
+  const entries = [
+    ...timeline.career.map(item => ({
+      date: careerDate(item.period_start,item.precision),
+      kind: "经历",
+      text: [item.org,item.title].filter(Boolean).join(" · "),
+      anchor: `career-${item.id}`,
+    })),
+    ...timeline.topics.flatMap(topic => topic.statements.map(item=>({
+      date: careerDate(item.published_at,"day"),
+      kind: "节目发布",
+      text: topic.topic + " · " + item.statement,
+      anchor: `statement-${item.id}`,
+    }))),
+  ].sort((a,b)=>(a.date||"9999").localeCompare(b.date||"9999"));
+  return <details className="expert-chronology">
+    <summary>按时间对照观点与履历</summary>
+    <p className="expert-detail-stats">节目按发布日期排列，录制时间未核实。经历按原文可确认的时间列出。</p>
+    <ol>
+      {entries.map(item=><li key={item.anchor}>
+        <span>{item.date || "日期未详"} · {item.kind}</span>
+        <a href={`#${item.anchor}`}>{item.text}</a>
+      </li>)}
+    </ol>
+  </details>;
+}
+
 function formatMS(startMS: number) {
   const totalSeconds = Math.floor(startMS / 1000);
   const minutes = Math.floor(totalSeconds / 60);
@@ -79,7 +106,7 @@ function ExpertAppearanceRow({
           {appearance.role === "host" ? " · 主播" : appearance.role === "guest" ? " · 嘉宾" : ""}
           {appearance.published_at ? ` · ${appearance.published_at}` : ""}
           <span className="expert-appearance-count">
-            {appearance.valid ? ` · ${appearance.confirmed_speech} 段已确认发言` : ""}
+            {appearance.valid ? ` · ${appearance.confirmed_speech} 段${appearance.basis==="system_verified" ? "系统核验" : "已确认"}发言` : ""}
             {appearance.valid && appearance.pending_speech > 0
               ? ` · ${appearance.pending_speech} 段待核对`
               : ""}
@@ -558,7 +585,7 @@ export default function ExpertDetailPage() {
           </p>
         )}
 
-        <ExpertChat key={expertID} id={expertID} name={detail.display_name} start={conversation}/>
+        <ExpertChat key={expertID} id={expertID} name={detail.display_name} start={conversation} wikiTopics={timeline?.topics.map(t=>t.topic)}>
         <section aria-label="观点与时间线" className="expert-timeline" data-testid="expert-timeline">
           <div className="expert-section-head">
             <h2 className="expert-section-title">观点与时间线</h2>
@@ -574,6 +601,7 @@ export default function ExpertDetailPage() {
               </button>
             )}
           </div>
+          {timeline && (timeline.career.length>0 || timeline.extractions.length>1) && <Chronology timeline={timeline}/>}
           {timeline && timeline.topics.length === 0 && (
             <p className="expert-empty-hint">
               还没有整理出的观点。对下方出场点「整理」，将从该集已确认发言提炼带出处的观点、条件与否定。
@@ -587,7 +615,7 @@ export default function ExpertDetailPage() {
               </div>
               <ol className="expert-statements">
                 {topic.statements.map((statement) => (
-                  <li key={statement.id} className={`expert-statement is-${statement.kind}`}>
+                  <li key={statement.id} id={`statement-${statement.id}`} className={`expert-statement is-${statement.kind}`}>
                     <div className="expert-statement-head">
                       <span className={`expert-kind-badge is-${statement.kind}`}>
                         {EXPERT_STATEMENT_KINDS[statement.kind] ?? statement.kind}
@@ -596,6 +624,7 @@ export default function ExpertDetailPage() {
                       {statement.relation_label && (
                         <span className="expert-relation-badge">{statement.relation_label}</span>
                       )}
+                      {detail.appearances.some(a=>a.episode_id===statement.episode_id && a.person_id===statement.person_id && a.basis==="system_verified") && <span className="expert-relation-badge">系统核验</span>}
                       <span className="expert-statement-source">
                         {timeline.extractions.find(item => item.episode_id===statement.episode_id)?.episode_title || "节目原文"} · 片段 {statement.fragment_orders.join("、")}
                       </span>
@@ -635,6 +664,7 @@ export default function ExpertDetailPage() {
                   </li>
                 ))}
               </ol>
+              <TopicConclusions topic={topic.topic}/>
             </div>
           ))}
 
@@ -643,7 +673,7 @@ export default function ExpertDetailPage() {
               <h3 className="expert-topic-title">履历</h3>
               <ul className="expert-career-list">
                 {timeline.career.map((event) => (
-                  <li key={event.id} className="expert-career-item">
+                  <li key={event.id} id={`career-${event.id}`} className="expert-career-item">
                     <span className="expert-career-title">
                       {event.title}
                       {event.org ? ` · ${event.org}` : ""}
@@ -693,6 +723,7 @@ export default function ExpertDetailPage() {
           )}
         </section>
 
+        </ExpertChat>
         <ExpertTracking key={`tracking-${expertID}`} expertId={expertID} onChange={reload}/>
         <ExpertPublic key={detail.updated_at} expertID={expertID}/>
         <section aria-label="出场列表" className="expert-appearances">

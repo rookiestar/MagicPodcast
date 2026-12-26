@@ -92,11 +92,18 @@ func (s *Service) chatEvidence(ctx Ctx, id, onlyEpisode uint) (chatEvidence, err
 	}
 	hints := map[chatPair][]models.ExpertStatement{}
 	var rows []models.ExpertStatement
-	if s.db.WithContext(ctx).Where("expert_id = ?", id).Order("id").Find(&rows).Error == nil {
-		for _, row := range rows {
-			k := chatPair{row.EpisodeID, row.PersonID}
-			hints[k] = append(hints[k], row)
-		}
+	// An empty timeline still permits raw speech. A failed read can hide an
+	// explicit withdrawal, so it cannot be interpreted as an empty timeline.
+	query := s.db.WithContext(ctx).Where("expert_id = ?", id)
+	if onlyEpisode != 0 {
+		query = query.Where("episode_id = ?", onlyEpisode)
+	}
+	if err := query.Order("id").Find(&rows).Error; err != nil {
+		return e, err
+	}
+	for _, row := range rows {
+		k := chatPair{row.EpisodeID, row.PersonID}
+		hints[k] = append(hints[k], row)
 	}
 	for _, a := range links {
 		if ctx.Err() != nil {
@@ -107,11 +114,11 @@ func (s *Service) chatEvidence(ctx Ctx, id, onlyEpisode uint) (chatEvidence, err
 			continue
 		}
 		pv := s.loadPeopleView(ctx, a.EpisodeID)
-		if !pv.available {
+		if !pv.available || pv.version == "" || pv.version != a.SourceVersion || pv.people[a.PersonID].Status == personidentity.StatusPending {
 			e.incomplete = true
 			continue
 		}
-		if pv.version == "" || pv.version != a.SourceVersion || pv.excluded[a.PersonID] || pv.people[a.PersonID].Status != personidentity.StatusConfirmed {
+		if pv.excluded[a.PersonID] || pv.people[a.PersonID].Status != personidentity.StatusConfirmed {
 			continue
 		}
 		facts, err := s.people.ReliableSpeech(ctx, a.EpisodeID, a.PersonID)
@@ -122,7 +129,7 @@ func (s *Service) chatEvidence(ctx Ctx, id, onlyEpisode uint) (chatEvidence, err
 		byOrder := make(map[int]personidentity.AttributionFact, len(facts))
 		for _, f := range facts {
 			if f.SourceVersion == pv.version && f.Current && f.Status == personidentity.StatusConfirmed && f.SourceKind == personidentity.SourceTranscript &&
-				(f.PersonID == nil || *f.PersonID == a.PersonID) && (f.EpisodeID == 0 || f.EpisodeID == a.EpisodeID) {
+				f.PersonID != nil && *f.PersonID == a.PersonID && f.EpisodeID == a.EpisodeID {
 				byOrder[f.FragmentOrder] = f
 			}
 		}
@@ -166,7 +173,17 @@ func (s *Service) chatEvidence(ctx Ctx, id, onlyEpisode uint) (chatEvidence, err
 }
 
 func (s *Service) ChatSourcesCurrent(ctx Ctx, id uint, sources []ChatSource) bool {
-	e, err := s.chatEvidence(ctx, id, 0)
+	// Revalidation runs repeatedly during generation. A single-episode
+	// question must not keep scanning unrelated appearances or public pages.
+	var onlyEpisode uint
+	for _, src := range sources {
+		if src.Kind != "podcast" || src.EpisodeID == 0 || onlyEpisode != 0 && src.EpisodeID != onlyEpisode {
+			onlyEpisode = 0
+			break
+		}
+		onlyEpisode = src.EpisodeID
+	}
+	e, err := s.chatEvidence(ctx, id, onlyEpisode)
 	return err == nil && e.current(sources)
 }
 
@@ -183,6 +200,17 @@ func chatDate(value string) time.Time {
 		return t
 	}
 	return parseFlexibleTime(value)
+}
+
+// The same verbatim excerpt can occur in trailers, reposts and full episodes.
+// Punctuation or spacing alone must not turn one source into independent evidence.
+func originalText(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, text)
 }
 
 func chatTerms(text string) map[string]bool {
@@ -205,6 +233,11 @@ var contrary = regexp.MustCompile("但|不再|相反|例外|反对|改变|除非
 // Date filtering precedes ranking. Reserve places for recent and contrary
 // evidence and each independent appearance before filling with near duplicates.
 func (e *chatEvidence) selectSources(question, topic string, before time.Time) []ChatSource {
+	after, _ := chatDateBounds(question)
+	return e.selectWindow(question, topic, after, before)
+}
+
+func (e *chatEvidence) selectWindow(question, topic string, after, before time.Time) []ChatSource {
 	type hit struct {
 		src   ChatSource
 		score int
@@ -214,7 +247,7 @@ func (e *chatEvidence) selectSources(question, topic string, before time.Time) [
 	var hits []hit
 	for _, src := range e.sources {
 		date := chatDate(src.PublishedAt)
-		if !before.IsZero() && (date.IsZero() || date.After(before)) {
+		if (!after.IsZero() && date.Before(after)) || (!before.IsZero() && (date.IsZero() || date.After(before))) {
 			continue
 		}
 		body := strings.ToLower(src.Quote + " " + src.Topic)
@@ -238,15 +271,16 @@ func (e *chatEvidence) selectSources(question, topic string, before time.Time) [
 		return hits[i].date.After(hits[j].date)
 	})
 	var out []ChatSource
-	seen := map[ChatSource]bool{}
+	seen := map[string]bool{}
 	used := map[string]bool{}
 	n := 0
 	add := func(src ChatSource) {
-		if seen[src] || len(out) >= 18 || n+len(src.Quote) > 32000 {
+		key := originalText(src.Quote)
+		if key == "" || seen[key] || len(out) >= 18 || n+len(src.Quote) > 32000 {
 			return
 		}
 		n += len(src.Quote)
-		seen[src] = true
+		seen[key] = true
 		used[fmt.Sprintf("%d/%d", src.EpisodeID, src.PublicID)] = true
 		out = append(out, src)
 	}

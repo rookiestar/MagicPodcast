@@ -239,3 +239,44 @@ func (p *trackedPeople) ReliableSpeech(ctx Ctx, episodeID, personID uint) ([]pi.
 	}
 	return overlays[0].facts, nil
 }
+
+// EvidencePeople is a read-only presentation for Wiki citations. It never
+// changes the identity editor's attribution or sets UserConfirmed on an overlay.
+func (s *Service) EvidencePeople(ctx Ctx, expertID, episodeID uint) (pi.EpisodePeople, error) {
+	view, err := s.people.ListEpisodePeople(ctx, episodeID)
+	if err != nil {
+		return pi.EpisodePeople{}, err
+	}
+	if len(view.Attributions) == 0 {
+		if p, ok := s.people.(*trackedPeople); ok {
+			if _, err := p.sources(ctx, &view); err != nil {
+				return pi.EpisodePeople{}, err
+			}
+		}
+	}
+	e, err := s.chatEvidence(ctx, expertID, episodeID)
+	if err != nil {
+		return pi.EpisodePeople{}, err
+	}
+	view.Draft = nil
+	view.Attributions = append([]pi.AttributionView{}, view.Attributions...)
+	valid := map[int]ChatSource{}
+	for _, source := range e.sources {
+		if source.Kind == "podcast" && source.EpisodeID == episodeID && source.SourceVersion == view.SourceVersion {
+			valid[source.FragmentOrder] = source
+		}
+	}
+	for i := range view.Attributions {
+		a := &view.Attributions[i]
+		a.EvidenceKind = ""
+		src, ok := valid[a.FragmentOrder]
+		if !ok || a.SourceKind != pi.SourceTranscript || a.SourceVersion != src.SourceVersion || strings.TrimSpace(a.Text) != src.Quote || a.PersonID != nil && *a.PersonID != src.PersonID {
+			continue
+		}
+		a.PersonID = &src.PersonID
+		a.Status = pi.StatusConfirmed
+		a.Text = src.Quote
+		a.EvidenceKind = "expert_verified"
+	}
+	return view, nil
+}

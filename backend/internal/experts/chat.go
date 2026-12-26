@@ -261,7 +261,6 @@ func (s *Service) Chat(ctx Ctx, owner string, id uint, r ChatRequest) (ChatWorks
 	}
 	out := w.view(e, scope)
 	w.Notice = ""
-	w.ActiveThread = ""
 	payload, err := json.Marshal(w)
 	if err != nil {
 		return ChatWorkspace{}, err

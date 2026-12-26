@@ -19,7 +19,7 @@ const pushMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/experts/ExpertTracking", () => ({ExpertTracking:()=>null}));
 vi.mock("@/components/experts/ExpertPublic", () => ({default:()=>null}));
-vi.mock("@/components/experts/ExpertChat", () => ({default:()=>null}));
+vi.mock("@/components/experts/ExpertChat", () => ({default:({children}: {children: React.ReactNode})=>children, TopicConclusions:()=>null}));
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: pushMock, back: vi.fn(), replace: vi.fn() }),
@@ -347,9 +347,11 @@ describe("expert detail page (#768)", () => {
     expect(screen.getByText("观点")).toBeInTheDocument();
     expect(screen.getByText("条件")).toBeInTheDocument();
     expect(screen.getByText("条件差异")).toBeInTheDocument();
-    expect(screen.getByText(/验证需求之前不要急着扩招，先小步验证/)).toBeInTheDocument();
+    expect(screen.getByText(/验证需求之前不要急着扩招，先小步验证/, {selector:"p"})).toBeInTheDocument();
+    fireEvent.click(screen.getByText("按时间对照观点与履历"));
+    expect(screen.getByRole("link",{name:/验证需求之前不要急着扩招，先小步验证/})).toHaveAttribute("href","#statement-31");
     expect(screen.getByText(/适用条件：早期公司/)).toBeInTheDocument();
-    expect(screen.getByText(/连续创业者/)).toBeInTheDocument();
+    expect(screen.getByText(/连续创业者/, {selector:".expert-career-title"})).toBeInTheDocument();
     expect(screen.getByText("需重算")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /重建受影响内容/ })).toBeInTheDocument();
 

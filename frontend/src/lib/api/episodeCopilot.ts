@@ -173,6 +173,12 @@ export const episodeCopilotApi = {
       signal?.removeEventListener("abort", abort);
     }
   },
+  getExpertEvidence: async (expertID: number, episodeID: number): Promise<EpisodePeoplePayload> => {
+    const response = await api.get<ApiResponse<EpisodePeoplePayload>>(
+      `/api/v1/experts/${expertID}/evidence/${episodeID}`, inlineApiErrorConfig,
+    );
+    return handleResponse(response);
+  },
   getPeople: async (episodeId: number, signal?: AbortSignal): Promise<EpisodePeoplePayload> => {
     const response = await api.get<ApiResponse<EpisodePeoplePayload>>(
       `/api/v1/episodes/${episodeId}/people`,

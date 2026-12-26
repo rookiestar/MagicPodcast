@@ -343,6 +343,7 @@ func SetupRouter(options ...Option) *gin.Engine {
 				expertsGroup.POST("/:id/split/preview", expertHandler.SplitPreview)
 				expertsGroup.POST("/:id/split", expertHandler.Split)
 				expertsGroup.GET("/:id/operations", expertHandler.Operations)
+				expertsGroup.GET("/:id/evidence/:episodeId", expertHandler.EvidencePeople)
 				expertsGroup.GET("/:id/tracking", expertHandler.Tracking)
 				expertsGroup.POST("/:id/tracking", expertHandler.ReviewTracking)
 				expertsGroup.GET("/:id/public", expertHandler.Public)
