@@ -2,8 +2,7 @@ package services
 
 import (
 	"fmt"
-	"sort"
-	"strings"
+
 	"sync"
 	"time"
 
@@ -193,8 +192,6 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 	phases := &s.timings.podcasts
 	keyword := req.Query
 	useFTS := s.canUseFTS(podcastSearchFTSTable, keyword)
-	candidateLimit := buildSearchCandidateLimit(req.Page, req.PageSize)
-
 	query := buildPodcastQuery(s.db, keyword, req.TagIDs)
 	if useFTS {
 		query = buildPodcastFTSQuery(s.db, keyword, req.TagIDs)
@@ -208,12 +205,7 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 			return nil, 0, err
 		}
 	}
-	optimizedQuery := buildPodcastOptimizedQuery(s.db, keyword, req.TagIDs, candidateLimit)
-	if useFTS {
-		optimizedQuery = buildPodcastFTSOptimizedQuery(s.db, keyword, req.TagIDs, candidateLimit)
-	} else if tokenQuery(keyword) {
-		optimizedQuery = query.Order("podcasts.id DESC").Limit(candidateLimit)
-	}
+	optimizedQuery := orderedMatches(query, keyword, false, req.Page, req.PageSize)
 
 	allPodcasts, err := readSearchCandidates(
 		optimizedQuery, s.db.Model(&models.Podcast{}).
@@ -236,7 +228,7 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 		score := calculatePodcastRelevance(p.Title, p.Author, p.Description, keyword, s.config)
 		// MATCH already proved all prefixes. A multi-term query can span
 		// separate fields and therefore have no literal phrase bonus.
-		if score == 0 && tokenQuery(keyword) && strings.Contains(buildFTSMatchQuery(keyword), " ") {
+		if score == 0 && tokenQuery(keyword) {
 			score = s.config.MatchMultipliers.Contains
 		}
 		results[i] = podcastWithScore{
@@ -248,39 +240,19 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 	phases.scoring = time.Since(started)
 	started = time.Now()
 	// 按相关性得分排序
-	sort.SliceStable(results, func(i, j int) bool {
-		return results[i].RelevanceScore > results[j].RelevanceScore
-	})
-
-	phases.sort = time.Since(started)
+	// Keep the database order. A second, page-local sort would make
+	// the result order dependent on page size.
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	// 过滤低相关性结果
-	filteredResults := make([]podcastWithScore, 0)
-	for _, r := range results {
-		if r.RelevanceScore > 0 {
-			filteredResults = append(filteredResults, r)
-		}
-	}
+	filteredResults := results
 	if req.SkipTotals {
-		total = int64(len(filteredResults))
+		total = int64((req.Page-1)*req.PageSize + len(filteredResults))
 	}
-
-	// 手动分页
-	offset := (req.Page - 1) * req.PageSize
-	end := offset + req.PageSize
-	if end > len(filteredResults) {
-		end = len(filteredResults)
-	}
-	if offset > len(filteredResults) {
-		return []models.PodcastSearchResult{}, total, nil
-	}
-
-	// 转换为响应格式
-	podcasts := make([]models.PodcastSearchResult, 0, end-offset)
+	end := min(len(filteredResults), req.PageSize)
+	podcasts := make([]models.PodcastSearchResult, 0, end)
 	started = time.Now()
-	for i := offset; i < end; i++ {
+	for i := 0; i < end; i++ {
 		if err := ctx.Err(); err != nil {
 			phases.summaries = time.Since(started)
 			return nil, 0, err
@@ -316,8 +288,6 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 	phases := &s.timings.episodes
 	keyword := req.Query
 	useFTS := s.canUseFTS(episodeSearchFTSTable, keyword)
-	candidateLimit := buildSearchCandidateLimit(req.EpisodePage, req.EpisodePageSize)
-
 	query := buildEpisodeQuery(s.db, keyword, req.TagIDs)
 	if useFTS {
 		query = buildEpisodeFTSQuery(s.db, keyword, req.TagIDs)
@@ -331,12 +301,7 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 			return nil, 0, err
 		}
 	}
-	optimizedQuery := buildEpisodeOptimizedQuery(s.db, keyword, req.TagIDs, candidateLimit)
-	if useFTS {
-		optimizedQuery = buildEpisodeFTSOptimizedQuery(s.db, keyword, req.TagIDs, candidateLimit)
-	} else if tokenQuery(keyword) {
-		optimizedQuery = query.Order("episodes.id DESC").Limit(candidateLimit)
-	}
+	optimizedQuery := orderedMatches(query, keyword, true, req.EpisodePage, req.EpisodePageSize)
 
 	allEpisodes, err := readSearchCandidates(
 		optimizedQuery, s.db.Model(&models.Episode{}).
@@ -360,7 +325,7 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 		score := calculateEpisodeRelevance(allEpisodes[i].Title, allEpisodes[i].ShowNotes, keyword, s.config)
 		// MATCH already proved all prefixes. A multi-term query can span
 		// separate fields and therefore have no literal phrase bonus.
-		if score == 0 && tokenQuery(keyword) && strings.Contains(buildFTSMatchQuery(keyword), " ") {
+		if score == 0 && tokenQuery(keyword) {
 			score = s.config.MatchMultipliers.Contains
 		}
 		results[i] = episodeWithScore{
@@ -372,39 +337,19 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 	phases.scoring = time.Since(started)
 	started = time.Now()
 	// 按相关性得分排序
-	sort.SliceStable(results, func(i, j int) bool {
-		return results[i].RelevanceScore > results[j].RelevanceScore
-	})
-
-	phases.sort = time.Since(started)
+	// Keep the database order. A second, page-local sort would make
+	// the result order dependent on page size.
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	// 过滤低相关性结果
-	filteredResults := make([]episodeWithScore, 0)
-	for _, r := range results {
-		if r.RelevanceScore > 0 {
-			filteredResults = append(filteredResults, r)
-		}
-	}
+	filteredResults := results
 	if req.SkipTotals {
-		total = int64(len(filteredResults))
+		total = int64((req.EpisodePage-1)*req.EpisodePageSize + len(filteredResults))
 	}
-
-	// 手动分页
-	offset := (req.EpisodePage - 1) * req.EpisodePageSize
-	end := offset + req.EpisodePageSize
-	if end > len(filteredResults) {
-		end = len(filteredResults)
-	}
-	if offset > len(filteredResults) {
-		return []models.EpisodeSearchResult{}, total, nil
-	}
-
-	// 转换为响应格式
-	episodes := make([]models.EpisodeSearchResult, 0, end-offset)
+	end := min(len(filteredResults), req.EpisodePageSize)
+	episodes := make([]models.EpisodeSearchResult, 0, end)
 	started = time.Now()
-	for i := offset; i < end; i++ {
+	for i := 0; i < end; i++ {
 		if err := ctx.Err(); err != nil {
 			phases.summaries = time.Since(started)
 			return nil, 0, err

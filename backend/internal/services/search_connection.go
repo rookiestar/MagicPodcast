@@ -27,7 +27,7 @@ func (s *SearchService) SearchContext(ctx context.Context, req SearchRequest) (*
 	var phases searchTimings
 	err := s.db.WithContext(ctx).Connection(func(db *gorm.DB) error {
 		phases.connectionWait = time.Since(started)
-		if hasSearchHan(req.Query) || tokenQuery(req.Query) {
+		{
 			if err := registerSearchNormalization(ctx, db); err != nil {
 				return err
 			}

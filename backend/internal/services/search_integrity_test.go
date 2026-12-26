@@ -1,6 +1,7 @@
 package services
 
 import (
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -79,4 +80,32 @@ func TestSearchIndexAudit(t *testing.T) {
 		require.NoError(t, db.Exec(string(ddl)).Error)
 		require.NoError(t, auditIndex(db, episodeSearchFTSTable))
 	}
+}
+
+func TestSearchStableAcrossPageSizes(t *testing.T) {
+	s := newSearchServiceForAllEquivalenceTest(t)
+ s.db=s.db.Debug()
+	var pod models.Podcast
+	require.NoError(t, s.db.First(&pod).Error)
+	at := time.Now()
+	for i := 0; i <= 80; i++ {
+		ep := models.Episode{PodcastID: pod.ID, GUID: fmt.Sprintf("ranking-%d", i), Title: "其他", ShowNotes: "科技", PublishedDate: at}
+		if i == 80 {
+			ep.Title = "科技"
+		}
+		require.NoError(t, s.db.Create(&ep).Error)
+	}
+	page := func(n, size int) []uint {
+		response, err := s.Search(SearchRequest{Query: "科技", Type: "episodes", Page: 1, PageSize: 20, EpisodePage: n, EpisodePageSize: size})
+		require.NoError(t, err)
+		var ids []uint
+		for _, ep := range response.Episodes {
+			ids = append(ids, ep.ID)
+		}
+		if n == 1 {
+			require.Equal(t, "科技", response.Episodes[0].Title)
+		}
+		return ids
+	}
+	require.Equal(t, page(1, 40), append(page(1, 20), page(2, 20)...))
 }

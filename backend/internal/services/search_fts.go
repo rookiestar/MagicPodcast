@@ -8,7 +8,6 @@ import (
 	"unicode/utf8"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -92,36 +91,6 @@ func buildPodcastFTSQuery(db *gorm.DB, keyword string, tagIDs []uint) *gorm.DB {
 	return query
 }
 
-func buildPodcastFTSOptimizedQuery(db *gorm.DB, keyword string, tagIDs []uint, limit int) *gorm.DB {
-	normalizedKeyword := strings.ToLower(keyword)
-	query := buildPodcastFTSQuery(db, keyword, tagIDs).Select("podcasts.*")
-
-	query = query.Order(clause.Expr{
-		SQL: "CASE " +
-			"WHEN LOWER(podcasts.title) = ? THEN 1 " +
-			"WHEN LOWER(podcasts.title) LIKE ? THEN 2 " +
-			"WHEN LOWER(podcasts.author) = ? THEN 3 " +
-			"WHEN LOWER(podcasts.author) LIKE ? THEN 4 " +
-			"ELSE 5 END",
-		Vars: []interface{}{
-			normalizedKeyword,
-			normalizedKeyword + "%",
-			normalizedKeyword,
-			normalizedKeyword + "%",
-		},
-		WithoutParentheses: true,
-	}).Order(clause.Expr{
-		SQL:                "podcasts.id DESC",
-		WithoutParentheses: true,
-	})
-
-	if limit > 0 {
-		query = query.Limit(limit)
-	}
-
-	return query
-}
-
 func buildEpisodeFTSQuery(db *gorm.DB, keyword string, tagIDs []uint) *gorm.DB {
 	query := db.Unscoped().
 		Table("episode_search_fts").
@@ -139,33 +108,6 @@ func buildEpisodeFTSQuery(db *gorm.DB, keyword string, tagIDs []uint) *gorm.DB {
 			).Where(fmt.Sprintf("%s.tag_id = ?", alias), tagID)
 		}
 		query = query.Group("episodes.id")
-	}
-
-	return query
-}
-
-func buildEpisodeFTSOptimizedQuery(db *gorm.DB, keyword string, tagIDs []uint, limit int) *gorm.DB {
-	normalizedKeyword := strings.ToLower(keyword)
-	query := buildEpisodeFTSQuery(db, keyword, tagIDs).
-		Select("episodes.*, podcasts.title as podcast_title, podcasts.cover_url as podcast_cover_url")
-
-	query = query.Order(clause.Expr{
-		SQL: "CASE " +
-			"WHEN LOWER(episodes.title) = ? THEN 1 " +
-			"WHEN LOWER(episodes.title) LIKE ? THEN 2 " +
-			"ELSE 3 END",
-		Vars: []interface{}{
-			normalizedKeyword,
-			normalizedKeyword + "%",
-		},
-		WithoutParentheses: true,
-	}).Order(clause.Expr{
-		SQL:                "episodes.published_date DESC",
-		WithoutParentheses: true,
-	}).Order("episodes.id DESC")
-
-	if limit > 0 {
-		query = query.Limit(limit)
 	}
 
 	return query
