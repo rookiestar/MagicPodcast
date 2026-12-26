@@ -90,6 +90,29 @@ func TestSearchFastRankingMatchesFullNormalization(t *testing.T) {
 	}
 }
 
+// The runtime search reader is opened independently from the writer that
+// migrated the schema. Its first mixed request initializes both related
+// models on a fresh ORM cache. Exercise that path under go test -race.
+func TestSearchAllFreshReader(t *testing.T) {
+	fixture := newSearchServiceForAllEquivalenceTest(t)
+	path := filepath.Join(t.TempDir(), "fresh.sqlite")
+	require.NoError(t, fixture.db.Exec("VACUUM INTO ?", path).Error)
+	reader, err := database.OpenSearchReader(path)
+	require.NoError(t, err)
+	pool, err := reader.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	service := NewSearchServiceWithDB(reader, defaultSearchConfig())
+	for _, word := range []string{"podcast", "AI", "podcast"} {
+		result, err := service.SearchContext(t.Context(), SearchRequest{Query: word, Type: "all", Page: 1, PageSize: 20, EpisodePage: 1, EpisodePageSize: 20, SkipTotals: true})
+		require.NoError(t, err)
+		if word == "podcast" {
+			require.NotEmpty(t, result.Podcasts)
+			require.NotEmpty(t, result.Episodes)
+		}
+	}
+}
+
 func TestSearchCancelReleasesConnection(t *testing.T) {
 	service := newSearchServiceForAllEquivalenceTest(t)
 	ctx, cancel := context.WithCancel(context.Background())

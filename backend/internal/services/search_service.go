@@ -3,7 +3,6 @@ package services
 import (
 	"fmt"
 
-	"sync"
 	"time"
 
 	"magicpodcast/internal/config"
@@ -106,36 +105,10 @@ func (s *SearchService) search(req SearchRequest) (*SearchResponse, error) {
 		err      error
 	)
 
-	if req.Type == "all" {
-		var (
-			wg     sync.WaitGroup
-			podErr error
-			epiErr error
-		)
-
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			podcasts, podTotal, podErr = s.searchPodcasts(req)
-		}()
-		go func() {
-			defer wg.Done()
-			episodes, epiTotal, epiErr = s.searchEpisodes(req)
-		}()
-		wg.Wait()
-
-		if podErr != nil {
-			return nil, fmt.Errorf("search podcasts failed: %w", podErr)
-		}
-		if epiErr != nil {
-			return nil, fmt.Errorf("search episodes failed: %w", epiErr)
-		}
-
-		return buildSearchResponse(podcasts, episodes, podTotal, epiTotal, req), nil
-	}
-
-	// 搜索播客
-	if req.Type == "podcasts" {
+	// Both collections share one read-only SQLite transaction. The
+	// driver serializes that connection already. Building related schemas
+	// concurrently on its first request can corrupt the ORM relationship map.
+	if req.Type == "all" || req.Type == "podcasts" {
 		podcasts, podTotal, err = s.searchPodcasts(req)
 		if err != nil {
 			return nil, fmt.Errorf("search podcasts failed: %w", err)
@@ -143,7 +116,7 @@ func (s *SearchService) search(req SearchRequest) (*SearchResponse, error) {
 	}
 
 	// 搜索单集
-	if req.Type == "episodes" {
+	if req.Type == "all" || req.Type == "episodes" {
 		episodes, epiTotal, err = s.searchEpisodes(req)
 		if err != nil {
 			return nil, fmt.Errorf("search episodes failed: %w", err)
