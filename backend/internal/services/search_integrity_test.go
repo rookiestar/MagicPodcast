@@ -69,6 +69,10 @@ func TestSearchIndexAudit(t *testing.T) {
 			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 				require.NoError(t, tx.Exec("DROP TRIGGER "+idx+"_"+suffix).Error)
 				require.Error(t, auditIndex(tx, idx))
+				// Rule names alone do not prove that new writes are indexed.
+				source := indexSources[idx].table
+				require.NoError(t, tx.Exec("CREATE TRIGGER "+idx+"_"+suffix+" AFTER INSERT ON "+source+" BEGIN SELECT 1; END").Error)
+				require.Error(t, auditIndex(tx, idx))
 				return tx.Exec(string(ddl)).Error
 			}))
 		}

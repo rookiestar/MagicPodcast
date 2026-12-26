@@ -33,7 +33,7 @@ func inspectEpisodeSearch(db *gorm.DB) (EpisodeSearchAudit, error) {
 	table, rules := migrations.EpisodeSearchDefinitions()
 	if ddl == "" {
 		out.NeedsTable = true
-	} else if canonicalFTS(ddl) != canonicalFTS(table) {
+	} else if migrations.CanonicalFTS(ddl) != migrations.CanonicalFTS(table) {
 		return out, errors.New("unexpected episode search layout; keep source reads and inspect the isolated copy")
 	}
 	for _, rule := range rules {
@@ -44,7 +44,7 @@ func inspectEpisodeSearch(db *gorm.DB) (EpisodeSearchAudit, error) {
 		}
 		if definition == "" {
 			out.MissingRules = append(out.MissingRules, name)
-		} else if canonicalFTS(definition) != canonicalFTS(rule) {
+		} else if migrations.CanonicalFTS(definition) != migrations.CanonicalFTS(rule) {
 			return out, fmt.Errorf("unexpected definition of %s", name)
 		}
 	}
@@ -60,10 +60,6 @@ func inspectEpisodeSearch(db *gorm.DB) (EpisodeSearchAudit, error) {
 	}
 	err = db.Raw("SELECT count(*) FROM episode_search_fts f LEFT JOIN episodes s ON s.id=f.rowid WHERE s.id IS NULL OR s.deleted_at IS NOT NULL").Row().Scan(&out.Extra)
 	return out, err
-}
-
-func canonicalFTS(ddl string) string {
-	return strings.Join(strings.Fields(strings.ReplaceAll(strings.TrimSuffix(strings.TrimSpace(ddl), ";"), "IF NOT EXISTS ", "")), " ")
 }
 
 // Each committed batch eliminates its own discrepancy. Rerunning after an

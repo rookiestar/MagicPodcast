@@ -3,10 +3,12 @@ package services
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"magicpodcast/internal/logger"
+	"magicpodcast/scripts/migrations"
 
 	"gorm.io/gorm"
 )
@@ -32,18 +34,41 @@ var indexSources = map[string]indexSource{
 	podcastSearchFTSTable: {"podcasts", "s.title IS NOT f.title OR s.author IS NOT f.author OR s.description IS NOT f.description"},
 }
 
+// An empty trigger with the right name leaves existing rows intact but
+// immediately makes subsequent writes invisible. Compare the actual SQL with
+// the same definitions used for repair, without rereading source content.
 func indexStructure(db *gorm.DB, index string) error {
 	src := indexSources[index]
-	var count int
-	err := db.Raw(`SELECT count(*) FROM sqlite_master
- WHERE (type='table' AND name=? AND lower(sql) LIKE '%using fts4%' AND lower(sql) NOT LIKE '%content=%')
+	var definitions []struct {
+		Name string
+		SQL  string
+	}
+	err := db.Raw(`SELECT name,sql FROM sqlite_master
+ WHERE (type='table' AND name=?)
  OR (type='trigger' AND tbl_name=? AND name IN (?,?,?))`,
-		index, src.table, index+"_ai", index+"_ad", index+"_au").Row().Scan(&count)
+		index, src.table, index+"_ai", index+"_ad", index+"_au").Scan(&definitions).Error
 	if err != nil {
 		return err
 	}
-	if count != 4 {
+	if len(definitions) != 4 {
 		return fmt.Errorf("missing index or maintenance triggers")
+	}
+	actual := make(map[string]string, len(definitions))
+	for _, entry := range definitions {
+		actual[entry.Name] = migrations.CanonicalFTS(entry.SQL)
+	}
+	table, rules := migrations.EpisodeSearchDefinitions()
+	if index == podcastSearchFTSTable {
+		table, rules = migrations.PodcastSearchDefinitions()
+	}
+	if len(rules) != 3 || actual[index] != migrations.CanonicalFTS(table) {
+		return fmt.Errorf("unexpected layout for %s", index)
+	}
+	for _, rule := range rules {
+		name := strings.Fields(rule)[5]
+		if actual[name] != migrations.CanonicalFTS(rule) {
+			return fmt.Errorf("unexpected maintenance rule %s", name)
+		}
 	}
 	return nil
 }
