@@ -10,20 +10,27 @@
 #   普通文件、非符号链接、权限 0400/0600、不超过 4096 字节、去除首尾空白后非空且无内部空白。
 magicpodcast_load_api_key() {
   local file="${MAGICPODCAST_API_KEY_FILE:-${HOME:-}/.config/magicpodcast/llm-api-key}"
-  local perms size key
+  local perms size key owner metadata
 
   if [ "${MAGICPODCAST_DATA_PROFILE:-}" = production ]; then
     unset MAGICPODCAST_LLM_API_KEY MAGICPODCAST_API_KEY_FILE
     [ -n "${HOME:-}" ] || return 0
     file="$HOME/.config/magicpodcast/llm-api-key"
-    [ "$(stat -f '%u' "$file" 2>/dev/null)" = "$(id -u)" ] || return 0
   elif [ -n "${MAGICPODCAST_LLM_API_KEY:-}" ]; then
     return 0
   fi
   if [ -z "$file" ] || [ ! -f "$file" ] || [ -L "$file" ]; then
     return 0
   fi
-  perms="$(stat -f '%Lp' "$file" 2>/dev/null)" || return 0
+  if [ "$(uname -s)" = Darwin ]; then
+    metadata="$(stat -f '%u %Lp %z' "$file" 2>/dev/null)" || return 0
+  else
+    metadata="$(stat -c '%u %a %s' "$file" 2>/dev/null)" || return 0
+  fi
+  read -r owner perms size <<< "$metadata"
+  if [ "${MAGICPODCAST_DATA_PROFILE:-}" = production ] && [ "$owner" != "$(id -u)" ]; then
+    return 0
+  fi
   case "$perms" in
     400|600) : ;;
     *)
@@ -31,7 +38,6 @@ magicpodcast_load_api_key() {
       return 0
       ;;
   esac
-  size="$(stat -f '%z' "$file" 2>/dev/null)" || return 0
   if [ "$size" -le 0 ] || [ "$size" -gt 4096 ]; then
     echo "load-api-keys: 拒绝加载 $file（大小 $size 字节，要求 1..4096）" >&2
     return 0
