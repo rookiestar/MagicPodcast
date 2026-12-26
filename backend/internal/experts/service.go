@@ -65,6 +65,8 @@ type PeopleSource interface {
 
 // Service 专家库服务。
 type Service struct {
+	chat      ChatGenerator
+	public    *PublicWorker
 	db        *gorm.DB
 	people    PeopleSource
 	now       func() time.Time
@@ -554,9 +556,47 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 	q := strings.TrimSpace(query.Query)
 	if q != "" {
 		pattern := "%" + q + "%"
+		var candidates, matches []uint
+		if err := s.db.Model(&models.ExpertStatement{}).Where("topic LIKE ? AND status = ?", pattern, models.ExpertStatementActive).Distinct("expert_id").Pluck("expert_id", &candidates).Error; err != nil {
+			return ExpertList{}, err
+		}
+		var publicIDs []uint
+		if err := s.db.Model(&models.ExpertPublicSource{}).Where("topic LIKE ? AND status = 'active'", pattern).Distinct("expert_id").Pluck("expert_id", &publicIDs).Error; err != nil {
+			return ExpertList{}, err
+		}
+		for _, id := range publicIDs {
+			sources, err := s.PublicEvidence(ctx, id)
+			if errors.Is(err, ErrExpertNotFound) {
+				continue
+			}
+			if err != nil {
+				return ExpertList{}, err
+			}
+			for _, source := range sources {
+				if strings.Contains(strings.ToLower(source.Topic), strings.ToLower(q)) {
+					matches = append(matches, id)
+					break
+				}
+			}
+		}
+		for _, id := range candidates {
+			tl, err := s.Timeline(ctx, id)
+			if errors.Is(err, ErrExpertNotFound) {
+				continue
+			}
+			if err != nil {
+				return ExpertList{}, err
+			}
+			for _, topic := range tl.Topics {
+				if strings.Contains(strings.ToLower(topic.Topic), strings.ToLower(q)) {
+					matches = append(matches, id)
+					break
+				}
+			}
+		}
 		base = base.Where(
-			"display_name LIKE ? OR affiliation LIKE ? OR disambiguation_note LIKE ? OR id IN (SELECT expert_id FROM expert_aliases WHERE alias LIKE ?)",
-			pattern, pattern, pattern, pattern,
+			"display_name LIKE ? OR affiliation LIKE ? OR disambiguation_note LIKE ? OR id IN (SELECT expert_id FROM expert_aliases WHERE alias LIKE ?) OR id IN ?",
+			pattern, pattern, pattern, pattern, matches,
 		)
 	}
 	var total int64
@@ -596,6 +636,23 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 		for _, row := range counts {
 			countMap[row.ExpertID] = row.Total
 		}
+		type progress struct {
+			ExpertID  uint
+			Completed int
+			Last      string
+		}
+		var totals []progress
+		if err := s.db.Table("expert_extractions x").
+			Select("x.expert_id,count(distinct x.episode_id) as completed,max(date(x.finished_at)) as last").
+			Joins("join expert_appearances a on a.expert_id=x.expert_id and a.person_id=x.person_id and a.episode_id=x.episode_id and a.deleted_at is null and a.status=?", models.ExpertAppearanceActive).
+			Where("x.expert_id in ? and x.status=?", ids, models.ExpertExtractionCompleted).
+			Group("x.expert_id").Scan(&totals).Error; err != nil {
+			return ExpertList{}, err
+		}
+		byID := map[uint]progress{}
+		for _, item := range totals {
+			byID[item.ExpertID] = item
+		}
 		for _, expert := range experts {
 			itemAliases := aliasMap[expert.ID]
 			if itemAliases == nil {
@@ -609,8 +666,9 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 				Aliases:            itemAliases,
 				Status:             expert.Status,
 				EpisodeCount:       countMap[expert.ID],
-				CreatedAt:          expert.CreatedAt,
-				UpdatedAt:          expert.UpdatedAt,
+				CompletedCount:     byID[expert.ID].Completed, LastExtraction: byID[expert.ID].Last,
+				CreatedAt: expert.CreatedAt,
+				UpdatedAt: expert.UpdatedAt,
 			})
 		}
 	}
@@ -1001,6 +1059,9 @@ func (s *Service) Delete(ctx Ctx, expertID uint) error {
 		return fmt.Errorf("experts: load expert: %w", err)
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := clearExpertData(tx, expertID); err != nil {
+			return err
+		}
 		if err := tx.Delete(&expert).Error; err != nil {
 			return fmt.Errorf("experts: delete expert: %w", err)
 		}
@@ -1037,4 +1098,14 @@ func (s *Service) ExpertForPerson(ctx Ctx, personID uint, episodeID uint) (*Expe
 		return nil, fmt.Errorf("experts: load expert: %w", err)
 	}
 	return &ExpertRef{ID: expert.ID, DisplayName: expert.DisplayName, Affiliation: expert.Affiliation}, nil
+}
+
+// Permanent deletion, unlike a reversible merge, also forgets private history.
+func clearExpertData(tx *gorm.DB, id uint) error {
+	for _, row := range []any{&models.ExpertChatWorkspace{}, &models.ExpertTracking{}, &models.ExpertPublicSource{}, &models.ExpertPublicCheck{}, &models.ExpertStatement{}, &models.ExpertCareerEvent{}, &models.ExpertExtraction{}} {
+		if err := tx.Unscoped().Where("expert_id=?", id).Delete(row).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

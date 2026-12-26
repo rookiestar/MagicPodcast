@@ -49,9 +49,9 @@ type UpdateRequest struct {
 
 // SplitRequest 拆分请求：把选中的出场移到另一个档案（已有或新建）。
 type SplitRequest struct {
-	AppearanceIDs   []uint         `json:"appearance_ids"`
-	TargetExpertID  uint           `json:"target_expert_id"`
-	NewExpert       *CreateRequest `json:"new_expert"`
+	AppearanceIDs  []uint         `json:"appearance_ids"`
+	TargetExpertID uint           `json:"target_expert_id"`
+	NewExpert      *CreateRequest `json:"new_expert"`
 }
 
 // ListQuery 列表查询：按姓名、别名、机构等查找。
@@ -80,9 +80,9 @@ type SeedPreview struct {
 	Reason string `json:"reason,omitempty"`
 
 	// Speech 样本与数量（仅确认人物提供）。
-	ConfirmedSpeech int             `json:"confirmed_speech"`
-	PendingSpeech   int             `json:"pending_speech"`
-	Samples         []SpeechSample  `json:"samples,omitempty"`
+	ConfirmedSpeech int            `json:"confirmed_speech"`
+	PendingSpeech   int            `json:"pending_speech"`
+	Samples         []SpeechSample `json:"samples,omitempty"`
 
 	// Holder 已持有该（单集,人物）出场的生效档案；nil 表示未被任何档案关联。
 	Holder *ExpertRef `json:"holder,omitempty"`
@@ -111,13 +111,15 @@ type ExpertList struct {
 
 // ExpertListItem 列表行。
 type ExpertListItem struct {
-	ID                 uint     `json:"id"`
-	DisplayName        string   `json:"display_name"`
-	Affiliation        string   `json:"affiliation"`
-	DisambiguationNote string   `json:"disambiguation_note"`
-	Aliases            []string `json:"aliases"`
-	Status             string   `json:"status"`
-	EpisodeCount       int64    `json:"episode_count"`
+	CompletedCount     int       `json:"completed_count"`
+	LastExtraction     string    `json:"last_extraction"`
+	ID                 uint      `json:"id"`
+	DisplayName        string    `json:"display_name"`
+	Affiliation        string    `json:"affiliation"`
+	DisambiguationNote string    `json:"disambiguation_note"`
+	Aliases            []string  `json:"aliases"`
+	Status             string    `json:"status"`
+	EpisodeCount       int64     `json:"episode_count"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
 }
@@ -138,16 +140,16 @@ const (
 
 // AppearanceView 详情页的一行出场。
 type AppearanceView struct {
-	ID       uint `json:"id"`
-	ExpertID uint `json:"expert_id"`
+	ID        uint `json:"id"`
+	ExpertID  uint `json:"expert_id"`
 	EpisodeID uint `json:"episode_id"`
 	PersonID  uint `json:"person_id"`
 
-	PersonName   string `json:"person_name"`
-	Role         string `json:"role"`
-	Basis        string `json:"basis"`
-	Status       string `json:"status"`
-	AddedVia     string `json:"added_via"`
+	PersonName    string `json:"person_name"`
+	Role          string `json:"role"`
+	Basis         string `json:"basis"`
+	Status        string `json:"status"`
+	AddedVia      string `json:"added_via"`
 	SourceVersion string `json:"source_version"`
 
 	EpisodeTitle string `json:"episode_title"`
@@ -169,22 +171,22 @@ type AppearanceView struct {
 
 // ExpertDetail 详情。
 type ExpertDetail struct {
-	ID                 uint              `json:"id"`
-	DisplayName        string            `json:"display_name"`
-	Affiliation        string            `json:"affiliation"`
-	DisambiguationNote string            `json:"disambiguation_note"`
-	Aliases            []string          `json:"aliases"`
-	Status             string            `json:"status"`
-	Appearances        []AppearanceView  `json:"appearances"`
-	Stats              ExpertStats       `json:"stats"`
-	CreatedAt          time.Time         `json:"created_at"`
-	UpdatedAt          time.Time         `json:"updated_at"`
+	ID                 uint             `json:"id"`
+	DisplayName        string           `json:"display_name"`
+	Affiliation        string           `json:"affiliation"`
+	DisambiguationNote string           `json:"disambiguation_note"`
+	Aliases            []string         `json:"aliases"`
+	Status             string           `json:"status"`
+	Appearances        []AppearanceView `json:"appearances"`
+	Stats              ExpertStats      `json:"stats"`
+	CreatedAt          time.Time        `json:"created_at"`
+	UpdatedAt          time.Time        `json:"updated_at"`
 }
 
 // ExpertStats 覆盖统计。
 type ExpertStats struct {
-	EpisodeCount    int64 `json:"episode_count"`
-	ValidCount      int64 `json:"valid_count"`
+	EpisodeCount     int64 `json:"episode_count"`
+	ValidCount       int64 `json:"valid_count"`
 	NeedsReviewCount int64 `json:"needs_review_count"`
 }
 

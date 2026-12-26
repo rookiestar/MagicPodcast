@@ -78,6 +78,8 @@ func routed(ctx context.Context) bool { return ctx.Value(questionKey{}) != nil }
 func WithTrial(v *airouting.Live) ServiceOption { return func(s *Service) { s.trial = v } }
 
 type Service struct {
+	wiki            expertReader
+	wikiPeople      participantReader
 	trial           *airouting.Live
 	comparisonDraft chan struct{}
 	retrievalMode   contentsearch.RetrievalMode
@@ -311,6 +313,9 @@ func (s *Service) run(
 		resolved, targetErr := s.resolveTargetPerson(ctx, request, episodeContext)
 		if targetErr != nil {
 			emitFailure(ctx, events, baseEvent, "person_attribution_changed", "人物归属已更新，请重新选择人物。", true)
+			return
+		}
+		if s.answerExpert(ctx, request, episodeContext, baseEvent, events, startedAt) {
 			return
 		}
 		personaPerson = resolved

@@ -1,0 +1,292 @@
+package experts
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+
+	"magicpodcast/internal/models"
+	"magicpodcast/internal/personidentity"
+)
+
+// ChatSource is deliberately independent of conversations. The episode
+// assistant can use the same retrieval path without an owner or private state.
+type ChatSource struct {
+	QuoteDigest   string `json:"quote_digest,omitempty"`
+	Kind          string `json:"kind"`
+	Title         string `json:"title"`
+	Quote         string `json:"quote"`
+	URL           string `json:"url"`
+	PublishedAt   string `json:"published_at"`
+	Topic         string `json:"topic"`
+	EpisodeID     uint   `json:"episode_id,omitempty"`
+	PersonID      uint   `json:"person_id,omitempty"`
+	SourceVersion string `json:"source_version,omitempty"`
+	FragmentOrder int    `json:"fragment_order"`
+	StartMS       int64  `json:"start_ms,omitempty"`
+	PublicID      uint   `json:"public_id,omitempty"`
+	PublicKind    string `json:"public_kind,omitempty"`
+	StatementKind string `json:"statement_kind,omitempty"`
+}
+
+type chatEvidence struct {
+	sources    []ChatSource
+	valid      map[ChatSource]bool
+	incomplete bool
+}
+
+// Topic enrichment can arrive later; it is neither proof nor source identity.
+func (src ChatSource) key() ChatSource {
+	if src.Quote != "" {
+		src.QuoteDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(src.Quote)))
+		src.Quote = ""
+	}
+	src.Topic = ""
+	return src
+}
+func (e *chatEvidence) current(sources []ChatSource) bool {
+	for _, src := range sources {
+		if !e.valid[src.key()] {
+			return false
+		}
+	}
+	return true
+}
+func (e *chatEvidence) add(src ChatSource) {
+	key := src.key()
+	if e.valid[key] || strings.TrimSpace(src.Quote) == "" {
+		return
+	}
+	e.valid[key] = true
+	e.sources = append(e.sources, src)
+}
+
+type chatPair struct{ episode, person uint }
+
+// Re-read current attribution, transcript version and original text even when
+// there are no extracted statements yet. Never query a Cartesian set of IDs.
+func (s *Service) chatEvidence(ctx Ctx, id, onlyEpisode uint) (chatEvidence, error) {
+	e := chatEvidence{valid: make(map[ChatSource]bool)}
+	if err := s.ensureExpert(id); err != nil {
+		return e, err
+	}
+	links, err := s.activeAppearances(id)
+	if err != nil {
+		return e, err
+	}
+	episodes := make([]uint, 0, len(links))
+	for _, a := range links {
+		if onlyEpisode == 0 || a.EpisodeID == onlyEpisode {
+			episodes = append(episodes, a.EpisodeID)
+		}
+	}
+	infos, err := s.loadEpisodeInfos(episodes)
+	if err != nil {
+		return e, err
+	}
+	hints := map[chatPair][]models.ExpertStatement{}
+	var rows []models.ExpertStatement
+	if s.db.WithContext(ctx).Where("expert_id = ?", id).Order("id").Find(&rows).Error == nil {
+		for _, row := range rows {
+			k := chatPair{row.EpisodeID, row.PersonID}
+			hints[k] = append(hints[k], row)
+		}
+	}
+	for _, a := range links {
+		if ctx.Err() != nil {
+			return e, ctx.Err()
+		}
+		info, ok := infos[a.EpisodeID]
+		if !ok || info.Deleted || (a.Basis != models.ExpertBasisUserConfirmed && a.Basis != models.ExpertBasisSystemVerified) {
+			continue
+		}
+		pv := s.loadPeopleView(ctx, a.EpisodeID)
+		if !pv.available {
+			e.incomplete = true
+			continue
+		}
+		if pv.version == "" || pv.version != a.SourceVersion || pv.excluded[a.PersonID] || pv.people[a.PersonID].Status != personidentity.StatusConfirmed {
+			continue
+		}
+		facts, err := s.people.ReliableSpeech(ctx, a.EpisodeID, a.PersonID)
+		if err != nil {
+			e.incomplete = true
+			continue
+		}
+		byOrder := make(map[int]personidentity.AttributionFact, len(facts))
+		for _, f := range facts {
+			if f.SourceVersion == pv.version && f.Current && f.Status == personidentity.StatusConfirmed && f.SourceKind == personidentity.SourceTranscript &&
+				(f.PersonID == nil || *f.PersonID == a.PersonID) && (f.EpisodeID == 0 || f.EpisodeID == a.EpisodeID) {
+				byOrder[f.FragmentOrder] = f
+			}
+		}
+		matched := map[int]models.ExpertStatement{}
+		for _, row := range hints[chatPair{a.EpisodeID, a.PersonID}] {
+			var orders []int
+			if row.SourceVersion != pv.version || json.Unmarshal([]byte(row.FragmentOrders), &orders) != nil || len(orders) == 0 {
+				continue
+			}
+			order, _, found := locateQuote(row.Quote, byOrder, orders)
+			if found && matched[order].Status != models.ExpertStatementWithdrawn {
+				matched[order] = row
+			}
+		}
+		for _, f := range facts {
+			row := matched[f.FragmentOrder]
+			if current, ok := byOrder[f.FragmentOrder]; !ok || current != f || row.Status == models.ExpertStatementWithdrawn {
+				continue
+			}
+			src := ChatSource{Kind: "podcast", EpisodeID: a.EpisodeID, PersonID: a.PersonID, SourceVersion: pv.version, FragmentOrder: f.FragmentOrder, StartMS: f.StartMS, Title: info.PodcastTitle + " · " + info.Title, Quote: strings.TrimSpace(f.Text), Topic: row.Topic, StatementKind: row.Kind,
+				URL: fmt.Sprintf("/episodes/%d?tab=transcript&artifact=transcript&source=%s&fragment=%d", a.EpisodeID, url.QueryEscape(pv.version), f.FragmentOrder)}
+			if !info.PublishedAt.IsZero() {
+				src.PublishedAt = info.PublishedAt.Format(time.RFC3339)
+			}
+			e.add(src)
+		}
+	}
+	if onlyEpisode == 0 {
+		items, err := s.PublicEvidence(ctx, id)
+		if err != nil {
+			e.incomplete = true
+		}
+		for _, p := range items {
+			if err != nil || p.ExpertID != id || p.ID == 0 || (p.Kind != "authored" && p.Kind != "interview" && p.Kind != "institution") {
+				continue
+			}
+			e.add(ChatSource{Kind: "public", Title: p.Title, Quote: p.Quote, URL: p.URL, PublishedAt: p.PublishedAt, Topic: p.Topic, PublicID: p.ID, PublicKind: p.Kind})
+		}
+	}
+	return e, ctx.Err()
+}
+
+func (s *Service) ChatSourcesCurrent(ctx Ctx, id uint, sources []ChatSource) bool {
+	e, err := s.chatEvidence(ctx, id, 0)
+	return err == nil && e.current(sources)
+}
+
+func (s *Service) ChatSources(ctx Ctx, id uint, question, topic string, onlyEpisodeID uint, before time.Time) ([]ChatSource, error) {
+	e, err := s.chatEvidence(ctx, id, onlyEpisodeID)
+	if err != nil {
+		return nil, err
+	}
+	return e.selectSources(question, topic, before), nil
+}
+
+func chatDate(value string) time.Time {
+	if t, err := time.Parse(time.RFC3339, value); err == nil {
+		return t
+	}
+	return parseFlexibleTime(value)
+}
+
+func chatTerms(text string) map[string]bool {
+	terms := map[string]bool{}
+	for _, part := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		rs := []rune(part)
+		if len(rs) < 2 {
+			continue
+		}
+		terms[part] = true
+		for i := 1; i < len(rs); i++ {
+			terms[string(rs[i-1:i+1])] = true
+		}
+	}
+	return terms
+}
+
+var contrary = regexp.MustCompile("但|不再|相反|例外|反对|改变|除非|以前|过去|后来|现在|未必|否认|条件|并非|不能|只有|不建议")
+
+// Date filtering precedes ranking. Reserve places for recent and contrary
+// evidence and each independent appearance before filling with near duplicates.
+func (e *chatEvidence) selectSources(question, topic string, before time.Time) []ChatSource {
+	type hit struct {
+		src   ChatSource
+		score int
+		date  time.Time
+	}
+	terms := chatTerms(question + " " + topic)
+	var hits []hit
+	for _, src := range e.sources {
+		date := chatDate(src.PublishedAt)
+		if !before.IsZero() && (date.IsZero() || date.After(before)) {
+			continue
+		}
+		body := strings.ToLower(src.Quote + " " + src.Topic)
+		score := 0
+		if topic != "" && src.Topic == topic {
+			score += 8
+		}
+		for term := range terms {
+			if strings.Contains(body, term) {
+				score += 3
+			} else if strings.Contains(strings.ToLower(src.Title), term) {
+				score++
+			}
+		}
+		hits = append(hits, hit{src, score, date})
+	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].score != hits[j].score {
+			return hits[i].score > hits[j].score
+		}
+		return hits[i].date.After(hits[j].date)
+	})
+	var out []ChatSource
+	seen := map[ChatSource]bool{}
+	used := map[string]bool{}
+	n := 0
+	add := func(src ChatSource) {
+		if seen[src] || len(out) >= 18 || n+len(src.Quote) > 32000 {
+			return
+		}
+		n += len(src.Quote)
+		seen[src] = true
+		used[fmt.Sprintf("%d/%d", src.EpisodeID, src.PublicID)] = true
+		out = append(out, src)
+	}
+	var recent, early, opposing, external *hit
+	for i := range hits {
+		h := &hits[i]
+		if i < 3 {
+			add(h.src)
+		}
+		if h.score == 0 && hits[0].score > 0 {
+			continue
+		}
+		if recent == nil || h.date.After(recent.date) {
+			recent = h
+		}
+		if !h.date.IsZero() && (early == nil || h.date.Before(early.date)) {
+			early = h
+		}
+		if opposing == nil && contrary.MatchString(h.src.Quote) {
+			opposing = h
+		}
+		if external == nil && h.src.Kind == "public" {
+			external = h
+		}
+	}
+	for _, h := range []*hit{recent, early, opposing, external} {
+		if h != nil {
+			add(h.src)
+		}
+	}
+	for _, h := range hits {
+		if !used[fmt.Sprintf("%d/%d", h.src.EpisodeID, h.src.PublicID)] {
+			add(h.src)
+		}
+	}
+	for _, h := range hits {
+		add(h.src)
+	}
+	if out == nil {
+		return []ChatSource{}
+	}
+	return out
+}

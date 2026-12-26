@@ -87,6 +87,8 @@ export interface ExpertDetail {
 
 /** 列表行。 */
 export interface ExpertListItem {
+  completed_count?: number;
+  last_extraction?: string;
   id: number;
   display_name: string;
   affiliation: string;
@@ -313,6 +315,8 @@ export interface ExpertTopicTimeline {
 }
 
 export interface ExpertCareerView {
+  source_version?: string;
+  fragment_order?: number;
   id: number;
   title: string;
   org: string;
@@ -369,12 +373,12 @@ export const timelineApi = {
   extract: async (id: number, episodeId: number): Promise<ExpertDetail> => {
     const response = await api.post<ApiResponse<ExpertDetail>>(`/api/v1/experts/${id}/extract`, {
       episode_id: episodeId,
-    });
+    }, { timeout: 240000 });
     return handleResponse(response);
   },
 
   rebuild: async (id: number): Promise<ExpertTimelineDetail> => {
-    const response = await api.post<ApiResponse<ExpertTimelineDetail>>(`/api/v1/experts/${id}/rebuild`, {});
+    const response = await api.post<ApiResponse<ExpertTimelineDetail>>(`/api/v1/experts/${id}/rebuild`, {}, { timeout: 240000 });
     return handleResponse(response);
   },
 

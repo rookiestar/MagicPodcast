@@ -168,7 +168,7 @@ func TestRebuildPreservesUserWithdrawals(t *testing.T) {
 	ext.outputs = append(ext.outputs, statementOutput("扩张节奏", "验证需求之前不要急着扩招。",
 		"验证需求之前不要急着扩招。", []int{4}))
 	env.setSpeech(2, 3,
-		fact(4, 40_000, "我认为验证需求之前不要急着扩招，尤其是在早期。"),
+		fact(4, 40_000, "我认为验证需求之前不要急着扩招。尤其是在早期。"),
 		fact(9, 95_000, "很多公司把工程效率误解为人数问题。"),
 	)
 	timeline, err = env.svc.RebuildStatements(context.Background(), expertID)
@@ -255,7 +255,7 @@ func TestRelationLabelsInTimeline(t *testing.T) {
 	require.Len(t, timeline.Topics, 1)
 	statements := timeline.Topics[0].Statements
 	require.Len(t, statements, 2)
-	require.Contains(t, []string{"重申", "条件差异", "表述变化"}, statements[1].RelationLabel)
+	require.Contains(t, []string{"重申", "条件差异", "表述变化 · 分歧待核对"}, statements[1].RelationLabel)
 }
 
 func TestExtractionUnavailableWithoutExtractor(t *testing.T) {

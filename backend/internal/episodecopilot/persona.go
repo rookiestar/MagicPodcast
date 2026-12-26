@@ -37,7 +37,7 @@ func (s *Service) attachPeople(ctx context.Context, scope *ContextScope) error {
 	if s.people == nil || scope.EpisodeID == 0 {
 		return nil
 	}
-	listed, err := s.people.ListEpisodePeople(ctx, scope.EpisodeID)
+	listed, err := s.participants().ListEpisodePeople(ctx, scope.EpisodeID)
 	if err != nil {
 		return err
 	}
@@ -87,7 +87,7 @@ func (s *Service) resolveTargetPerson(
 	if strings.TrimSpace(episodeContext.Transcript) == "" {
 		return personidentity.PersonView{}, ErrTranscriptRequired
 	}
-	listed, err := s.people.ListEpisodePeople(ctx, request.EpisodeID)
+	listed, err := s.participants().ListEpisodePeople(ctx, request.EpisodeID)
 	if err != nil {
 		return personidentity.PersonView{}, err
 	}

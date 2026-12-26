@@ -17,6 +17,10 @@ const deleteMock = vi.hoisted(() => vi.fn());
 const listMock = vi.hoisted(() => vi.fn());
 const pushMock = vi.hoisted(() => vi.fn());
 
+vi.mock("@/components/experts/ExpertTracking", () => ({ExpertTracking:()=>null}));
+vi.mock("@/components/experts/ExpertPublic", () => ({default:()=>null}));
+vi.mock("@/components/experts/ExpertChat", () => ({default:()=>null}));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: pushMock, back: vi.fn(), replace: vi.fn() }),
   usePathname: () => "/experts/1",

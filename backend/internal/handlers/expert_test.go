@@ -51,6 +51,7 @@ func setupExpertAPI(t *testing.T) *expertTestEnv {
 	require.NoError(t, db.AutoMigrate(
 		&models.Podcast{}, &models.Episode{},
 		&models.Expert{}, &models.ExpertAlias{}, &models.ExpertAppearance{}, &models.ExpertOperation{},
+		&models.ExpertStatement{}, &models.ExpertCareerEvent{}, &models.ExpertExtraction{}, &models.ExpertTracking{}, &models.ExpertPublicCheck{}, &models.ExpertPublicSource{}, &models.ExpertChatWorkspace{},
 	))
 	people := &fakeExpertPeople{
 		episodes: map[uint]personidentity.EpisodePeople{},

@@ -592,6 +592,9 @@ func (s *Service) Undo(ctx context.Context, expertID uint) (ExpertDetail, error)
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		switch op.Kind {
 		case models.ExpertOperationCreate:
+			if err := clearExpertData(tx, expertID); err != nil {
+				return err
+			}
 			if err := tx.Where("id = ?", expertID).Delete(&models.Expert{}).Error; err != nil {
 				return fmt.Errorf("experts: undo create: %w", err)
 			}
@@ -702,6 +705,9 @@ func (s *Service) Undo(ctx context.Context, expertID uint) (ExpertDetail, error)
 					return fmt.Errorf("experts: undo split target ops: %w", err)
 				}
 				if activeCount == 0 && otherOps == 0 {
+					if err := clearExpertData(tx, payload.TargetID); err != nil {
+						return err
+					}
 					if err := tx.Where("id = ?", payload.TargetID).Delete(&models.Expert{}).Error; err != nil {
 						return fmt.Errorf("experts: undo split delete target: %w", err)
 					}

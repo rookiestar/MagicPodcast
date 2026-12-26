@@ -270,7 +270,10 @@ type ExpertCareerEvent struct {
 	Precision   string    `gorm:"size:16;not null;default:''" json:"precision"`
 	SourceNote  string    `gorm:"type:text;not null;default:''" json:"source_note"`
 	// EpisodeID 佐证单集（可空=0，表示来自本集出处以外需另行核实的线索，#771 扩展）。
-	EpisodeID uint `gorm:"not null;default:0" json:"episode_id"`
+	EpisodeID     uint   `gorm:"not null;default:0" json:"episode_id"`
+	PersonID      uint   `gorm:"not null" json:"person_id"`
+	SourceVersion string `gorm:"not null" json:"source_version"`
+	FragmentOrder int    `gorm:"not null" json:"fragment_order"`
 
 	Status            string `gorm:"size:16;not null;default:active" json:"status"`
 	ExtractionVersion string `gorm:"size:32;not null;default:''" json:"extraction_version"`

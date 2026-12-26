@@ -10,13 +10,13 @@ import (
 	"magicpodcast/internal/config"
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/episodecopilot"
+	"magicpodcast/internal/experts"
 	"magicpodcast/internal/feed"
 	"magicpodcast/internal/handlers"
 	"magicpodcast/internal/llm"
 	"magicpodcast/internal/logger"
 	"magicpodcast/internal/middleware"
 	"magicpodcast/internal/notifier"
-	"magicpodcast/internal/experts"
 	"magicpodcast/internal/personidentity"
 	"magicpodcast/internal/processing"
 	"magicpodcast/internal/repository"
@@ -343,6 +343,13 @@ func SetupRouter(options ...Option) *gin.Engine {
 				expertsGroup.POST("/:id/split/preview", expertHandler.SplitPreview)
 				expertsGroup.POST("/:id/split", expertHandler.Split)
 				expertsGroup.GET("/:id/operations", expertHandler.Operations)
+				expertsGroup.GET("/:id/tracking", expertHandler.Tracking)
+				expertsGroup.POST("/:id/tracking", expertHandler.ReviewTracking)
+				expertsGroup.GET("/:id/public", expertHandler.Public)
+				expertsGroup.POST("/:id/public/refresh", expertHandler.RefreshPublic)
+				expertsGroup.POST("/:id/public/:source/exclude", expertHandler.ExcludePublic)
+				expertsGroup.GET("/:id/chat", expertHandler.Chat)
+				expertsGroup.POST("/:id/chat", expertHandler.ChatAction)
 				expertsGroup.GET("/:id/timeline", expertHandler.Timeline)
 				expertsGroup.POST("/:id/extract", expertHandler.ExtractStatements)
 				expertsGroup.POST("/:id/rebuild", expertHandler.RebuildStatements)

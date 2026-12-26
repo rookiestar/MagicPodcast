@@ -526,3 +526,20 @@ func TestTotalOnlyUsageKeepsCostPending(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, rows, aibudget.UsageSummary{Entry: "episode", Tokens: total, State: aibudget.UsageFull})
 }
+
+func TestSubscriptionOnlyContextNeverSpendsCredit(t *testing.T) {
+	r, step := setup(t)
+	out, err := r.Run(SubscriptionOnly(ctx), step)
+	require.NoError(t, err)
+	require.Equal(t, "subscription", out.Channel)
+	r.Subscription = nil
+	step.ID += "-unavailable"
+	_, err = r.Run(SubscriptionOnly(ctx), step)
+	require.Error(t, err)
+	rows, err := r.Ledger.Entries(ctx)
+	require.NoError(t, err)
+	for _, row := range rows {
+		require.Zero(t, row.API)
+		require.Zero(t, row.Cost)
+	}
+}

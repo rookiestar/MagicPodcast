@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-const SanitizerVersion = "v14"
+const SanitizerVersion = "v15"
 
 // Persona tables contain manual identity corrections and copies of transcripts.
 // Database-only snapshots remove them together with the processing artifact graph.
@@ -39,7 +39,8 @@ const SanitizerVersion = "v14"
 // 内容，快照整表清除，与 people 系列表同类审查（#766 #768）。
 // v49 新增观点/履历/整理状态三表：观点原文与履历条目同属个人整理内容，
 // 快照整表清除（与 #768 四表同类审查）。
-const sanitizerSchemaFingerprint = "a41677895272110d6e66d5df80ba55ca38cb2f9ac5e23cf2381b70a02edd6979"
+// v50 excludes all tracking, public research and private conversation records.
+const sanitizerSchemaFingerprint = "bea2b3769987abf70cfd9eee5f810f87fc064610e4dafe1412064f3e426f7da6"
 
 // v38 adds the reviewed partial ordering index for recent updates. It
 // indexes existing episode timestamps. v39 adds the event lookup index and
@@ -48,7 +49,8 @@ const sanitizerSchemaFingerprint = "a41677895272110d6e66d5df80ba55ca38cb2f9ac5e2
 // v45/46 的去重、报告、任务和巡检状态索引仅引用已审查的列，v47 无新增索引。
 // v48 的专家库索引仅引用本票四表的追踪列（配对唯一、专家、单集、别名、台账）。
 // v49 三表索引仅引用本票追踪列（专家、单集、状态、配对唯一）。
-const sanitizerSchemaObjectsFingerprint = "c3ab3eb61d4160ef06f04a2ccf80e8d9f39e38c6e404fa74c80854642735a054"
+// v50 indexes only expert / episode identifiers.
+const sanitizerSchemaObjectsFingerprint = "b61110cb7cf97c488627cebd76b43f7692df13b09d00ee1eeb99a3cc18fc668c"
 
 var richTextURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 
@@ -128,6 +130,10 @@ func SanitizeSnapshot(db *sql.DB) error {
 		"DELETE FROM person_appearance_overrides",
 		// 专家库追踪档案与人物同属个人整理内容：展示名、别名、机构说明、变更摘要、
 		// 观点原文与履历都可能携带真实身份与私人关注点，整表清除（#766 #768/#769）。
+		"DELETE FROM expert_tracking",
+		"DELETE FROM expert_public_sources",
+		"DELETE FROM expert_public_checks",
+		"DELETE FROM expert_chat_workspaces",
 		"DELETE FROM expert_operations",
 		"DELETE FROM expert_appearances",
 		"DELETE FROM expert_aliases",
@@ -251,6 +257,10 @@ func VerifySanitizedSnapshot(db *sql.DB) error {
 		{"SELECT COUNT(*) FROM experts", "expert profiles"},
 		{"SELECT COUNT(*) FROM expert_aliases", "expert aliases"},
 		{"SELECT COUNT(*) FROM expert_appearances", "expert appearances"},
+		{"SELECT COUNT(*) FROM expert_tracking", "expert_tracking"},
+		{"SELECT COUNT(*) FROM expert_public_sources", "expert_public_sources"},
+		{"SELECT COUNT(*) FROM expert_public_checks", "expert_public_checks"},
+		{"SELECT COUNT(*) FROM expert_chat_workspaces", "expert_chat_workspaces"},
 		{"SELECT COUNT(*) FROM expert_operations", "expert change journal"},
 		{"SELECT COUNT(*) FROM expert_statements", "expert statements"},
 		{"SELECT COUNT(*) FROM expert_career_events", "expert career events"},

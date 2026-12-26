@@ -1,6 +1,6 @@
 "use client";
 
-// 专家库一级入口（#766 #768）：按姓名、别名、机构查找专家；
+// 专家库一级入口（#766 #768）：按姓名、别名、机构或议题查找专家；
 // 查询条件保存在网址参数，返回列表时恢复查询与位置。
 
 import Link from "next/link";
@@ -90,7 +90,7 @@ function ExpertsContent() {
           <input
             type="search"
             className="expert-search-input"
-            placeholder="按姓名、别名、机构查找"
+            placeholder="按姓名、别名、机构或议题查找"
             aria-label="查找专家"
             value={inputValue}
             onChange={(event) => handleInputChange(event.target.value)}
@@ -176,6 +176,7 @@ function ExpertsContent() {
                 </div>
                 <span className="expert-card-count">
                   {expert.episode_count} 集
+                  {expert.completed_count != null && <small style={{display:"block"}}>已整理 {expert.completed_count} 集{expert.last_extraction && ` · ${expert.last_extraction}`}</small>}
                 </span>
               </Link>
             </li>

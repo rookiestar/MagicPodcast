@@ -180,8 +180,7 @@ func main() {
 	}
 
 	// 往期知识：仅由「已重放剧集」的人工确认构成，避免未来信息泄漏。
-	priorPersonIDs := map[uint]bool{}
-	priorNames := map[string]bool{}
+	priorPersonIDs := map[string]map[uint]time.Time{"dev": {}, "acceptance": {}}
 
 	appearanceIndex := buildAppearanceIndex(appearanceRows)
 	// 全局场景标记：personID → 出现过的集合，用于场景覆盖统计。
@@ -190,8 +189,7 @@ func main() {
 
 	for _, ep := range episodes {
 		draft, hasDraft := drafts[ep.ID]
-		confView := confirmationsByEpisode(confirmations, ep.ID)
-		attrView := attributionsByEpisode(attributions, ep.ID)
+		attrView := attributionsByEpisode(attributions, ep.ID, draft.SourceVersion)
 		apcView := appearanceIndex[ep.ID]
 
 		// 场景素材积累（按人物聚合）。
@@ -223,17 +221,16 @@ func main() {
 				adopt := false
 				switch stats.Key {
 				case "direct":
-					adopt = m.Relation != nil && m.Relation.State == "direct" && !m.Uncertain
+					adopt = m.Relation != nil && m.Relation.State == "direct" && !m.Uncertain && len(m.Orders) > 0
 				case "direct_qualified_inferred":
 					if m.Relation != nil && !m.Uncertain && len(m.Orders) > 0 {
 						if m.Relation.State == "direct" {
 							adopt = true
 						} else if m.Relation.State == "inferred" {
-							adopt = (m.PersonID != 0 && priorPersonIDs[m.PersonID]) ||
-								priorNames[normalizeName(m.DisplayName)]
+							prior := priorPersonIDs[part][m.PersonID]
+							adopt = !prior.IsZero() && prior.Before(ep.PublishedAt)
 							if debugEval {
-								fmt.Printf("[eval] ep=%d person=%d name=%q priorID=%v priorName=%v -> adopt=%v\n",
-									ep.ID, m.PersonID, m.DisplayName, priorPersonIDs[m.PersonID], priorNames[normalizeName(m.DisplayName)], adopt)
+								fmt.Printf("[eval] ep=%d person=%d prior=%v -> adopt=%v\n", ep.ID, m.PersonID, prior, adopt)
 							}
 						}
 					}
@@ -277,7 +274,7 @@ func main() {
 						stats.All.UncertainFlagged++
 					}
 					// 未自动采用：若人工确有确认（用户处理过），记漏收；同时计入人工处理量。
-					if hasUserTruth(m, confView) {
+					if classifyAdoption(m, apcView, attrView) == verdictCorrect {
 						cc.Missed++
 						pc.Missed++
 						stats.All.Missed++
@@ -292,16 +289,16 @@ func main() {
 
 		// 重放推进：本集人工结果进入往期知识。
 		for personID := range apcView.confirmed {
-			priorPersonIDs[personID] = true
-			if name := apcView.confirmedNamesByID[personID]; name != "" {
-				priorNames[normalizeName(name)] = true
+			prior := priorPersonIDs[partition[ep.PodcastID]]
+			if prior[personID].IsZero() && !ep.PublishedAt.IsZero() {
+				prior[personID] = ep.PublishedAt
 			}
 		}
 	}
 
 	// 每个人物的确认出场数与所在节目（场景覆盖用）。
 	personEpisodeCount := map[uint]int{}
-	for _, rows := range buildAppearanceIndex(loadAppearances(db)) {
+	for _, rows := range appearanceIndex {
 		for personID := range rows.confirmed {
 			personEpisodeCount[personID]++
 		}
@@ -309,13 +306,13 @@ func main() {
 	// 场景覆盖（按样本实际内容统计）。
 	scenes := map[string]int{}
 	confirmedNames := map[uint]string{}
-	for _, row := range loadConfirmations(db) {
+	for _, row := range confirmations {
 		if row.Kind == "person_name" && row.Status == "confirmed" && row.PersonID != nil && row.DisplayName != "" {
 			confirmedNames[*row.PersonID] = row.DisplayName
 		}
 	}
 	nameCountByEpisode := map[uint]map[string]int{}
-	for _, row := range loadAppearances(db) {
+	for _, row := range appearanceRows {
 		if row.Status != "confirmed" {
 			continue
 		}
@@ -395,16 +392,12 @@ func classifyAdoption(m draftMatch, apcs appearanceView, attrs attributionView) 
 	if apcs.excluded[m.PersonID] {
 		return verdictWrong
 	}
-	if !apcs.confirmed[m.PersonID] {
-		score := fragmentScore(m, attrs)
-		if score.total > 0 && score.right == 0 && score.wrong > 0 {
-			return verdictWrong
-		}
-		return verdictUnmatched
-	}
 	score := fragmentScore(m, attrs)
-	if score.total > 0 && score.right == 0 && score.wrong > 0 {
+	if score.wrong > 0 {
 		return verdictWrong
+	}
+	if !apcs.confirmed[m.PersonID] || score.right == 0 || score.right != len(m.Orders) {
+		return verdictUnmatched
 	}
 	return verdictCorrect
 }
@@ -427,13 +420,6 @@ func fragmentScore(m draftMatch, attrs attributionView) fragScore {
 		}
 	}
 	return score
-}
-
-func hasUserTruth(m draftMatch, confs confirmationView) bool {
-	if m.PersonID != 0 && confs.personIDs[m.PersonID] {
-		return true
-	}
-	return confs.names[normalizeName(m.DisplayName)]
 }
 
 func normalizeName(name string) string {
@@ -460,8 +446,8 @@ func renderReport(episodes []episodeRow, drafts map[uint]draftRow, policies []*p
 	draftEpisodes := 0
 	partitionEpisodes := map[string]int{}
 	for _, ep := range episodes {
-		partitionEpisodes[partition[ep.PodcastID]]++
 		if _, ok := drafts[ep.ID]; ok {
+			partitionEpisodes[partition[ep.PodcastID]]++
 			draftEpisodes++
 		}
 	}
@@ -471,7 +457,7 @@ func renderReport(episodes []episodeRow, drafts map[uint]draftRow, policies []*p
 	md.WriteString(fmt.Sprintf("- 库内副本全集 %d 集（背景）；**评测分母 = 带识别草稿的剧集 %d**（dev %d / acceptance %d，按节目哈希分区）\n",
 		len(episodes), draftEpisodes, partitionEpisodes["dev"], partitionEpisodes["acceptance"]))
 	md.WriteString("- 判定基准：人工确认（人物确认 + 片段归属，最终状态）。「无人工对照」不计入正确率分母。\n")
-	md.WriteString("- 重放纪律：综合路径只允许使用发布顺序更早剧集的人工身份（避免未来信息泄漏）。\n")
+	md.WriteString("- 重放纪律：综合路径只允许使用同分区内发布时间更早剧集的人工身份，不按同名匹配（避免未来信息泄漏）。\n")
 	md.WriteString("- **基准局限（重要）**：本样本的人工确认大多来自「应用这些草稿本身」的正确率衡量的是与既往人工决定的一致性，不是独立准确率。独立对照须由父规格验收样本（未来真实出场）承担。\n")
 	md.WriteString("- `uncertain_flagged`：识别器将该建议标记为「须人工确认」。按现行合同，综合推断必须主动选择，因此带标记的组合无论策略如何都不自动采用。\n\n")
 
@@ -482,7 +468,7 @@ func renderReport(episodes []episodeRow, drafts map[uint]draftRow, policies []*p
 	for _, stats := range policies {
 		md.WriteString(fmt.Sprintf("## 策略：%s\n\n", stats.Name))
 		acc := stats.All.accuracy()
-		accText := "无有对照样本"
+		accText := "无对照样本"
 		if acc >= 0 {
 			accText = fmt.Sprintf("%.1f%%", acc*100)
 		}
@@ -622,45 +608,33 @@ func loadConfirmations(db *gorm.DB) []confirmationRow {
 
 func loadAttributions(db *gorm.DB) []attributionRow {
 	var rows []attributionRow
-	exitOn(db.Table("speech_attributions").
-		Select("episode_id, person_id, source_version, fragment_order, status").
+	exitOn(db.Table("speech_attributions a").
+		Select("a.episode_id, a.person_id, a.source_version, a.fragment_order, a.status").
+		Joins(`JOIN person_user_confirmations c ON c.episode_id=a.episode_id
+			AND c.kind='fragment_attribution' AND c.status='confirmed'
+			AND c.assigned_person_id=a.person_id AND c.source_kind=a.source_kind
+			AND c.source_version=a.source_version AND c.fragment_order=a.fragment_order
+			AND c.speaker_label=a.speaker_label AND c.source_text=a.text`).
+		Where("a.source_kind = 'transcript' AND a.status='confirmed'").
 		Scan(&rows).Error)
 	return rows
 }
 
 func loadAppearances(db *gorm.DB) []appearanceRow {
 	var rows []appearanceRow
-	exitOn(db.Table("episode_appearances").
-		Select("episode_id, person_id, status").
+	exitOn(db.Table("episode_appearances a").
+		Select("a.episode_id, a.person_id, CASE WHEN o.excluded THEN 'rejected' ELSE a.status END AS status").
+		Joins("LEFT JOIN person_appearance_overrides o ON o.episode_id=a.episode_id AND o.person_id=a.person_id").
+		Where(`o.excluded = 1 OR EXISTS (SELECT 1 FROM person_user_confirmations c
+			WHERE c.episode_id=a.episode_id AND c.person_id=a.person_id
+			  AND c.kind='person_name' AND c.status='confirmed' AND c.source_version=a.source_version)`).
 		Scan(&rows).Error)
 	return rows
 }
 
 type appearanceView struct {
-	confirmed          map[uint]bool
-	excluded           map[uint]bool
-	confirmedNamesByID map[uint]string
-}
-
-type confirmationView struct {
-	personIDs map[uint]bool
-	names     map[string]bool
-}
-
-func confirmationsByEpisode(rows []confirmationRow, episodeID uint) confirmationView {
-	view := confirmationView{personIDs: map[uint]bool{}, names: map[string]bool{}}
-	for _, row := range rows {
-		if row.EpisodeID != episodeID || row.Kind != "person_name" || row.Status != "confirmed" {
-			continue
-		}
-		if row.PersonID != nil {
-			view.personIDs[*row.PersonID] = true
-			if row.DisplayName != "" {
-				view.names[normalizeName(row.DisplayName)] = true
-			}
-		}
-	}
-	return view
+	confirmed map[uint]bool
+	excluded  map[uint]bool
 }
 
 type attrEntry struct {
@@ -672,10 +646,10 @@ type attributionView struct {
 	byOrder map[int]attrEntry
 }
 
-func attributionsByEpisode(rows []attributionRow, episodeID uint) attributionView {
+func attributionsByEpisode(rows []attributionRow, episodeID uint, version string) attributionView {
 	view := attributionView{byOrder: map[int]attrEntry{}}
 	for _, row := range rows {
-		if row.EpisodeID != episodeID || row.Status != "confirmed" {
+		if row.EpisodeID != episodeID || version == "" || row.SourceVersion != version || row.Status != "confirmed" {
 			continue
 		}
 		view.byOrder[row.FragmentOrder] = attrEntry{owner: row.PersonID, status: row.Status}
@@ -689,9 +663,8 @@ func buildAppearanceIndex(rows []appearanceRow) map[uint]appearanceView {
 		view, ok := index[row.EpisodeID]
 		if !ok {
 			view = appearanceView{
-				confirmed:          map[uint]bool{},
-				excluded:           map[uint]bool{},
-				confirmedNamesByID: map[uint]string{},
+				confirmed: map[uint]bool{},
+				excluded:  map[uint]bool{},
 			}
 			index[row.EpisodeID] = view
 		}

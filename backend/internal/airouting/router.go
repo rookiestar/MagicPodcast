@@ -158,6 +158,9 @@ func (r *Router) record(probe bool, reason, scope, grant, model string, wait tim
 }
 
 func (r *Router) Run(ctx context.Context, s Step) (out Outcome, err error) {
+	if ctx.Value(subscriptionOnlyKey{}) == true {
+		s.subscriptionOnly = true
+	}
 	if s.ID == "" || s.Input.Selection == nil || s.Input.Authorized == nil || r.Policy == nil {
 		return out, openairesponses.ErrInvalid
 	}
