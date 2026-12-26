@@ -8,10 +8,9 @@ import (
 	"magicpodcast/internal/feed"
 	"magicpodcast/internal/models"
 	syncsvc "magicpodcast/internal/sync"
+	"magicpodcast/internal/testdb"
 
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestBuildRootCauseSummaryDoesNotDoubleCountCircuitOpen(t *testing.T) {
@@ -44,8 +43,7 @@ func TestUserAgentCategoriesSeparateDirectAndDerivedPolicyActions(t *testing.T) 
 }
 
 func TestPersistAndListFeedAttemptsSafeFields(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:attempts_"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&models.JobFeedAttempt{}))
 
 	pid := uint(7)
@@ -93,8 +91,7 @@ func TestBuildRootCauseSummarySeparatesUnattemptedFeeds(t *testing.T) {
 }
 
 func TestRecordObservedFeedAttemptsPreservesObservationTime(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:observed_attempts_"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&models.JobFeedAttempt{}))
 
 	executor := &Executor{db: db}
@@ -140,8 +137,7 @@ func TestRecordObservedFeedAttemptsPreservesObservationTime(t *testing.T) {
 }
 
 func TestCancelledBatchRecordsUnattemptedFeeds(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:unattempted_"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&models.Podcast{}, &models.Episode{}, &models.Workflow{}, &models.Job{}, &models.JobExecution{}, &models.JobFeedAttempt{}, &models.Report{},
 	))
@@ -219,8 +215,7 @@ func TestPublicFailureDrivesBatchRetry(t *testing.T) {
 }
 
 func TestAttemptQueueEvidenceRoundTrip(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&models.JobFeedAttempt{}))
 	executor := &Executor{db: db}
 	p := &models.Podcast{BaseModel: models.BaseModel{ID: 2}}

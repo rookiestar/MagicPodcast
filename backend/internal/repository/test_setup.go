@@ -21,6 +21,13 @@ func setupTestDB(t *testing.T) (*gorm.DB, func()) {
 		t.Fatalf("failed to open test database: %v", err)
 	}
 
+	// :memory: 的表仅在创建它们的连接上可见。
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+
 	// 自动迁移所有核心表
 	err = db.AutoMigrate(
 		&models.Podcast{},
@@ -39,7 +46,6 @@ func setupTestDB(t *testing.T) (*gorm.DB, func()) {
 
 	cleanup := func() {
 		// 清理数据库连接
-		sqlDB, _ := db.DB()
 		sqlDB.Close()
 	}
 

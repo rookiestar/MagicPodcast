@@ -5,17 +5,16 @@ import (
 	"time"
 
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/testdb"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
-func openHomepageReportTestDB(t *testing.T, name string) *gorm.DB {
+func openHomepageReportTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+name+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&models.Workflow{},
 		&models.Job{},
@@ -96,7 +95,7 @@ func seedPublishedReport(
 
 func TestHomepageReportService_IncludesPartialJobsAndIgnoresLegacyPublishFlag(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
-	db := openHomepageReportTestDB(t, "homepage_completed_only")
+	db := openHomepageReportTestDB(t)
 	svc := NewHomepageReportServiceWithLocation(db, loc)
 	svc.now = func() time.Time {
 		return time.Date(2026, 8, 10, 15, 0, 0, 0, loc)
@@ -125,7 +124,7 @@ func TestHomepageReportService_IncludesPartialJobsAndIgnoresLegacyPublishFlag(t 
 
 func TestHomepageReportService_ExcludesMissingAndDeletedEpisodes(t *testing.T) {
 	loc := time.UTC
-	db := openHomepageReportTestDB(t, "homepage_live_eps")
+	db := openHomepageReportTestDB(t)
 	svc := NewHomepageReportServiceWithLocation(db, loc)
 	svc.now = func() time.Time { return time.Date(2026, 8, 10, 12, 0, 0, 0, loc) }
 
@@ -162,7 +161,7 @@ func TestHomepageReportService_ExcludesMissingAndDeletedEpisodes(t *testing.T) {
 
 func TestHomepageReportService_PreservesRejectedLinksForSharedPlanner(t *testing.T) {
 	loc := time.UTC
-	db := openHomepageReportTestDB(t, "homepage_links")
+	db := openHomepageReportTestDB(t)
 	svc := NewHomepageReportServiceWithLocation(db, loc)
 	svc.now = func() time.Time { return time.Date(2026, 8, 10, 12, 0, 0, 0, loc) }
 	live := seedLiveEpisode(t, db, "link-ep")
@@ -185,7 +184,7 @@ func TestHomepageReportService_PreservesRejectedLinksForSharedPlanner(t *testing
 
 func TestHomepageReportService_HistoryKeepsPublishSnapshotAndMetadataOnly(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
-	db := openHomepageReportTestDB(t, "homepage_history_snapshot")
+	db := openHomepageReportTestDB(t)
 	svc := NewHomepageReportServiceWithLocation(db, loc)
 	svc.now = func() time.Time {
 		return time.Date(2026, 8, 10, 15, 0, 0, 0, loc)
@@ -222,7 +221,7 @@ func TestHomepageReportService_HistoryKeepsPublishSnapshotAndMetadataOnly(t *tes
 
 func TestHomepageReportService_ZeroAndOneAndTwoEpisodes(t *testing.T) {
 	loc := time.UTC
-	db := openHomepageReportTestDB(t, "homepage_012")
+	db := openHomepageReportTestDB(t)
 	svc := NewHomepageReportServiceWithLocation(db, loc)
 	svc.now = func() time.Time { return time.Date(2026, 8, 10, 12, 0, 0, 0, loc) }
 	now := time.Date(2026, 8, 10, 10, 0, 0, 0, loc)
@@ -250,7 +249,7 @@ func TestHomepageReportService_ZeroAndOneAndTwoEpisodes(t *testing.T) {
 }
 
 func TestHomepageReportService_InfersCustomReportTypeFromCron(t *testing.T) {
-	db := openHomepageReportTestDB(t, "homepage_report_types")
+	db := openHomepageReportTestDB(t)
 	svc := NewHomepageReportServiceWithLocation(db, time.UTC)
 	svc.now = func() time.Time { return time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC) }
 	episode := seedLiveEpisode(t, db, "cron-type")
@@ -280,7 +279,7 @@ func TestHomepageReportService_InfersCustomReportTypeFromCron(t *testing.T) {
 
 func TestHomepageReportService_HistoryLimitCountsDisplayableReports(t *testing.T) {
 	loc := time.UTC
-	db := openHomepageReportTestDB(t, "homepage_history_limit")
+	db := openHomepageReportTestDB(t)
 	svc := NewHomepageReportServiceWithLocation(db, loc)
 	svc.now = func() time.Time { return time.Date(2026, 8, 10, 12, 0, 0, 0, loc) }
 	live := seedLiveEpisode(t, db, "history-limit")
@@ -299,7 +298,7 @@ func TestHomepageReportService_HistoryLimitCountsDisplayableReports(t *testing.T
 
 func TestHomepageReportService_ThemeUsesReportSummaryThenEpisodeFallback(t *testing.T) {
 	loc := time.UTC
-	db := openHomepageReportTestDB(t, "homepage_theme")
+	db := openHomepageReportTestDB(t)
 	svc := NewHomepageReportServiceWithLocation(db, loc)
 	svc.now = func() time.Time { return time.Date(2026, 8, 10, 12, 0, 0, 0, loc) }
 	now := time.Date(2026, 8, 10, 10, 0, 0, 0, loc)
@@ -326,7 +325,7 @@ func TestHomepageReportService_ThemeUsesReportSummaryThenEpisodeFallback(t *test
 
 func TestHomepageReportService_IncludesGenerationScopedReportStats(t *testing.T) {
 	loc := time.UTC
-	db := openHomepageReportTestDB(t, "homepage_report_stats")
+	db := openHomepageReportTestDB(t)
 	svc := NewHomepageReportServiceWithLocation(db, loc)
 	svc.now = func() time.Time { return time.Date(2026, 8, 10, 12, 0, 0, 0, loc) }
 	now := time.Date(2026, 8, 10, 10, 0, 0, 0, loc)
@@ -372,7 +371,7 @@ func TestHomepageReportService_IncludesGenerationScopedReportStats(t *testing.T)
 
 func TestHomepageReportService_InitialIncludesOnlyOneFullReport(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
-	db := openHomepageReportTestDB(t, "homepage_initial")
+	db := openHomepageReportTestDB(t)
 	svc := NewHomepageReportServiceWithLocation(db, loc)
 	morning := time.Date(2026, 8, 10, 1, 0, 0, 0, loc)
 	svc.now = func() time.Time { return morning.Add(12 * time.Hour) }

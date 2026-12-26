@@ -14,21 +14,18 @@ import (
 	"magicpodcast/internal/handlers"
 	"magicpodcast/internal/middleware"
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/testdb"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
 // setupPodcastTestDB 设置测试数据库
 func setupPodcastTestDB(t *testing.T) *gorm.DB {
-	db, err := gorm.Open(sqlite.Open("file:podcast_test?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("Failed to open database: %v", err)
-	}
+	db := testdb.Open(t)
 
 	// 自动迁移
-	err = db.AutoMigrate(&models.Podcast{}, &models.Tag{}, &models.Episode{}, &models.PodcastHistorySyncTask{})
+	err := db.AutoMigrate(&models.Podcast{}, &models.Tag{}, &models.Episode{}, &models.PodcastHistorySyncTask{})
 	if err != nil {
 		t.Fatalf("Failed to migrate database: %v", err)
 	}

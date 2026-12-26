@@ -14,6 +14,7 @@ import (
 	"magicpodcast/internal/handlers"
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/services"
+	"magicpodcast/internal/testdb"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -23,8 +24,7 @@ import (
 )
 
 func TestDiscoveryHandler_ListCandidates_ReturnsRecentLibraryEpisodes(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:discovery_handler?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, database.ApplyMigrations(db))
 
 	podcast := models.Podcast{
@@ -77,8 +77,7 @@ func TestDiscoveryHandler_ListCandidates_ReturnsRecentLibraryEpisodes(t *testing
 }
 
 func TestDiscoveryHandler_ListCandidates_ExcludesUnsubscribedPodcasts(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:discovery_handler_subscriptions?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, database.ApplyMigrations(db))
 
 	subscribed := models.Podcast{
@@ -137,8 +136,7 @@ func TestDiscoveryHandler_ListCandidates_ExcludesUnsubscribedPodcasts(t *testing
 }
 
 func TestDiscoveryHandler_ListCandidates_RejectsInvalidLimit(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:discovery_handler_invalid?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -156,8 +154,7 @@ func TestDiscoveryHandler_ListCandidates_RejectsInvalidLimit(t *testing.T) {
 }
 
 func TestDiscoveryHandler_SummaryListAndCandidateDetailSplitHeavyContent(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:discovery_handler_summary?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, database.ApplyMigrations(db))
 
 	podcast := models.Podcast{

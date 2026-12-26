@@ -5,16 +5,15 @@ import (
 	"time"
 
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/testdb"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
 func TestSearchServiceUsesFTSWhenAvailable(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:search_fts_test?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.Episode{}))
 
 	podcast := models.Podcast{
@@ -59,8 +58,7 @@ func TestSearchServiceUsesFTSWhenAvailable(t *testing.T) {
 }
 
 func TestCanUseSearchFTSRequiresIndexAndTokenFriendlyQuery(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:search_fts_gate_test?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 
 	assert.False(t, canUseSearchFTS(db, episodeSearchFTSTable, "AI"))
 	assert.False(t, canUseSearchFTS(db, episodeSearchFTSTable, "科技"))

@@ -11,10 +11,9 @@ import (
 	"magicpodcast/internal/feed"
 	"magicpodcast/internal/models"
 	syncsvc "magicpodcast/internal/sync"
+	"magicpodcast/internal/testdb"
 
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestApplyFeedAccessOutcomeCopiesFailurePhase(t *testing.T) {
@@ -44,8 +43,7 @@ func TestAttemptHistoryPersistsFailurePhaseAndRetryDecision(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	db, err := gorm.Open(sqlite.Open("file:attempt_meta_"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&models.Podcast{}, &models.Episode{}, &models.Workflow{},
 		&models.Job{}, &models.JobExecution{}, &models.JobFeedAttempt{}, &models.Report{},

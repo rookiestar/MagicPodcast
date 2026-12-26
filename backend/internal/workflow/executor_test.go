@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,28 +13,21 @@ import (
 	"magicpodcast/internal/feed"
 	"magicpodcast/internal/models"
 	syncsvc "magicpodcast/internal/sync"
+	"magicpodcast/internal/testdb"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
 // setupTestDB 创建测试数据库
 // 注意：每个测试使用独立的数据库，避免测试间的干扰
 func setupTestDB(t *testing.T) *gorm.DB {
-	// 使用唯一的数据库名称，避免并发测试间的冲突
-	dbName := fmt.Sprintf("file:testdb_%d?mode=memory&cache=shared", time.Now().UnixNano())
-	db, err := gorm.Open(sqlite.Open(dbName), &gorm.Config{})
-	assert.NoError(t, err)
+	db := testdb.Open(t)
 
 	// 自动迁移
-	err = db.AutoMigrate(&models.Podcast{}, &models.Workflow{}, &models.Job{}, &models.JobExecution{})
+	err := db.AutoMigrate(&models.Podcast{}, &models.Workflow{}, &models.Job{}, &models.JobExecution{})
 	assert.NoError(t, err)
-
-	// 启用WAL模式以支持更好的并发
-	db.Exec("PRAGMA journal_mode=WAL;")
-	db.Exec("PRAGMA busy_timeout=5000;")
 
 	return db
 }
