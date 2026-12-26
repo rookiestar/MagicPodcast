@@ -43,7 +43,7 @@ func TestDailySyncWindowBoundsAtTaskStartTime(t *testing.T) {
 		-1 * time.Hour,
 		2 * time.Hour,
 	})
-	server := datedFeedServer(t, &body)
+	server := newCursorFeedServer(t, body)
 	db := setupTestDB(t)
 	service, err := NewService(db, "")
 	require.NoError(t, err)

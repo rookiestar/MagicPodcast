@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -258,8 +259,6 @@ func TestWorkflowRangeRechecksThePreviousRunBoundary(t *testing.T) {
 
 // ---- #605 T7：日常同步 7 天有界，永不退回全量 ----
 
-// datedFeedXML 生成含指定相对天数条目的 feed（daysAgo 为相对今天的天数）。
-
 // fullSyncConfig 返回显式全量配置。机制类测试（写入/探测/聚合/游标）
 // 用它隔离窗口筛选的影响；窗口行为由专属测试覆盖（#605 T7）。
 func fullSyncConfig() EpisodeSyncConfig {
@@ -268,38 +267,41 @@ func fullSyncConfig() EpisodeSyncConfig {
 	return config
 }
 
-func datedFeedXML(daysAgoList []int) string {
+// 按相对天数标识单集，列表前插新集时保留原单集身份。
+func datedFeedXML(base time.Time, daysAgoList ...int) string {
 	xml := `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel><title>Dated Feed</title><link>https://example.com</link><description>t</description>`
-	for i, daysAgo := range daysAgoList {
-		date := time.Now().AddDate(0, 0, -daysAgo).UTC()
+	for _, daysAgo := range daysAgoList {
+		date := base.AddDate(0, 0, -daysAgo)
 		xml += fmt.Sprintf(`<item><title>Dated Episode %d</title><guid>dated-%d</guid>
-<pubDate>%s</pubDate><description>body %d</description></item>`, i+1, i+1,
-			date.Format(http.TimeFormat), i+1)
+<pubDate>%s</pubDate><description>body %d</description></item>`, daysAgo, daysAgo,
+			date.Format(http.TimeFormat), daysAgo)
 	}
 	xml += `</channel></rss>`
 	return xml
 }
 
-func datedFeedServer(t *testing.T, body *string) *httptest.Server {
+func newMutableFeedServer(t *testing.T, initial string) (*httptest.Server, func(string)) {
 	t.Helper()
+	var body atomic.Value
+	setBody := func(xml string) { body.Store(xml) }
+	setBody(initial)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveRobotsNotFoundSync(w, r) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/rss+xml")
-		_, _ = w.Write([]byte(*body))
+		_, _ = w.Write([]byte(body.Load().(string)))
 	}))
 	t.Cleanup(server.Close)
-	return server
+	return server, setBody
 }
 
 // 无进度 + 条目全在 7 天外：日常同步不得写入（不退回全量），
 // 缺口留给补录入口。
 func TestDailySyncWithoutProgressStaysBoundedAndSkipsOldEpisodes(t *testing.T) {
 	// 全部条目都在 8-10 天前（窗口外）。
-	body := datedFeedXML([]int{8, 9, 10})
-	server := datedFeedServer(t, &body)
+	server := newCursorFeedServer(t, datedFeedXML(time.Now().UTC(), 8, 9, 10))
 	db := setupTestDB(t)
 	service, err := NewService(db, "")
 	require.NoError(t, err)
@@ -328,8 +330,8 @@ func TestDailySyncWithoutProgressStaysBoundedAndSkipsOldEpisodes(t *testing.T) {
 // 与新集按窗口准入。
 func TestDailySyncWindowUsesCursorOverlapAndClamp(t *testing.T) {
 	// 窗口内条目：2 天前（新集）、边界重叠区条目在第二次同步验证。
-	body := datedFeedXML([]int{2, 9, 10})
-	server := datedFeedServer(t, &body)
+	base := time.Now().UTC().Truncate(time.Second)
+	server, setBody := newMutableFeedServer(t, datedFeedXML(base, 2, 9, 10))
 	db := setupTestDB(t)
 	service, err := NewService(db, "")
 	require.NoError(t, err)
@@ -348,15 +350,14 @@ func TestDailySyncWindowUsesCursorOverlapAndClamp(t *testing.T) {
 
 	// 游标已建立：窗口 = cursor-24h（2 天前的条目落在重叠区内会被
 	// 重处理但身份收敛）。追加一条 1 天前的新集，日常同步应写入它。
-	body = datedFeedXML([]int{1, 2})
-	_, err = service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	setBody(datedFeedXML(base, 1, 2))
+	res, err = service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, DefaultEpisodeSyncConfig)
 	require.NoError(t, err)
-	assert.Equal(t, 0, res2Created(t, service, podcast.ID), "第二次同步窗口内无新集则零新增")
-}
+	assert.Equal(t, 1, res.Created, "仅追加的单集应被创建")
+	assert.Equal(t, 0, res.Updated, "重叠区的原单集不应被修订")
 
-func res2Created(t *testing.T, service *Service, podcastID uint) int {
-	t.Helper()
-	res, err := service.SyncPodcastEpisodes(podcastID, &recordingReporter{}, DefaultEpisodeSyncConfig)
+	res, err = service.SyncPodcastEpisodes(podcast.ID, &recordingReporter{}, DefaultEpisodeSyncConfig)
 	require.NoError(t, err)
-	return res.Created
+	assert.Zero(t, res.Created)
+	assert.Zero(t, res.Updated)
 }
