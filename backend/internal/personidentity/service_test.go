@@ -575,3 +575,35 @@ func (s stubSuggester) Suggest(ctx context.Context, src EpisodeSources) (Suggest
 	c, err := s.suggestCandidates(ctx, src)
 	return Suggestions{Candidates: c}, err
 }
+
+func TestEpisodePeopleReadsEachParticipantOncePerSnapshot(t *testing.T) {
+	lib := seedBaselineLibrary(t, nil)
+	ep := lib.episodeIDs["ep-tech-overtime"]
+	ctx := context.Background()
+	reads := 0
+	require.NoError(t, lib.db.Callback().Query().Before("gorm:query").Register("test:count-person", func(tx *gorm.DB) {
+		if tx.Statement.Table == "people" {
+			reads++
+		}
+	}))
+	check := func(name string) uint {
+		t.Helper()
+		reads = 0
+		view, err := lib.service.ListEpisodePeople(ctx, ep)
+		require.NoError(t, err)
+		person := mustPersonByName(t, view, name)
+		var found int
+		for _, a := range view.Attributions {
+			if a.PersonID != nil && *a.PersonID == person.ID {
+				found++
+				require.Equal(t, name, a.DisplayName)
+			}
+		}
+		require.Positive(t, found)
+		require.LessOrEqual(t, reads, len(view.People)+len(view.ExcludedPeople))
+		return person.ID
+	}
+	id := check("李明")
+	require.NoError(t, lib.db.Model(&models.Person{}).Where("id = ?", id).Update("display_name", "李明新").Error)
+	require.Equal(t, id, check("李明新"))
+}

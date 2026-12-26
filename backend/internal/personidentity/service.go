@@ -234,6 +234,10 @@ func (s *Service) listEpisodePeople(ctx context.Context, episodeID uint) (Episod
 	}
 	excludedPeople := make([]PersonView, 0)
 	people := make([]PersonView, 0, len(appearances))
+	// Reuse names only within this read. A long transcript can have hundreds
+	// of fragments from the same two people, and corrections must be visible
+	// the next time the evidence is checked.
+	names := make(map[uint]string, len(appearances))
 	for _, appearance := range appearances {
 		if confirmationForPerson(confirmations, appearance.PersonID) == nil && (!prepared || appearance.Status != StatusPending) && !overrides[appearance.PersonID].Excluded {
 			continue
@@ -242,6 +246,7 @@ func (s *Service) listEpisodePeople(ctx context.Context, episodeID uint) (Episod
 		if err != nil {
 			return EpisodePeople{}, err
 		}
+		names[person.ID] = person.DisplayName
 		view := PersonView{
 			ID:              person.ID,
 			StableKey:       person.StableKey,
@@ -310,10 +315,14 @@ func (s *Service) listEpisodePeople(ctx context.Context, episodeID uint) (Episod
 			view.Status = StatusRejected
 		}
 		if view.PersonID != nil {
-			person, err := s.loadPerson(ctx, *attribution.PersonID)
-			if err == nil {
-				view.DisplayName = person.DisplayName
+			id := *view.PersonID
+			if _, ok := names[id]; !ok {
+				// Older attributions may have no matching appearance.
+				if person, err := s.loadPerson(ctx, id); err == nil {
+					names[id] = person.DisplayName
+				}
 			}
+			view.DisplayName = names[id]
 		}
 		attributionViews = append(attributionViews, view)
 	}
