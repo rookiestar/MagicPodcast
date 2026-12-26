@@ -21,6 +21,8 @@ interface PodcastDetailInfoProps {
   podcast: Podcast;
   tags: Tag[];
   notes: string;
+  notesStatus?: "loading" | "error" | "ready";
+  onReloadNotes?: () => void;
   isEditingNotes: boolean;
   isSavingNotes?: boolean;
   isUpdatingTags?: boolean;
@@ -35,6 +37,8 @@ export default function PodcastDetailInfo({
   podcast,
   tags,
   notes,
+  notesStatus,
+  onReloadNotes,
   isEditingNotes,
   isSavingNotes,
   isUpdatingTags,
@@ -114,6 +118,13 @@ export default function PodcastDetailInfo({
             onTagsChange={onTagsChange}
           />
         </div>
+        {notesStatus === "loading" ? (
+          <p role="status">正在读取节目备注…</p>
+        ) : notesStatus === "error" ? (
+          <div role="alert">
+            节目备注读取失败。 <button type="button" className="editorial-quiet-action" onClick={onReloadNotes}>重试读取备注</button>
+          </div>
+        ) : (
         <PodcastNotesEditor
           notes={notes}
           isEditingNotes={isEditingNotes}
@@ -130,6 +141,7 @@ export default function PodcastDetailInfo({
           onSaveNotes={onSaveNotes}
           onCancelNotesEdit={onCancelNotesEdit}
         />
+        )}
       </div>
     </article>
   );

@@ -53,7 +53,7 @@ function PodcastDetail({ podcastId }: { podcastId: number | null }) {
     mutate: mutatePodcast,
   } = usePodcast(podcastId);
   const { tags, mutate: mutateTags } = usePodcastTags(podcastId);
-  const { notes: swrNotes, mutate: mutateNotes } = usePodcastNotes(podcastId);
+  const { notes: swrNotes, mutate: mutateNotes, isError: notesFailed } = usePodcastNotes(podcastId);
 
   const {
     updateEpisodeQueue,
@@ -166,6 +166,8 @@ function PodcastDetail({ podcastId }: { podcastId: number | null }) {
           onRetryPodcast={podcastId ? () => void mutatePodcast().catch(() => undefined) : undefined}
           podcast={podcast}
           tags={tags}
+          notesStatus={isEditingNotes || swrNotes !== undefined ? "ready" : notesFailed ? "error" : "loading"}
+          onReloadNotes={() => void mutateNotes()}
           notes={notes}
           isEditingNotes={isEditingNotes}
           isSavingNotes={isSavingNotes}

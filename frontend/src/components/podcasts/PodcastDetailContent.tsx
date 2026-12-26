@@ -13,6 +13,8 @@ interface PodcastDetailContentProps {
   podcast?: Podcast | null;
   tags: Tag[];
   notes: string;
+  notesStatus?: "loading" | "error" | "ready";
+  onReloadNotes?: () => void;
   isEditingNotes: boolean;
   isSavingNotes?: boolean;
   isUpdatingTags?: boolean;
@@ -57,6 +59,8 @@ export default function PodcastDetailContent({
   podcast,
   tags,
   notes,
+  notesStatus,
+  onReloadNotes,
   isEditingNotes,
   isSavingNotes,
   isUpdatingTags,
@@ -85,6 +89,8 @@ export default function PodcastDetailContent({
         <PodcastDetailInfo
           podcast={podcast}
           tags={tags}
+          notesStatus={notesStatus}
+          onReloadNotes={onReloadNotes}
           notes={notes}
           isEditingNotes={isEditingNotes}
           isSavingNotes={isSavingNotes}

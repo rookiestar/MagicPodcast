@@ -44,12 +44,14 @@ export function useDiscoveryMetadataEditing({
     { ...swrConfig, ...cacheStrategies.podcastDetail },
   );
   const [notes, setNotes] = useState("");
-  const [isEditingNotes, setIsEditingNotes] = useState(false);
+  const [originalNotes, setOriginalNotes] = useState<string>();
+  const isEditingNotes = originalNotes !== undefined;
+  const setIsEditingNotes = (editing: boolean) => setOriginalNotes(editing ? data?.notes : undefined);
   const [isSavingNotes, setIsSavingNotes] = useState(false);
   const [isUpdatingTags, setIsUpdatingTags] = useState(false);
 
   useEffect(() => {
-    setIsEditingNotes(false);
+    setOriginalNotes(undefined);
     setNotes("");
   }, [cacheKey]);
 
@@ -87,11 +89,16 @@ export function useDiscoveryMetadataEditing({
     setIsSavingNotes(true);
 
     try {
-      await targetApi.updateNotes(targetId, notes);
+      if (target === "podcast") {
+        if (originalNotes === undefined) return;
+        await podcastApi.updateNotes(targetId, notes, originalNotes);
+      } else {
+        await episodeApi.updateNotes(targetId, notes);
+      }
       await mutate({ ...data, notes }, false);
       setIsEditingNotes(false);
     } catch (err) {
-
+      if (target === "podcast") void mutate();
       toast.error(`保存失败: ${getErrorMessage(err)}`);
     } finally {
       setIsSavingNotes(false);
@@ -112,7 +119,7 @@ export function useDiscoveryMetadataEditing({
     isError: Boolean(error),
     isLoaded: Boolean(data),
     isEditingNotes,
-    notesDirty: isEditingNotes && notes !== (data?.notes ?? ""),
+    notesDirty: isEditingNotes && notes !== originalNotes,
     setIsEditingNotes,
     isSavingNotes,
     isUpdatingTags,
