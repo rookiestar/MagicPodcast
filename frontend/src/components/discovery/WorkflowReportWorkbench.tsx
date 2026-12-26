@@ -301,6 +301,8 @@ export default function WorkflowReportWorkbench({
   const [mobileReportExpanded, setMobileReportExpanded] = useState<boolean | null>(null);
   const [expandedBodyReportID, setExpandedBodyReportID] = useState<number | null>(null);
   const reportBodyRef = useRef<HTMLDivElement>(null);
+  const readingButtonRef = useRef<HTMLButtonElement>(null);
+  const previewButtonTop = useRef<number | null>(null);
   const [desktop, setDesktop] = useState(false);
   useEffect(() => {
     const media = window.matchMedia?.("(min-width: 901px)");
@@ -693,22 +695,46 @@ export default function WorkflowReportWorkbench({
   const showFullBody = expandedBodyReportID === activeReport.id;
   const reportBodyID = `${previewID}-body`;
 
+  const readingLabel = showFullBody ? "收起正文" : "继续阅读完整报告";
   const readingButton = canContinueReading && !previewReport.opening_only && (
     <button
+      ref={readingButtonRef}
       type="button"
       className="editorial-quiet-action workflow-report-continue"
       aria-expanded={showFullBody}
       aria-controls={reportBodyID}
-      onClick={() => {
-        const body = reportBodyRef.current;
-        body?.focus({ preventScroll: true });
-        setExpandedBodyReportID(showFullBody ? null : activeReport.id);
-        if (showFullBody) {
-          requestAnimationFrame(() => body?.scrollIntoView({ block: desktop ? "start" : "nearest" }));
+      aria-label={desktop ? readingLabel : undefined}
+      onClick={(event) => {
+        if (!desktop) {
+          const body = reportBodyRef.current;
+          body?.focus({ preventScroll: true });
+          setExpandedBodyReportID(showFullBody ? null : activeReport.id);
+          if (showFullBody) {
+            requestAnimationFrame(() => body?.scrollIntoView({ block: "nearest" }));
+          }
+          return;
         }
+
+        if (!showFullBody) previewButtonTop.current = event.currentTarget.getBoundingClientRect().top;
+        setExpandedBodyReportID(showFullBody ? null : activeReport.id);
+        requestAnimationFrame(() => {
+          const button = readingButtonRef.current;
+          if (!button) return;
+          button.focus({ preventScroll: true });
+          if (!showFullBody) return;
+
+          // Restore the trigger's viewport position after the full text has been removed.
+          const top = previewButtonTop.current;
+          if (top === null) {
+            reportBodyRef.current?.scrollIntoView({ block: "nearest" });
+          } else {
+            window.scrollBy({ top: button.getBoundingClientRect().top - top, behavior: "instant" });
+          }
+          previewButtonTop.current = null;
+        });
       }}
     >
-      {showFullBody ? "收起正文" : "继续阅读完整报告"}
+      {desktop ? (showFullBody ? "收起" : "展开") : readingLabel}
       <IconChevronDown size={16} aria-hidden="true" />
     </button>
   );
@@ -984,7 +1010,7 @@ export default function WorkflowReportWorkbench({
                 preserveLineBreaks
               />
             </div>
-            {readingButton}
+            {(!desktop || !showFullBody) && readingButton}
           </div>
         )}
         {previewReport.opening_only && !activeReport.opening_only && (
