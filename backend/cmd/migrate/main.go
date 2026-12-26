@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +24,7 @@ func main() {
 	preflight := flag.Bool("preflight", false, "在已验证备份的隔离副本上执行影子迁移")
 	dryRun := flag.Bool("dry-run", false, "--preflight 的兼容别名")
 	apply := flag.Bool("apply", false, "应用待执行的版本化迁移")
+	episodeSearch := flag.Bool("episode-search", false, "单独核对并演练单集检索维护升级，省略时按原版本链执行")
 	flag.Parse()
 
 	modes := 0
@@ -48,6 +50,12 @@ func main() {
 		logger.Fatalf("Failed to load migration config")
 	}
 
+	if *episodeSearch {
+		if err := maintainEpisodeSearch(*apply); err != nil {
+			logger.Fatalf("单集索引维护中止: %v", err)
+		}
+		return
+	}
 	if *preflight || *dryRun {
 		db, closeDB, err := database.OpenMigrationPreflightSource(config.Get().Database.Path)
 		if err != nil {
@@ -243,4 +251,29 @@ func printStatus(status database.SchemaStatus) {
 	for _, migration := range status.Pending {
 		fmt.Printf("pending_migration=%d:%s:%s\n", migration.Version, migration.Name, migration.Description)
 	}
+}
+
+func maintainEpisodeSearch(apply bool) error {
+	target, err := resolveTargetCommit()
+	if err != nil {
+		return err
+	}
+	opts := database.MigrationPreflightOptions{BackupPath: os.Getenv("MAGICPODCAST_MIGRATION_BACKUP"), TargetCommit: target}
+	if apply {
+		if err := requireMigrationMaintenanceWindow(); err != nil {
+			return err
+		}
+		if os.Getenv("MAGICPODCAST_MIGRATION_CONFIRM") != migrationConfirmation {
+			return errors.New("需要明确确认维护写入")
+		}
+		db := database.GetDB()
+		defer database.Close()
+		return database.MaintainEpisodeSearch(context.Background(), db, opts, true)
+	}
+	db, closeDB, err := database.OpenMigrationPreflightSource(config.Get().Database.Path)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+	return database.MaintainEpisodeSearch(context.Background(), db, opts, false)
 }
