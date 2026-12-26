@@ -23,11 +23,11 @@
 
 - 普通启动：`scripts/start.sh` → source `scripts/load-api-keys.sh` → 导出 `MAGICPODCAST_LLM_API_KEY` → screen/nohup 拉起 `backend/api`。
 - 滚动发布与 supervisor 恢复：`rolling-production.mjs` 的 `startPair()` 在 spawn `backend.api` 前经 `backendEnvWithApiKey()` 直接读取密钥文件注入（bash 加载器的导出无法从子进程传回 Node 父进程，故在 Node 侧统一加载；前端进程不注入）。
-- 手动 `release.sh --prepare` 构建/非滚动路径：`scripts/release.sh` 与 `scripts/start.sh` 均 source 加载器兜底。
+- 生产构建清除继承的摘要凭据。非滚动生产启动由 `scripts/start.sh` 在启动后端时读取文件。
 - launchd 启动（`production-startup.sh`）收敛到 supervisor/上述链路。
 - `MAGICPODCAST_SKIP_DOTENV=1` 的隔离栈：自行 `export MAGICPODCAST_LLM_API_KEY=$(cat "$MAGICPODCAST_API_KEY_FILE")` 或 source 加载器后指定 dev 文件。
 
-加载器规则：已显式导出则不覆盖；文件须为普通文件、0400/0600、≤4096 字节、无内部空白；不满足则拒绝加载并继续启动（密钥视为未配置）。
+生产启动、切换、回滚和自动恢复只使用固定的生产文件，忽略继承的密钥及路径覆盖。开发和隔离环境保留显式导出优先。生产文件须归当前用户所有，为普通文件、0400/0600、≤4096 字节、无内部空白；不满足则拒绝加载并继续启动（密钥视为未配置）。
 
 ## 提交前与 CI 密钥扫描
 
@@ -55,5 +55,5 @@
 | 指纹 | 密钥 | 状态 |
 |---|---|---|
 | `5a5d064c` | SiliconFlow（历史泄露） | 已于 2026-01-29 移出文件，待吊销/历史清理 |
-| `f70fa7bf` | DeepSeek（生产在用） | 2026-12-19 迁出 config.yaml → `llm-api-key` |
+| `f70fa7bf` | DeepSeek（历史密钥，已失效） | 2026-12-19 迁出 config.yaml → `llm-api-key` |
 | OpenAI 赠额 | 仅存于 `grant-api-key` 文件 | 用户已吊销旧 Key；换新后按轮换流程登记指纹 |
