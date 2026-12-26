@@ -13,7 +13,7 @@ import {
 
 // 启用试用（#713 T3）：与登记余额完全分开的独立弹窗。五项风险确认 +
 // 已验证档位选择；先标准后 Fast（撤销标准连带清除 Fast）、后台仅标准、
-// 本期启用后不可追加；费用未决期间阻断并说明原因。
+// 同期授权档位固定。未决费用已在可用金额中扣除。
 export default function EnableDialog({
   open,
   grant,
@@ -79,7 +79,7 @@ export default function EnableDialog({
         <h2 className={styles.dialogTitle}>启用 API</h2>
         <div className={styles.balanceForm}>
           <p className={styles.balanceIntro}>
-            四项功能共用 $3 累计限额，本期启用后不能追加档位。仅可选择已经通过
+            四项功能共用 {grant.BudgetPercent}% 的额度，上限 {usd(grant.Ceiling)}。本期启用后不能追加档位。仅可选择已经通过
             API 与订阅双通道实测的组合。
           </p>
           <b className={styles.enableGroupTitle}>已验证的标准档位</b>
@@ -132,12 +132,11 @@ export default function EnableDialog({
             ))}
           </ul>
           {undecided && (
-            <p role="alert" className={styles.balanceError}>
-              存在待核账或在途费用（待核账 {usd(grant.Pending)} / 在途{" "}
-              {usd(grant.Held)}）。费用未决期间无法启用，请先核账。
+            <p className={styles.balanceIntro}>
+              待核账 {usd(grant.Pending)} 和在途 {usd(grant.Held)} 已预留，仍可用 {usd(grant.Available)}。
             </p>
           )}
-          {error && !undecided && (
+          {error && (
             <p role="alert" className={styles.balanceError}>
               {error}
             </p>
@@ -156,13 +155,13 @@ export default function EnableDialog({
             <button
               type="button"
               className="editorial-btn editorial-btn--primary"
-              disabled={!selected.length || !!busy || undecided || !allConfirmed}
+              disabled={!selected.length || !!busy || grant.Available <= 0 || !allConfirmed}
               onClick={(event) => {
                 if (!event.isTrusted) return;
                 onApprove();
               }}
             >
-              {busy === "approve" ? "正在核对…" : "启用 $3 试用"}
+              {busy === "approve" ? "正在核对…" : "确认启用 API"}
             </button>
           </div>
           {!allConfirmed && (

@@ -35,13 +35,17 @@ var manualUSD = regexp.MustCompile(`^(0|[1-9][0-9]{0,7})(\.[0-9]{1,6})?$`)
 
 func manualGrant(c *gin.Context, org string, now time.Time) (aibudget.Observation, error) {
 	var in struct {
-		Remaining string `json:"remaining"`
-		Expires   string `json:"expires"`
+		ConfirmedCeiling int64  `json:"confirmedCeiling"`
+		BudgetPercent    *int64 `json:"budgetPercent"`
+		PreviousObserved int64  `json:"previousObserved"`
+		Remaining        string `json:"remaining"`
+		Expires          string `json:"expires"`
 	}
 	var o aibudget.Observation
 	dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 512))
 	dec.DisallowUnknownFields()
-	if c.ContentType() != "application/json" || dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || !manualUSD.MatchString(in.Remaining) {
+	if c.ContentType() != "application/json" || dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || !manualUSD.MatchString(in.Remaining) ||
+		(in.BudgetPercent != nil && (*in.BudgetPercent < 0 || *in.BudgetPercent > 100)) {
 		return o, aibudget.ErrDenied
 	}
 	expiry, err := time.Parse(time.RFC3339, in.Expires)
@@ -53,7 +57,11 @@ func manualGrant(c *gin.Context, org string, now time.Time) (aibudget.Observatio
 	if err != nil {
 		return o, aibudget.ErrDenied
 	}
-	return aibudget.Observation{Manual: true, Org: org, Batch: "manual-" + strconv.FormatInt(expiry.Unix(), 10), Remaining: amount, Observed: now.UnixMilli(), Expires: expiry.UnixMilli()}, nil
+	return aibudget.Observation{
+		Manual: true, ConfirmedCeiling: in.ConfirmedCeiling, BudgetPercent: in.BudgetPercent, PreviousObserved: in.PreviousObserved,
+		Org: org, Batch: "manual-" + strconv.FormatInt(expiry.Unix(), 10),
+		Remaining: amount, Observed: now.UnixMilli(), Expires: expiry.UnixMilli(),
+	}, nil
 }
 
 func RegisterGrantAdmin(group *gin.RouterGroup, db *gorm.DB, live ...*airouting.Live) {
@@ -215,7 +223,7 @@ func (a *grantAdmin) handle(c *gin.Context) {
 		if strings.HasSuffix(c.FullPath(), "/grant/approve") {
 			var in struct {
 				Profiles                                        []string
-				Observed                                        int64
+				Observed, ConfirmedCeiling                      int64
 				Exclusive, NoPaid, Limits, PlanOnly, AcceptRisk bool
 			}
 			dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 512))
@@ -224,7 +232,7 @@ func (a *grantAdmin) handle(c *gin.Context) {
 				fail(400, "confirmation")
 				return
 			}
-			if a.ledger.Approve(ctx, in.Observed, in.Profiles...) != nil {
+			if a.ledger.Approve(ctx, in.Observed, in.ConfirmedCeiling, in.Profiles...) != nil {
 				fail(409, "not_ready")
 				return
 			}
@@ -237,7 +245,9 @@ func (a *grantAdmin) handle(c *gin.Context) {
 			}
 			// A manual balance cannot prove which local receipts the provider included.
 			if err = a.ledger.Calibrate(ctx, observation, started, 0); err != nil {
-				if errors.Is(err, aibudget.ErrDenied) || errors.Is(err, aibudget.ErrConflict) {
+				if errors.Is(err, aibudget.ErrBudgetChanged) {
+					fail(409, "budget_changed")
+				} else if errors.Is(err, aibudget.ErrDenied) || errors.Is(err, aibudget.ErrConflict) {
 					fail(409, "unverified")
 				} else {
 					fail(503, "ledger")

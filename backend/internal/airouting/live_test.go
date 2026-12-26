@@ -22,11 +22,11 @@ func TestControlledTrial(t *testing.T) {
 	require.NoError(t, l.Calibrate(ctx, o, now, 0))
 	_, ok := FromContext(live.Bind(ctx, "first"))
 	require.False(t, ok)
-	require.ErrorIs(t, l.Approve(ctx, o.Observed), aibudget.ErrDenied)
-	require.ErrorIs(t, l.Approve(ctx, o.Observed, "quick-fast"), aibudget.ErrDenied)
-	require.ErrorIs(t, l.Approve(ctx, o.Observed, "ultrafast"), aibudget.ErrDenied)
-	require.ErrorIs(t, l.Approve(ctx, o.Observed, "quick", "quick"), aibudget.ErrDenied)
-	require.ErrorIs(t, l.Approve(ctx, o.Observed-1, "balanced"), aibudget.ErrDenied)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed, 28710000), aibudget.ErrDenied)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed, 28710000, "quick-fast"), aibudget.ErrDenied)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed, 28710000, "ultrafast"), aibudget.ErrDenied)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed, 28710000, "quick", "quick"), aibudget.ErrDenied)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed-1, 28710000, "balanced"), aibudget.ErrDenied)
 	_, err := l.ApproveProbes(ctx, o.Observed-1)
 	require.ErrorIs(t, err, aibudget.ErrDenied)
 	probes, err := l.ApproveProbes(ctx, o.Observed)
@@ -40,7 +40,7 @@ func TestControlledTrial(t *testing.T) {
 	require.Empty(t, allowed)
 	_, ok = FromContext(live.Bind(ctx, "during-probes"))
 	require.False(t, ok)
-	require.NoError(t, l.Approve(ctx, o.Observed, "balanced", "balanced-fast", "quick"))
+	require.NoError(t, l.Approve(ctx, o.Observed, 28710000, "balanced", "balanced-fast", "quick"))
 	_, err = l.ApproveProbes(ctx, o.Observed)
 	require.ErrorIs(t, err, aibudget.ErrDenied)
 	task, ok := FromContext(live.Bind(ctx, "first"))
@@ -51,7 +51,7 @@ func TestControlledTrial(t *testing.T) {
 	require.False(t, task.Available(codexruntime.Selection{ID: "deep"}))
 	_, bound := FromContext(live.Bind(ctx, "identity/one"))
 	require.False(t, bound)
-	require.ErrorIs(t, l.Approve(ctx, o.Observed, "deep"), aibudget.ErrDenied)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed, 28710000, "deep"), aibudget.ErrDenied)
 	s.Grant = o.Batch
 	now = now.Add(13 * time.Hour)
 	out, e := r.Run(ctx, s)
@@ -74,6 +74,12 @@ func TestControlledTrial(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, "subscription", out.Channel)
 	now = time.Unix(100000, 0)
+	// Explicitly lower this period's share before testing fallback.
+	o.Observed = now.UnixMilli()
+	percent := int64(10)
+	o.BudgetPercent = &percent
+	o.PreviousObserved = 20000000
+	require.NoError(t, l.Calibrate(ctx, o, now, 0))
 	s.ID = "too-large"
 	s.InputLimit = 190000
 	s.OutputLimit = 128000
@@ -82,7 +88,7 @@ func TestControlledTrial(t *testing.T) {
 	require.Equal(t, "subscription", out.Channel)
 	require.Equal(t, "budget", out.Reason)
 	require.NoError(t, l.PauseAPI(ctx, true))
-	require.ErrorIs(t, l.Approve(ctx, o.Observed, "balanced"), aibudget.ErrDenied)
+	require.ErrorIs(t, l.Approve(ctx, o.Observed, 28710000, "balanced"), aibudget.ErrDenied)
 	s.ID = "stopped"
 	s.InputLimit = 1000
 	s.OutputLimit = 1000
@@ -107,13 +113,13 @@ func TestControlledTrial(t *testing.T) {
 
 func TestValidGrantKeyShape(t *testing.T) {
 	cases := map[string]bool{
-		"sk-proj-" + strings.Repeat("a", 150): true,
-		"sk-svcacct-" + strings.Repeat("b", 150): true,
-		"sk-proj-short":                          false,
-		"sk-svcacct-short":                       false,
-		"sk-None-" + strings.Repeat("c", 150):    false,
-		"sk-" + strings.Repeat("d", 150):         false,
-		"":                                       false,
+		"sk-proj-" + strings.Repeat("a", 150):         true,
+		"sk-svcacct-" + strings.Repeat("b", 150):      true,
+		"sk-proj-short":                               false,
+		"sk-svcacct-short":                            false,
+		"sk-None-" + strings.Repeat("c", 150):         false,
+		"sk-" + strings.Repeat("d", 150):              false,
+		"":                                            false,
 		"sk-proj-" + strings.Repeat("a", 40) + " bad": false,
 	}
 	for key, want := range cases {
@@ -121,4 +127,38 @@ func TestValidGrantKeyShape(t *testing.T) {
 			t.Fatalf("validGrantKeyShape(%q) = %v, want %v", key[:16]+"…", got, want)
 		}
 	}
+}
+
+func TestApprovalWithOutstandingCharges(t *testing.T) {
+	r, step := setup(t)
+	r.Ledger.TrialKey = "budget"
+	now := time.Unix(20000, 0)
+	r.Now = func() time.Time { return now }
+	r.Ledger.Now = r.Now
+	l := r.Ledger
+	live := newLive(r, t.TempDir())
+	o := aibudget.Observation{Org: l.Org, Manual: true, Batch: "new", Observed: now.UnixMilli(), Expires: now.Add(72 * time.Hour).UnixMilli(), Remaining: 100e6}
+	require.NoError(t, l.Calibrate(ctx, o, now, 0))
+	// Previous period settled charges never consume the new period's allowance.
+	require.NoError(t, l.DB.Exec(`INSERT INTO ai_attempts(id,grant_id,step,model,fast,pilot,price_version,reserved,created,state,cost)
+ VALUES ('history','g','history','m',0,1,'p',4000000,99,'settled',3928458),
+ ('unconfirmed','g','unconfirmed','m',0,1,'p',600150,99,'unknown',0),
+ ('active','new','active','m',0,1,'p',120000,20000,'sent',0)`).Error)
+	snap, e := l.Latest(ctx)
+	require.NoError(t, e)
+	require.EqualValues(t, 98279850, snap.Available)
+	require.NoError(t, l.Approve(ctx, o.Observed, snap.Ceiling, "balanced", "balanced-fast"))
+	task, ok := FromContext(live.Bind(ctx, "unrelated"))
+	require.True(t, ok)
+	require.True(t, task.Available(*step.Input.Selection))
+	step.Grant = o.Batch
+	out, err := r.Run(ctx, step)
+	require.NoError(t, err)
+	require.Equal(t, "api", out.Channel)
+	snap, e = l.Latest(ctx)
+	require.NoError(t, e)
+	require.EqualValues(t, 600150, snap.Pending)
+	require.EqualValues(t, 120000, snap.Held)
+	require.Positive(t, snap.Settled)
+	require.Less(t, snap.Available, int64(98279850))
 }

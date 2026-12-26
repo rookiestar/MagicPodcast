@@ -36,7 +36,7 @@ func check(t *testing.T, l Ledger, g Grant) Balance {
 }
 func TestGrant(t *testing.T) {
 	l, g, r := fixture(t)
-	for _, f := range []func(*Grant){func(g *Grant) { g.Verified = false }, func(g *Grant) { g.Expires = 0 }, func(g *Grant) { g.Org = "other" }, func(g *Grant) { g.Expires = 100 }, func(g *Grant) { g.Remaining-- }} {
+	for _, f := range []func(*Grant){func(g *Grant) { g.Verified = false }, func(g *Grant) { g.Expires = 0 }, func(g *Grant) { g.Org = "other" }, func(g *Grant) { g.Expires = 100 }, func(g *Grant) { g.Remaining = g.Ceiling - 1 }} {
 		bad := g
 		f(&bad)
 		require.ErrorIs(t, l.Activate(ctx, bad), ErrDenied)
@@ -50,6 +50,7 @@ func TestGrant(t *testing.T) {
 	require.False(t, check(t, l, g).Warning)
 	require.Error(t, l.Adjust(ctx, g.ID, "extra", "admin", "extra", -1))
 	r.Pilot = true
+	r.AllocationLimit = 3 * Dollar
 	for i := 0; i < 6; i++ {
 		r.ID = fmt.Sprint(i)
 		require.NoError(t, l.Reserve(ctx, r))
@@ -138,7 +139,7 @@ func TestRestartAndRenew(t *testing.T) {
 		require.NoError(t, l.Settle(ctx, "attempt", receipt))
 	}
 	b := check(t, l, g)
-	require.EqualValues(t, 280000, b.PilotUsed)
+	require.EqualValues(t, 0, b.PilotUsed)
 	require.Zero(t, b.Settled)
 	require.Zero(t, b.Pending)
 	require.ErrorIs(t, l.Settle(ctx, "attempt", Usage{Input: 1}), ErrConflict)
@@ -193,6 +194,7 @@ func TestPilotLastReservationAcrossGrants(t *testing.T) {
 	}
 	l.Now = func() time.Time { return time.Unix(111, 0) }
 	g.ID = "renewal"
+	g.Ceiling = 2 * amount
 	g.Observed = 111
 	g.Expires = 120
 	require.NoError(t, l.Activate(ctx, g))
@@ -213,8 +215,8 @@ func TestPilotLastReservationAcrossGrants(t *testing.T) {
 	}
 	require.Equal(t, 1, accepted)
 	b := check(t, l, g)
-	require.EqualValues(t, 3*Dollar, b.PilotUsed)
+	require.EqualValues(t, amount, b.PilotUsed)
 	require.EqualValues(t, amount, b.Pending)
 	require.EqualValues(t, amount, b.Held)
-	require.Positive(t, b.Available)
+	require.Zero(t, b.Available)
 }

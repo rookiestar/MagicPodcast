@@ -163,17 +163,17 @@ describe("高级设置与紧急停用（#713 T3）", () => {
     expect(details.open).toBe(false);
     fireEvent.click(screen.getByText("高级设置"));
     expect(details.open).toBe(true);
-    expect(screen.getByText(/累计试用占用 \$2.22892 \/ \$3.00/)).toBeTruthy();
+    expect(screen.getByText(/本期可用比例 90%/)).toBeTruthy();
     expect(screen.getByText(/已结算 \$2.25005/)).toBeTruthy();
     expect(screen.getByText(/待核账 \$0.00/)).toBeTruthy();
     expect(screen.getByText(/处理中 \$0.00/)).toBeTruthy();
-    expect(screen.getByText(/换期不重置/)).toBeTruthy();
+    expect(screen.getByText(/支出上限 \$22.50/)).toBeTruthy();
     expect(screen.getByText(/本期已启用的档位/)).toBeTruthy();
     // 隐藏的启用弹窗也含档位文案：在高级设置区域内断言
     expect(within(details).getByText(/人物识别 标准/)).toBeTruthy();
     expect(screen.getByText(/紧急停用 API/)).toBeTruthy();
     // 预算估算说明
-    expect(screen.getByText(/项目预算估算剩余/)).toBeTruthy();
+    expect(screen.getByText(/预算剩余/)).toBeTruthy();
   });
 
   it("紧急停用单独确认：取消不写入；确认后写入 stop 且警示条说明影响", async () => {
@@ -262,7 +262,7 @@ it("限制确认按 Escape 后不串到其他功能，确认和取消均有焦�
   expect(document.activeElement).toBe(within(next).getByText("关闭"));
 });
 
-it("停用、历史上限与待核账并存，首屏不显示试用金额", async () => {
+it("停用、历史费用与待核账并存，首屏不显示试用金额", async () => {
   const data = grantPayload();
   await openWith({
     ...data, pilot: false, stops: { Operator: true },
@@ -270,8 +270,8 @@ it("停用、历史上限与待核账并存，首屏不显示试用金额", asyn
   });
   const alert = screen.getByRole("alert");
   expect(alert.textContent).toContain("已紧急停用");
-  expect(alert.textContent).toContain("已达到项目支出上限");
+  expect(alert.textContent).not.toContain("已达到项目支出上限");
   expect(alert.textContent).not.toMatch(/试用|\$3/);
-  expect(screen.getByText(/费用待核账，已计入占用/)).toBeTruthy();
+  expect(screen.getByText(/待核账预留 .*已计入预算占用/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "启用 API" })).toBeNull();
 });

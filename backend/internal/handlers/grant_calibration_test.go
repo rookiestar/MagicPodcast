@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -59,15 +60,26 @@ func TestGrantAdminOnlyExplicitCalibration(t *testing.T) {
 	call(true, a.secret, strings.Replace(ok, "2099", "2000", 1), 400)
 	call(true, a.secret, strings.Replace(ok, "{", `{"verified":true,`, 1), 400)
 	require.Contains(t, call(true, a.secret, ok, 200), `"Manual":true`)
-	require.Contains(t, call(true, a.secret, ok, 200), `"Available":27000000`)
+	require.Contains(t, call(true, a.secret, ok, 200), `"Available":28710000`)
 	call(true, a.secret, strings.Replace(ok, "2099", "2100", 1), 409)
 	time.Sleep(2 * time.Millisecond)
-	require.Contains(t, call(true, a.secret, strings.Replace(ok, "29", "12", 1), 200), `"Available":10000000`)
+	require.Contains(t, call(true, a.secret, strings.Replace(ok, "29", "12", 1), 200), `"Available":11710000`)
 	call(true, a.secret, ok, 409)
 	require.Contains(t, call(false, a.secret, "", 200), `"Remaining":12000000`)
+	for _, invalid := range []string{"101", "-1", "1.5", `"99"`} {
+		call(true, a.secret, strings.Replace(ok, "{", `{"budgetPercent":`+invalid+",", 1), 400)
+	}
 	var g aibudget.Grant
 	require.NoError(t, db.Table("ai_grants").Take(&g).Error)
 	require.False(t, g.Verified)
+	stamp, err := a.ledger.Latest(context.Background())
+	require.NoError(t, err)
+	time.Sleep(2 * time.Millisecond)
+	body := strings.Replace(ok, "29", "12", 1)
+	changed := strings.Replace(body, "{", fmt.Sprintf(`{"previousObserved":%d,"budgetPercent":90,`, stamp.Observed), 1)
+	require.Contains(t, call(true, a.secret, changed, 200), `"Ceiling":26100000`)
+	require.Contains(t, call(true, a.secret, strings.Replace(changed, "90,", "100,", 1), 409), "budget_changed")
+	require.Contains(t, call(false, a.secret, "", 200), `"BudgetPercent":90`)
 	require.ErrorIs(t, a.ledger.Reserve(context.Background(), aibudget.Request{Grant: g.ID, ID: "test", Step: "test", Model: "gpt-6.1-terra", InputLimit: 100, OutputLimit: 100}), aibudget.ErrDenied)
 }
 

@@ -91,16 +91,13 @@ func (p Policy) Check(now time.Time, l aibudget.Ledger, s Step, channel string) 
 	if !p.Dedicated || !p.SharedSpendBounded || !p.NoPurchasedBalance || !p.RechargeOff {
 		return "additional_charge_risk"
 	}
-	if !p.HardLimitsEnforced || g.Ceiling <= 0 || g.Ceiling > 27*aibudget.Dollar || g.Remaining < g.Ceiling+2*aibudget.Dollar ||
+	if !p.HardLimitsEnforced || g.Ceiling <= 0 || g.Ceiling > g.Remaining || g.Remaining > aibudget.MaxGrant ||
 		p.ProjectLimit <= 0 || p.KeyLimit <= 0 || p.ProjectLimit > g.Ceiling || p.KeyLimit > g.Ceiling {
 		return "limits_unverified"
 	}
 	if controlled {
 		if g.Expires <= now.Unix()+aibudget.TrialGuard {
 			return "grant_window_too_short"
-		}
-		if p.ProjectLimit > aibudget.TrialLimit || p.KeyLimit > aibudget.TrialLimit {
-			return "limits_unverified"
 		}
 		return ""
 	}

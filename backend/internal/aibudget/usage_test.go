@@ -147,12 +147,12 @@ func TestTotalReceiptIndependentOfPricing(t *testing.T) {
 	require.EqualValues(t, 115, usageOf(t, l)["episode"].Tokens)
 }
 
-func TestHistoricUsageAboveCurrentLimitRemainsVisibleAndBlocksNewTrial(t *testing.T) {
+func TestUsageAboveFormerTrialLimitRemainsVisibleWithoutBlocking(t *testing.T) {
 	l, seed := usageFixture(t)
-	attempt(seed, "old", "settled", `{"Input":100,"Output":10}`, TrialLimit+1)
+	attempt(seed, "old", "settled", `{"Input":100,"Output":10}`, int64(3928458))
 	b, err := l.Balance(ctx, "grant")
 	require.NoError(t, err)
 	require.Positive(t, b.Available)
-	require.Equal(t, TrialLimit+1, b.PilotUsed)
-	require.ErrorIs(t, l.Reserve(ctx, Request{ID: "new", Step: "episode", Grant: "grant", Pilot: true, Model: "gpt-6.1-terra", InputLimit: 100, OutputLimit: 200}), ErrDenied)
+	require.Equal(t, int64(3928458), b.PilotUsed)
+	require.NoError(t, l.Reserve(ctx, Request{ID: "new", Step: "episode", Grant: "grant", Pilot: true, Model: "gpt-6.1-terra", InputLimit: 100, OutputLimit: 200}))
 }

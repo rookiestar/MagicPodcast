@@ -78,6 +78,7 @@ func TestSchema24FixtureIsHistoricalSanitizedAndComplete(t *testing.T) {
 		"51:feed-admission-timing",
 		"52:workflow-feed-gaps",
 		"53:workflow-job-timing",
+		"54:grant-budget-percent",
 	}, migrationNames(status.Pending))
 
 	for table, want := range map[string]int64{
@@ -944,4 +945,23 @@ func TestSchemaReadinessRejectsMissingPersonAppearanceOverrides(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, status.RequiredTablesMissing, models.PersonAppearanceOverride{}.TableName())
 	require.ErrorIs(t, RequireSchemaReady(db), ErrSchemaNotReady)
+}
+
+func TestGrantBudgetUpgrade(t *testing.T) {
+	db := openSchema24MigrationFixture(t)
+	migrations := migrationRegistry()
+	require.NoError(t, applyMigrationSet(db, migrations[:len(migrations)-1]))
+	require.NoError(t, db.Exec(`INSERT INTO ai_grants(id,org,project,observed,expires,remaining,ceiling,verified,trial_key)
+ VALUES ('current','org','project',1,100,100000000,27000000,0,'prior-approval')`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO ai_attempts(id,grant_id,step,model,fast,pilot,price_version,reserved,created,state) VALUES('pending','current','pending','model',0,1,'v',600150,2,'unknown')`).Error)
+	reports, err := newProductionMigrationRunner().run(db)
+	require.NoError(t, err)
+	require.Len(t, reports, 1)
+	require.Equal(t, 54, reports[0].Version)
+	require.Empty(t, reports[0].Violations)
+	var count int64
+	require.NoError(t, db.Raw("SELECT COUNT(*) FROM ai_grants WHERE budget_percent=99 AND ceiling=99000000 AND remaining=100000000 AND trial_key=''").Scan(&count).Error)
+	require.EqualValues(t, 1, count)
+	require.NoError(t, db.Raw("SELECT COUNT(*) FROM ai_attempts WHERE state='unknown' AND reserved=600150").Scan(&count).Error)
+	require.EqualValues(t, 1, count)
 }

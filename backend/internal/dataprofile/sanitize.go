@@ -41,7 +41,8 @@ const SanitizerVersion = "v15"
 // 快照整表清除（与 #768 四表同类审查）。
 // v50 excludes all tracking, public research and private conversation records.
 // v51–53 retain numeric elapsed times. Identity digests, scheduling and recovery evidence stay local.
-const sanitizerSchemaFingerprint = "29fc06a2a8a1becffa5907a991263909c8200588b3ab6fbb5af706f23ae78e7f"
+// v54 only adds the share on ai_grants, which is removed in full.
+const sanitizerSchemaFingerprint = "9c531b7288d1fa82ffd2350de6c9a5c0e09970b8e784f2947e411228d8a2c8f6"
 
 // v38 adds the reviewed partial ordering index for recent updates. It
 // indexes existing episode timestamps. v39 adds the event lookup index and

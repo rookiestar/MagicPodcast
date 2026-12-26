@@ -1622,7 +1622,7 @@ func assistantText(result json.RawMessage) (string, error) {
 // Only output past the citation gate counts as a readable partial answer.
 func classifyAnswerError(err error, wroteAnswer bool) (string, string, bool) {
 	if wroteAnswer && errors.Is(err, airouting.ErrPending) {
-		return "answer_interrupted", "回答已中断，已保留显示的内容。上次费用待确认，重新提问可能另计费用。", true
+		return "answer_interrupted", "回答已中断，已保留显示的内容。上次费用待确认，请勿重复提交。", false
 	}
 	return classifyRuntimeError(err)
 }

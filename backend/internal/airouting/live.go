@@ -85,7 +85,7 @@ func newLive(r *Router, root string) *Live {
 		if e != nil || !slices.Contains(allowed, key) {
 			return Policy{}
 		}
-		return Policy{Mode: "enabled", Grant: g, ProjectLimit: aibudget.TrialLimit, KeyLimit: aibudget.TrialLimit, Dedicated: true, HardLimitsEnforced: true, RechargeOff: true, NoPurchasedBalance: true, SharedSpendBounded: true, PlanOnly: true, Verified: map[Capability]bool{{"api", sel}: true, {"subscription", sel}: true}}
+		return Policy{Mode: "enabled", Grant: g, ProjectLimit: g.Ceiling, KeyLimit: g.Ceiling, Dedicated: true, HardLimitsEnforced: true, RechargeOff: true, NoPurchasedBalance: true, SharedSpendBounded: true, PlanOnly: true, Verified: map[Capability]bool{{"api", sel}: true, {"subscription", sel}: true}}
 	}
 	return &Live{router: r, WorkRoot: root}
 }

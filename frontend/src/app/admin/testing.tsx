@@ -10,6 +10,8 @@ export const snapshot: Snapshot = {
   Observed: 1797670620505,
   Expires: 1798732740000,
   Remaining: 24500000,
+  Initial: 25000000,
+  BudgetPercent: 90,
   Ceiling: 22500000,
   Available: 19849950,
   // 默认无待核账：对应「使用中」健康态；待核账场景在各自用例里显式设置。
