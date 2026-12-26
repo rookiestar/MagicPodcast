@@ -2,18 +2,29 @@ package aibudget
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"time"
 
 	"gorm.io/gorm"
 )
 
+var ErrBudgetChanged = fmt.Errorf("%w: budget changed", ErrConflict)
+
+func budgetCeiling(initial, percent int64) int64 {
+	return initial * percent / 100
+}
+
 type Observation struct {
+	ConfirmedCeiling             int64
+	BudgetPercent                *int64
+	PreviousObserved             int64
 	Org, Batch                   string
 	Observed, Expires, Remaining int64 // page timestamps in Unix milliseconds
 	Derived, Manual              bool
 }
 type Snapshot struct {
+	BudgetPercent, Initial                                                              int64
 	Observed, Expires, Remaining, Ceiling, Available, Pending, Held, Settled, PilotUsed int64
 	Manual, Derived, Frozen, Expired, Stale, Warning                                    bool
 }
@@ -21,11 +32,14 @@ type Snapshot struct {
 var batchID = regexp.MustCompile("^[A-Za-z0-9_-]{1,128}$")
 
 // Manual observations can estimate room but never authorize reservations.
-// The first ceiling is immutable. Subsequent reads may only tighten it.
+// The original balance is fixed. Only an explicit percentage edit can raise the cap.
 // Costs that settle after the read started are never assumed reflected.
 func (l Ledger) Calibrate(ctx context.Context, o Observation, started time.Time, settledBefore int64) error {
 	now := l.now()
-	if o.Org != l.Org || l.Org == "" || l.Project == "" || !batchID.MatchString(o.Batch) || o.Remaining < 0 || o.Remaining > 100000000*Dollar ||
+	if o.BudgetPercent != nil && (!o.Manual || *o.BudgetPercent < 0 || *o.BudgetPercent > 100) {
+		return ErrDenied
+	}
+	if o.Org != l.Org || l.Org == "" || l.Project == "" || !batchID.MatchString(o.Batch) || o.Remaining < 0 || o.Remaining > MaxGrant ||
 		o.Observed < started.UnixMilli() || o.Observed/1000 > now || o.Observed/1000 < now-60 || o.Expires/1000 <= now || o.Expires > 8640000000000000 || settledBefore < 0 {
 		return ErrDenied
 	}
@@ -39,9 +53,30 @@ func (l Ledger) Calibrate(ctx context.Context, o Observation, started time.Time,
 			return q.Error
 		}
 		if q.RowsAffected == 0 {
+			// Carry the preference forward, but not the prior period's settled spend.
+			var previous struct{ BudgetPercent, Observed int64 }
+			prior := tx.Raw(`SELECT g.budget_percent, s.observed FROM ai_grants g
+ JOIN ai_grant_snapshots s ON s.grant_id=g.id
+ WHERE g.org=? AND g.project=? AND g.verified=? ORDER BY s.seq DESC LIMIT 1`,
+				l.Org, l.Project, !o.Manual).Scan(&previous)
+			if prior.Error != nil {
+				return prior.Error
+			}
+			percent := DefaultBudgetPercent
+			if o.BudgetPercent != nil {
+				if o.PreviousObserved != previous.Observed {
+					return ErrBudgetChanged
+				}
+				percent = *o.BudgetPercent
+			} else if prior.RowsAffected != 0 {
+				percent = previous.BudgetPercent
+			}
 			local := l
 			local.DB = tx
-			g = Grant{ID: o.Batch, Org: l.Org, Project: l.Project, Observed: o.Observed / 1000, Expires: o.Expires / 1000, Verified: !o.Manual, Remaining: o.Remaining, Ceiling: min(27*Dollar, max(int64(0), o.Remaining-2*Dollar))}
+			g = Grant{
+				ID: o.Batch, Org: l.Org, Project: l.Project, Observed: o.Observed / 1000, Expires: o.Expires / 1000,
+				Verified: !o.Manual, Remaining: o.Remaining, BudgetPercent: percent, Ceiling: budgetCeiling(o.Remaining, percent),
+			}
 			if err := local.activate(ctx, g, o.Manual); err != nil {
 				return err
 			}
@@ -59,11 +94,32 @@ func (l Ledger) Calibrate(ctx context.Context, o Observation, started time.Time,
 			return q.Error
 		}
 		if q.RowsAffected > 0 {
-			if last.Observed == o.Observed && last.Remaining == o.Remaining && last.Derived == o.Derived {
+			if last.Observed == o.Observed && (o.BudgetPercent == nil || *o.BudgetPercent == g.BudgetPercent) && last.Remaining == o.Remaining && last.Derived == o.Derived {
 				return nil
+			}
+			// Reject stale edits from another tab before changing either setting.
+			if o.BudgetPercent != nil && o.PreviousObserved != last.Observed {
+				return ErrBudgetChanged
 			}
 			if last.Observed >= o.Observed || last.Remaining < o.Remaining {
 				return ErrConflict
+			}
+		}
+		// Serialize the ratio and its balance observation with concurrent reservations.
+		if o.BudgetPercent != nil && *o.BudgetPercent != g.BudgetPercent {
+			percent := *o.BudgetPercent
+			ceiling := budgetCeiling(g.Remaining, percent)
+			// Check any increase under the same lock as approval and reservation.
+			if ceiling > g.Ceiling && g.TrialKey != "" {
+				if g.TrialKey != l.TrialKey {
+					// Restoring an old key must not restore consent for a higher limit.
+					g.TrialKey = ""
+				} else if o.ConfirmedCeiling != ceiling {
+					return ErrBudgetChanged
+				}
+			}
+			if err := tx.Exec("UPDATE ai_grants SET budget_percent=?,ceiling=?,trial_key=? WHERE id=?", percent, ceiling, g.TrialKey, g.ID).Error; err != nil {
+				return err
 			}
 		}
 		b, err := l.preview(tx, g.ID, o.Manual)
@@ -88,17 +144,22 @@ func (l Ledger) Latest(ctx context.Context) (*Snapshot, error) {
 	err := l.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row struct {
 			GrantID                               string
+			Initial, BudgetPercent                int64
 			Observed, Expires, Remaining, Ceiling int64
 			Manual, Derived                       bool
 		}
-		q := tx.Raw(`SELECT NOT g.verified AS manual,g.id grant_id,s.observed,g.expires,s.remaining,g.ceiling,s.derived
+		q := tx.Raw(`SELECT NOT g.verified AS manual,g.id grant_id,s.observed,g.expires,s.remaining,g.remaining AS initial,g.budget_percent,g.ceiling,s.derived
  FROM ai_grant_snapshots s JOIN ai_grants g ON s.grant_id=g.id
  WHERE g.org=? AND g.project=? ORDER BY s.seq DESC LIMIT 1`, l.Org, l.Project).Scan(&row)
 		if q.Error != nil || q.RowsAffected == 0 {
 			return q.Error
 		}
 		now := l.now()
-		result = &Snapshot{Manual: row.Manual, Observed: row.Observed, Expires: row.Expires * 1000, Remaining: row.Remaining, Ceiling: row.Ceiling, Derived: row.Derived, Expired: row.Expires <= now, Stale: !row.Manual && now-row.Observed/1000 > 43200}
+		result = &Snapshot{
+			Initial: row.Initial, BudgetPercent: row.BudgetPercent, Ceiling: row.Ceiling, Remaining: row.Remaining,
+			Manual: row.Manual, Derived: row.Derived, Observed: row.Observed, Expires: row.Expires * 1000,
+			Expired: row.Expires <= now, Stale: !row.Manual && now-row.Observed/1000 > 43200,
+		}
 		if result.Expired {
 			return nil
 		}

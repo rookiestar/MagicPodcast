@@ -158,6 +158,53 @@ describe("更新余额弹窗（#710 T1）", () => {
     expect(balanceDialog().queryByText(/下调后无法自行调回/)).toBeNull();
   });
 
+  it("只调比例时保留余额，按本期初始额度预览并阻止越界", async () => {
+    const mock = fetchMock([getRoute(grantPayload())]);
+    await unlocked(mock);
+    await openBalance();
+    const field = balanceDialog().getByLabelText(/本期可用比例/) as HTMLInputElement;
+    expect(field.value).toBe("90");
+    expect((balanceDialog().getByLabelText(/剩余额度/) as HTMLInputElement).value).toBe("24.5");
+    for (const value of ["-1", "101", "2.1", "", "1e2"]) {
+      fireEvent.change(field, {target:{value}});
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+      submitBalance();
+    }
+    for (const [value, amount] of [["0", "0.00"], ["99", "24.75"], ["100", "25.00"]]) {
+      fireEvent.change(field, {target:{value}});
+      expect(balanceDialog().getByText(/^支出上限/).textContent).toContain("$"+amount);
+    }
+    expect(mock.impl).toHaveBeenCalledTimes(1);
+    expect(field.value).toBe("100");
+    fireEvent.change(field, {target: {value: "99"}});
+    expect(balanceDialog().getByText(/^支出上限/).textContent).toContain("$24.75");
+  });
+
+  it("启用后调高上限须核对具体金额，改动金额后重新确认", async () => {
+    const mock = fetchMock([
+      getRoute(grantPayload()),
+      calibrateRoute(() => ({ status: 409, body: { error: "budget_changed" } })),
+    ]);
+    await unlocked(mock);
+    await openBalance();
+    const field = balanceDialog().getByLabelText(/本期可用比例/);
+    const confirm = () => balanceDialog().getByRole("checkbox", {name: /核对项目和密钥/});
+    fireEvent.change(field, {target: {value: "99"}});
+    fireEvent.click(confirm());
+    fireEvent.change(field, {target: {value: "100"}});
+    expect(confirm()).not.toBeChecked();
+    submitBalance();
+    expect(mock.calls).toHaveLength(1);
+    fireEvent.click(confirm());
+    submitBalance();
+    await screen.findByText(/预算或授权已变更/);
+    expect(JSON.parse(mock.calls[1].init!.body as string).confirmedCeiling).toBe(25000000);
+    expect(screen.getByRole("button", { name: "更新余额" })).toBeDisabled();
+    clickTrusted(screen.getByRole("button", { name: "重新读取账本" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "更新余额" })).toBeEnabled());
+    expect(mock.calls.filter((c) => c.url.includes("calibrate"))).toHaveLength(1);
+  });
+
   it("合法下调展示不可调回提示；成功后 POST 美元与 RFC3339 到期，弹窗关闭并刷新", async () => {
     const updated = grantPayload();
     updated.snapshot = {
@@ -181,13 +228,15 @@ describe("更新余额弹窗（#710 T1）", () => {
     });
     const call = mock.calls.find((c) => c.url.includes("calibrate"))!;
     const body = JSON.parse(call.init!.body as string);
+    expect(body.budgetPercent).toBe(90);
+    expect(body.previousObserved).toBe(grantPayload().snapshot!.Observed);
     expect(body.remaining).toBe("22.0");
     expect(new Date(body.expires).getTime()).toBeGreaterThan(Date.now());
-    expect(Object.keys(body).sort()).toEqual(["expires", "remaining"]);
+    expect(Object.keys(body).sort()).toEqual(["budgetPercent", "expires", "previousObserved", "remaining"]);
     // 刷新后显示新余额，并给出成功反馈
     expect(screen.getByText("$22.00")).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", {name: "更新余额"})));
-    expect(screen.getByText(/余额已记录，累计用量保持不变/)).toBeTruthy();
+    expect(screen.getByText(/预算已保存，已用金额和预留继续计入/)).toBeTruthy();
   });
 
   it("保存头携带管理口令；请求头 JSON；成功后不附带任何授权或停用请求", async () => {

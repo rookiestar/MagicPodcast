@@ -7,8 +7,9 @@ import (
 	"strings"
 )
 
-const TrialLimit = 3 * Dollar
-const TrialGuard = 24*60*60 + 150 // include the entire request timeout
+const DefaultBudgetPercent int64 = 99
+const MaxGrant = 100000000 * Dollar // same bound as the manual balance field
+const TrialGuard = 24*60*60 + 150   // include the entire request timeout
 
 func (l Ledger) Trial(ctx context.Context) (Grant, error) {
 	var g Grant
@@ -42,8 +43,8 @@ func (l Ledger) ApprovedProfiles(ctx context.Context, g Grant) ([]string, error)
 
 // Approval is separate from calibration and bound to the exact observation
 // reviewed by the operator, the project credentials and this grant only.
-func (l Ledger) Approve(ctx context.Context, observed int64, profiles ...string) error {
-	if len(profiles) == 0 || len(profiles) > len(trialProfiles) {
+func (l Ledger) Approve(ctx context.Context, observed, confirmedCeiling int64, profiles ...string) error {
+	if confirmedCeiling <= 0 || len(profiles) == 0 || len(profiles) > len(trialProfiles) {
 		return ErrDenied
 	}
 	for i, key := range profiles {
@@ -51,7 +52,7 @@ func (l Ledger) Approve(ctx context.Context, observed int64, profiles ...string)
 			return ErrDenied
 		}
 	}
-	return l.approve(ctx, observed, profiles)
+	return l.approve(ctx, observed, confirmedCeiling, profiles)
 }
 
 // ApproveProbes binds a new manual observation to the isolated pilot router.
@@ -61,13 +62,13 @@ func (l Ledger) ApproveProbes(ctx context.Context, observed int64) (Ledger, erro
 		return Ledger{}, ErrDenied
 	}
 	l.TrialKey = "probe/" + l.TrialKey
-	if err := l.approve(ctx, observed, nil); err != nil {
+	if err := l.approve(ctx, observed, 0, nil); err != nil {
 		return Ledger{}, err
 	}
 	return l, nil
 }
 
-func (l Ledger) approve(ctx context.Context, observed int64, profiles []string) error {
+func (l Ledger) approve(ctx context.Context, observed, confirmedCeiling int64, profiles []string) error {
 	if l.TrialKey == "" || observed <= 0 {
 		return ErrDenied
 	}
@@ -103,7 +104,7 @@ func (l Ledger) approve(ctx context.Context, observed int64, profiles []string) 
 		if e != nil {
 			return e
 		}
-		if s == nil || s.Available <= 0 || s.PilotUsed >= TrialLimit || s.Pending > 0 || s.Held > 0 || s.Frozen {
+		if s == nil || s.Available <= 0 || s.Frozen || (len(profiles) > 0 && s.Ceiling != confirmedCeiling) {
 			return ErrDenied
 		}
 		return nil

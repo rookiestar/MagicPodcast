@@ -26,7 +26,6 @@ test("Management manual calibration → Go → project ledger", async (t) => {
   );
   t.after(() => proc.kill());
   const browser = await chromium.launch({
-    channel: "chromium",
     args: ["--proxy-server=http://127.0.0.1:1"],
   });
   t.after(() => browser.close());
@@ -36,6 +35,23 @@ test("Management manual calibration → Go → project ledger", async (t) => {
   const port = process.env.MP_ADMIN_TEST_PORT || "3000";
   assert.match(port, /^[1-9]\d{2,4}$/);
   const base = "http://localhost:" + port;
+  // Wait for the isolated database migrations before the first Copilot request.
+  // Verify the frontend points at this harness, using its one-time test token.
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    assert.equal(proc.exitCode, null, "grant harness stopped during startup");
+    const response = await fetch(base + "/api/v1/admin/grant", {
+      headers: { "X-MagicPodcast-Admin": secret },
+      redirect: "error",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (response.ok) {
+      assert.equal((await response.json()).snapshot, null);
+      break;
+    }
+    assert.ok(response.status >= 500 && Date.now() < deadline, "test ledger unavailable");
+    await pause(100);
+  }
   await page.route("**/*", (route) => {
     const url = route.request().url();
     if (url.startsWith(base + "/api/v1/admin/grant")) {
@@ -130,22 +146,22 @@ test("Management manual calibration → Go → project ledger", async (t) => {
     waitUntil: "networkidle",
   });
   assert.equal(proc.exitCode, null);
-  await page.getByRole("link", { name: "管理" }).click();
+  await page.getByRole("link", { name: "管理", exact: true }).click();
   const tabs = page.getByRole("navigation", { name: "管理分区" });
-  const key = page.getByLabel("MagicPodcast 管理口令");
-  const read = page.getByRole("button", { name: "查看账本" });
-  const calibrate = page.getByRole("button", { name: "手动校准" });
+  const key = page.getByLabel("管理口令");
+  const read = page.getByRole("button", { name: "查看用量" });
+  const calibrate = page.getByRole("button", { name: /^(登记余额|更新余额)$/ });
   const status = page.locator("main [role=status]");
   const waitFor = async (s) => {
     try {
       await status.filter({ hasText: s }).waitFor();
     } catch {
-      throw Error("Expected " + s + " received " + (await status.innerText()));
+      throw Error("Expected " + s + " received " + (await status.allTextContents()));
     }
   };
   for (const width of [1280, 375, 320]) {
     await page.setViewportSize({ width, height: 830 });
-    for (const label of ["导入", "工作流", "OpenAI 赠额"]) {
+    for (const label of ["导入", "工作流", "AI 用量与额度"]) {
       await tabs.getByRole("link", { name: label }).click();
       await tabs
         .locator('[aria-current="page"]')
@@ -168,12 +184,15 @@ test("Management manual calibration → Go → project ledger", async (t) => {
   await waitFor("口令无效");
   await key.fill(secret);
   await read.click();
-  await waitFor("尚无校准");
-  const amount = page.getByLabel("剩余额度（美元）");
+  await calibrate.waitFor();
+  const amount = page.getByLabel(/剩余额度（美元/);
   const expiry = page.getByLabel(/到期时间（/);
-  const save = page.getByRole("button", { name: "保存校准" });
+  const save = page.getByRole("button", { name: "保存记录" });
   await calibrate.click();
+  const percent = page.getByLabel(/本期可用比例/);
+  assert.equal(await percent.inputValue(), "99");
   await amount.fill("29");
+  await page.getByRole("dialog").getByText(/支出上限.*28\.71/).waitFor();
   await expiry.fill("2099-01-01T00:00:00");
   assert.equal(
     await page.evaluate(() => document.documentElement.scrollWidth),
@@ -186,19 +205,18 @@ test("Management manual calibration → Go → project ledger", async (t) => {
     });
   assert.equal(posts.length, 0);
   await save.click();
-  await waitFor("手填记录已保存");
-  await page.getByText("手动填写 · 未经官方核验").waitFor();
+  await waitFor("预算已保存");
+  await page.getByText("手动记录").waitFor();
   await calibrate.click();
   assert.ok(await expiry.isDisabled());
   await amount.fill("29");
   await save.click();
-  await waitFor("手填记录已保存");
+  await waitFor("预算已保存");
   await page.reload({ waitUntil: "networkidle" });
   assert.equal(await key.inputValue(), "");
   await key.fill(secret);
   await read.click();
-  await waitFor("已读取项目账本");
-  await page.getByText("$29.00", { exact: true }).waitFor();
+  await page.getByText(/^\$29\.00/).waitFor();
   for (const width of [1280, 375, 320]) {
     await page.setViewportSize({ width, height: 930 });
     await pause(200);
@@ -212,11 +230,14 @@ test("Management manual calibration → Go → project ledger", async (t) => {
         mask: [key],
       });
   }
-  const enable = page.getByRole("button", { name: "启用 $3 试点" });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await button("启用 API").click();
+  const dialog = page.getByRole("dialog");
+  const enable = page.getByRole("button", { name: "确认启用 API" });
   assert.ok(await enable.isDisabled());
-  const checks = page.getByRole("checkbox");
+  const checks = dialog.getByRole("checkbox");
   assert.equal(await checks.count(), 13);
-  for (const check of (await checks.all()).slice(0, 5)) await check.check();
+  for (const check of (await checks.all()).slice(-5)) await check.check();
   assert.ok(await enable.isDisabled());
   const fastProfile = page.getByLabel("快速 Fast");
   assert.ok(await fastProfile.isDisabled());
@@ -228,39 +249,60 @@ test("Management manual calibration → Go → project ledger", async (t) => {
   await page.getByLabel("人物识别 标准").check();
   await enable.click();
   await waitFor("已启用本期试点");
-  await page.getByText("本期已选组合 · 人物识别 标准").waitFor();
-  await page.getByText("API 优先 · 订阅兜底").waitFor();
-  await page.getByText("各入口累计用量与限制").click();
-  await page.getByRole("button", { name: "单集助手限制为仅订阅" }).click();
-  const restricted = page.getByRole("button", {
-    name: "单集助手已限制为仅订阅",
-  });
+  const active = page.getByText(/^额度不足或临近到期/);
+  await active.waitFor();
+  await page.getByText("高级设置").click();
+  await page.locator("details").getByText("人物识别 标准", { exact: true }).waitFor();
+  await calibrate.click();
+  await percent.fill("0");
+  await save.click();
+  await page.getByText(/本期预算为零/).waitFor();
+  await calibrate.click();
+  await percent.fill("99");
+  if (process.env.MP_ADMIN_SHOTS)
+    await page.screenshot({ path: process.env.MP_ADMIN_SHOTS + "/confirm-320.png" });
+  await save.click();
+  assert.equal(posts.length, 4);
+  await dialog.getByRole("checkbox", { name: /已核对项目和密钥/ }).check();
+  await save.click();
+  await active.waitFor();
+  assert.equal(JSON.parse(posts.at(-1)).confirmedCeiling, 28710000);
+  const episode = page.getByRole("button", { name: /单集助手/});
+  await episode.click();
+  await button("限制为仅订阅").click();
+  await button("确认限制").click();
+  const restricted = page.getByText(/1 项功能已限制为仅订阅/);
   await restricted.waitFor();
-  assert.ok(await restricted.isDisabled());
-  assert.ok(
-    await page
-      .getByRole("button", { name: "跨集人物问答限制为仅订阅" })
-      .isEnabled(),
-  );
-  const stop = page.getByRole("button", { name: "紧急停用 API" });
-  await stop.click();
-  await page.getByText("API 已紧急停用").waitFor();
+  await episode.click();
+  await dialog.getByText(/此功能已限制/).waitFor();
+  assert.equal(await button("限制为仅订阅").count(), 0);
+  await button("关闭").click();
+  await page.getByRole("button", { name: /跨集人物问答/ }).click();
+  assert.ok(await button("限制为仅订阅").isEnabled());
+  await button("关闭").click();
+  const advanced = page.locator("details").filter({ hasText: "高级设置" });
+  await advanced.getByRole("button", { name: /紧急停用/ }).click();
+  await button("确认停用").click();
+  const stopped = page.getByRole("alert").filter({ hasText: "API 已紧急停用" });
+  await stopped.waitFor();
   await page.reload({ waitUntil: "networkidle" });
   await key.fill(secret);
   await read.click();
-  await page.getByText("API 已紧急停用").waitFor();
-  await page.getByText("各入口累计用量与限制").click();
+  await stopped.waitFor();
+  await page.getByText("高级设置").click();
   await restricted.waitFor();
   await calibrate.click();
   await amount.fill("30");
   await save.click();
-  await waitFor("不能增加");
+  await dialog.getByRole("alert").filter({ hasText: "不能增加" }).waitFor();
+  await percent.fill("90");
   await amount.fill("12");
+  await page.getByRole("dialog").getByText(/^支出上限.*26\.10/).waitFor();
   await save.click();
-  await waitFor("手填记录已保存");
-  await page.getByText("$10.00", { exact: true }).waitFor();
-  await page.getByText("API 已紧急停用").waitFor();
-  assert.equal(posts.length, 7);
+  await waitFor("预算已保存");
+  await page.getByText(/^\$12\.00/).waitFor();
+  await stopped.waitFor();
+  assert.equal(posts.length, 8);
   // Fixture responses exercise presentation only. The preceding checks used the real handler.
   let state;
   await page.route(base + "/api/v1/admin/grant", (route) =>
@@ -269,12 +311,20 @@ test("Management manual calibration → Go → project ledger", async (t) => {
   for (const width of [1280, 375, 320]) {
     await page.setViewportSize({ width, height: 900 });
     state = { status: 503, json: { error: "unconfigured" } };
-    await read.click();
+    const reloadLedger = async () => {
+      await page.reload({ waitUntil: "networkidle" });
+      await key.fill(secret);
+      await read.click();
+    };
+    await reloadLedger();
     await waitFor("尚未配置");
     const snap = {
       Observed: Date.now(),
-      Expires: Date.now() + 600000,
+      Expires: Date.now() + 7 * 86400000,
+      Manual: true,
       Remaining: 29000000,
+      Initial: 30000000,
+      BudgetPercent: 90,
       Ceiling: 27000000,
       Available: 500000,
       Pending: 500000,
@@ -285,6 +335,7 @@ test("Management manual calibration → Go → project ledger", async (t) => {
     };
     state = {
       json: {
+        configured: true,
         snapshot: snap,
         entries: [
           {
@@ -318,17 +369,15 @@ test("Management manual calibration → Go → project ledger", async (t) => {
     };
     await read.click();
     await page.getByText(/预算占用已达/).waitFor();
-    if (
-      !(await page
-        .locator("details")
-        .first()
-        .evaluate((el) => el.open))
-    )
-      await page.getByText("各入口累计用量与限制").click();
-    await page.getByText(/均衡 · API · 请求 Fast · 实际标准/).waitFor();
-    await page.getByText(/均衡 · 订阅 · 请求 Fast · 实际未知/).waitFor();
-    await page.getByText(/待核账费用继续/).waitFor();
-    await page.getByText("$0.50", { exact: true }).waitFor();
+    await button("启用 API").click();
+    await dialog.getByText(/已预留，仍可用 \$0\.50/).waitFor();
+    await button("取消").click();
+    await episode.click();
+    await page.getByText("档位与速度明细").click();
+    await dialog.getByText(/均衡 · API · 请求 Fast · 实际 标准/).waitFor();
+    await dialog.getByText(/均衡 · 订阅 · 请求 Fast · 实际 未知/).waitFor();
+    await button("关闭").click();
+    await page.getByText(/待核账预留/).first().waitFor();
     state = {
       json: {
         snapshot: {
@@ -339,9 +388,9 @@ test("Management manual calibration → Go → project ledger", async (t) => {
         },
       },
     };
-    await read.click();
-    await page.getByText(/赠额已到期/).waitFor();
-    await page.getByText("$0.00", { exact: true }).waitFor();
+    await reloadLedger();
+    await page.getByRole("alert").filter({ hasText: "赠额已到期" }).waitFor();
+    assert.equal(await button("启用 API").count(), 0);
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth),
       width,

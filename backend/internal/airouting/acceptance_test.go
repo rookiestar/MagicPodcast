@@ -51,13 +51,13 @@ func TestAcceptanceManualRenew(t *testing.T) {
 		}
 		snap, e := l.Latest(ctx)
 		require.NoError(t, e)
-		require.EqualValues(t, []int64{27, 27, 10}[j]*aibudget.Dollar, snap.Available)
+		require.EqualValues(t, []int64{28710000, 99000000, 11880000}[j], snap.Available)
 		grant, e := l.Trial(ctx)
 		require.NoError(t, e)
 		require.Empty(t, grant.TrialKey)
 		require.False(t, grant.Verified)
-		require.ErrorIs(t, l.Approve(ctx, o.Observed-1, "quick"), aibudget.ErrDenied)
-		require.NoError(t, l.Approve(ctx, o.Observed, "quick"))
+		require.ErrorIs(t, l.Approve(ctx, o.Observed-1, snap.Ceiling, "quick"), aibudget.ErrDenied)
+		require.NoError(t, l.Approve(ctx, o.Observed, snap.Ceiling, "quick"))
 		now = now.Add(73 * time.Hour)
 	}
 	var n int64

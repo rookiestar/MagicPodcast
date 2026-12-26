@@ -70,6 +70,8 @@ export type Snapshot = {
   Observed: number;
   Expires: number;
   Remaining: number;
+  Initial: number;
+  BudgetPercent: number;
   Ceiling: number;
   Available: number;
   Pending: number;
@@ -84,7 +86,8 @@ export type Snapshot = {
   Stale: boolean;
 };
 
-export const TRIAL_LIMIT = 3000000;
+export const defaultPercent = "99";
+export const validPercent = (value: string) => /^(100|[1-9]?[0-9])$/.test(value);
 
 export const date = (ms: number) =>
   new Date(ms).toLocaleString("zh-CN", {
@@ -135,7 +138,7 @@ export const listCost = (value: number) =>
 export const checks = {
   Exclusive: "已核对赠额组织和专用项目，赠额没有其他使用方",
   NoPaid: "已关闭自动充值，无购买余额或其他付费结算途径",
-  Limits: "项目与密钥均已设置 $3 强制限额（仅提醒无效）",
+  Limits: "已核对项目与密钥的强制限额，确认与本期预算匹配（仅提醒无效）",
   PlanOnly: "Codex 仅使用订阅额度，未开启额外付费",
   AcceptRisk: "接受限额生效延迟可能产生的额外费用，允许上述入口使用 API",
 };

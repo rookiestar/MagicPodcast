@@ -184,7 +184,7 @@ func TestExportAndRefreshSanitizesAndDoesNotSwitchActiveProfile(t *testing.T) {
 		)`)
 	require.NoError(t, err)
 	_, err = sourceDB.Exec(`
- INSERT INTO ai_grants VALUES ('g','org-private','proj_private',1,100,100,50,0,'TOP-SECRET-APPROVAL',0);
+ INSERT INTO ai_grants VALUES ('g','org-private','proj_private',1,100,100,50,0,'TOP-SECRET-APPROVAL',0,99);
  INSERT INTO ai_grant_snapshots VALUES (1,'g',1000,100,0,0);
  INSERT INTO ai_attempts(id,grant_id,step,model,fast,pilot,price_version,reserved,created,state) VALUES ('a','g','s','m',0,1,'p',2,1,'sent');
  INSERT INTO ai_routes(step,org,project,entry,profile,fast,created) VALUES ('s','org-private','proj_private','episode','quick',0,1);

@@ -13,7 +13,7 @@ import {
 } from "../testing";
 
 // 启用 API（#713 T3）：与登记分开的独立弹窗。五项风险确认、已验证档位
-// 先标准后 Fast、费用未决阻断、启用后不可追加。
+// 先标准后 Fast、待核账仅预留对应金额、启用后不可追加。
 vi.mock("@/components/layout/PageLayout", () => ({
   default: ({ rootClassName, toolbar, children }: any) => (
     <div className={rootClassName}>
@@ -78,7 +78,7 @@ const pilotOff = () =>
 const RISK_LABELS = [
   /赠额没有其他使用方/,
   /无购买余额/,
-  /\$3 强制限额/,
+  /强制限额/,
   /仅使用订阅额度/,
   /接受限额生效延迟/,
 ];
@@ -117,7 +117,7 @@ describe("启用 API（#713 T3）", () => {
     await openWith(pilotOff());
     await openEnable();
     const enable = screen.getByRole("button", {
-      name: /启用 \$3 试用/,
+      name: /确认启用 API/,
     }) as HTMLButtonElement;
     expect(enable.disabled).toBe(true);
     for (const label of RISK_LABELS) {
@@ -150,20 +150,28 @@ describe("启用 API（#713 T3）", () => {
     ).toBe(true);
   });
 
-  it("费用未决期间阻断并说明原因；警示条不提供启用按钮", async () => {
+  it("待核账和在途仅占用预留，预算充足时可启用", async () => {
     const pending = pilotOff();
     pending.snapshot = { ...pending.snapshot!, Pending: 400000 };
     await openWith(pending);
-    // 待核账警示优先，无启用按钮
-    expect(screen.getByText(/费用待核账，已计入占用，请勿重复提交/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^启用 API$/ })).toBeNull();
+    // 保留提醒，同时提供启用入口
+    expect(screen.getByText(/待核账预留 .*已计入预算占用/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^启用 API$/ })).toBeTruthy();
+    await openEnable();
+    confirmAllAndPick();
+    expect((screen.getByRole("button",{name:"确认启用 API"}) as HTMLButtonElement).disabled).toBe(false);
     cleanup();
-    // 在途预留同样阻断
+    const empty = pilotOff();
+    empty.snapshot = { ...empty.snapshot!, Pending: 22500000, Available: 0 };
+    await openWith(empty);
+    expect(screen.queryByRole("button", {name: /^启用 API$/})).toBeNull();
+    cleanup();
+    // 在途预留也只占用对应金额
     const held = pilotOff();
     held.snapshot = { ...held.snapshot!, Held: 120000 };
     await openWith(held);
     expect(screen.getByText(/在途预留 \$0.12 尚未结算/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^启用 API$/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^启用 API$/ })).toBeTruthy();
   });
 
   it("启用请求携带五项确认、所选档位与核对时点；拒绝时弹窗保留并内联说明", async () => {
@@ -183,7 +191,7 @@ describe("启用 API（#713 T3）", () => {
     });
     await openEnable();
     confirmAllAndPick();
-    clickTrusted(screen.getByRole("button", { name: /启用 \$3 试用/ }));
+    clickTrusted(screen.getByRole("button", { name: /确认启用 API/ }));
     await waitFor(() => {
       const call = mock.calls.find((c) => c.url.includes("/approve"));
       expect(call).toBeTruthy();
@@ -195,6 +203,7 @@ describe("启用 API（#713 T3）", () => {
       expect(body.AcceptRisk).toBe(true);
       expect(body.Profiles).toEqual(["identity"]);
       expect(body.Observed).toBe(payload.snapshot!.Observed);
+      expect(body.ConfirmedCeiling).toBe(payload.snapshot!.Ceiling);
     });
     // 弹窗保留，错误内联呈现
     expect(screen.getByRole("dialog", { name: /启用本期 API 试点/ })).toBeTruthy();
@@ -229,7 +238,7 @@ describe("启用 API（#713 T3）", () => {
     });
     await openEnable();
     confirmAllAndPick("人物识别 标准");
-    clickTrusted(screen.getByRole("button", { name: /启用 \$3 试用/ }));
+    clickTrusted(screen.getByRole("button", { name: /确认启用 API/ }));
     await waitFor(() => {
       expect(screen.getByText("已启用本期试点。")).toBeTruthy();
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "更新余额" }));

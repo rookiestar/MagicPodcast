@@ -5,14 +5,13 @@ import { useEffect, useRef, useState } from "react";
 import { IconAdjustmentsHorizontal } from "@tabler/icons-react";
 import styles from "./page.module.css";
 import {
-  TRIAL_LIMIT,
   optionName,
   usd,
   type Snapshot,
 } from "./model";
 import { AlertTriangleIcon, ChevronIcon } from "./GrantIcons";
 
-// 高级设置（#713 T3）：默认折叠。费用明细（试用累计占用与上限、
+// 高级设置（#713 T3）：默认折叠。费用明细（本期比例与上限、
 // 已结算/待核账/处理中、预算估算）、本期已启用的档位与紧急停用。
 // 收起时关键警示仍在总览上方与状态行呈现。
 export default function AdvancedSettings({
@@ -54,8 +53,6 @@ export default function AdvancedSettings({
   const held = grant.Held;
   const pending = grant.Pending;
   const settled = grant.Settled;
-  // 预算估算剩余：与服务端一致地展示占用与上限的关系，仅作核对参考。
-  const remaining = Math.max(0, TRIAL_LIMIT - grant.PilotUsed);
 
   return (
     <details className={styles.advanced}>
@@ -69,16 +66,14 @@ export default function AdvancedSettings({
         <div className={styles.advancedRow}>
           <b>费用明细</b>
           <p className={styles.advancedLine}>
-            累计试用占用 {usd(grant.PilotUsed)} / {usd(TRIAL_LIMIT)} ·
-            换期不重置 · 距当前上限还剩 {usd(remaining)}
+            本期可用比例 {grant.BudgetPercent}% · 支出上限 {usd(grant.Ceiling)} · 预算剩余 {usd(grant.Available)}
           </p>
           <p className={styles.advancedLine}>
             本期已结算 {usd(settled)}　·　待核账 {usd(pending)}　·　处理中{" "}
             {usd(held)}
           </p>
           <p className={styles.advancedNote}>
-            项目预算估算剩余 {usd(grant.Available)}，另受累计上限和启用状态限制。
-            {grant.PilotUsed > TRIAL_LIMIT && "历史累计占用超过当前上限，已停止新增 API 支出。待核账金额不代表实际扣费。"}
+            {pending + held > 0 ? "待核账和在途费用已预留，结算后按实际费用更新。" : "通过「更新余额」调整比例，已结算金额继续计入。"}
           </p>
         </div>
         <div className={styles.advancedRow}>

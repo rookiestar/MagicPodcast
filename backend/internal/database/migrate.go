@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion = 53
+const CurrentSchemaVersion = 54
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -697,6 +697,24 @@ func migrationRegistry() []Migration {
 				return addColumnIfMissing(db, &models.Job{}, "timing", "TEXT")
 			},
 			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{{Operation: SchemaChangeAddColumn, Table: "jobs", Object: "timing"}}}},
+		{
+			Version: 54, Name: "grant-budget-percent",
+			Description: "Bind API spending to a configurable share of the initial grant.",
+			Apply: func(db *gorm.DB) error {
+				if !db.Migrator().HasTable("ai_grants") {
+					return nil
+				}
+				if err := db.Exec("ALTER TABLE ai_grants ADD COLUMN budget_percent INTEGER NOT NULL DEFAULT 99 CHECK(budget_percent BETWEEN 0 AND 100)").Error; err != nil {
+					return err
+				}
+				// An existing approval covered the old trial limits. Require fresh consent.
+				return db.Exec("UPDATE ai_grants SET ceiling=remaining*99/100, trial_key='' WHERE verified=0").Error
+			},
+			Contract: MigrationContract{
+				SchemaChanges: []SchemaChangeRule{{Operation: SchemaChangeAddColumn, Table: "ai_grants", Object: "budget_percent"}},
+				DataChanges: []DataChangeRule{{Operation: DataChangeNormalize, Table: "ai_grants", Columns: []string{"ceiling", "trial_key"}, MaxRows: 100000,
+					Condition: DataChangeCondition{Type: DataConditionAny}}},
+			}},
 	}
 }
 

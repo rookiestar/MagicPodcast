@@ -71,7 +71,7 @@ func TestSeparateIdentityPreparationsForSameSource(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
 	require.NoError(t, l.Calibrate(ctx, aibudget.Observation{Manual: true, Org: l.Org, Batch: "test", Remaining: 29e6, Observed: now.UnixMilli(), Expires: now.Add(72 * time.Hour).UnixMilli()}, now, 0))
-	require.NoError(t, l.Approve(ctx, now.UnixMilli(), "identity"))
+	require.NoError(t, l.Approve(ctx, now.UnixMilli(), 28710000, "identity"))
 	require.NoError(t, l.OnlySubscription(ctx, "identity"))
 	src := EpisodeSources{EpisodeID: 1, SourceVersion: "same", ShowNotes: "本集主播林言。", Segments: []Segment{{Order: 1, SpeakerLabel: "A", Text: "我是林言。"}}}
 	for range 2 {

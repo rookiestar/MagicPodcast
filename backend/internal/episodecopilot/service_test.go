@@ -813,15 +813,15 @@ func TestPreviousTurnIsUsedOnlyInToolFreeAnswer(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidQuestion)
 }
 
-func TestInterruptedAnswerRetryRequiresVisibleBody(t *testing.T) {
+func TestPendingChargeNeverOffersRetry(t *testing.T) {
 	code, message, retry := classifyAnswerError(airouting.ErrPending, false)
 	require.Equal(t, "channel_unavailable", code)
 	require.Contains(t, message, "请勿重复提交")
 	require.False(t, retry)
 	code, message, retry = classifyAnswerError(airouting.ErrPending, true)
 	require.Equal(t, "answer_interrupted", code)
-	require.Contains(t, message, "另计费用")
-	require.True(t, retry)
+	require.Contains(t, message, "请勿重复提交")
+	require.False(t, retry)
 }
 
 // A local check that found no complete quote leaves research in charge.

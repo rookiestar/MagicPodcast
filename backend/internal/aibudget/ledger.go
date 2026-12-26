@@ -22,15 +22,21 @@ type Ledger struct {
 	Now          func() time.Time
 }
 type Grant struct {
+	BudgetPercent                         int64
 	TrialKey                              string `json:"-"`
 	ID, Org, Project                      string
 	Observed, Expires, Remaining, Ceiling int64
 	Verified, Frozen                      bool
 }
 type Balance struct {
+	Initial                                                           int64
 	Expires                                                           int64
 	Ceiling, Settled, Pending, Held, Adjustment, PilotUsed, Available int64
 	Warning, Frozen, Overcommitted                                    bool
+}
+
+func (b Balance) committed() int64 {
+	return b.Settled + b.Held + b.Pending + b.Adjustment
 }
 
 func (l Ledger) now() int64 {
@@ -43,19 +49,22 @@ func (l Ledger) now() int64 {
 // Activate only an independently verified grant. Retrying a snapshot cannot
 // reset spend or extend its expiry. Reductions are audited adjustments.
 func (l Ledger) Activate(ctx context.Context, g Grant) error {
+	// This entry point accepts a verified absolute ceiling, independent of the manual form.
+	if g.Remaining > 0 && g.Remaining <= MaxGrant && g.Ceiling >= 0 && g.Ceiling <= g.Remaining {
+		g.BudgetPercent = g.Ceiling * 100 / g.Remaining
+	}
 	return l.activate(ctx, g, false)
 }
 func (l Ledger) activate(ctx context.Context, g Grant, manual bool) error {
 	now := l.now()
 	if g.ID == "" || g.Org == "" || g.Project == "" || g.Org != l.Org || g.Project != l.Project || g.Verified == manual || g.Frozen ||
-		g.Observed <= 0 || g.Observed > now || g.Expires <= now || g.Remaining < 0 || g.Ceiling < 0 || g.Ceiling > 27*Dollar ||
-		g.Ceiling > max(int64(0), g.Remaining-2*Dollar) {
+		g.Observed <= 0 || g.Observed > now || g.Expires <= now || g.Remaining < 0 || g.Ceiling < 0 || g.Ceiling > g.Remaining || g.Remaining > MaxGrant || g.BudgetPercent < 0 || g.BudgetPercent > 100 {
 		return ErrDenied
 	}
 	return l.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Exec(`INSERT INTO ai_grants(id,org,project,observed,expires,remaining,ceiling,verified)
- SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM ai_grants WHERE expires>? AND id<>?)
- ON CONFLICT(id) DO NOTHING`, g.ID, g.Org, g.Project, g.Observed, g.Expires, g.Remaining, g.Ceiling, g.Verified, now, g.ID)
+		result := tx.Exec(`INSERT INTO ai_grants(id,org,project,observed,expires,remaining,ceiling,verified,budget_percent)
+ SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM ai_grants WHERE expires>? AND id<>?)
+ ON CONFLICT(id) DO NOTHING`, g.ID, g.Org, g.Project, g.Observed, g.Expires, g.Remaining, g.Ceiling, g.Verified, g.BudgetPercent, now, g.ID)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -88,16 +97,15 @@ func (l Ledger) balance(tx *gorm.DB, id string) (Balance, error) {
 }
 func (l Ledger) preview(tx *gorm.DB, id string, manual bool) (Balance, error) {
 	var b Balance
-	// A single snapshot includes old unresolved requests that can still land
-	// after renewal. Pilot spending is lifetime, not per grant or API key.
-	r := tx.Raw(`SELECT g.ceiling,g.expires,
+	// Old holds can still settle after renewal. Settled costs are per grant.
+	r := tx.Raw(`SELECT g.ceiling,g.expires,g.remaining AS initial,
  EXISTS(SELECT 1 FROM ai_grants WHERE frozen=1) frozen,
  COALESCE((SELECT SUM(cost) FROM ai_attempts WHERE grant_id=g.id AND state='settled'),0) settled,
  COALESCE((SELECT SUM(delta) FROM ai_adjustments WHERE grant_id=g.id),0) adjustment,
  COALESCE((SELECT SUM(reserved) FROM ai_attempts WHERE state IN ('reserved','sent')),0) held,
  COALESCE((SELECT SUM(reserved) FROM ai_attempts WHERE state='unknown'),0) pending,
  COALESCE((SELECT SUM(CASE WHEN state='settled' THEN cost ELSE reserved END)
- FROM ai_attempts WHERE pilot=1 AND state!='released'),0) pilot_used
+ FROM ai_attempts WHERE grant_id=g.id AND pilot=1 AND state!='released'),0) pilot_used
  FROM ai_grants g WHERE id=? AND org=? AND project=? AND verified=? AND expires>?`, id, l.Org, l.Project, !manual, l.now()).Scan(&b)
 	if r.Error != nil {
 		return b, r.Error
@@ -105,9 +113,9 @@ func (l Ledger) preview(tx *gorm.DB, id string, manual bool) (Balance, error) {
 	if r.RowsAffected != 1 {
 		return b, ErrDenied
 	}
-	spent := b.Settled + b.Held + b.Pending + b.Adjustment
+	spent := b.committed()
 	b.Overcommitted = spent > b.Ceiling
-	b.Warning = spent*5 >= b.Ceiling*4
+	b.Warning = b.Ceiling > 0 && spent*5 >= b.Ceiling*4
 	if !b.Frozen {
 		b.Available = max(int64(0), b.Ceiling-spent)
 		var snapshot struct{ Observed, LimitAmount int64 }
@@ -118,7 +126,7 @@ func (l Ledger) preview(tx *gorm.DB, id string, manual bool) (Balance, error) {
 			return b, q.Error
 		}
 		if q.RowsAffected > 0 {
-			room := snapshot.LimitAmount - 2*Dollar - b.Settled - b.Held - b.Pending
+			room := snapshot.LimitAmount - (b.Initial - b.Ceiling) - b.Settled - b.Held - b.Pending
 			b.Overcommitted = b.Overcommitted || room < 0
 			b.Available = min(b.Available, max(int64(0), room))
 			if manual && b.Expires <= l.now()+TrialGuard || !manual && l.now()-snapshot.Observed/1000 > 43200 || l.now() < snapshot.Observed/1000 {
@@ -156,7 +164,8 @@ func (l Ledger) Reserve(ctx context.Context, r Request) error {
 		if b.Frozen {
 			return ErrFrozen
 		}
-		if r.AllocationLimit < 0 || r.AllocationLimit > 0 && amount+b.Settled+b.Pending+b.Held+b.Adjustment > r.AllocationLimit || amount > b.Available || r.Pilot && amount+b.PilotUsed > TrialLimit {
+		// Available already accounts for pending attempts and all concurrent holds.
+		if amount > b.Available || r.AllocationLimit < 0 || (r.AllocationLimit > 0 && amount+b.committed() > r.AllocationLimit) {
 			return ErrDenied
 		}
 		ins := tx.Exec(`INSERT INTO ai_attempts(id,grant_id,step,model,fast,pilot,price_version,reserved,created,state)
@@ -295,7 +304,7 @@ func (l Ledger) Settle(ctx context.Context, id string, u Usage) error {
 
 // Adjust records additional consumption (positive) or corrections (negative).
 func (l Ledger) Adjust(ctx context.Context, grant, id, actor, reason string, delta int64) error {
-	if id == "" || actor == "" || reason == "" || delta == 0 || delta > 27*Dollar || delta < -27*Dollar {
+	if id == "" || actor == "" || reason == "" || delta == 0 || delta > MaxGrant || delta < -MaxGrant {
 		return ErrDenied
 	}
 	return l.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

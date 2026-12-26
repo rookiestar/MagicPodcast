@@ -9,7 +9,8 @@ import {
   type Snapshot,
   type Speed,
   type UsageRow,
-  TRIAL_LIMIT,
+  defaultPercent,
+  validPercent,
   amountValid,
   errors,
   names,
@@ -30,6 +31,7 @@ import {
 
 export default function AdminPage() {
   const [editing, setEditing] = useState(false);
+  const [percent, setPercent] = useState(defaultPercent);
   const [amount, setAmount] = useState("");
   const [expiry, setExpiry] = useState("");
   const [balanceError, setBalanceError] = useState("");
@@ -50,7 +52,8 @@ export default function AdminPage() {
   const [stopped, setStopped] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState("");
-  const [unknown, setUnknown] = useState(false);
+  const [reloadReason, setReloadReason] = useState<"unknown" | "changed" | null>(null);
+  const needsReload = reloadReason !== null;
   const [unverified, setUnverified] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [now, setNow] = useState(0);
@@ -125,7 +128,7 @@ export default function AdminPage() {
     setConfirmed({});
     setPilot(false);
     setStopped(false);
-    setUnknown(false);
+    setReloadReason(null);
     setUnverified(false);
     setStopError("");
     setGrant(null);
@@ -178,7 +181,7 @@ export default function AdminPage() {
       if (restoreVerifyRef.current) {
         // 挂起时有在途写请求：结果未知，核对前禁止再次提交。
         restoreVerifyRef.current = false;
-        setUnknown(true);
+        setReloadReason("unknown");
         setStatus("上一次操作的结果未知：请重新读取账本核对后再操作。");
       }
       return;
@@ -230,9 +233,9 @@ export default function AdminPage() {
     !unverified &&
     pilot &&
     !blocked &&
+    !needsReload &&
     !stopped &&
-    grant?.Available &&
-    grant.PilotUsed < TRIAL_LIMIT;
+    (grant?.Available ?? 0) > 0;
 
   async function stopAPI(entry?: keyof typeof names) {
     const localMode = adminBase !== "";
@@ -286,8 +289,8 @@ export default function AdminPage() {
     }
   }
 
-  async function request(calibrate: boolean, approve = false) {
-    if (active.current || (unknown && (calibrate || approve))) return;
+  async function request(calibrate: boolean, approve = false, confirmedCeiling?: number) {
+    if (active.current || (needsReload && (calibrate || approve))) return;
     if (!adminBase && !passwordRef.current) {
       key.current?.focus();
       setStatus("请输入 MagicPodcast 管理口令。");
@@ -300,6 +303,10 @@ export default function AdminPage() {
     let body;
     if (calibrate) {
       const expires = new Date(expiry);
+      if (!validPercent(percent)) {
+        setBalanceError("请填写 0 到 100 之间的整数比例。");
+        return;
+      }
       if (!amountValid(amount) || !(expires.getTime() > Date.now())) {
         setBalanceError(errors.invalid);
         return;
@@ -315,6 +322,9 @@ export default function AdminPage() {
       }
       body = JSON.stringify({
         remaining: amount,
+        confirmedCeiling,
+        budgetPercent: Number(percent),
+        previousObserved: grant?.Observed ?? 0,
         expires: expires.toISOString(),
       });
     }
@@ -323,6 +333,7 @@ export default function AdminPage() {
         ...confirmed,
         Profiles: selected,
         Observed: grant?.Observed,
+        ConfirmedCeiling: grant?.Ceiling,
       });
     const controller = new AbortController();
     const gen = generation.current;
@@ -360,9 +371,14 @@ export default function AdminPage() {
       const data = await result.json();
       if (gen !== generation.current) return;
       if (!result.ok) {
+        if (calibrate && data.error === "budget_changed") {
+          setReloadReason("changed");
+          closeBalance();
+          return;
+        }
         if (calibrate && result.status >= 500) {
           // 结果未知：先重新读取账本，不自动重发保存。
-          setUnknown(true);
+          setReloadReason("unknown");
           closeBalance();
           return;
         }
@@ -385,7 +401,7 @@ export default function AdminPage() {
         }
         return;
       }
-      setUnknown(false);
+      setReloadReason(null);
       setPilot(!!data.pilot);
       setConfigured(!!data.configured);
       setConfirmed({});
@@ -412,7 +428,7 @@ export default function AdminPage() {
         approve
           ? "已启用本期试点。"
           : calibrate
-            ? "余额已记录，累计用量保持不变。保存不会自动启用 API。"
+            ? "预算已保存，已用金额和预留继续计入本期。"
             : data.snapshot
               ? ""
               : "",
@@ -428,7 +444,7 @@ export default function AdminPage() {
         return;
       }
       if (calibrate) {
-        setUnknown(true);
+        setReloadReason("unknown");
         closeBalance();
         return;
       }
@@ -447,8 +463,13 @@ export default function AdminPage() {
 
   // 打开登记/更新弹窗：无记录或已到期时录入新一期；本期不可改期。
   function openBalance() {
-    if (busy || unknown) return;
-    setAmount("");
+    if (busy || needsReload) return;
+    setAmount(
+      grant && !expired
+        ? (grant.Remaining / 1e6).toFixed(6).replace(/\.?0+$/, "")
+        : "",
+    );
+    setPercent(String(grant?.BudgetPercent ?? defaultPercent));
     const end = grant && !expired ? new Date(grant.Expires) : null;
     setExpiry(
       end
@@ -470,7 +491,7 @@ export default function AdminPage() {
   }
 
   const secondaryAlerts: Alert[] = [];
-  if (unverified && !unknown)
+  if (unverified && !needsReload)
     secondaryAlerts.push({
       tone: "warn",
       text: "上次保存未通过：本期内只能确认或下调余额，不能增加余额或更改到期时间。原账目已保留，请修正输入后重试。",
@@ -478,7 +499,7 @@ export default function AdminPage() {
   if (grant?.Pending)
     secondaryAlerts.push({
       tone: "warn",
-      text: `有 ${usd(grant.Pending)} 费用待核账，已计入占用，请勿重复提交。`,
+      text: `待核账预留 ${usd(grant.Pending)}，已计入预算占用。请勿重复提交原请求。`,
     });
   if (grant?.Held)
     secondaryAlerts.push({
@@ -501,20 +522,16 @@ export default function AdminPage() {
   if (expired) reasons.push("赠额已到期，已改用 Codex 订阅。");
   else if (cutoff) reasons.push("额度即将到期，已改用 Codex 订阅。");
   if (stale) reasons.push("上次核对已超过 12 小时，请更新余额。");
-  if (grant && grant.PilotUsed >= TRIAL_LIMIT)
-    reasons.push("已达到项目支出上限，改用 Codex 订阅。");
-  else if (grant && !grant.Available && !blocked)
-    reasons.push("扣除安全预留后项目预算不足，改用 Codex 订阅。");
+  if (grant && !grant.Available && !blocked)
+    reasons.push(grant.Ceiling === 0 ? "本期预算为零，使用 Codex 订阅。" : "本期预算已用完或已预留，改用 Codex 订阅。");
   if (loaded && !configured) reasons.push("服务端尚未就绪，请核对项目密钥与订阅服务。");
-  if (unknown) reasons.push("无法确认上次保存或读取的结果。请重新读取账本核对后再操作；不会自动重试。");
-  const enableEligible = !!grant && !pilot && !reasons.length && !unverified &&
-    !grant.Pending && !grant.Held;
+  if (reloadReason === "changed") reasons.push("预算或授权已变更，本次没有保存。请重新读取账本后再调整。");
+  if (reloadReason === "unknown") reasons.push("无法确认上次保存或读取的结果。请重新读取账本核对后再操作；不会自动重试。");
+  const enableEligible = !!grant && grant.Available > 0 && !pilot && !reasons.length && !unverified;
   if (!pilot && !unverified && !reasons.length) {
-    reasons.push(grant?.Pending || grant?.Held
-      ? "暂用 Codex 订阅，费用确认后才能启用 API。"
-      : "尚未启用 API，目前使用 Codex 订阅。");
+    reasons.push("尚未启用 API，目前使用 Codex 订阅。");
   }
-  const warning = reasons.length ? { text: reasons.join(" "), reread: unknown, enable: enableEligible } : null;
+  const warning = reasons.length ? { text: reasons.join(" "), reread: needsReload, enable: enableEligible } : null;
 
   const titleActions = loaded && !suspended ? (
     <div className={styles.titleActions}>
@@ -536,7 +553,7 @@ export default function AdminPage() {
           className="editorial-btn editorial-btn--primary"
           aria-haspopup="dialog"
           aria-expanded={editing}
-          disabled={!!busy || unknown}
+          disabled={!!busy || needsReload}
           onClick={(event) => {
             if (!event.isTrusted) return;
             openBalance();
@@ -583,7 +600,7 @@ export default function AdminPage() {
                 ref={balanceBtn}
                 type="button"
                 className="editorial-btn editorial-btn--primary"
-                disabled={!!busy || unknown}
+                disabled={!!busy || needsReload}
                 onClick={(event) => {
                   if (!event.isTrusted) return;
                   openBalance();
@@ -592,7 +609,7 @@ export default function AdminPage() {
                 登记余额
               </button>
             </div>
-            {unknown && (
+            {needsReload && (
               <div role="alert" className={styles.warnBar}>
                 <span>{warning?.text}</span>
                 <button
@@ -692,13 +709,16 @@ export default function AdminPage() {
         grant={grant}
         busy={busy}
         amount={amount}
+        pilot={pilot}
+        percent={percent}
+        onPercent={setPercent}
         expiry={expiry}
         error={balanceError}
         onAmount={setAmount}
         onExpiry={setExpiry}
         onClose={closeBalance}
-        onSubmit={() => {
-          void request(true);
+        onSubmit={(confirmedCeiling) => {
+          void request(true, false, confirmedCeiling);
         }}
       />
       {loaded && !suspended && grant && (
