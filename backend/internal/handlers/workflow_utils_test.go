@@ -16,6 +16,7 @@ import (
 	"magicpodcast/internal/feed"
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/scheduler"
+	"magicpodcast/internal/testconfig"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -43,7 +44,7 @@ func TestBatchRemainingMsForFinishedAndActiveJobs(t *testing.T) {
 }
 
 func TestValidateRulesConfigAcceptsMaxLLMGenerationBudget(t *testing.T) {
-	config.SetTestConfig(nil)
+	testconfig.Set(t, nil)
 	for _, maxTokens := range []int{0, config.MinLLMMaxTokensPerRequest, 4000, config.DefaultLLMMaxTokensPerRequest} {
 		err := validateRulesConfig(models.RulesConfig{
 			LLMEnabled:     true,
@@ -53,8 +54,7 @@ func TestValidateRulesConfigAcceptsMaxLLMGenerationBudget(t *testing.T) {
 		require.NoErrorf(t, err, "max_tokens=%d should be accepted", maxTokens)
 	}
 
-	config.SetTestConfig(&config.Config{LLM: config.LLMConfig{MaxTokensPerRequest: 8000}})
-	t.Cleanup(func() { config.SetTestConfig(nil) })
+	testconfig.Set(t, &config.Config{LLM: config.LLMConfig{MaxTokensPerRequest: 8000}})
 	err := validateRulesConfig(models.RulesConfig{
 		LLMEnabled:     true,
 		LLMMaxTokens:   8001,

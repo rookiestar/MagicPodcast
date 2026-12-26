@@ -13,12 +13,33 @@ import (
 	"magicpodcast/internal/feed"
 )
 
-func TestLoadAppliesRuntimeEnvOverrides(t *testing.T) {
+// 只隔离当前测试进程继承的应用配置。各用例仍通过 t.Setenv 验证真实的覆盖顺序。
+// Viper 会自动读取嵌套键，集合配置还会直接调用 os.LookupEnv。
+func TestMain(m *testing.M) {
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "MAGICPODCAST_") {
+			if err := os.Unsetenv(key); err != nil {
+				panic(err)
+			}
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func isolateConfig(t *testing.T) {
+	t.Helper()
+	previous := cfg
 	t.Cleanup(func() {
-		cfg = nil
+		cfg = previous
 		viper.Reset()
 	})
+	cfg = nil
 	viper.Reset()
+}
+
+func TestLoadAppliesRuntimeEnvOverrides(t *testing.T) {
+	isolateConfig(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv("MAGICPODCAST_SERVER_MODE", "release")
@@ -77,11 +98,7 @@ xyz_api:
 }
 
 func TestLoadDefaultsLLMMaxTokensPerRequest(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	writeTestConfig(t, configPath, minimalBaseConfigYAML+`
@@ -120,11 +137,7 @@ func TestValidateWorkflowLLMConfigsAllowsInheritedAndDisabledBudgets(t *testing.
 }
 
 func TestLoadAppliesProcessingEnvOverrides(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv("MAGICPODCAST_PROCESSING_ENABLED", "true")
@@ -175,11 +188,7 @@ processing:
 }
 
 func TestLoadDefaultsServerHostToLoopback(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	writeTestConfig(t, configPath, `
@@ -273,11 +282,7 @@ func TestAssertManagedProfileSafeRejectsCredentialAndIntegrationOverrides(t *tes
 }
 
 func TestLoadManagedProfileConfigStaysInert(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 	t.Setenv("MAGICPODCAST_DATA_PROFILE", "fixture")
 	t.Setenv("MAGICPODCAST_SKIP_DOTENV", "1")
 	t.Setenv("MAGICPODCAST_DISABLE_SCHEDULER", "1")
@@ -290,6 +295,12 @@ func TestLoadManagedProfileConfigStaysInert(t *testing.T) {
 	loaded, err := Load(configPath)
 	require.NoError(t, err)
 	require.NoError(t, loaded.AssertManagedProfileSafe())
+
+	// 显式设置的凭据仍须经过托管环境安全检查。
+	t.Setenv("MAGICPODCAST_LLM_API_KEY", "test-only-credential")
+	overridden, err := Load(configPath)
+	require.NoError(t, err)
+	require.ErrorContains(t, overridden.AssertManagedProfileSafe(), "credentials")
 }
 
 func TestValidateDiscoveryTimezone(t *testing.T) {
@@ -403,11 +414,7 @@ func writeFeedTestConfig(t *testing.T, feedSection string) string {
 }
 
 func TestLoadFeedYAMLPopulatesFeedConfig(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := writeFeedTestConfig(t, `
 feed:
@@ -480,11 +487,7 @@ feed:
 }
 
 func TestLoadFeedDefaultsWhenSectionAbsent(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := writeFeedTestConfig(t, "")
 	loaded, err := Load(configPath)
@@ -509,11 +512,7 @@ func TestLoadFeedDefaultsWhenSectionAbsent(t *testing.T) {
 }
 
 func TestLoadFeedENVOverridesFeedConfig(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	t.Setenv("MAGICPODCAST_FEED_USER_AGENT", "MagicPodcast-ENV/2.0")
 	t.Setenv("MAGICPODCAST_FEED_DIAGNOSTICS_CONFIGURED_EGRESS_LABEL", "fixed-egress")
@@ -546,11 +545,7 @@ func TestLoadFeedENVOverridesFeedConfig(t *testing.T) {
 }
 
 func TestLoadFeedENVTakesPrecedenceOverYAML(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	t.Setenv("MAGICPODCAST_FEED_USER_AGENT", "MagicPodcast-Wins/3.0")
 	configPath := writeFeedTestConfig(t, `
@@ -567,11 +562,7 @@ feed:
 }
 
 func TestLoadFeedENVDecodesCollectionOverrides(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	t.Setenv("MAGICPODCAST_FEED_CIRCUIT_THRESHOLDS_PER_CATEGORY", `{"service_unavailable":2,"timeout":3}`)
 	t.Setenv("MAGICPODCAST_FEED_DOMAIN_POLICIES", `[{"domain":"feed.example.com","max_concurrency":2,"min_refresh_interval":"30m","evidence_window":"5m"}]`)
@@ -593,11 +584,7 @@ func TestLoadFeedENVDecodesCollectionOverrides(t *testing.T) {
 }
 
 func TestLoadFeedENVRejectsInvalidCollectionOverride(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	t.Setenv("MAGICPODCAST_FEED_CIRCUIT_THRESHOLDS_PER_CATEGORY", `{"timeout":`)
 	_, err := Load(writeFeedTestConfig(t, ""))
@@ -607,11 +594,7 @@ func TestLoadFeedENVRejectsInvalidCollectionOverride(t *testing.T) {
 }
 
 func TestLoadFeedRejectsInvalidBudget(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := writeFeedTestConfig(t, `
 feed:
@@ -628,11 +611,7 @@ feed:
 }
 
 func TestLoadFeedRejectsNegativeTimeout(t *testing.T) {
-	t.Cleanup(func() {
-		cfg = nil
-		viper.Reset()
-	})
-	viper.Reset()
+	isolateConfig(t)
 
 	configPath := writeFeedTestConfig(t, `
 feed:
