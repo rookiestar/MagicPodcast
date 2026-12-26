@@ -1117,7 +1117,12 @@ describe("WorkflowReportWorkbench", () => {
       "data-editorial-display-text",
       "true",
     );
-    expect(within(latestDay).getByText("08:30")).toBeInTheDocument();
+    const latestReport = within(latestDay).getByRole("button", { name: /科技日报/ });
+    expect(latestReport).toHaveTextContent(/08:30.*科技日报.*日报 · 1 集/);
+    expect(within(latestReport).getByText("08:30")).toHaveAttribute(
+      "datetime",
+      "2026-08-12T00:30:00Z",
+    );
     expect(within(latestDay).getByText("07:30")).toBeInTheDocument();
     expect(within(priorDay).getByText("1 份")).toBeInTheDocument();
     expect(within(priorDay).getByText("23:30")).toBeInTheDocument();
@@ -1456,7 +1461,7 @@ describe("WorkflowReportWorkbench", () => {
     ).toBeInTheDocument();
 
     fireEvent.click(within(drawer).getByRole("button", { name: /筛选工作流/ }));
-    const search = within(drawer).getByRole("searchbox", { name: "搜索工作流" });
+    const search = within(drawer).getByRole("searchbox", { name: "搜索工作流名称" });
     fireEvent.keyDown(search, { key: "ArrowRight" });
     expect(
       screen.getByRole("heading", { name: "早报", level: 3 }),
@@ -1526,6 +1531,69 @@ describe("WorkflowReportWorkbench", () => {
       );
     }
 
+    function expectFilterSummary(drawer: HTMLElement, text: string) {
+      const toggle = within(drawer).getByRole("button", { name: "筛选工作流" });
+      expect(within(toggle).getByText(text, {
+        selector: ".workflow-report-history-filter-summary",
+      })).toBeVisible();
+    }
+
+    it("preserves the list on panel toggle and clears the search on collapse", () => {
+      renderWorkbench(baseHistory());
+      const drawer = openDrawer();
+      const list = drawer.querySelector<HTMLElement>(".workflow-report-history-results-pane")!;
+      list.scrollTop = 220;
+      expandFilter(drawer);
+      const search = within(drawer).getByRole("searchbox");
+      expect(search).toHaveFocus();
+      fireEvent.change(search, { target: { value: "科技" } });
+      fireEvent.keyDown(search, { key: "Escape", isComposing: true });
+      expect(search).toHaveFocus();
+      fireEvent.keyDown(search, { key: "Escape" });
+      expect(list.scrollTop).toBe(220);
+      expandFilter(drawer);
+      expect(within(drawer).getByRole("searchbox")).toHaveValue("");
+      fireEvent.click(within(drawer).getByRole("checkbox", { name: /科技日报/ }));
+      expect(list.scrollTop).toBe(0);
+      expect(within(drawer).getByText("最近 3 份")).toBeVisible();
+    });
+
+    it("shows compact topics and the full accessible selection for three workflows", () => {
+      const names = ["【科技】每日精选", "【投资】每日精选", "【商业】每日精选"];
+      renderWorkbench(names.map((workflow_name, index) =>
+        makeReport({ id: index + 11, workflow_name }),
+      ));
+      const drawer = openDrawer();
+      expandFilter(drawer);
+      const checks = within(drawer).getAllByRole("checkbox");
+      fireEvent.click(checks[0]);
+      fireEvent.click(checks[1]);
+      expectFilterSummary(drawer, "科技、投资");
+      fireEvent.click(checks[2]);
+      fireEvent.keyDown(window, { key: "Escape" });
+      expectFilterSummary(drawer, "科技、投资");
+      expect(within(drawer).getByText("等 3 项")).toBeVisible();
+      expect(within(drawer).getByRole("button", { name: "筛选工作流" }))
+        .toHaveAccessibleDescription("已选 3 项，" + names.join("，"));
+    });
+
+    it("shows years for older days and locks the background only while open", () => {
+      const year = Number(new Intl.DateTimeFormat("en", {
+        timeZone: "Asia/Shanghai", year: "numeric",
+      }).format(new Date()));
+      renderWorkbench([year, year - 1].map((y) =>
+        makeReport({ id: y, workflow_name: "日报", completed_at: y + "-01-01T00:00:00Z" }),
+      ));
+      const previous = document.body.style.overflow;
+      const drawer = openDrawer();
+      const days = within(drawer).getAllByRole("heading", { level: 3 });
+      expect(days[0]).toHaveTextContent(/^1月1日/);
+      expect(days[1]).toHaveTextContent((year - 1) + "年1月1日");
+      expect(document.body.style.overflow).toBe("hidden");
+      fireEvent.click(within(drawer).getByRole("button", { name: "关闭" }));
+      expect(document.body.style.overflow).toBe(previous);
+    });
+
     it("hides the filter entry when history has fewer than two workflows", () => {
       renderWorkbench(
         historyMetadata([
@@ -1553,14 +1621,14 @@ describe("WorkflowReportWorkbench", () => {
       ).toHaveLength(2);
     });
 
-    it("shows the filter entry with the 30-report scope hint and newest-first options", () => {
+    it("shows the actual directory size and newest-first options", () => {
       renderWorkbench(baseHistory());
       const drawer = openDrawer();
       expandFilter(drawer);
 
-      expect(within(drawer).getByText("筛选最近 30 份报告")).toBeInTheDocument();
+      expect(within(drawer).getByText("最近 3 份")).toBeVisible();
       expect(
-        within(drawer).getByRole("searchbox", { name: "搜索工作流" }),
+        within(drawer).getByRole("searchbox", { name: "搜索工作流名称" }),
       ).toBeInTheDocument();
 
       const checkboxes = within(drawer).getAllByRole("checkbox");
@@ -1647,7 +1715,23 @@ describe("WorkflowReportWorkbench", () => {
       expect(within(drawer).queryByText(/已选/)).not.toBeInTheDocument();
     });
 
-    it("shows the selected count on the collapsed entry with a direct clear action", () => {
+    it("keeps the selected workflow and result count visible when Escape collapses the filter", () => {
+      renderWorkbench(baseHistory());
+      const drawer = openDrawer();
+      expandFilter(drawer);
+      fireEvent.click(within(drawer).getByRole("checkbox", { name: /科技日报/ }));
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      const toggle = within(drawer).getByRole("button", { name: "筛选工作流" });
+      expect(toggle).toHaveFocus();
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expectFilterSummary(drawer, "科技日报");
+      expect(within(drawer).getByRole("status")).toHaveTextContent("2 份");
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(drawer).not.toBeInTheDocument();
+    });
+
+    it("shows the selected name on the collapsed entry with a direct clear action", () => {
       renderWorkbench(baseHistory());
       const drawer = openDrawer();
       expandFilter(drawer);
@@ -1657,9 +1741,9 @@ describe("WorkflowReportWorkbench", () => {
       );
       expandFilter(drawer); // collapse again
 
-      expect(within(drawer).getByText("已选 1")).toBeInTheDocument();
+      expectFilterSummary(drawer, "科技日报");
       expect(
-        within(drawer).queryByRole("searchbox", { name: "搜索工作流" }),
+        within(drawer).queryByRole("searchbox", { name: "搜索工作流名称" }),
       ).not.toBeInTheDocument();
 
       fireEvent.click(within(drawer).getByRole("button", { name: "清除筛选" }));
@@ -1675,7 +1759,7 @@ describe("WorkflowReportWorkbench", () => {
       expandFilter(drawer);
 
       const search = within(drawer).getByRole("searchbox", {
-        name: "搜索工作流",
+        name: "搜索工作流名称",
       });
       fireEvent.change(search, { target: { value: "科技" } });
 
@@ -1730,7 +1814,7 @@ describe("WorkflowReportWorkbench", () => {
       ).not.toBeInTheDocument();
 
       const search = within(drawer).getByRole("searchbox", {
-        name: "搜索工作流",
+        name: "搜索工作流名称",
       });
       fireEvent.change(search, { target: { value: "科技快报" } });
 
@@ -1748,7 +1832,7 @@ describe("WorkflowReportWorkbench", () => {
         within(drawer).getByRole("checkbox", { name: /投资周报/ }),
       );
       fireEvent.change(
-        within(drawer).getByRole("searchbox", { name: "搜索工作流" }),
+        within(drawer).getByRole("searchbox", { name: "搜索工作流名称" }),
         { target: { value: "不存在的工作流" } },
       );
 
@@ -1770,7 +1854,7 @@ describe("WorkflowReportWorkbench", () => {
         within(drawer).getByRole("checkbox", { name: /科技日报/ }),
       );
       fireEvent.change(
-        within(drawer).getByRole("searchbox", { name: "搜索工作流" }),
+        within(drawer).getByRole("searchbox", { name: "搜索工作流名称" }),
         { target: { value: "科技" } },
       );
       fireEvent.click(within(drawer).getByRole("button", { name: "关闭" }));
@@ -1785,14 +1869,14 @@ describe("WorkflowReportWorkbench", () => {
       expect(
         within(reopened).queryByRole("button", { name: /投资周报/ }),
       ).not.toBeInTheDocument();
-      expect(within(reopened).getByText("已选 1")).toBeInTheDocument();
+      expectFilterSummary(reopened, "科技日报");
       expect(
         within(reopened).getByRole("button", { name: /筛选工作流/ }),
       ).toHaveAttribute("aria-expanded", "false");
 
       expandFilter(reopened);
       expect(
-        within(reopened).getByRole("searchbox", { name: "搜索工作流" }),
+        within(reopened).getByRole("searchbox", { name: "搜索工作流名称" }),
       ).toHaveValue("");
     });
 
@@ -1814,7 +1898,7 @@ describe("WorkflowReportWorkbench", () => {
         within(drawer).getByRole("checkbox", { name: /科技日报/ }),
       );
       fireEvent.change(
-        within(drawer).getByRole("searchbox", { name: "搜索工作流" }),
+        within(drawer).getByRole("searchbox", { name: "搜索工作流名称" }),
         { target: { value: "科技" } },
       );
       fireEvent.click(
@@ -1827,13 +1911,13 @@ describe("WorkflowReportWorkbench", () => {
       });
 
       const reopened = openDrawer();
-      expect(within(reopened).getByText("已选 1")).toBeInTheDocument();
+      expectFilterSummary(reopened, "科技日报");
       expect(
         within(reopened).getByRole("button", { name: /筛选工作流/ }),
       ).toHaveAttribute("aria-expanded", "false");
       expandFilter(reopened);
       expect(
-        within(reopened).getByRole("searchbox", { name: "搜索工作流" }),
+        within(reopened).getByRole("searchbox", { name: "搜索工作流名称" }),
       ).toHaveValue("");
     });
 
@@ -1863,10 +1947,6 @@ describe("WorkflowReportWorkbench", () => {
               },
             ],
             selectedIds: new Set([10]),
-            keyword: "",
-            open: false,
-            onToggleOpen: () => {},
-            onKeywordChange: () => {},
             onToggleSelection: () => {},
             onClearSelection,
           }}
@@ -1876,18 +1956,27 @@ describe("WorkflowReportWorkbench", () => {
       expect(
         screen.getByText("没有符合所选工作流的报告。"),
       ).toBeInTheDocument();
-      // The selection is retained (badge still counts it) until cleared.
-      expect(screen.getByText("已选 1")).toBeInTheDocument();
-      const noresults = screen
-        .getByText("没有符合所选工作流的报告。")
-        .closest("div");
-      expect(noresults).not.toBeNull();
-      fireEvent.click(
-        within(noresults as HTMLElement).getByRole("button", {
-          name: "清除筛选",
-        }),
-      );
+      expectFilterSummary(screen.getByRole("dialog"), "科技日报");
+      const clear = screen.getByRole("button", { name: "清除筛选" });
+      fireEvent.click(clear);
+      expect(screen.getByRole("button", { name: "筛选工作流" })).toHaveFocus();
       expect(onClearSelection).toHaveBeenCalledTimes(1);
+    });
+
+    it("discards a temporary search when browser navigation closes the drawer", () => {
+      renderWorkbench(baseHistory());
+      const drawer = openDrawer();
+      expandFilter(drawer);
+      fireEvent.change(within(drawer).getByRole("searchbox"), { target: { value: "科技" } });
+      window.history.replaceState({}, "", "/discovery");
+      fireEvent.popState(window);
+      expect(drawer).not.toBeInTheDocument();
+
+      const reopened = openDrawer();
+      expect(within(reopened).queryByRole("searchbox")).not.toBeInTheDocument();
+      expandFilter(reopened);
+      expect(within(reopened).getByRole("searchbox")).toHaveValue("");
+      expect(within(reopened).getAllByRole("checkbox")).toHaveLength(2);
     });
 
     it("restores URL filters after remount but clears the transient keyword", () => {
@@ -1898,15 +1987,15 @@ describe("WorkflowReportWorkbench", () => {
         within(drawer).getByRole("checkbox", { name: /科技日报/ }),
       );
       fireEvent.change(
-        within(drawer).getByRole("searchbox", { name: "搜索工作流" }),
+        within(drawer).getByRole("searchbox", { name: "搜索工作流名称" }),
         { target: { value: "科技" } },
       );
-      expect(within(drawer).getByText("已选 1")).toBeInTheDocument();
+      expectFilterSummary(drawer, "科技日报");
       unmount();
 
       renderWorkbench(baseHistory());
       const reopened = screen.getByRole("dialog", { name: "往期报告" });
-      expect(within(reopened).getByText("已选 1")).toBeInTheDocument();
+      expectFilterSummary(reopened, "科技日报");
       expect(
         within(reopened).queryAllByRole("button", { name: /投资周报/ }),
       ).toHaveLength(0);
@@ -1915,7 +2004,7 @@ describe("WorkflowReportWorkbench", () => {
       ).toHaveAttribute("aria-expanded", "false");
       expandFilter(reopened);
       expect(
-        within(reopened).getByRole("searchbox", { name: "搜索工作流" }),
+        within(reopened).getByRole("searchbox", { name: "搜索工作流名称" }),
       ).toHaveValue("");
     });
 
@@ -1923,7 +2012,7 @@ describe("WorkflowReportWorkbench", () => {
       window.history.replaceState({}, "", "/discovery?report_history=1&workflow=20");
       const { rerender } = renderWorkbench([]);
       let drawer = screen.getByRole("dialog", { name: "往期报告" });
-      expect(within(drawer).getByText("已选 1")).toBeInTheDocument();
+      expectFilterSummary(drawer, "已选 1 项");
       expect(within(drawer).getByText("没有符合所选工作流的报告。")).toBeInTheDocument();
       expect(new URLSearchParams(window.location.search).get("workflow")).toBe("20");
       rerender(<WorkflowReportWorkbench timezone="Asia/Shanghai" todayReports={[makeReport({ id: 1, workflow_name: "今日" })]} historyReports={baseHistory()} />);

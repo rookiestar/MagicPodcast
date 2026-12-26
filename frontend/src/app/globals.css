@@ -3345,327 +3345,262 @@
   }
 
   .workflow-report-history-drawer {
+    --history-gutter: 20px;
+    --editorial-quiet-accent: #9f4310;
     position: relative;
     width: min(100%, 420px);
-    height: 100%;
-    overflow: auto;
-    border-left: 1px solid #171717;
-    background: #f7f1e5;
-    padding: 18px 16px 32px;
-    box-shadow: -8px 0 24px rgba(23, 23, 23, 0.12);
+    display: flex;
+    flex-direction: column;
+    background: var(--editorial-surface);
+    color: var(--editorial-ink);
+    box-shadow: -8px 0 32px #2c1c0e14;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .workflow-report-history-header,
+  .workflow-report-history-filter {
+    flex: none;
+    background: var(--editorial-canvas);
+    padding-inline: var(--history-gutter);
   }
 
   .workflow-report-history-header {
-    position: sticky;
-    top: 0;
-    z-index: 1;
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 12px;
-    margin: -18px -16px 14px;
-    padding: 18px 16px 10px;
-    background: #f7f1e5;
-    border-bottom: 2px solid #171717;
+    padding-top: calc(12px + env(safe-area-inset-top));
+    padding-bottom: 8px;
   }
 
-  .workflow-report-history-header h2 {
-    margin: 0;
-    font-family: var(--font-display);
-    font-size: 20px;
+  .workflow-report-history-header:has(+ .workflow-report-history-filter) {
+    padding-bottom: 0;
   }
 
-  .workflow-report-history-groups {
-    display: grid;
-    gap: 20px;
+  .workflow-report-history-header button {
+    margin: 0 -10px 0 auto;
   }
 
-  .workflow-report-history-group {
-    display: grid;
-    gap: 8px;
+  .workflow-report-history-results-pane {
+    position: relative;
+    overflow: auto;
+    overscroll-behavior: contain;
+    flex: 1;
+    padding: 0 var(--history-gutter) 20px;
+    border-top: 1px solid var(--editorial-rule);
+    scrollbar-width: thin;
+  }
+
+  .workflow-report-history-results-pane > :is(p, div) {
+    padding-block: 20px;
   }
 
   .workflow-report-history-day {
-    min-height: 30px;
     display: flex;
-    align-items: end;
     justify-content: space-between;
-    gap: 12px;
-    padding: 0 2px 7px;
-    border-bottom: 1px solid #8c8275;
+    align-items: center;
+    margin: 16px -8px 4px;
+    padding: 6px 8px;
+    background: var(--editorial-primary);
+    border-radius: 2px;
   }
 
   .workflow-report-history-day h3 {
     margin: 0;
-    color: #171717;
-    font: 600 12px/1.2 var(--font-mono);
-    letter-spacing: 0.02em;
+    font: 600 var(--type-body-size)/var(--type-body-leading) var(--font-sans);
   }
 
-  .workflow-report-history-day > span {
-    color: #756c62;
-    font: 600 11px/1.2 var(--font-mono);
-  }
-
-  .workflow-report-history-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    gap: 8px;
-  }
-
-  .workflow-report-history-item {
-    width: 100%;
-    min-height: 44px;
-    display: grid;
-    gap: 8px;
-    padding: 11px 12px;
-    border: 1px solid #8c8275;
-    background: rgba(247, 241, 229, 0.92);
-    text-align: left;
-    cursor: pointer;
-    transition:
-      border-color 150ms ease,
-      background-color 150ms ease;
-  }
-
-  .workflow-report-history-item.is-current {
-    border-color: #e96321;
-    background: #fff9ed;
-    box-shadow: inset 3px 0 0 #e96321;
-  }
-
-  .workflow-report-history-item:hover {
-    border-color: #171717;
-    background: #fff9ed;
-  }
-
-  .workflow-report-history-item:focus-visible {
-    outline: 3px solid #1768d0;
-    outline-offset: 2px;
-  }
-
-  .workflow-report-history-item-main {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: center;
-    gap: 10px;
-  }
-
-  .workflow-report-history-title-row {
-    min-width: 0;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 8px;
-  }
-
-  .workflow-report-history-name {
-    min-width: 0;
-    overflow-wrap: anywhere;
-    font-family: var(--font-display);
-    font-size: 16px;
-    font-weight: var(--font-display-weight);
-  }
-
-  .workflow-report-history-current {
-    display: inline-flex;
-    flex: 0 0 auto;
-    align-items: center;
-    min-height: 22px;
-    padding: 2px 6px;
-    border: 1px solid #e96321;
-    background: #fff;
-    color: #8a3513;
-    font: 600 11px/1.1 var(--font-mono);
-    letter-spacing: 0.02em;
+  .workflow-report-history-day > span,
+  .workflow-report-history-scope,
+  .workflow-report-history-results,
+  .workflow-report-history-filter-count {
+    font: 600 var(--type-meta-size)/var(--type-meta-leading) var(--font-mono);
+    color: var(--editorial-muted);
+    white-space: nowrap;
   }
 
   .workflow-report-history-meta {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding-left: 1px;
-    color: #6a6359;
+    font: 500 var(--type-label-size)/var(--type-label-leading) var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    color: var(--editorial-muted);
+    white-space: nowrap;
   }
 
-  .workflow-report-history-date,
-  .workflow-report-history-count {
-    font: 600 11px/1.3 var(--font-mono);
+  .workflow-report-history-list,
+  .workflow-report-history-filter-options {
+    list-style: none;
+    margin: 0;
+    padding: 0;
   }
 
-  .workflow-report-history-empty {
-    color: #6a6359;
-    font-size: 14px;
-  }
-
-  /* Workflow filter inside the history drawer (#144): editorial look,
-     44px touch targets, no horizontal overflow at 390px. */
-  .workflow-report-history-filter {
+  .workflow-report-history-item {
+    width: calc(100% + 16px);
+    margin-inline: -8px;
+    min-height: 52px;
     display: grid;
-    gap: 10px;
-    margin-bottom: 16px;
+    grid-template-columns: 42px minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+    padding: 8px;
+    text-align: left;
+    cursor: pointer;
+    border-radius: 2px;
   }
 
-  .workflow-report-history-filter-bar {
+  .workflow-report-history-list li + li {
+    border-top: 1px solid var(--editorial-rule);
+  }
+
+  .workflow-report-history-item time {
+    font: 400 var(--type-secondary-size)/var(--type-secondary-leading) var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    color: var(--editorial-muted);
+  }
+
+  .workflow-report-history-name {
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+    font: var(--font-display-weight) var(--type-search-result-title-size)/var(--type-search-result-title-leading) var(--font-display);
+  }
+
+  .workflow-report-history-item.is-current {
+    background: #f8eddc;
+    box-shadow: inset 3px 0 var(--editorial-quiet-accent);
+  }
+
+  .workflow-report-history-current {
+    display: block;
+    color: var(--editorial-quiet-accent);
+  }
+
+  .workflow-report-history-item:focus-visible,
+  .workflow-report-history-filter-option:has(input:focus-visible) {
+    outline: 2px solid var(--editorial-focus);
+    outline-offset: -2px;
+  }
+
+  .workflow-report-history-filter {
+    display: flex;
+    flex-direction: column;
+    max-height: max(52%, 150px);
+    padding-bottom: 5px;
+  }
+
+  .workflow-report-history-filter-bar,
+  .workflow-report-history-filter-toggle,
+  .workflow-report-history-filter-option {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding-bottom: 8px;
-    border-bottom: 1px solid #8c8275;
+    gap: 8px;
+    min-height: 44px;
+    font: 500 var(--type-body-size)/var(--type-body-leading) var(--font-sans);
   }
 
   .workflow-report-history-filter-toggle {
-    min-height: 44px;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 2px;
-    border: 0;
-    background: transparent;
-    color: #171717;
-    font: 600 12px/1.2 var(--font-mono);
-    letter-spacing: 0.02em;
-    cursor: pointer;
+    margin-right: auto;
+    min-width: 44px;
   }
 
-  .workflow-report-history-filter-badge {
-    display: inline-flex;
-    align-items: center;
-    min-height: 20px;
-    padding: 2px 8px;
-    border: 1px solid #171717;
-    background: #171717;
-    color: #f7f1e5;
-    font: 600 11px/1.2 var(--font-mono);
+  .workflow-report-history-extra,
+  .workflow-report-history-filter-toggle svg {
+    flex: none;
   }
 
-  .workflow-report-history-filter-clear {
-    min-height: 44px;
-    display: inline-flex;
-    align-items: center;
-    padding: 0 12px;
-    border: 1px solid #171717;
-    background: rgba(247, 241, 229, 0.92);
-    color: #171717;
-    font: 600 12px/1 var(--font-mono);
-    cursor: pointer;
-  }
-
-  .workflow-report-history-filter-toggle:focus-visible,
-  .workflow-report-history-filter-clear:focus-visible {
-    outline: 3px solid #1768d0;
-    outline-offset: 2px;
-  }
-
-  .workflow-report-history-filter-chevron {
-    color: #6a6359;
-    transition: transform 0.15s ease;
+  .workflow-report-history-filter-summary {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .workflow-report-history-filter-chevron.is-open {
     transform: rotate(180deg);
   }
 
-  .workflow-report-history-filter-panel {
-    display: grid;
-    gap: 10px;
-    padding: 12px;
-    border: 1px solid #8c8275;
-    background: rgba(247, 241, 229, 0.92);
+  .workflow-report-history-filter-clear {
+    flex: none;
+    font-size: var(--type-secondary-size);
   }
 
-  .workflow-report-history-filter-scope {
-    margin: 0;
-    color: #756c62;
-    font: 600 11px/1.3 var(--font-mono);
-  }
-
-  .workflow-report-history-filter-search {
-    width: 100%;
-    min-height: 36px;
-    padding: 6px 10px;
-    border: 1px solid #8c8275;
-    background: #fff9ed;
-    color: #171717;
-    font: 600 13px/1.3 var(--font-mono);
-  }
-
-  .workflow-report-history-filter-options {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    gap: 4px;
-    max-height: 264px;
-    overflow: auto;
+  .workflow-report-history-filter-clear,
+  .workflow-report-history-filter-toggle[data-filtered=true] {
+    --editorial-quiet-ink: var(--editorial-quiet-accent);
   }
 
   .workflow-report-history-filter-option {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 10px;
-    min-height: 44px;
-    padding: 4px 8px;
-    border: 1px solid transparent;
     cursor: pointer;
   }
 
-  .workflow-report-history-filter-option:hover {
-    border-color: #8c8275;
-    background: #fff9ed;
+  @media (hover: hover) {
+    .workflow-report-history-item:hover,
+    .workflow-report-history-filter-option:hover {
+      background: var(--editorial-primary);
+    }
   }
 
-  .workflow-report-history-filter-option:has(input:focus-visible) {
-    outline: 2px solid var(--editorial-focus);
-    outline-offset: 2px;
+  .workflow-report-history-item:active,
+  .workflow-report-history-filter-option:active {
+    background: var(--editorial-primary-active);
   }
 
-  .workflow-report-history-filter-option input[type="checkbox"] {
+  .workflow-report-history-filter-chevron {
+    color: var(--editorial-muted);
+  }
+
+  .workflow-report-history-filter-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding-bottom: 6px;
+  }
+
+  .workflow-report-history-filter-search {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    color: var(--editorial-muted);
+    border-bottom: 1px solid var(--editorial-rule);
+  }
+
+  .workflow-report-history-filter-search input {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    outline: none;
+    color: var(--editorial-ink);
+    background: transparent;
+    font: 400 var(--type-reading-size)/var(--type-reading-leading) var(--font-sans);
+  }
+
+  .workflow-report-history-filter-options {
+    min-height: 44px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    max-height: 308px;
+  }
+
+  .workflow-report-history-filter-option input {
     width: 18px;
     height: 18px;
-    accent-color: #171717;
+    flex: none;
+    accent-color: var(--editorial-field-focus);
   }
 
   .workflow-report-history-filter-name {
     overflow-wrap: anywhere;
-    font-family: var(--font-display);
-    font-size: 14px;
-    font-weight: var(--font-display-weight);
   }
 
   .workflow-report-history-filter-count {
-    color: #756c62;
-    font: 600 11px/1.3 var(--font-mono);
-    white-space: nowrap;
+    margin-left: auto;
   }
 
-  .workflow-report-history-filter-empty {
+  .workflow-report-history-filter-empty,
+  .workflow-report-history-filter-noresults,
+  .workflow-report-history-empty {
     margin: 0;
-    color: #6a6359;
-    font-size: 13px;
+    color: var(--editorial-muted);
+    font-size: var(--type-body-size);
+    padding-block: 12px;
   }
-
-  .workflow-report-history-filter-noresults {
-    display: grid;
-    gap: 10px;
-    padding: 16px 12px;
-    border: 1px dashed #8c8275;
-  }
-
-  .workflow-report-history-filter-noresults p {
-    margin: 0;
-    color: #6a6359;
-    font-size: 14px;
-  }
-
-  .workflow-report-history-filter-noresults .workflow-report-history-filter-clear {
-    justify-self: start;
-  }
-
 
   .discovery-focus-summary {
     width: min(calc(100% - 32px), 1348px);
@@ -4066,7 +4001,13 @@
     }
 
     .workflow-report-history-drawer {
-      width: min(100%, 100vw);
+      width: 100%;
+      --history-gutter: 16px;
+    }
+
+    .workflow-report-history-item {
+      grid-template-columns: 37px minmax(0, 1fr) auto;
+      gap: 4px;
     }
 
     .discovery-workspace {
