@@ -4,7 +4,7 @@ import React, { useMemo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
-import type { Root, ThematicBreak } from "mdast";
+import type { ListItem, Root, ThematicBreak } from "mdast";
 import PlainImage from "@/components/ui/PlainImage";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
@@ -28,6 +28,7 @@ interface MarkdownViewerProps {
   density?: RichTextDensity;
   openingOnly?: boolean;
   compactOpening?: boolean;
+  summaryOpening?: boolean;
   normalizeThematicBreaks?: boolean;
   preserveLineBreaks?: boolean;
   prepareHeadings?: boolean;
@@ -38,15 +39,57 @@ interface MarkdownViewerProps {
   }) => React.ReactNode | undefined;
 }
 
-function remarkOpeningOnly({ compact }: { compact: boolean }) {
+interface OpeningOptions {
+  compact: boolean;
+  summary: boolean;
+}
+
+function shortenSummary(block: Root["children"][number] | ListItem) {
+  if (block.type === "list" || block.type === "listItem") {
+    block.children.forEach(shortenSummary);
+    return;
+  }
+  if (block.type !== "paragraph") return;
+  // A following section label can share the last line of a list item.
+  const parts = block.children;
+  if (parts.at(-1)?.type === "strong" && parts.at(-2)?.type === "break") {
+    parts.splice(-2);
+  }
+
+  // Keep inline formatting and links intact when cutting at a sentence boundary.
+  let length = 0;
+  for (const [index, child] of block.children.entries()) {
+    if (child.type !== "text") continue;
+    for (const match of child.value.matchAll(/[。！？]|[.!?](?=\s|$)/g)) {
+      const end = match.index + 1;
+      if (length + end < 200) continue;
+      const closing = child.value.slice(end).match(/^[”’」』）"']*/)?.[0] ?? "";
+      child.value = child.value.slice(0, end) + closing;
+      block.children.length = index + 1;
+      return;
+    }
+    length += child.value.length;
+  }
+}
+
+function remarkOpeningOnly({ compact, summary }: OpeningOptions) {
   return (tree: Root) => {
-    const end = tree.children.findIndex((block) =>
+    let end = tree.children.findIndex((block) =>
       block.type !== "heading" &&
       block.type !== "definition" &&
       block.type !== "thematicBreak" &&
       (block.type !== "paragraph" || block.children.some((child) => child.type !== "image")),
     );
     if (end === -1) return;
+
+    const opening = tree.children[end];
+    if (summary && opening.type === "paragraph" &&
+        opening.children.every((child) => child.type === "strong" || child.type === "break")) {
+      const next = tree.children.findIndex((block, index) =>
+        index > end && (block.type === "paragraph" || block.type === "list"),
+      );
+      if (next !== -1) end = next;
+    }
 
     const firstBlock = tree.children[end];
     if (compact && firstBlock.type === "list" && firstBlock.children.length > 0) {
@@ -58,6 +101,8 @@ function remarkOpeningOnly({ compact }: { compact: boolean }) {
         ),
       }];
     }
+
+    if (summary) shortenSummary(firstBlock);
 
     // Reference links in the opening may be defined at the end of the report.
     tree.children = [
@@ -117,6 +162,7 @@ export default function MarkdownViewer({
   density = "reading",
   openingOnly = false,
   compactOpening = false,
+  summaryOpening = false,
   normalizeThematicBreaks = false,
   preserveLineBreaks = false,
   prepareHeadings = true,
@@ -151,7 +197,7 @@ export default function MarkdownViewer({
           remarkGfm,
           ...(preserveLineBreaks ? [remarkBreaks] : []),
           ...(openingOnly || compactOpening
-            ? [[remarkOpeningOnly, { compact: compactOpening }] as [typeof remarkOpeningOnly, { compact: boolean }]]
+            ? [[remarkOpeningOnly, { compact: compactOpening, summary: summaryOpening }] as [typeof remarkOpeningOnly, OpeningOptions]]
             : []),
           ...(normalizeThematicBreaks ? [remarkNormalizeThematicBreaks] : []),
         ]}
