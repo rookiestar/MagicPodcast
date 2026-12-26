@@ -28,18 +28,18 @@ type expertSeedsRequest struct {
 }
 
 type expertCreateRequest struct {
-	DisplayName        string   `json:"display_name"`
-	Affiliation        string   `json:"affiliation"`
-	DisambiguationNote string   `json:"disambiguation_note"`
-	Aliases            []string `json:"aliases"`
+	DisplayName        string                   `json:"display_name"`
+	Affiliation        string                   `json:"affiliation"`
+	DisambiguationNote string                   `json:"disambiguation_note"`
+	Aliases            []string                 `json:"aliases"`
 	Appearances        []experts.AppearanceSeed `json:"appearances"`
-	Entry              string   `json:"entry"`
+	Entry              string                   `json:"entry"`
 }
 
 type expertUpdateRequest struct {
-	DisplayName        *string  `json:"display_name"`
-	Affiliation        *string  `json:"affiliation"`
-	DisambiguationNote *string  `json:"disambiguation_note"`
+	DisplayName        *string   `json:"display_name"`
+	Affiliation        *string   `json:"affiliation"`
+	DisambiguationNote *string   `json:"disambiguation_note"`
 	Aliases            *[]string `json:"aliases"`
 }
 
@@ -56,9 +56,9 @@ type expertMergeRequest struct {
 }
 
 type expertSplitRequest struct {
-	AppearanceIDs  []uint                `json:"appearance_ids"`
-	TargetExpertID uint                  `json:"target_expert_id"`
-	NewExpert      *expertCreateRequest  `json:"new_expert"`
+	AppearanceIDs  []uint               `json:"appearance_ids"`
+	TargetExpertID uint                 `json:"target_expert_id"`
+	NewExpert      *expertCreateRequest `json:"new_expert"`
 }
 
 func (h *ExpertHandler) writeError(c *gin.Context, err error) {
@@ -451,7 +451,14 @@ func (h *ExpertHandler) Undo(c *gin.Context) {
 	if !ok {
 		return
 	}
-	detail, err := h.module.Undo(c.Request.Context(), id)
+	var request struct {
+		OperationID uint `json:"operation_id" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		middleware.BadRequestResponse(c, "EXPERT_PREVIEW_REQUIRED", "请重新预览后确认撤销")
+		return
+	}
+	detail, err := h.module.Undo(c.Request.Context(), id, request.OperationID)
 	if err != nil {
 		h.writeError(c, err)
 		return

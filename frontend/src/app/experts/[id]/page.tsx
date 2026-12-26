@@ -416,17 +416,28 @@ export default function ExpertDetailPage() {
     }
   }, [expertID, reload]);
 
-  // 撤销建档会删除档案本身（后端随之返回 404）：按成功处理并返回列表。
-  const undoCreate = useCallback(async () => {
+  const confirmUndo = async () => {
+    const operation = undoPreview?.operation;
+    if (busy || !operation || undoPreview?.blocked) return;
     setBusy(true);
     setNotice(null);
     try {
-      await expertApi.undo(expertID);
-    } catch {
-      // 档案已随撤销删除：404 属预期结果。
+      await expertApi.undo(expertID, operation.id);
+      setDialog({ kind: "none" });
+      if (operation.kind === "create") {
+        router.push("/experts");
+        return;
+      }
+      await reload();
+      setNotice("已撤销");
+    } catch (cause) {
+      setDialog({ kind: "none" });
+      setNotice(getApiErrorMessage(cause));
+      await reload().catch(() => {});
+    } finally {
+      setBusy(false);
     }
-    router.push("/experts");
-  }, [expertID, router]);
+  };
 
   const loadSplitPreview = useCallback(async () => {
     if (!detail) return;
@@ -1082,12 +1093,8 @@ export default function ExpertDetailPage() {
               <button
                 type="button"
                 className="editorial-btn editorial-btn--primary"
-                disabled={busy || !undoPreview?.operation}
-                onClick={() =>
-                  undoPreview?.operation?.kind === "create"
-                    ? void undoCreate()
-                    : void run(() => expertApi.undo(detail.id), "已撤销")
-                }
+                disabled={busy || !undoPreview?.operation || undoPreview.blocked}
+                onClick={() => void confirmUndo()}
               >
                 确认撤销
               </button>

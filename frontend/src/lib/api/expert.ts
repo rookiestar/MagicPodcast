@@ -116,6 +116,7 @@ export interface ExpertOperationView {
 }
 
 export interface ExpertUndoPreview {
+  blocked?: boolean;
   operation?: ExpertOperationView | null;
   effect?: string;
   appearance_ids?: number[];
@@ -268,8 +269,8 @@ export const expertApi = {
     return handleResponse(response);
   },
 
-  undo: async (id: number): Promise<ExpertDetail> => {
-    const response = await api.post<ApiResponse<ExpertDetail>>(`/api/v1/experts/${id}/undo`, {});
+  undo: async (id: number, operationID: number): Promise<ExpertDetail> => {
+    const response = await api.post<ApiResponse<ExpertDetail>>(`/api/v1/experts/${id}/undo`, { operation_id: operationID });
     return handleResponse(response);
   },
 

@@ -239,6 +239,8 @@ func TestExpertAPIRemoveUndoOperations(t *testing.T) {
 	require.Equal(t, "remove_appearance", operation["kind"])
 
 	status, _ = doExpertJSON(t, env.router, http.MethodPost, fmt.Sprintf("/api/v1/experts/%d/undo", id), nil)
+	require.Equal(t, http.StatusBadRequest, status)
+	status, _ = doExpertJSON(t, env.router, http.MethodPost, fmt.Sprintf("/api/v1/experts/%d/undo", id), map[string]any{"operation_id": operation["id"]})
 	require.Equal(t, http.StatusOK, status)
 
 	status, payload = doExpertJSON(t, env.router, http.MethodGet, fmt.Sprintf("/api/v1/experts/%d", id), nil)

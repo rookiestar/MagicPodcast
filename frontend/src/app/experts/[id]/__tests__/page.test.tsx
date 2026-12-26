@@ -230,7 +230,7 @@ describe("expert detail page (#768)", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "确认撤销" }));
     await waitFor(() => {
-      expect(undoMock).toHaveBeenCalledWith(1);
+      expect(undoMock).toHaveBeenCalledWith(1, 5);
     });
   });
 
