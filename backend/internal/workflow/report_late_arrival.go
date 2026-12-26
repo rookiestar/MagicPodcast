@@ -228,13 +228,34 @@ func (rg *ReportGenerator) lateArrivalCandidates(successfulPodcastIDs []uint, ex
 	if len(successfulPodcastIDs) == 0 {
 		return nil, nil
 	}
+	// SQLite 有时会为 deleted_at IS NULL 遍历所有存活集。用一元 +
+	// 保留 NULL 语义但排除该索引，让查询从成功节目索引开始。
 	var candidates []models.Episode
-	err := rg.db.Model(&models.Episode{}).
-		Where("episodes.collection_only = ? AND COALESCE(episodes.history_import,0)=0", false).
-		Where(workflowEpisodeTime+" >= julianday(?) AND "+workflowEpisodeTime+" < julianday(?)", extendedStart, windowStart).
-		Where("episodes.podcast_id IN ?", successfulPodcastIDs).
-		Find(&candidates).Error
-	return candidates, err
+	seen := make(map[uint]bool, len(successfulPodcastIDs))
+	ids := make([]uint, 0, len(successfulPodcastIDs))
+	for _, id := range successfulPodcastIDs {
+		if !seen[id] {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	for len(ids) > 0 {
+		n := min(128, len(ids))
+		query := rg.db.Unscoped().Model(&models.Episode{}).
+			Select("id, podcast_id, created_at, updated_date, published_date").
+			Where("+episodes.deleted_at IS NULL AND episodes.collection_only = ? AND COALESCE(episodes.history_import,0)=0", false).
+			Where(workflowEpisodeTime+" >= julianday(?) AND "+workflowEpisodeTime+" < julianday(?)", extendedStart, windowStart).
+			Where("episodes.podcast_id IN ?", ids[:n])
+		var batch []models.Episode
+		err := patrolRead(query, func(q *gorm.DB) error { return q.Find(&batch).Error })
+		if err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, batch...)
+		ids = ids[n:]
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].ID < candidates[j].ID })
+	return candidates, nil
 }
 
 func (rg *ReportGenerator) includedEpisodeIDs(workflowID uint) (map[uint]struct{}, error) {

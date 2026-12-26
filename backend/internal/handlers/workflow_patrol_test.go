@@ -19,7 +19,7 @@ import (
 // 跳转目标；立即巡检入口返回汇总。
 func TestListPatrolFindingsAndRun(t *testing.T) {
 	db, _ := setupReportAPI(t, nil)
-	require.NoError(t, db.AutoMigrate(&models.WorkflowPatrolFinding{}))
+	require.NoError(t, db.AutoMigrate(&models.SyncConfig{}, &models.WorkflowPatrolFinding{}))
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	patrolHandler := NewWorkflowHandler(nil, nil, nil)

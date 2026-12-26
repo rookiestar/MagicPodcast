@@ -25,7 +25,7 @@ func newPatrolDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&models.Workflow{}, &models.Job{}, &models.JobExecution{}, &models.Report{},
 		&models.Podcast{}, &models.Episode{}, &models.ReportEpisodeInclusion{},
-		&models.WorkflowPatrolFinding{},
+		&models.SyncConfig{}, &models.WorkflowPatrolFinding{},
 	))
 	return db
 }
@@ -314,7 +314,7 @@ func TestPatrolSingleSlotAndUnresolvedHistory(t *testing.T) {
 func TestPatrolLateGapAndReadFailure(t *testing.T) {
 	f := newLateArrivalFixture(t)
 	db := f.db
-	require.NoError(t, db.AutoMigrate(&models.WorkflowPatrolFinding{}))
+	require.NoError(t, db.AutoMigrate(&models.SyncConfig{}, &models.WorkflowPatrolFinding{}))
 	first := f.createOfficialRound(t, "cron", lateArrivalCutoff(0))
 	f.generate(t, &first)
 	f.createEpisode(t, "lost", "漏收", lateArrivalCutoff(0).Add(-time.Hour), lateArrivalCutoff(0).Add(-time.Minute))

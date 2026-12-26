@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"magicpodcast/internal/logger"
+
 	"strings"
 	"sync"
 	"time"
@@ -84,15 +85,18 @@ func (s *Scheduler) Start() error {
 	// 3. 检查并补偿错过的任务执行（在遗留 Job 收口之后）
 	s.checkAndExecuteMissedWorkflows(&workflows)
 
-	// 4. 每日巡检（#756 §04）：启动即核对一次，此后每 24 小时一轮；
+	// 4. 每日巡检（#756 §04）：稳定接管后按本地日历日核对；
 	// 巡检自身失败可见且不影响下一轮。
 	s.startDailyPatrol()
 
 	return nil
 }
 
-// startDailyPatrol 启动每日巡检循环。巡检仅核对、登记安全恢复任务与归档，不触发外发或计费调用。
 func (s *Scheduler) startDailyPatrol() {
+	if s.patrolCancel != nil {
+		s.patrolCancel()
+		s.patrolWG.Wait()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.patrolCancel = cancel
 	s.patrolWG.Add(1)
@@ -101,33 +105,42 @@ func (s *Scheduler) startDailyPatrol() {
 		runPatrol := func() {
 			defer func() {
 				if r := recover(); r != nil {
-					workflow.RecordPatrolFailure(s.db, time.Now(), fmt.Errorf("巡检异常退出: %v", r))
-					logger.Infof("🚨 每日巡检异常退出（已记录，下一轮继续）: %v", r)
+					workflow.RecordPatrolFailure(s.db, time.Now(), fmt.Errorf("巡检异常退出（%T）", r))
+					logger.Infof("🚨 每日巡检异常退出，已登记")
 				}
 			}()
 			runCtx, runCancel := context.WithTimeout(ctx, 5*time.Minute)
 			defer runCancel()
-			summary, err := workflow.RunDailyPatrol(runCtx, s.db, time.Now())
-			if ctx.Err() != nil || err == workflow.ErrPatrolBusy {
+			summary, err := workflow.RunScheduledPatrol(runCtx, s.db, time.Now())
+			if ctx.Err() != nil || err == workflow.ErrPatrolBusy || !workflow.PatrolReady() {
 				return
 			}
 			if err != nil {
-				logger.Infof("🚨 每日巡检失败（可见，不影响下一轮）: %v", err)
+				logger.Infof("🚨 每日巡检失败，将按退避时间再核对")
 				workflow.RecordPatrolFailure(s.db, time.Now(), err)
+				return
+			}
+			if summary.CheckedAt.IsZero() {
 				return
 			}
 			logger.Infof("✅ 每日巡检: 检测 %d / 更新 %d / 归档 %d / 重开 %d",
 				summary.Detected, summary.Updated, summary.Archived, summary.Reopened)
 		}
-		runPatrol()
-		ticker := time.NewTicker(24 * time.Hour)
-		defer ticker.Stop()
-		for {
+		for ctx.Err() == nil {
+			delay := time.Second
+			if workflow.PatrolReady() {
+				runPatrol()
+				if ctx.Err() != nil {
+					return
+				}
+				delay = workflow.NextPatrolCheck(s.db.WithContext(ctx), time.Now())
+			}
+			timer := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return
-			case <-ticker.C:
-				runPatrol()
+			case <-timer.C:
 			}
 		}
 	}()
