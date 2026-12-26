@@ -470,6 +470,11 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 	}
 
 	guidLookup := collectEpisodeGUIDs(episodes)
+	for _, item := range items {
+		if key := legacyFallbackGUID(podcast.ID, item); key != "" {
+			guidLookup = append(guidLookup, key)
+		}
+	}
 	// A recovered RSS may expose the original ID of a co-production already
 	// saved under this show's scoped GUID. Prefer the local record even when
 	// the original publisher also has its own copy.
@@ -550,6 +555,13 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			continue
 		}
 		existing, exists := existingByGUID[episode.GUID]
+		if key := legacyFallbackGUID(podcast.ID, item); !exists && key != "" {
+			if prior, ok := existingByGUID[key]; ok && matchesLegacyFallback(&prior, episode) {
+				// Retain both the ID and the persisted GUID during metadata refresh.
+				existing, exists = prior, true
+				episode.GUID = prior.GUID
+			}
+		}
 		matchedByIdentity := false
 		if !exists || existing.PodcastID != podcast.ID {
 			if scoped, ok := existingByGUID[coProductionGUIDs[episode.GUID]]; ok && scoped.PodcastID == podcast.ID {

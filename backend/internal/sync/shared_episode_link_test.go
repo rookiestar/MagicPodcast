@@ -113,3 +113,58 @@ func TestDistinctEpisodesSharedFeedLink(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyFallbackIdentitySurvivesUpgrade(t *testing.T) {
+	for _, kind := range []string{"audio", "audio-no-date", "title-only"} {
+		t.Run(kind, func(t *testing.T) {
+			db := setupTestDB(t)
+			service := &Service{db: db}
+			podcast := models.Podcast{Title: "Distinct", XYZID: "legacy", FeedURL: "https://publisher.example.org/rss", IsSubscribed: true}
+			require.NoError(t, db.Create(&podcast).Error)
+			at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+
+			item := &gofeed.Item{Title: "春日访谈", PublishedParsed: &at}
+			if kind == "audio-no-date" {
+				item.PublishedParsed = nil
+			}
+			if kind != "title-only" {
+				item.Enclosures = []*gofeed.Enclosure{{URL: "https://media.example.org/spring.mp3"}}
+			}
+			row := service.convertGofeedItemToEpisode(&podcast, item)
+			row.GUID = generateHashID(fmt.Sprintf("%d-%s", podcast.ID, item.Title))
+			if kind != "title-only" {
+				row.GUID = item.Enclosures[0].URL
+			}
+			row.Notes = "原记录"
+			require.NoError(t, db.Create(row).Error)
+			var result EpisodeSyncResult
+			syncItem := func(in *gofeed.Item) {
+				require.NoError(t, service.syncEpisodeWindow(t.Context(), &podcast, []*gofeed.Item{in}, EpisodeSyncConfig{UpdateExisting: true}, &result))
+			}
+			// Ensure a metadata change exercises the update path, too.
+			item.Description = "updated by source"
+			syncItem(item)
+			require.Zero(t, result.Created)
+			syncItem(item)
+			require.Zero(t, result.Created)
+			var previous models.Episode
+			require.NoError(t, db.First(&previous, row.ID).Error)
+			require.Equal(t, row.GUID, previous.GUID)
+			require.Equal(t, item.Description, previous.ShowNotes)
+			require.Equal(t, row.Notes, previous.Notes)
+			other := *item
+			other.Title = "夏日访谈"
+			syncItem(&other)
+			syncItem(&other)
+			syncItem(item)
+			require.Equal(t, 1, result.Created)
+			var afterReplay models.Episode
+			require.NoError(t, db.First(&afterReplay, row.ID).Error)
+			require.Equal(t, row.Title, afterReplay.Title)
+			require.Equal(t, row.Notes, afterReplay.Notes)
+			var another models.Episode
+			require.NoError(t, db.Where("id<>?", row.ID).First(&another).Error)
+			require.Equal(t, other.Title, another.Title)
+		})
+	}
+}
