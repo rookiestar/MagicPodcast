@@ -472,15 +472,28 @@ function EpisodeProcessingPanel({
     }
   };
 
+  useEffect(() => {
+    const refresh = () => {
+      if (!isMutating && document.visibilityState === "visible") {
+        void loadLatest().catch(() => setError("转写状态读取失败，请重试。"));
+      }
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [isMutating, loadLatest]);
+
   const startProcessing = useCallback(async () => {
     if (isMutating) return;
     setIsMutating(true);
     setError(null);
     try {
       const result = await processingApi.start(item.episode_id);
+      if (activeEpisodeID.current !== item.episode_id) return;
       if (result.run) {
+        const latest = await processingApi.getRun(result.run.id);
+        if (activeEpisodeID.current !== item.episode_id) return;
         setAudioAsset(result.audio_asset ?? null);
-        setDetail(await processingApi.getRun(result.run.id));
+        setDetail(latest);
       } else if (result.preparing_audio && result.audio_asset) {
         setDetail(null);
         setAudioAsset(result.audio_asset);

@@ -123,7 +123,7 @@ func (h *ProcessingHandler) Start(c *gin.Context) {
 	status := http.StatusCreated
 	if result.PreparingAudio {
 		status = http.StatusAccepted
-	} else if result.ReusedActive || result.ReusedSuccessful {
+	} else if result.ReusedActive || result.ReusedSuccessful || result.ReusedTerminal {
 		status = http.StatusOK
 	}
 	c.JSON(status, gin.H{"success": true, "data": result})
@@ -283,7 +283,7 @@ func (h *ProcessingHandler) Retry(c *gin.Context) {
 		return
 	}
 	status := http.StatusCreated
-	if result.ReusedActive || result.ReusedSuccessful {
+	if result.ReusedActive || result.ReusedSuccessful || result.ReusedTerminal {
 		status = http.StatusOK
 	}
 	c.JSON(status, gin.H{"success": true, "data": result})

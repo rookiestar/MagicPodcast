@@ -210,6 +210,13 @@ func (s *Service) startAudioPreparationRun(
 			return err
 		}
 
+		if pending, err := unresolvedUpload(tx, request.EpisodeID); err != nil {
+			return err
+		} else if pending != nil {
+			result = StartResult{Run: *pending, ReusedTerminal: true}
+			return nil
+		}
+
 		run := models.EpisodeProcessingRun{
 			EpisodeID:       request.EpisodeID,
 			ProcessingKey:   provisionalKey,
@@ -466,6 +473,13 @@ func (s *Service) startResolvedEpisodeProcessing(
 			return err
 		}
 
+		if pending, err := unresolvedUpload(tx, request.EpisodeID); err != nil {
+			return err
+		} else if pending != nil {
+			result = StartResult{Run: *pending, ReusedTerminal: true}
+			return nil
+		}
+
 		if !request.Force {
 			var completed models.EpisodeProcessingRun
 			completedErr := tx.
@@ -494,43 +508,6 @@ func (s *Service) startResolvedEpisodeProcessing(
 			// the episode left Focus: it has made no external request, so a later
 			// return to Focus is eligible for a fresh scheduled run.
 			if request.TriggerSource == models.ProcessingTriggerScheduled {
-				// External write results remain unsafe across pipeline upgrades:
-				// a new processing key must not let cron repeat an unresolved
-				// Drive upload or Minute creation from an older pipeline. Local
-				// Runtime uncertainty does not block v2, which never invokes it.
-				var unresolvedCandidates []models.EpisodeProcessingRun
-				unresolvedErr := tx.
-					Where(
-						"episode_id = ? AND status IN ? AND error_code IN ?",
-						request.EpisodeID,
-						[]string{
-							models.ProcessingRunStatusFailed,
-							models.ProcessingRunStatusCancelled,
-						},
-						unresolvedExternalResultCodes(),
-					).
-					Order("finished_at DESC, id DESC").
-					Find(&unresolvedCandidates).Error
-				if unresolvedErr != nil {
-					return fmt.Errorf(
-						"read unresolved processing result: %w",
-						unresolvedErr,
-					)
-				}
-				for _, candidate := range unresolvedCandidates {
-					unresolved, unresolvedErr := externalResultUnresolved(tx, candidate)
-					if unresolvedErr != nil {
-						return fmt.Errorf(
-							"check unresolved processing result: %w",
-							unresolvedErr,
-						)
-					}
-					if unresolved {
-						result = StartResult{Run: candidate, ReusedTerminal: true}
-						return nil
-					}
-				}
-
 				var terminal models.EpisodeProcessingRun
 				terminalErr := tx.
 					Where(
@@ -1302,6 +1279,29 @@ func shouldResetFeishuEnrichmentOnRetry(
 	return state.Phase == feishuPhaseMinutesEnrichment, nil
 }
 
+// All launch paths must return the existing unresolved run, including
+// stale manual pages and requests with a different pipeline or force flag.
+// The checked recovery path can reconcile its own source in the same transaction.
+func unresolvedUpload(db *gorm.DB, episodeID uint) (*models.EpisodeProcessingRun, error) {
+	var candidates []models.EpisodeProcessingRun
+	err := db.Where("episode_id = ? AND status IN ? AND error_code IN ?", episodeID,
+		[]string{models.ProcessingRunStatusFailed, models.ProcessingRunStatusCancelled}, unresolvedExternalResultCodes()).
+		Order("finished_at DESC, id DESC").Find(&candidates).Error
+	if err != nil {
+		return nil, fmt.Errorf("read unresolved processing result: %w", err)
+	}
+	for _, candidate := range candidates {
+		unknown, err := externalResultUnresolved(db, candidate)
+		if err != nil {
+			return nil, fmt.Errorf("check unresolved processing result: %w", err)
+		}
+		if unknown {
+			return &candidate, nil
+		}
+	}
+	return nil, nil
+}
+
 func unresolvedExternalResultCodes() []string {
 	return []string{
 		"lark_result_unknown",
@@ -1539,6 +1539,12 @@ func (s *Service) RetryProcessingRunWithResolution(
 			}
 		default:
 			return checkpointErr
+		}
+
+		if pending, err := unresolvedUpload(tx, source.EpisodeID); err != nil {
+			return err
+		} else if pending != nil {
+			return ErrRetryUnsafe
 		}
 
 		retry := models.EpisodeProcessingRun{
