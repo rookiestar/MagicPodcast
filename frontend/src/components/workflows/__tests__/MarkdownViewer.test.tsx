@@ -48,6 +48,26 @@ describe("MarkdownViewer", () => {
     expect(screen.getByText("第二段")).toBeInTheDocument();
   });
 
+  it("includes the summary after a bold label only in the desktop report preview", () => {
+    const content = "**总体概览**\n\n- 真实观点。\n  **核心内容**\n\n后续正文";
+    const { rerender } = render(<MarkdownViewer content={content} compactOpening preserveLineBreaks />);
+    expect(screen.queryByText("真实观点。")).toBeNull();
+
+    rerender(<MarkdownViewer content={content} compactOpening summaryOpening preserveLineBreaks />);
+    expect(screen.getByText("真实观点。")).toBeVisible();
+    expect(screen.queryByText("核心内容")).toBeNull();
+    expect(screen.queryByText("后续正文")).toBeNull();
+  });
+
+  it("ends a long overview at a sentence boundary and restores it on expansion", () => {
+    const sentence = "这是一句完整的话。".repeat(23);
+    const content = "## 概览\n\n" + sentence + "“下一句。”\n\n后续正文";
+    const { rerender } = render(<MarkdownViewer content={content} compactOpening summaryOpening />);
+    expect(screen.getByText(sentence)).toBeVisible();
+    rerender(<MarkdownViewer content={content} />);
+    expect(screen.getByText(sentence + "“下一句。”")).toBeVisible();
+  });
+
   it("keeps a complete first point of a long summary in the compact opening", () => {
     const content = "## AI 智能摘要\n\n- 总览\n  - 开头观点\n  - 第二个观点\n- 后续章节";
     const { rerender } = render(<MarkdownViewer content={content} compactOpening />);

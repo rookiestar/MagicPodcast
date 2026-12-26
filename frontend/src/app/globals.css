@@ -7129,6 +7129,26 @@ textarea.editorial-field {
   width: min(88%, 480px);
 }
 
+@media (min-width: 901px) {
+  .discovery-stream > .workflow-report-workbench {
+    overflow: clip;
+  }
+
+  .discovery-stream .workflow-report-body > [tabindex="-1"] {
+    scroll-margin-top: calc(var(--app-navbar-offset) + 16px);
+  }
+
+  .discovery-stream .workflow-report-collapse {
+    position: sticky;
+    top: var(--app-navbar-offset);
+    z-index: 2;
+    display: flex;
+    justify-content: flex-end;
+    background: #f7f1e5;
+    border-bottom: 1px solid #cfc4b4;
+  }
+}
+
 .workflow-report-continue {
   --editorial-quiet-ink: #98411d;
   margin: 4px 0 0 -8px;

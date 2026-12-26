@@ -301,6 +301,15 @@ export default function WorkflowReportWorkbench({
   const [mobileReportExpanded, setMobileReportExpanded] = useState<boolean | null>(null);
   const [expandedBodyReportID, setExpandedBodyReportID] = useState<number | null>(null);
   const reportBodyRef = useRef<HTMLDivElement>(null);
+  const [desktop, setDesktop] = useState(false);
+  useEffect(() => {
+    const media = window.matchMedia?.("(min-width: 901px)");
+    if (!media) return;
+    const sync = () => setDesktop(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
   const reportExpanded = mobileReportExpanded ?? query.has("report");
   useEffect(() => setMobileReportExpanded(null), [requestedJob]);
   const [savingEpisodeID, setSavingEpisodeID] = useState<number | null>(null);
@@ -684,6 +693,26 @@ export default function WorkflowReportWorkbench({
   const showFullBody = expandedBodyReportID === activeReport.id;
   const reportBodyID = `${previewID}-body`;
 
+  const readingButton = canContinueReading && !previewReport.opening_only && (
+    <button
+      type="button"
+      className="editorial-quiet-action workflow-report-continue"
+      aria-expanded={showFullBody}
+      aria-controls={reportBodyID}
+      onClick={() => {
+        const body = reportBodyRef.current;
+        body?.focus({ preventScroll: true });
+        setExpandedBodyReportID(showFullBody ? null : activeReport.id);
+        if (showFullBody) {
+          requestAnimationFrame(() => body?.scrollIntoView({ block: desktop ? "start" : "nearest" }));
+        }
+      }}
+    >
+      {showFullBody ? "收起正文" : "继续阅读完整报告"}
+      <IconChevronDown size={16} aria-hidden="true" />
+    </button>
+  );
+
   return (
     <section
       className="workflow-report-workbench"
@@ -940,37 +969,22 @@ export default function WorkflowReportWorkbench({
               hasEpisodes ? "is-continuation" : ""
             }`}
           >
+            {desktop && showFullBody && readingButton && (
+              <div className="workflow-report-collapse">{readingButton}</div>
+            )}
             <div id={reportBodyID} ref={reportBodyRef} tabIndex={-1}>
               <MarkdownViewer
                 content={previewBodyMarkdown}
                 density="report"
                 openingOnly={previewReport.opening_only}
                 compactOpening={canContinueReading && !showFullBody}
+                summaryOpening={desktop && !showFullBody}
                 normalizeThematicBreaks
                 prepareHeadings={false}
                 preserveLineBreaks
               />
             </div>
-            {canContinueReading && !previewReport.opening_only && (
-              <button
-                type="button"
-                className="editorial-quiet-action workflow-report-continue"
-                aria-expanded={showFullBody}
-                aria-controls={reportBodyID}
-                onClick={() => {
-                  if (showFullBody) {
-                    setExpandedBodyReportID(null);
-                    requestAnimationFrame(() => reportBodyRef.current?.scrollIntoView({ block: "nearest" }));
-                    return;
-                  }
-                  reportBodyRef.current?.focus({ preventScroll: true });
-                  setExpandedBodyReportID(activeReport.id);
-                }}
-              >
-                {showFullBody ? "收起正文" : "继续阅读完整报告"}
-                <IconChevronDown size={16} aria-hidden="true" />
-              </button>
-            )}
+            {readingButton}
           </div>
         )}
         {previewReport.opening_only && !activeReport.opening_only && (
