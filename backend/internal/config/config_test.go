@@ -13,6 +13,20 @@ import (
 	"magicpodcast/internal/feed"
 )
 
+// 只隔离当前测试进程继承的应用配置。各用例仍通过 t.Setenv 验证真实的覆盖顺序。
+// Viper 会自动读取嵌套键，集合配置还会直接调用 os.LookupEnv。
+func TestMain(m *testing.M) {
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "MAGICPODCAST_") {
+			if err := os.Unsetenv(key); err != nil {
+				panic(err)
+			}
+		}
+	}
+	os.Exit(m.Run())
+}
+
 func TestLoadAppliesRuntimeEnvOverrides(t *testing.T) {
 	t.Cleanup(func() {
 		cfg = nil
@@ -290,6 +304,12 @@ func TestLoadManagedProfileConfigStaysInert(t *testing.T) {
 	loaded, err := Load(configPath)
 	require.NoError(t, err)
 	require.NoError(t, loaded.AssertManagedProfileSafe())
+
+	// 显式设置的凭据仍须经过托管环境安全检查。
+	t.Setenv("MAGICPODCAST_LLM_API_KEY", "test-only-credential")
+	overridden, err := Load(configPath)
+	require.NoError(t, err)
+	require.ErrorContains(t, overridden.AssertManagedProfileSafe(), "credentials")
 }
 
 func TestValidateDiscoveryTimezone(t *testing.T) {
