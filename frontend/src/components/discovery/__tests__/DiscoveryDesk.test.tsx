@@ -292,6 +292,29 @@ describe("DiscoveryDesk", () => {
     }
   });
 
+  it("keeps preview focus and the draft through a failed save and retry", async () => {
+    window.history.replaceState({}, "", "/discovery?episode=11");
+    apiMocks.episodeUpdateNotes.mockRejectedValueOnce(new Error("连接中断"));
+    render(<DiscoveryDesk candidates={candidates} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑标签与备注" }));
+    const editor = await screen.findByRole("complementary", { name: "标签与备注编辑" });
+    await waitFor(() => expect(within(editor).queryByText("正在加载标签与备注…")).not.toBeInTheDocument());
+    fireEvent.click(within(editor).queryByRole("button", { name: "编辑" }) ?? within(editor).getByRole("button", { name: "＋ 添加备注" }));
+    const input = within(editor).getByPlaceholderText("添加备注...");
+    input.focus();
+    for (const value of ["a", "ab", "abcd", "abcd 中文"]) {
+      fireEvent.change(input, { target: { value } });
+      expect(input).toHaveFocus();
+    }
+    fireEvent.click(within(editor).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(within(editor).getByRole("button", { name: "保存" })).toBeEnabled());
+    expect(input).toHaveValue("abcd 中文");
+    fireEvent.click(within(editor).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+    expect(within(editor).getByText("abcd 中文")).toBeVisible();
+    expect(apiMocks.episodeUpdateNotes).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps unsaved preview notes when closing the editor is rejected", async () => {
     window.history.replaceState({}, "", "/discovery?episode=11");
     vi.stubGlobal("confirm", vi.fn(() => false));

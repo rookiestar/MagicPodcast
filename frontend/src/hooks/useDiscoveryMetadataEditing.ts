@@ -84,18 +84,14 @@ export function useDiscoveryMetadataEditing({
   const handleNotesSave = async () => {
     if (!data || isSavingNotes || isUpdatingTags) return;
 
-    const previousData = data;
     setIsSavingNotes(true);
-    await mutate({ ...data, notes }, false);
-    setIsEditingNotes(false);
 
     try {
       await targetApi.updateNotes(targetId, notes);
-      await mutate();
+      await mutate({ ...data, notes }, false);
+      setIsEditingNotes(false);
     } catch (err) {
-      await mutate(previousData, false);
-      setNotes(previousData.notes);
-      setIsEditingNotes(true);
+
       toast.error(`保存失败: ${getErrorMessage(err)}`);
     } finally {
       setIsSavingNotes(false);

@@ -508,6 +508,7 @@ export default function DiscoveryDesk({
   ]);
 
   const closePreview = useCallback(() => {
+    if (isMetadataEditorOpen && metadataDirty && !window.confirm("有未保存的修改，确定放弃？")) return;
     const episodeID = selectedEpisodeID;
     const parent = new URL(window.location.href);
     parent.searchParams.delete("episode");
@@ -518,7 +519,7 @@ export default function DiscoveryDesk({
         candidateLinkRefs.current.get(episodeID)?.focus();
       }
     });
-  }, [selectedEpisodeID]);
+  }, [selectedEpisodeID, isMetadataEditorOpen, metadataDirty]);
 
   useEffect(() => {
     if (selectedEpisodeID === undefined) return;
@@ -526,7 +527,13 @@ export default function DiscoveryDesk({
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     previewCloseRef.current?.focus();
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [selectedEpisodeID]);
 
+  useEffect(() => {
+    if (selectedEpisodeID === undefined) return;
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -555,7 +562,6 @@ export default function DiscoveryDesk({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => {
-      document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [closePreview, isMetadataEditorOpen, metadataDirty, selectedEpisodeID]);
