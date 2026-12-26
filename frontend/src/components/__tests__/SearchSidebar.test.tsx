@@ -68,6 +68,9 @@ function mockSearchSidebarState(overrides = {}) {
     selectHistory: vi.fn(),
     clearHistory: vi.fn(),
     retrySearch: vi.fn(),
+    more: () => false,
+    paging: null,
+    loadMore: vi.fn(),
     ...overrides,
   });
 }
@@ -76,6 +79,19 @@ describe("SearchSidebar", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.history.replaceState({}, "", "/search");
+  });
+
+  it("offers the next episode page after expanding the loaded rows", () => {
+    const loadMore = vi.fn();
+    mockSearchSidebarState({
+      more: (group: string) => group === "episodes",
+      loadMore,
+    });
+    render(<SearchSidebar isOpen onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "展开已加载的单集" }));
+    expect(screen.queryByText(/展开全部 .*个单集/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "加载更多单集" }));
+    expect(loadMore).toHaveBeenCalledWith("episodes");
   });
 
   it("restores a direct query and commits only on submit", () => {
