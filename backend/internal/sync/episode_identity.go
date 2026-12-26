@@ -2,6 +2,7 @@ package sync
 
 import (
 	"fmt"
+	"strings"
 
 	episodelabel "magicpodcast/internal/episode"
 	"magicpodcast/internal/models"
@@ -110,4 +111,21 @@ func safeLinkReuse(podcast *models.Podcast, incoming *models.Episode, incomingLi
 		return linkReuseVerdict{reason: mismatch}
 	}
 	return linkReuseVerdict{reuse: true, reason: "稳定链接、标题、发布时间与时长一致，复用原单集", existing: &candidates[0]}
+}
+
+func sourceEpisodeGUID(podcastID uint, item *gofeed.Item) string {
+	if item.GUID != "" {
+		return item.GUID
+	}
+	var published int64
+	if item.PublishedParsed != nil {
+		published = item.PublishedParsed.UnixNano()
+	}
+	if published != 0 && strings.TrimSpace(item.Title) != "" {
+		return generateHashID(fmt.Sprintf("feed:%d:%d:%s", podcastID, published, strings.TrimSpace(item.Title)))
+	}
+	if len(item.Enclosures) > 0 && item.Enclosures[0] != nil && item.Enclosures[0].URL != "" {
+		return generateHashID(fmt.Sprintf("audio:%d:%s", podcastID, item.Enclosures[0].URL))
+	}
+	return generateHashID(fmt.Sprintf("feed:%d:%d:%s:%s", podcastID, published, item.Link, item.Title))
 }

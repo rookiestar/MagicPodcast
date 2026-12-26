@@ -608,18 +608,9 @@ func (s *Service) convertGofeedItemToEpisode(podcast *models.Podcast, item *gofe
 		Content:   item.Content,
 	}
 
-	// 设置GUID：优先使用RSS GUID，其次Link，最后EnclosureURL或Hash
-	// GUID用于唯一标识和去重
-	if item.GUID != "" {
-		episode.GUID = item.GUID
-	} else if item.Link != "" {
-		episode.GUID = item.Link
-	} else if len(item.Enclosures) > 0 && item.Enclosures[0].URL != "" {
-		episode.GUID = item.Enclosures[0].URL
-	} else {
-		// 极少数情况：都没有，使用hash生成唯一ID
-		episode.GUID = generateHashID(fmt.Sprintf("%d-%s", podcast.ID, item.Title))
-	}
+	// A missing feed identifier must not turn a shared show URL into
+	// an episode identity. The stable-link check still recognizes old rows.
+	episode.GUID = sourceEpisodeGUID(podcast.ID, item)
 
 	// 音频信息
 	if len(item.Enclosures) > 0 {

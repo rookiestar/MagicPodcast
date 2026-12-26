@@ -147,8 +147,7 @@ func publicListCoversWindow(public *feed.FetchResult, since time.Time) bool {
 	return public.Feed.Custom["xyz_complete"] == "true"
 }
 
-// mergePublicListWithAlternative 合并公开页与可信备选的条目（按 GUID 与
-// 链接去重），保留双方实际所得；结果沿用公开页的访问事实，备选来源在
+// mergePublicListWithAlternative 合并公开页与可信备选的条目（按单集身份去重，共用节目主页不构成重复），保留双方实际所得；结果沿用公开页的访问事实，备选来源在
 // 日志与复查记录中可查。
 func mergePublicListWithAlternative(public, alternative *feed.FetchResult) *feed.FetchResult {
 	if alternative == nil || len(alternative.NewItems) == 0 {
@@ -157,19 +156,14 @@ func mergePublicListWithAlternative(public, alternative *feed.FetchResult) *feed
 	if public == nil {
 		return alternative
 	}
-	seenGUID, seenLink := map[string]bool{}, map[string]bool{}
+	seenGUID := map[string]bool{}
 	merged := make([]*gofeed.Item, 0, len(public.NewItems)+len(alternative.NewItems))
 	for _, items := range [][]*gofeed.Item{public.NewItems, alternative.NewItems} {
 		for _, item := range items {
-			if item == nil || item.PublishedParsed == nil || seenGUID[item.GUID] || seenLink[item.Link] {
+			if item == nil || item.PublishedParsed == nil || seenGUID[sourceEpisodeGUID(0, item)] {
 				continue
 			}
-			if item.GUID != "" {
-				seenGUID[item.GUID] = true
-			}
-			if item.Link != "" {
-				seenLink[item.Link] = true
-			}
+			seenGUID[sourceEpisodeGUID(0, item)] = true
 			merged = append(merged, item)
 		}
 	}
