@@ -16,12 +16,13 @@ import (
 // EpisodeRecoveryResult states what the accessible sources actually covered.
 // An empty or truncated list leaves the beginning of the window unverified.
 type EpisodeRecoveryResult struct {
-	Created     int
-	Skipped     int
-	CoveredFrom *time.Time
-	Sources     []string
-	Unplayable  []string
-	Unavailable []string
+	Created      int
+	Skipped      int
+	CoveredFrom  *time.Time
+	VerifiedFrom *time.Time
+	Sources      []string
+	Unplayable   []string
+	Unavailable  []string
 }
 
 // RecoverPodcastEpisodeWindow checks the two verified fallback sources for one
@@ -32,6 +33,9 @@ func (s *Service) RecoverPodcastEpisodeWindow(ctx context.Context, id uint, from
 	if from.IsZero() || !until.After(from) {
 		return nil, fmt.Errorf("invalid episode recovery window")
 	}
+	return s.recoverBoundWindow(ctx, id, from, until, probeAudio, "")
+}
+func (s *Service) recoverBoundWindow(ctx context.Context, id uint, from, until time.Time, probeAudio func(context.Context, string) error, binding string) (*EpisodeRecoveryResult, error) {
 	release, err := s.AcquirePodcastEpisodeSync(ctx, id)
 	if err != nil {
 		return nil, err
@@ -40,6 +44,9 @@ func (s *Service) RecoverPodcastEpisodeWindow(ctx context.Context, id uint, from
 	var podcast models.Podcast
 	if err := s.db.WithContext(ctx).First(&podcast, id).Error; err != nil {
 		return nil, err
+	}
+	if binding != "" && (!podcast.IsSubscribed || binding != FeedBinding(&podcast)) {
+		return nil, fmt.Errorf("节目绑定已变化")
 	}
 	if probeAudio == nil {
 		probeAudio = s.publicAlternativeFetcher.CheckPublicAudio
@@ -51,17 +58,13 @@ func (s *Service) RecoverPodcastEpisodeWindow(ctx context.Context, id uint, from
 			return ctx.Err()
 		}
 		result.Sources = append(result.Sources, name)
-		var candidates []*gofeed.Item
+		candidates, verified := verifiedRecoveryList(fetched, from, until, time.Now())
+		if verified != nil && (result.VerifiedFrom == nil || verified.Before(*result.VerifiedFrom)) {
+			result.VerifiedFrom = verified
+		}
 		for _, item := range fetched.Feed.Items {
-			if item == nil || item.PublishedParsed == nil {
-				continue
-			}
-			date := *item.PublishedParsed
-			if result.CoveredFrom == nil || date.Before(*result.CoveredFrom) {
-				result.CoveredFrom = &date
-			}
-			if !date.Before(from) && date.Before(until) && publicRecoveryCandidate(item) {
-				candidates = append(candidates, item)
+			if item != nil && item.PublishedParsed != nil && (result.CoveredFrom == nil || item.PublishedParsed.Before(*result.CoveredFrom)) {
+				result.CoveredFrom = item.PublishedParsed
 			}
 		}
 		if len(candidates) == 0 {
@@ -88,7 +91,7 @@ func (s *Service) RecoverPodcastEpisodeWindow(ctx context.Context, id uint, from
 		config := EpisodeSyncConfig{preservePrimaryCursor: true, UsePublicEpisodeList: true}
 		for _, item := range candidates {
 			episode := s.convertGofeedItemToEpisode(&podcast, item)
-			if existingRecoveryEpisode(item, episode, existing) {
+			if binding == "" && existingRecoveryEpisode(item, episode, existing) {
 				result.Skipped++
 				continue
 			}
@@ -99,10 +102,27 @@ func (s *Service) RecoverPodcastEpisodeWindow(ctx context.Context, id uint, from
 				result.Unplayable = append(result.Unplayable, item.Title)
 				continue
 			}
+			if existingRecoveryEpisode(item, episode, existing) {
+				result.Skipped++
+				continue
+			}
 			// Commit each verified item while the request still has time.
 			// The next run will skip the committed prefix after a timeout.
+			if binding != "" {
+				var current models.Podcast
+				if err := s.db.WithContext(ctx).First(&current, id).Error; err != nil {
+					return err
+				}
+				if !current.IsSubscribed || FeedBinding(&current) != binding {
+					return fmt.Errorf("节目绑定已变化")
+				}
+			}
+			before := written.Created
 			if err := s.syncEpisodeWindow(ctx, &podcast, []*gofeed.Item{item}, config, &written); err != nil {
 				return err
+			}
+			if binding != "" && written.Created == before {
+				result.VerifiedFrom = nil
 			}
 			existing = append(existing, *episode)
 		}
@@ -114,7 +134,7 @@ func (s *Service) RecoverPodcastEpisodeWindow(ctx context.Context, id uint, from
 			return result, err
 		}
 	}
-	if publicID := xiaoyuzhouSubscribedPodcastID(&podcast); publicID != "" {
+	if publicID := xiaoyuzhouSubscribedPodcastID(&podcast); publicID != "" && (binding == "" || result.VerifiedFrom == nil || len(result.Unplayable) > 0) {
 		fetched, err := s.feedFetcher.FetchXiaoyuzhouPublicList(ctx, publicID)
 		if err := save("小宇宙公开列表", fetched, err); err != nil {
 			return result, err
@@ -145,11 +165,49 @@ func publicRecoveryCandidate(item *gofeed.Item) bool {
 
 func existingRecoveryEpisode(item *gofeed.Item, episode *models.Episode, candidates []models.Episode) bool {
 	for _, prior := range candidates {
-		if prior.GUID == episode.GUID ||
+		if (episode.GUID != "" && prior.GUID == episode.GUID) ||
 			(episode.MediumURL != "" && episode.MediumURL == prior.MediumURL) ||
 			(episode.Link != "" && episode.Link == prior.Link) {
 			return true
 		}
 	}
 	return matchPriorPublicEpisode(xiaoyuzhouEpisodePathSegment(item.Link), episode, candidates) != nil
+}
+
+// verifiedRecoveryList keeps the independently usable subset even when the
+// list as a whole cannot prove absence. Coverage needs a live, ordered list
+// crossing the lower edge. Truncated lists with a single old item cannot pass.
+func verifiedRecoveryList(fetched *feed.FetchResult, from, until, observed time.Time) ([]*gofeed.Item, *time.Time) {
+	if fetched == nil || fetched.Feed == nil {
+		return nil, nil
+	}
+	var items []*gofeed.Item
+	var earliest, previous *time.Time
+	complete := fetched.Access.Freshness == feed.FreshnessLive && !observed.Before(until)
+	for _, item := range fetched.Feed.Items {
+		if item == nil || item.PublishedParsed == nil || item.PublishedParsed.IsZero() {
+			complete = false
+			continue
+		}
+		d := item.PublishedParsed
+		if d.After(observed.Add(5*time.Minute)) || (previous != nil && d.After(*previous)) {
+			complete = false
+		}
+		previous = d
+		if earliest == nil || d.Before(*earliest) {
+			earliest = d
+		}
+		if d.Before(from) || !d.Before(until) {
+			continue
+		}
+		if !publicRecoveryCandidate(item) {
+			complete = false
+			continue
+		}
+		items = append(items, item)
+	}
+	if !complete || earliest == nil || !earliest.Before(from) || len(fetched.Feed.Items) < 2 || !fetched.Feed.Items[0].PublishedParsed.After(*earliest) {
+		return items, nil
+	}
+	return items, earliest
 }

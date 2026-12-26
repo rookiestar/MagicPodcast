@@ -31,6 +31,7 @@ const categoryLabels: Readonly<Record<string, string>> = {
   user_agent_denied: "访问被拒绝",
   user_agent_blocked: "同一来源的访问受限",
   network_error: "网络连接失败",
+  queue_timeout: "本次等待来源超时",
   timeout: "抓取超时",
   cancelled: "抓取中断",
   rate_limited: "来源限流",
@@ -45,6 +46,9 @@ const categoryLabels: Readonly<Record<string, string>> = {
 };
 
 const phaseLabels: Readonly<Record<string, string>> = {
+  domain_queue: "等待访问名额",
+  rate_wait: "等待限速放行",
+  request_started: "已开始请求",
   dns: "域名解析",
   connect: "连接",
   tls: "安全连接",
@@ -63,6 +67,8 @@ const retryLabels: Readonly<Record<string, string>> = {
   access_denied_past_deadline: "剩余时间不足以重试",
   retry_after_past_deadline: "剩余时间不足以重试",
   transient_past_deadline: "剩余时间不足以重试",
+  queue_budget_exhausted: "排队时间已用完",
+  combined_budget_exhausted: "已达重试上限",
   batch_deadline: "已到任务截止时间",
   user_agent_denied_no_retry: "未安排重试",
   user_agent_blocked_no_retry: "未安排重试",
@@ -195,6 +201,7 @@ function LogMetrics({ job, entries }: {
         <span>报告匹配 {job.episodes_matched} 集</span>
         {job.duration != null && <span>耗时 {formatDuration(job.duration)}</span>}
       </p>
+      <StageTimes job={job} />
       {(summary || typeof job.batch_remaining_ms === "number") && (
         <details className={styles.technical}>
           <summary>任务诊断</summary>
@@ -279,6 +286,18 @@ function PodcastLog({ execution, attempts, outcome, syncFailed }: {
                 : "";
               const sourceDetails = [
                 attempt.target_domain,
+                attempt.http_status != null || attempt.first_byte_ms != null
+                  ? "已发出请求"
+                  : attempt.error_category === "queue_timeout" || attempt.error_category === "unattempted" || attempt.derived_policy
+                    ? "未发出请求" : "发出情况未知",
+                attempt.identity_verification?.startsWith("verified_") ? "来源已核验" :
+                  attempt.identity_verification?.startsWith("rejected_") ? "来源身份不符" : "",
+                attempt.connect_ms != null ? `连接 ${attempt.connect_ms} 毫秒` : "",
+                attempt.first_byte_ms != null ? `等待响应 ${attempt.first_byte_ms} 毫秒` : "",
+                attempt.queue_ms != null ? `排队 ${attempt.queue_ms} 毫秒` : "",
+                attempt.spacing_ms != null ? `限速等待 ${attempt.spacing_ms} 毫秒` : "",
+                attempt.request_ms != null ? `请求 ${attempt.request_ms} 毫秒` : "",
+                attempt.retry_wait_ms != null ? `计划等待 ${attempt.retry_wait_ms} 毫秒后重试` : "",
                 attempt.http_status != null ? `HTTP ${attempt.http_status}` : "",
                 attempt.failure_phase ? phaseLabels[attempt.failure_phase] || attempt.failure_phase : "",
                 retry,
@@ -365,4 +384,33 @@ export default function JobExecutionDetails({ job }: { job: Job }) {
       </section>
     </div>
   );
+}
+
+function StageTimes({ job }: {job: Job}) {
+  const attempts = job.feed_attempts ?? [];
+  const maximum = (field:"connect_ms"|"first_byte_ms"|"queue_ms"|"spacing_ms"|"request_ms"|"retry_wait_ms") =>
+    attempts.reduce<number | undefined>((longest, a) => {
+      const ms = a[field];
+      return ms == null ? longest : Math.max(longest ?? 0, ms);
+    }, undefined);
+  const stages: [string, number | undefined][] = [
+    ["抓取批次", job.timing?.fetch],
+    ["最长排队", maximum("queue_ms")],
+    ["最长限速等待", maximum("spacing_ms")],
+    ["最长连接",maximum("connect_ms")],
+    ["最长响应等待",maximum("first_byte_ms")],
+    ["最长请求", maximum("request_ms")],
+    ["最长计划退避", maximum("retry_wait_ms")],
+    ["最长解析入库",job.timing?.store],
+    ["报告选集与生成",job.timing?.report],
+    ["摘要",job.timing?.summary],
+    ["邮件",job.timing?.mail],
+  ];
+  return <details className={styles.secondary}>
+    <summary>阶段耗时</summary>
+    <p>抓取批次含并行处理和等待，以下各项按实际记录展示，耗时不累加。</p>
+    <dl className={styles.diagnostics}>
+      {stages.map(([name, ms]) => <div key={name}><dt>{name}</dt><dd>{ms == null ? "未知" : ms.toLocaleString("zh-CN")+" 毫秒"}</dd></div>)}
+    </dl>
+  </details>;
 }

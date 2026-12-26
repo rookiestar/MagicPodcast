@@ -244,6 +244,9 @@ func (s *Service) fetchAlternativeURL(
 	incremental bool,
 	failure *feed.FetchResult,
 ) (*feed.FetchResult, bool) {
+	if domain, _ := ctx.Value(fallbackRetryKey{}).(string); domain != "" && domain != feed.TargetDomain(candidateURL) {
+		return nil, false
+	}
 	var (
 		alternative *feed.FetchResult
 		err         error

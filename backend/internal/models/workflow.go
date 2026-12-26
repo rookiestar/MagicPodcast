@@ -235,7 +235,17 @@ func IsActiveJobStatus(status JobStatus) bool {
 }
 
 // Job 任务模型（工作流的单次执行）
+// JobTiming contains elapsed milliseconds. Parallel podcasts report maxima,
+// never a sum. Missing measurements are distinct from a measured zero.
+type JobTiming struct {
+	Fetch   *int64 `json:"fetch,omitempty"`
+	Store   *int64 `json:"store,omitempty"`
+	Report  *int64 `json:"report,omitempty"`
+	Summary *int64 `json:"summary,omitempty"`
+	Mail    *int64 `json:"mail,omitempty"`
+}
 type Job struct {
+	Timing    *JobTiming `gorm:"serializer:json;type:text" json:"timing,omitempty"`
 	PlannedAt *time.Time `json:"planned_at,omitempty"`
 	BaseModel
 	gorm.DeletedAt `gorm:"index" json:"-"`
@@ -276,6 +286,7 @@ const (
 
 // JobExecution 任务执行详情（单个节目的处理结果）
 type JobExecution struct {
+	StoreMs *int64 `gorm:"-" json:"-"`
 	BaseModel
 
 	JobID           uint            `gorm:"index;not null" json:"job_id"`

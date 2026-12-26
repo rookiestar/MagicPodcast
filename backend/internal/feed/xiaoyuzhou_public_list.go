@@ -56,31 +56,90 @@ type xyzPublicEpisode struct {
 // podcast page. It shares the existing domain queue and robots admission
 // without writing public HTML to the RSS cache.
 func (f *Fetcher) FetchXiaoyuzhouPublicList(ctx context.Context, podcastID string) (*FetchResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if !publicXYZID.MatchString(podcastID) {
 		return nil, fmt.Errorf("invalid Xiaoyuzhou podcast ID")
 	}
+	outcome := newPrimaryAccessOutcome(xiaoyuzhouPublicOrigin + "/podcast/" + podcastID)
+	outcome.SourceType = AccessSourceAlternative
+	observation := &FetchResult{Access: outcome}
+	defer recordAttempt(ctx, observation)
+	if err := ctx.Err(); err != nil {
+		observation.Access.ErrorCategory = ErrorCategoryUnattempted
+		return nil, err
+	}
+	start := time.Now()
+	resume := pauseAdmission(ctx)
+	shared, err := f.publicRequests.read(ctx, podcastID, func(run context.Context) *publicResponse {
+		result := &FetchResult{Access: outcome}
+		fetchErr := f.readPublicPage(run, podcastID, result)
+		return &publicResponse{result: result, err: fetchErr}
+	})
+	if shared != nil {
+		*observation = *cloneFetchResult(shared.result)
+	}
+	timing := observation.Access.Admission
+	if shared == nil {
+		timing.Queue = time.Since(start)
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			timing.Queue = 0
+			observation.Access.FailurePhase = FailurePhaseRequest
+		}
+	}
+	if resumeErr := resume(timing); resumeErr != nil {
+		err = resumeErr
+		if shared != nil && observation.Access.ErrorCategory == ErrorCategoryNone {
+			observation.Access.ErrorCategory = publicListRequestCategory(err)
+		}
+	}
+	if err != nil {
+		if shared == nil {
+			observation.Access.Admission = timing
+			observation.Access.ErrorCategory = publicListRequestCategory(err)
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() != nil {
+				observation.Access.ErrorCategory = ErrorCategoryUnattempted
+			}
+		}
+		return nil, err
+	}
+	return observation, nil
+}
+
+func (f *Fetcher) readPublicPage(ctx context.Context, podcastID string, observation *FetchResult) error {
 	rawURL := xiaoyuzhouPublicOrigin + "/podcast/" + podcastID
-	observation := &FetchResult{Access: newPrimaryAccessOutcome(rawURL)}
+
 	access := &observation.Access
 	access.SourceType = AccessSourceAlternative
 	access.EgressID = f.configuredEgressLabel()
-	defer recordAttempt(ctx, observation)
-	if !f.checkRobots(ctx, rawURL).Allowed {
-		access.ErrorCategory = ErrorCategoryPolicyRejected
-		return nil, fmt.Errorf("Xiaoyuzhou public page disallowed by robots.txt")
+
+	decision := f.checkRobots(ctx, rawURL)
+	if err := ctx.Err(); err != nil {
+		access.ErrorCategory = ErrorCategoryUnattempted
+		return err
 	}
-	release, err := f.coordinator.AcquireDomainSlot(ctx, rawURL)
+	if !decision.Allowed {
+		access.ErrorCategory = ErrorCategoryPolicyRejected
+		return fmt.Errorf("Xiaoyuzhou public page disallowed by robots.txt")
+	}
+	release, err := f.coordinator.waitForAdmission(ctx, SharedQueueDomain(rawURL), &access.Admission)
 	if err != nil {
 		access.ErrorCategory = publicListRequestCategory(err)
-		return nil, err
+		if access.Admission.Phase != "" && errors.Is(err, context.DeadlineExceeded) {
+			access.ErrorCategory = ErrorCategoryAdmission
+			access.FailurePhase = access.Admission.Phase
+		}
+		return err
 	}
 	defer release()
+	publicNetworkReady(ctx)
 	requestCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		access.ErrorCategory = ErrorCategoryInvalidRequest
-		return nil, err
+		return err
 	}
 	request.Header.Set("Accept", "text/html")
 	request.Header.Set("User-Agent", f.httpConfig.UserAgent)
@@ -92,8 +151,9 @@ func (f *Fetcher) FetchXiaoyuzhouPublicList(ctx context.Context, podcastID strin
 		}
 		return nil
 	}
-	var phase FailurePhase
-	request = request.WithContext(httptrace.WithClientTrace(requestCtx, newFeedFetchTrace(&phase)))
+	phase := FailurePhaseRequest
+	trace, finishTrace := traceStages(time.Now(), &phase)
+	request = request.WithContext(httptrace.WithClientTrace(requestCtx, trace))
 	started := time.Now()
 	defer func() {
 		access.ResponseTimeMs = int(time.Since(started).Milliseconds())
@@ -102,19 +162,24 @@ func (f *Fetcher) FetchXiaoyuzhouPublicList(ctx context.Context, podcastID strin
 		}
 	}()
 	response, err := client.Do(request)
+	finishTrace(access)
 	if err != nil {
 		f.coordinator.ObserveDomainProbe(rawURL, 0, err)
 		access.ErrorCategory = publicListRequestCategory(err)
-		return nil, err
+		return err
 	}
 	defer response.Body.Close()
 	phase = FailurePhaseResponseHeader
 	access.HTTPStatus = &response.StatusCode
-	access.RetryAfter = response.Header.Get("Retry-After")
+	if raw := response.Header.Get("Retry-After"); len(raw) <= 64 {
+		if _, valid := ParseRetryAfter(raw, time.Now()); valid {
+			access.RetryAfter = raw
+		}
+	}
 	if response.StatusCode != http.StatusOK {
 		f.coordinator.ObserveDomainProbe(rawURL, response.StatusCode, nil)
 		access.ErrorCategory = errorCategoryForStatus(response.StatusCode)
-		return nil, fmt.Errorf("Xiaoyuzhou public page returned HTTP %d", response.StatusCode)
+		return fmt.Errorf("Xiaoyuzhou public page returned HTTP %d", response.StatusCode)
 	}
 	phase = FailurePhaseBodyRead
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxPublicListBytes+1))
@@ -122,15 +187,15 @@ func (f *Fetcher) FetchXiaoyuzhouPublicList(ctx context.Context, podcastID strin
 	f.coordinator.ObserveDomainProbe(rawURL, response.StatusCode, err)
 	if err != nil {
 		access.ErrorCategory = publicListRequestCategory(err)
-		return nil, err
+		return err
 	}
 	access.ErrorCategory = ErrorCategoryParse
 	if len(body) > maxPublicListBytes {
-		return nil, fmt.Errorf("Xiaoyuzhou public page exceeded size limit")
+		return fmt.Errorf("Xiaoyuzhou public page exceeded size limit")
 	}
 	parsed, err := parseXiaoyuzhouPublicList(body, podcastID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	access.IdentityVerification = IdentityVerificationVerifiedMetadata
 	access.ErrorCategory = ErrorCategoryNone
@@ -138,7 +203,7 @@ func (f *Fetcher) FetchXiaoyuzhouPublicList(ctx context.Context, podcastID strin
 	retrieved := time.Now()
 	access.RetrievedAt = &retrieved
 	observation.Feed = parsed
-	return observation, nil
+	return nil
 }
 
 func publicListRequestCategory(err error) ErrorCategory {

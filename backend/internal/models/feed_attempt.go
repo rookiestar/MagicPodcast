@@ -19,6 +19,12 @@ type JobFeedAttempt struct {
 	HTTPStatus           *int   `gorm:"column:http_status" json:"http_status"`
 	ErrorCategory        string `gorm:"size:40;not null;default:not_observed" json:"error_category"`
 	FailurePhase         string `gorm:"size:40;not null;default:''" json:"failure_phase"`
+	ConnectMs            *int64 `json:"connect_ms,omitempty"`
+	FirstByteMs          *int64 `json:"first_byte_ms,omitempty"`
+	QueueMs              *int64 `json:"queue_ms,omitempty"`
+	SpacingMs            *int64 `json:"spacing_ms,omitempty"`
+	RequestMs            *int64 `json:"request_ms,omitempty"`
+	RetryWaitMs          *int64 `json:"retry_wait_ms,omitempty"`
 	RetryDecision        string `gorm:"size:64;not null;default:''" json:"retry_decision"`
 	IdentityVerification string `gorm:"size:80;not null;default:not_checked" json:"identity_verification"`
 	TargetDomain         string `gorm:"size:255;not null;default:''" json:"target_domain"`

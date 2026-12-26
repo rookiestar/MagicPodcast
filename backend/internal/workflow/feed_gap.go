@@ -1,0 +1,140 @@
+package workflow
+
+import (
+	"fmt"
+	"gorm.io/gorm"
+	"magicpodcast/internal/models"
+	syncsvc "magicpodcast/internal/sync"
+	"strings"
+	"time"
+)
+
+func registerReportGaps(tx *gorm.DB, job *models.Job, report *models.Report) error {
+	var rows []models.JobExecution
+	partial := tx.Model(&models.FeedGap{}).Select("podcast_id").Where("job_id=? AND report_id=0", job.ID)
+	if err := tx.Where("job_id=? AND (status=? OR podcast_id IN (?)) AND podcast_id IS NOT NULL", job.ID, models.ExecutionStatusFailed, partial).Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if err := syncsvc.RegisterReportGap(tx, job, report, row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func gapIdentity(key string) (uint, uint, bool) {
+	var id, job uint
+	n, err := fmt.Sscanf(key, "podcast:%d/job:%d", &id, &job)
+	return id, job, err == nil && n == 2 && id != 0 && job != 0 && fmt.Sprintf("podcast:%d/job:%d", id, job) == key
+}
+
+// Admission and report inclusion are independent. A successful fetch may
+// have returned only the newest few episodes.
+func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
+	if !row.Until.IsZero() && row.Until.After(now) {
+		row.State, row.Evidence = models.GapUnknown, "原报告窗口尚未结束"
+		return nil
+	}
+	if row.RecoveredAt != nil && row.RecoveredAt.Before(row.Until) {
+		row.State, row.Evidence = models.GapManual, "复查早于原期截止时间，需核对覆盖范围"
+		return nil
+	}
+	var p models.Podcast
+	if err := db.Where("id=?", row.PodcastID).Limit(1).Find(&p).Error; err != nil {
+		return err
+	}
+	if row.Identity == "" || !p.IsSubscribed || syncsvc.FeedBinding(&p) != row.Identity {
+		row.State, row.Evidence = models.GapManual, "订阅身份待核实"
+		return nil
+	}
+	if row.ReportID == 0 || row.From.IsZero() || !row.Until.After(row.From) {
+		row.State, row.Evidence = models.GapUnknown, "缺少原报告区间"
+		return nil
+	}
+	var original models.Report
+	if err := db.Select("reports.id,reports.time_range_start,reports.time_range_end").Joins("JOIN jobs j ON j.id=reports.job_id AND j.deleted_at IS NULL").Where("reports.id=? AND reports.job_id=? AND j.workflow_id=? AND j.triggered_by IN ?", row.ReportID, row.JobID, row.WorkflowID, []string{"cron", "cron-catchup"}).Limit(1).Find(&original).Error; err != nil {
+		return err
+	}
+	if original.ID == 0 || !original.TimeRangeStart.Equal(row.From) || !original.TimeRangeEnd.Equal(row.Until) {
+		row.State, row.Evidence = models.GapManual, "原报告范围已变化"
+		return nil
+	}
+	if row.RecoveredAt == nil {
+		row.Evidence, _, _ = strings.Cut(row.Evidence, "；已查到正式收录记录")
+		var success models.JobExecution
+		if err := db.Model(&models.JobExecution{}).Select("job_executions.id").Joins("JOIN jobs j ON j.id=job_executions.job_id AND j.deleted_at IS NULL").Where("j.workflow_id=? AND j.id>? AND job_executions.podcast_id=? AND job_executions.status=? AND job_executions.podcast_feed_url=?", row.WorkflowID, row.JobID, row.PodcastID, models.ExecutionStatusSuccess, p.FeedURL).Order("j.id DESC").Limit(1).Find(&success).Error; err != nil {
+			return err
+		}
+		if success.ID > 0 {
+			if row.DueAt == nil && row.State != models.GapManual {
+				row.State = models.GapUnknown
+			}
+			row.Evidence = "后续已抓取成功，原报告区间仍待核实"
+			if row.State == models.GapManual {
+				row.Evidence += "，请核对原报告和未覆盖的单集"
+			}
+		}
+	}
+	row.Pending, row.IncludedReportID = 0, 0
+	var last uint
+	total := 0
+	for {
+		var page []struct {
+			ID       uint
+			ReportID uint
+		}
+		err := db.Table("episodes AS e").Select("e.id,r.id as report_id").
+			Joins("LEFT JOIN report_episode_inclusions i ON i.episode_id=e.id AND i.workflow_id=? AND i.deleted_at IS NULL", row.WorkflowID).
+			Joins("LEFT JOIN reports r ON r.id=i.report_id AND r.deleted_at IS NULL AND r.job_id=i.job_id AND EXISTS (SELECT 1 FROM jobs j WHERE j.id=r.job_id AND j.workflow_id=i.workflow_id AND j.deleted_at IS NULL AND j.triggered_by IN ('cron','cron-catchup','compensation'))").
+			Where("e.podcast_id=? AND e.id>? AND +e.deleted_at IS NULL AND e.collection_only=0 AND COALESCE(e.history_import,0)=0", row.PodcastID, last).
+			Where("julianday(COALESCE(e.updated_date,e.published_date)) BETWEEN julianday(?) AND julianday(?)", row.From, row.Until).
+			Order("e.id").Limit(patrolPageSize).Scan(&page).Error
+		if err != nil {
+			return err
+		}
+		total += len(page)
+		for _, item := range page {
+			last = item.ID
+			if item.ReportID == 0 {
+				row.Pending++
+			} else {
+				row.IncludedReportID = item.ReportID
+			}
+		}
+		if len(page) < patrolPageSize {
+			break
+		}
+	}
+	if row.RecoveredAt == nil {
+		if row.Attempts >= 3 && row.DueAt == nil {
+			row.State = models.GapManual
+		}
+		if row.IncludedReportID > 0 {
+			row.Evidence += fmt.Sprintf("；已查到正式收录记录 #%d，完整性仍待核实", row.IncludedReportID)
+		}
+		return nil
+	}
+	switch {
+	case total == 0:
+		row.State, row.Evidence = models.GapCovered, "已核实原区间没有符合条件的新集"
+	case row.Pending == 0:
+		row.State, row.Evidence = models.GapIncluded, "原区间应收单集均已正式收录"
+	default:
+		row.State, row.Evidence = models.GapAwaitReport, fmt.Sprintf("已有 %d 集入库，等待正式收录", row.Pending)
+		var latest models.Report
+		if err := db.Select("reports.time_range_start,reports.id").Joins("JOIN jobs j ON j.id=reports.job_id AND j.deleted_at IS NULL").Where("j.workflow_id=? AND j.triggered_by IN ?", row.WorkflowID, []string{"cron", "cron-catchup"}).Order("reports.time_range_start DESC").Limit(1).Find(&latest).Error; err != nil {
+			return err
+		}
+		// Use the original report dates. Do not derive a historical schedule from the current workflow settings.
+		days := max(1, int(row.Until.Sub(row.From).Hours()/24))
+		if latest.ID != 0 && latest.TimeRangeStart.After(row.From.AddDate(0, 0, ScheduledFetchLookbackDays(days)-days)) {
+			row.State, row.Evidence = models.GapManual, "已超出晚到自动选集范围，请核对原任务"
+		}
+	}
+	return nil
+}
+
+func GapComplete(row models.FeedGap) bool {
+	return row.State == models.GapIncluded || row.State == models.GapCovered
+}

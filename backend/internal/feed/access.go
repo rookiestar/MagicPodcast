@@ -38,6 +38,7 @@ const (
 	ErrorCategoryCircuitOpen    ErrorCategory = "circuit_open"
 	// ErrorCategoryUnattempted is a synthetic batch outcome: the Feed never
 	// reached a network attempt before the hard batch deadline.
+	ErrorCategoryAdmission   ErrorCategory = "queue_timeout"
 	ErrorCategoryUnattempted ErrorCategory = "unattempted"
 	ErrorCategoryUnknown     ErrorCategory = "unknown"
 )
@@ -98,6 +99,9 @@ type FailurePhase string
 
 const (
 	FailurePhaseNotObserved    FailurePhase = "not_observed"
+	FailurePhaseQueue          FailurePhase = "domain_queue"
+	FailurePhaseSpacing        FailurePhase = "rate_wait"
+	FailurePhaseRequest        FailurePhase = "request_started"
 	FailurePhaseDNS            FailurePhase = "dns"
 	FailurePhaseConnect        FailurePhase = "connect"
 	FailurePhaseTLS            FailurePhase = "tls"
@@ -122,26 +126,29 @@ const (
 // AccessOutcome contains only bounded, whitelisted metadata. It deliberately
 // has no response body, cookies, credentials, or arbitrary response headers.
 type AccessOutcome struct {
-	HTTPStatus           *int          `json:"http_status"`
-	ErrorCategory        ErrorCategory `json:"error_category"`
-	TargetDomain         string        `json:"target_domain"`
-	ResponseTimeMs       int           `json:"response_time_ms"`
-	RetryAfter           string        `json:"retry_after,omitempty"`
-	ETag                 string        `json:"etag,omitempty"`
-	LastModified         string        `json:"last_modified,omitempty"`
-	CacheControl         string        `json:"cache_control,omitempty"`
-	Expires              string        `json:"expires,omitempty"`
-	Age                  string        `json:"age,omitempty"`
-	ResponseBytes        int64         `json:"response_bytes"`
-	SourceType           AccessSource  `json:"source_type"`
-	SourceURL            string        `json:"source_url"`
-	IdentityVerification string        `json:"identity_verification"`
-	CacheStatus          CacheStatus   `json:"cache_status"`
-	Freshness            Freshness     `json:"freshness"`
-	EgressID             string        `json:"egress_id"`
-	CircuitState         CircuitState  `json:"circuit_state"`
-	FailurePhase         FailurePhase  `json:"failure_phase,omitempty"`
-	RetrievedAt          *time.Time    `json:"retrieved_at,omitempty"`
+	ConnectMs            *int64          `json:"-"`
+	FirstByteMs          *int64          `json:"-"`
+	Admission            AdmissionTiming `json:"-"`
+	HTTPStatus           *int            `json:"http_status"`
+	ErrorCategory        ErrorCategory   `json:"error_category"`
+	TargetDomain         string          `json:"target_domain"`
+	ResponseTimeMs       int             `json:"response_time_ms"`
+	RetryAfter           string          `json:"retry_after,omitempty"`
+	ETag                 string          `json:"etag,omitempty"`
+	LastModified         string          `json:"last_modified,omitempty"`
+	CacheControl         string          `json:"cache_control,omitempty"`
+	Expires              string          `json:"expires,omitempty"`
+	Age                  string          `json:"age,omitempty"`
+	ResponseBytes        int64           `json:"response_bytes"`
+	SourceType           AccessSource    `json:"source_type"`
+	SourceURL            string          `json:"source_url"`
+	IdentityVerification string          `json:"identity_verification"`
+	CacheStatus          CacheStatus     `json:"cache_status"`
+	Freshness            Freshness       `json:"freshness"`
+	EgressID             string          `json:"egress_id"`
+	CircuitState         CircuitState    `json:"circuit_state"`
+	FailurePhase         FailurePhase    `json:"failure_phase,omitempty"`
+	RetrievedAt          *time.Time      `json:"retrieved_at,omitempty"`
 	// User-Agent recovery metadata is bounded and populated only for a claimed
 	// probe/recovery admission. It contains no raw User-Agent or Feed URL.
 	UserAgentGateState   string     `json:"user_agent_gate_state,omitempty"`

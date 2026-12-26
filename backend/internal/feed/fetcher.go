@@ -86,11 +86,12 @@ func DefaultFeedHTTPConfig(overall time.Duration) FeedHTTPConfig {
 
 // Fetcher RSS Feed抓取器
 type Fetcher struct {
-	mu          sync.RWMutex
-	httpClient  *http.Client
-	httpConfig  FeedHTTPConfig
-	coordinator *Coordinator
-	clock       func() time.Time
+	publicRequests publicRequestGroup
+	mu             sync.RWMutex
+	httpClient     *http.Client
+	httpConfig     FeedHTTPConfig
+	coordinator    *Coordinator
+	clock          func() time.Time
 	// userAgentGateStore is optional for legacy/test fetchers. The application
 	// wires the already-migrated SQLite store so direct UA ACL refusals survive
 	// Jobs and process restarts.
@@ -588,7 +589,8 @@ func (f *Fetcher) fetchFeedWithContextDirect(ctx context.Context, feedURL string
 		return requestErr
 	}
 
-	tracedCtx := httptrace.WithClientTrace(requestCtx, newFeedFetchTrace(&phase))
+	trace, finishTrace := traceStages(time.Now(), &phase)
+	tracedCtx := httptrace.WithClientTrace(requestCtx, trace)
 	req, requestErr := http.NewRequestWithContext(tracedCtx, http.MethodGet, feedURL, nil)
 	if requestErr != nil {
 		err = WrapHTTPError(feedURL, requestErr)
@@ -613,6 +615,7 @@ func (f *Fetcher) fetchFeedWithContextDirect(ctx context.Context, feedURL string
 	}
 
 	resp, requestErr := client.Do(req)
+	finishTrace(&result.Access)
 	if requestErr != nil {
 		if interruption := requestInterruption(); interruption != nil {
 			return result, interruption

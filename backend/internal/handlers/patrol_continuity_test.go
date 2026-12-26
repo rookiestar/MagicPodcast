@@ -26,6 +26,8 @@ import (
 )
 
 // TestPatrolContinuityFixture 只由隔离演练启动。实例各自新建临时库，没有生产入口。
+var overlapCheck func(context.Context, *gorm.DB, <-chan struct{}) error
+
 func TestPatrolContinuityFixture(t *testing.T) {
 	release := os.Getenv("PATROL_FIXTURE_RELEASE")
 	if release == "" {
@@ -100,6 +102,8 @@ func TestPatrolContinuityFixture(t *testing.T) {
 	var gate atomic.Pointer[pausePoint]
 	var entered atomic.Bool
 	var runs atomic.Int32
+	var overlaps atomic.Int32
+	var active chan error
 	var blocked atomic.Int64
 	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("fixture:compute", func(tx *gorm.DB) {
 		if tx.Statement.Table != "reports" || !tx.Statement.Distinct {
@@ -183,6 +187,10 @@ func TestPatrolContinuityFixture(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			c.Status(504)
 		case <-point.started:
+			if mode != "legacy" && overlapCheck != nil {
+				active = make(chan error, 1)
+				go func() { active <- overlapCheck(t.Context(), db, point.resume) }()
+			}
 			c.String(200, "paused")
 		}
 	})
@@ -194,6 +202,14 @@ func TestPatrolContinuityFixture(t *testing.T) {
 			return
 		}
 		close(resume)
+		if active != nil {
+			if err := <-active; err != nil {
+				c.String(500, "%v", err)
+				return
+			}
+			overlaps.Add(1)
+			active = nil
+		}
 		defer func() { resume = nil }()
 		if err := <-complete; err != nil {
 			c.String(500, "%v", err)
@@ -209,7 +225,7 @@ func TestPatrolContinuityFixture(t *testing.T) {
 			c.Status(500)
 			return
 		}
-		c.JSON(200, gin.H{"runs": runs.Load(), "pause_ms": blocked.Load() / int64(time.Millisecond), "pending": entered.Load(), "findings": len(findings), "recoveries": recoveries})
+		c.JSON(200, gin.H{"overlaps": overlaps.Load(), "runs": runs.Load(), "pause_ms": blocked.Load() / int64(time.Millisecond), "pending": entered.Load(), "findings": len(findings), "recoveries": recoveries})
 	})
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)

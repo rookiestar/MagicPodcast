@@ -196,3 +196,45 @@ func TestRecordedPublicFallbackRepairsOldFinalWithoutErasingRefusal(t *testing.T
 	require.Equal(t, 1, summary.FinalSuccesses)
 	require.Zero(t, summary.FinalFailures)
 }
+
+func TestPublicFailureDrivesBatchRetry(t *testing.T) {
+	for _, cat := range []feed.ErrorCategory{feed.ErrorCategoryTimeout, feed.ErrorCategoryServiceUnavailable, feed.ErrorCategoryNetwork, feed.ErrorCategoryRateLimited} {
+		primary := feed.AccessOutcome{ErrorCategory: feed.ErrorCategoryAccessDenied}
+		alternative := feed.AccessOutcome{ErrorCategory: cat, SourceType: feed.AccessSourceAlternative, TargetDomain: feed.XiaoyuzhouWebDomain}
+		for _, first := range []*feed.AccessOutcome{nil, &primary} {
+			chosen := actionableFailure(first, []feed.AttemptObservation{{Outcome: primary}, {Outcome: alternative}, {Outcome: feed.AccessOutcome{ErrorCategory: feed.ErrorCategoryNotObserved}}})
+			var exec models.JobExecution
+			applyFeedAccessOutcome(&exec, chosen)
+			state := &batchFeedState{execution: &exec, attempt: 1}
+			now := time.Now()
+			decision := (&Executor{}).decideRetry(state, now, now.Add(time.Minute), now)
+			require.True(t, decision.Retry)
+			require.GreaterOrEqual(t, decision.Wait, 3*time.Second)
+			require.LessOrEqual(t, decision.Wait, 8*time.Second)
+			state.accessDeniedRetries = 2
+			state.transientRetries = 1
+			require.False(t, (&Executor{}).decideRetry(state, now, now.Add(time.Minute), now).Retry)
+		}
+	}
+}
+
+func TestAttemptQueueEvidenceRoundTrip(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&models.JobFeedAttempt{}))
+	executor := &Executor{db: db}
+	p := &models.Podcast{BaseModel: models.BaseModel{ID: 2}}
+	outcome := feed.AccessOutcome{SourceType: feed.AccessSourceAlternative, Admission: feed.AdmissionTiming{Queue: 14 * time.Second, Spacing: 2 * time.Second}, ResponseTimeMs: 153, ErrorCategory: feed.ErrorCategoryTimeout}
+	x := &models.JobExecution{}
+	applyFeedAccessOutcome(x, &outcome)
+	executor.recordObservedFeedAttempts(5, p, x, []feed.AttemptObservation{{Outcome: outcome}}, "")
+	executor.patchLastAttemptRetryDecision(5, 2, "transient_backoff", 6*time.Second)
+	attempts, err := ListFeedAttempts(db, 5)
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	got := attempts[0]
+	require.EqualValues(t, 14000, *got.QueueMs)
+	require.EqualValues(t, 2000, *got.SpacingMs)
+	require.EqualValues(t, 153, *got.RequestMs)
+	require.EqualValues(t, 6000, *got.RetryWaitMs)
+}

@@ -36,7 +36,7 @@ test('patrol overlap through both isolated ingress listeners', { timeout: 400_00
   t.after(() => rm(root, { recursive: true, force: true }));
   const server = join(root, 'fixture');
   const binary = join(root, 'proxy');
-  await exec('go', ['-C', 'backend', 'test', '-c', '-o', server, './internal/handlers']);
+  await exec('go', ['-C', 'backend', 'test', '-tags=patrolrehearsal', '-c', '-o', server, './internal/handlers']);
   await exec('go', ['-C', 'backend', 'build', '-o', binary, './cmd/release-proxy']);
   const children = [];
   function start(cmd, args, env) {
@@ -301,6 +301,7 @@ test('patrol overlap through both isolated ingress listeners', { timeout: 400_00
       console.log('daily', result);
       assert.ok(result.pause_ms >= 61000 && result.runs === 1);
       assert.equal(result.findings, controlResult.findings);
+      assert.equal(result.overlaps, 1);
       assert.equal(result.findings, 39);
       assert.equal(result.recoveries, controlResult.recoveries);
       assert.equal(result.pending, false);
@@ -345,6 +346,7 @@ test('patrol overlap through both isolated ingress listeners', { timeout: 400_00
         await sleep(2200);
         const result = await resume(next);
         assert.equal(result.runs, mode === 'manual' ? 2 : 3);
+        assert.equal(result.overlaps, result.runs);
         console.log(mode, result);
         return 0;
       },
