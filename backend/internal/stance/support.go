@@ -131,7 +131,9 @@ var stanceConditionalMarkers = []string{"如果", "假如", "要是", "只要", 
 
 var stanceConditionalKeep = []string{"如果", "假如", "要是", "只要", "只有", "除非", "一旦", "万一", "倘若", "才", "若"}
 
-var stanceSpeechVerbs = []string{"说", "讲", "问道", "问", "答道", "答", "喊", "称", "表示", "提到", "谈到", "写道", "转述", "念", "追问", "反问", "解释"}
+var opinionReports = []string{"认为", "觉得"}
+var assertionReports = append(opinionReports, "表示", "说")
+var stanceSpeechVerbs = append(assertionReports, "讲", "问道", "问", "答道", "答", "喊", "称", "提到", "谈到", "写道", "转述", "念", "追问", "反问", "解释")
 
 var stanceOtherSpeaker = []string{"主持人", "嘉宾", "来宾", "对方", "大家", "他", "她", "它"}
 
@@ -259,36 +261,57 @@ func quoteReportsOthers(utterance []rune, quoteStart int, quote []rune) bool {
 	if at := strings.IndexAny(prefix, stanceClauseDelimiters); at >= 0 {
 		prefix = prefix[:at]
 	}
-	// The speaker restating their own words ("我说不支持…") is fine.
-	if strings.HasPrefix(prefix, "我") && containsAny(prefix, stanceSpeechVerbs) {
-		return false
-	}
-	headRunes := maskNonReportingPhrases(utterance[sentenceStart(utterance, quoteStart):quoteStart])
+	// Check the nearest attribution, even if the extracted quote starts
+	// with a first-person pronoun inside another person's reported speech.
+	head := string(maskNonReportingPhrases(utterance[sentenceStart(utterance, quoteStart):quoteStart]))
 	verbAt := -1
 	for _, verb := range stanceSpeechVerbs {
-		at := indexRunes(headRunes, []rune(verb))
-		if at > verbAt {
+		if at := strings.LastIndex(head, verb); at > verbAt {
 			verbAt = at
 		}
 	}
 	if verbAt < 0 {
 		return false
 	}
-	// The subject sits just before the verb; a first-person subject means the
-	// speaker reported their own words, which stays allowed.
-	from := verbAt - 6
-	if from < 0 {
-		from = 0
-	}
-	tail := string(headRunes[from:verbAt])
-	if strings.Contains(tail, "我") || strings.Contains(tail, "自己") || strings.Contains(tail, "本人") {
+	before := strings.TrimSpace(head[:verbAt])
+	// A first-person object ("我听小陈说") does not own the embedded claim.
+	// When a speaker answers a question in the next clause, use that clause.
+	if strings.HasPrefix(prefix, "我") && containsAny(prefix, stanceSpeechVerbs) && strings.ContainsAny(head[verbAt:], "，,；;") {
 		return false
 	}
-	if containsAny(tail, stanceOtherSpeaker) {
-		return true
+	for _, subject := range []string{"我", "我们", "我自己", "本人", "我也", "我当时", "我当时在想", "我个人", "我就是", "我倒", "我想"} {
+		if strings.HasSuffix(before, subject) {
+			return false
+		}
 	}
-	// An unverifiable subject is treated as reported speech.
 	return true
+}
+
+// A streaming answer can repeat a reporting verb as part of its shared
+// span ("小陈认为…" -> "我认为…"). Include that verb in the context when
+// comparing subjects. An intact report attributed to its author is valid.
+func dropsAttribution(source, claim, anchor []rune, at int) bool {
+	if at == 0 {
+		return false
+	}
+	start := sentenceStart(source, at)
+	contextEnd := at
+	// Check the position of an embedded assertion, not the speaker's
+	// introductory question or framing of a conversation.
+	if !containsAny(string(source[start:at+len(anchor)]), assertionReports) {
+		return false
+	}
+	for _, verb := range assertionReports {
+		if strings.HasPrefix(string(anchor), verb) {
+			contextEnd = at + len([]rune(verb))
+			break
+		}
+	}
+	if !quoteReportsOthers(source, contextEnd, source[contextEnd:at+len(anchor)]) {
+		return false
+	}
+	// The cited speaker and reporting predicate must survive together.
+	return !strings.Contains(string(claim), strings.TrimSpace(string(source[start:at+len(anchor)])))
 }
 
 // maskNonReportingPhrases hides phrases that contain a speech verb but name no
@@ -442,6 +465,9 @@ func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen 
 		return false
 	}
 	if quoteReportsOthers(utterance, quoteStart, utterance[quoteStart:quoteEnd]) {
+		return false
+	}
+	if len(core) > 0 && containsAny(string(utterance[quoteStart:coreStart+len(core)]), opinionReports) && dropsAttribution(utterance, claim, core, coreStart) {
 		return false
 	}
 	sentence := string(utterance[sentenceStart(utterance, quoteStart):sentenceEnd(utterance, quoteEnd)])
@@ -845,7 +871,12 @@ func SentenceSupported(utterance, sentence string) bool {
 		}
 	}
 	sentenceNegations, sentenceTime := scanBack(sentenceRunes, shared.start)
-	for at := indexRunes(utteranceRunes, core); at >= 0; {
+	boundToSpeaker := false
+	for at := indexRunes(utteranceRunes, core); at >= 0; at = nextAnchor(utteranceRunes, core, at) {
+		if dropsAttribution(utteranceRunes, sentenceRunes, core, at) {
+			continue
+		}
+		boundToSpeaker = true
 		utteranceNegations, utteranceTime := scanBack(utteranceRunes, at)
 		if stanceNegatedAfter(utteranceRunes, at+len(core)) {
 			utteranceNegations++
@@ -859,15 +890,10 @@ func SentenceSupported(utterance, sentence string) bool {
 		if polarity && !droppedTime {
 			return true
 		}
-		next := indexRunes(utteranceRunes[at+1:], core)
-		if next < 0 {
-			break
-		}
-		at = at + 1 + next
 	}
 	// The anchor bound to one clause, but a paraphrase may restate another
 	// clause of the same utterance ("…以前赞成，现在不赞成了").
-	return stanceVerbClauseAgrees(utteranceRunes, sentenceRunes)
+	return boundToSpeaker && stanceVerbClauseAgrees(utteranceRunes, sentenceRunes)
 }
 
 func containsString(runs []string, run string) bool {
@@ -916,4 +942,12 @@ func orderedAdvice(speech, quote, claim string) bool {
 // AttributedClaim checks both the quote boundaries and the conclusion.
 func AttributedClaim(speech, quote, claim string) bool {
 	return QuoteSupported(speech, quote, claim) || orderedAdvice(speech, quote, claim)
+}
+
+func nextAnchor(text, anchor []rune, current int) int {
+	n := indexRunes(text[current+1:], anchor)
+	if n < 0 {
+		return -1
+	}
+	return current + 1 + n
 }

@@ -311,3 +311,23 @@ func TestExpertRejectsReversedStanceAcrossEntrypoints(t *testing.T) {
 		require.Len(t, refs, 1)
 	}
 }
+
+func TestExpertDoesNotAdoptAnotherSpeakersBudgetClaim(t *testing.T) {
+	ctx := t.Context()
+	env, ext := extractTestEnv(t)
+	env.setSpeech(2, 3, fact(4, 40_000, "小陈认为应该追加预算，我没有这个主张。"))
+	bindChatSpeech(env, 2, 3)
+	expert, err := env.svc.Create(ctx, CreateRequest{DisplayName: "李四", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}}})
+	require.NoError(t, err)
+	ext.outputs = append(ext.outputs, statementOutput("预算决策", "他认为应该追加预算。", "应该追加预算", []int{4}))
+	_, err = env.svc.ExtractStatements(ctx, expert.ID, 2)
+	require.ErrorIs(t, err, ErrStatementGrounding)
+	env.svc.WithChatGenerator(chatGeneratorFunc(func(context.Context, string) (string, error) { return "他认为应该追加预算 [1]。", nil }))
+	for _, scope := range []uint{0, 2} {
+		answer, refs, err := env.svc.AnswerPersona(ctx, expert.ID, "他认为应该追加预算吗？", scope)
+		require.NoError(t, err)
+		require.NotContains(t, answer, "他认为应该追加预算")
+		require.Contains(t, answer, "小陈认为应该追加预算，我没有这个主张。")
+		require.Len(t, refs, 1)
+	}
+}
