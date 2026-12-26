@@ -465,16 +465,26 @@ func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *
 		rules = selection[0]
 	}
 	if rules.SinceLastUpdate() {
-		// Progress belongs to the last visible delivery of this workflow and
-		// podcast. Other workflows, manual previews and failed jobs cannot advance it.
-		previous := rg.db.Table("reports r").Select("max(julianday(r.time_range_end))").
-			Joins("JOIN jobs j ON j.id=r.job_id AND j.deleted_at IS NULL").
-			Joins("JOIN job_executions x ON x.job_id=j.id AND x.podcast_id=episodes.podcast_id").
-			Where("r.deleted_at IS NULL AND j.workflow_id=? AND j.id<? AND j.status IN ? AND x.status=? AND x.deleted_at IS NULL", job.WorkflowID, job.ID, []models.JobStatus{models.JobStatusCompleted, models.JobStatusPartial}, models.ExecutionStatusSuccess)
-		if models.OfficialReportTrigger(job.TriggeredBy) {
-			previous = previous.Where("j.triggered_by IN ?", []string{"cron", "cron-catchup", "compensation"})
+		// Reuse the boundary recorded before the first attempt, even after a
+		// concurrent workflow advances the podcast's own sync cursor.
+		selectionDB := rg.db.Session(&gorm.Session{NewDB: true})
+		bounds := selectionDB.Where("1=0")
+		for _, execution := range executions {
+			if execution.PodcastID == nil {
+				continue
+			}
+			id := *execution.PodcastID
+			from, err := deliveryStart(rg.db, job, id, nil, execution.LogInfo)
+			if err != nil {
+				return nil, err
+			}
+			if from == nil {
+				bounds = bounds.Or("episodes.podcast_id=?", id)
+			} else {
+				bounds = bounds.Or("(episodes.podcast_id=? AND "+workflowEpisodeTime+">julianday(?))", id, *from)
+			}
 		}
-		episodeQuery = episodeQuery.Where(workflowEpisodeTime+" > COALESCE((?),0)", previous)
+		episodeQuery = episodeQuery.Where(bounds)
 	}
 	var allEpisodes []models.Episode
 	query := episodeQuery.Where("podcast_id IN ?", podcastIDs).
@@ -851,4 +861,34 @@ func insertLLMSummaryAfterTitle(markdown, llmSummary string) string {
 // CountReportEpisodes 统计报告选集的真实单集数（摘要覆盖分母）。
 func (rg *ReportGenerator) CountReportEpisodes(data []EpisodeReportData) int {
 	return rg.countEpisodes(data)
+}
+
+// A zero value explicitly records a first scan of all available history.
+const windowLogPrefix = "recent-start-v1="
+
+func deliveryStart(db *gorm.DB, job *models.Job, podcastID uint, initial *time.Time, saved string) (*time.Time, error) {
+	if strings.HasPrefix(saved, windowLogPrefix) {
+		t, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(saved, windowLogPrefix))
+		if err != nil || t.IsZero() {
+			return nil, err
+		}
+		return &t, nil
+	}
+	previous := db.Table("reports r").Select("r.time_range_end").
+		Joins("JOIN jobs j ON j.id=r.job_id AND j.deleted_at IS NULL").
+		Joins("JOIN job_executions x ON x.job_id=j.id AND x.podcast_id=?", podcastID).
+		Where("r.deleted_at IS NULL AND j.workflow_id=? AND j.id<? AND j.status IN ? AND x.status=? AND x.deleted_at IS NULL", job.WorkflowID, job.ID, []models.JobStatus{models.JobStatusCompleted, models.JobStatusPartial}, models.ExecutionStatusSuccess)
+	if models.OfficialReportTrigger(job.TriggeredBy) {
+		previous = previous.Where("j.triggered_by IN ?", []string{"cron", "cron-catchup", "compensation"})
+	}
+
+	var delivered struct{ TimeRangeEnd time.Time }
+	result := previous.Order("julianday(r.time_range_end) DESC").Limit(1).Scan(&delivered)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	if result.RowsAffected == 1 {
+		return &delivered.TimeRangeEnd, nil
+	}
+	return initial, nil
 }

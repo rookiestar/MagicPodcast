@@ -325,6 +325,9 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 			if ep.UpdatedDate != nil {
 				effective = *ep.UpdatedDate
 			}
+			if config.WorkflowAfter != nil && !effective.After(*config.WorkflowAfter) {
+				continue
+			}
 			if config.TimeRangeEnd != nil && effective.After(*config.TimeRangeEnd) {
 				continue
 			}

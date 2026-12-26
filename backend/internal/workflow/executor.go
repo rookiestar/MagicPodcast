@@ -796,6 +796,24 @@ func (e *Executor) syncPodcastWithAttempts(
 
 	// 应用规则配置 - 支持三种时间范围模式
 	if rules.SinceLastUpdate() {
+		if jobErr == nil {
+			start, err := deliveryStart(e.db, &job, podcast.ID, podcast.LastEpisodeSyncAt, execution.LogInfo)
+			if err == nil && execution.LogInfo == "" {
+				var from time.Time
+				if start != nil {
+					from = start.UTC()
+				}
+				execution.LogInfo = windowLogPrefix + from.Format(time.RFC3339Nano)
+				err = e.db.Model(&execution).Update("log_info", execution.LogInfo).Error
+			}
+			if err != nil {
+				execution.Status = models.ExecutionStatusFailed
+				execution.ErrorMessage = "读取或保存增量起点失败"
+				_ = e.db.Save(&execution).Error
+				return &execution, collector.Observations()
+			}
+			syncConfig.WorkflowAfter = start
+		}
 		syncConfig.Mode = syncsvc.SyncModeFull
 		if jobErr == nil {
 			_, _, end, _ := jobEpisodeWindow(&job, workflow, 0)
