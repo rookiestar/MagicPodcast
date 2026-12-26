@@ -27,6 +27,40 @@ var episodeNotesSchema = json.RawMessage(`{
 	"required":["episode_notes"]
 }`)
 
+func TestWaitForStartAfterExecutionEnded(t *testing.T) {
+	host := &ProcessHost{}
+	for _, tc := range []struct {
+		name    string
+		started bool
+		status  ExecutionStatus
+		code    string
+	}{
+		{"completed", true, StatusCompleted, ""},
+		{"failed after start", true, StatusFailed, ErrorProtocol},
+		{"failed before start", false, StatusFailed, ErrorRuntimeUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			execution := &managedExecution{
+				snapshot: ExecutionSnapshot{ID: "fast", Status: tc.status, ErrorCode: tc.code},
+				started:  make(chan struct{}),
+				terminal: make(chan struct{}),
+			}
+			if tc.started {
+				close(execution.started)
+			}
+			close(execution.terminal)
+
+			snapshot, err := host.waitForStart(context.Background(), execution, nil)
+			if !tc.started {
+				require.Equal(t, tc.code, ErrorCode(err))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, execution.snapshot, snapshot)
+		})
+	}
+}
+
 func TestProcessHostConformanceSuccessStreamsAndReplays(t *testing.T) {
 	host, workRoot := newHelperHost(t, "success")
 	workDir := newExecutionDir(t, workRoot, "success-")
