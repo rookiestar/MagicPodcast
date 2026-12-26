@@ -155,18 +155,24 @@ func TestCoordinatorUnconfiguredDomainWithoutHintsRemainsOnDemand(t *testing.T) 
 }
 
 func TestCoordinatorDoesNotSerializeDifferentUnconfiguredDomains(t *testing.T) {
-	var current int32
-	var maxConcurrent int32
+	arrived := make(chan string, 2)
+	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveRobotsNotFound(w, r) {
 			return
 		}
-		active := atomic.AddInt32(&current, 1)
-		updateMaxConcurrent(&maxConcurrent, active)
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case arrived <- r.URL.Path:
+		case <-r.Context().Done():
+			return
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
 		w.Header().Set("Content-Type", "application/rss+xml")
 		_, _ = w.Write([]byte(coordinatorTestFeed))
-		atomic.AddInt32(&current, -1)
 	}))
 	t.Cleanup(server.Close)
 
@@ -181,9 +187,20 @@ func TestCoordinatorDoesNotSerializeDifferentUnconfiguredDomains(t *testing.T) {
 			}
 		}(path)
 	}
-	wg.Wait()
-	if got := atomic.LoadInt32(&maxConcurrent); got < 2 {
-		t.Fatalf("different unconfigured Feed URLs were serialized, max concurrency=%d", got)
+
+	// Neither handler can respond until both distinct requests have arrived.
+	defer wg.Wait()
+	defer close(release)
+	timeout := time.NewTimer(time.Second)
+	defer timeout.Stop()
+	paths := make(map[string]bool)
+	for len(paths) < 2 {
+		select {
+		case path := <-arrived:
+			paths[path] = true
+		case <-timeout.C:
+			t.Fatalf("expected concurrent Feed requests, received %v", paths)
+		}
 	}
 }
 
