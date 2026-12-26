@@ -65,7 +65,7 @@ func (s *DiscoveryService) WithContext(ctx context.Context) *DiscoveryService {
 }
 
 func (s *DiscoveryService) ListRecentCandidates(limit int) ([]DiscoveryCandidate, error) {
-	episodes, err := s.listRecentCandidateEpisodes(limit, true)
+	episodes, err := s.listRecentCandidateEpisodes(limit, true, RecentWindow{})
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +80,27 @@ func (s *DiscoveryService) ListRecentCandidates(limit int) ([]DiscoveryCandidate
 }
 
 func (s *DiscoveryService) ListRecentCandidateSummaries(limit int) ([]DiscoveryCandidate, error) {
-	episodes, err := s.listRecentCandidateEpisodes(limit, false)
+	return s.RecentPage(RecentWindow{}, limit)
+}
+
+type RecentWindow struct {
+	Until  int64
+	Offset int
+	Filter string
+}
+
+type RecentCounts struct {
+	All         int64 `json:"all"`
+	Unread      int64 `json:"unread"`
+	Uncollected int64 `json:"uncollected"`
+}
+
+func (s *DiscoveryService) RecentBoundary() int64 {
+	return s.now().UTC().Round(time.Millisecond).UnixMilli()
+}
+
+func (s *DiscoveryService) RecentPage(window RecentWindow, limit int) ([]DiscoveryCandidate, error) {
+	episodes, err := s.listRecentCandidateEpisodes(limit, false, window)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +136,7 @@ func (s *DiscoveryService) GetCandidate(episodeID uint) (*DiscoveryCandidate, er
 
 func (s *DiscoveryService) listRecentCandidateEpisodes(
 	limit int,
-	includeSignals bool,
+	includeSignals bool, window RecentWindow,
 ) ([]models.Episode, error) {
 	if limit <= 0 {
 		limit = defaultDiscoveryCandidateLimit
@@ -124,9 +144,6 @@ func (s *DiscoveryService) listRecentCandidateEpisodes(
 	if limit > maxDiscoveryCandidateLimit {
 		limit = maxDiscoveryCandidateLimit
 	}
-	cutoff := s.now().UTC().Add(-discoveryRecentWindow)
-	cutoffMillis := cutoff.Round(time.Millisecond).UnixMilli()
-
 	// Discovery only reads episodes already persisted by configured workflows.
 	// It must not trigger or broaden podcast synchronization.
 	var episodes []models.Episode
@@ -147,11 +164,10 @@ func (s *DiscoveryService) listRecentCandidateEpisodes(
 				return db.Select("id", "title", "author", "custom_cover_url", "cover_url")
 			})
 	}
-	err := query.
-		Where("podcasts.is_subscribed = ?", true).
-		// 清单独有、尚未被普通同步实际识别的单集不具备候选资格（#378）。
-		Where("episodes.collection_only = 0").
-		Where("episodes.discovery_recent_ms >= ?", cutoffMillis).
+	if window.Filter != "" && window.Filter != "all" {
+		query = query.Joins(recentDecisionJoin)
+	}
+	err := s.recentScope(query, window).Offset(window.Offset).
 		Order("episodes.discovery_recent_ms DESC").
 		Order("episodes.id DESC").
 		Limit(limit).
@@ -228,4 +244,34 @@ func buildDiscoveryCandidateMetadata(episode models.Episode) DiscoveryCandidate 
 		candidate.PodcastCoverURL = episode.Podcast.CoverURL
 	}
 	return candidate
+}
+
+func (s *DiscoveryService) recentScope(query *gorm.DB, w RecentWindow) *gorm.DB {
+	until := w.Until
+	if until == 0 {
+		until = s.RecentBoundary()
+	}
+	query = query.Where("podcasts.is_subscribed = ?", true).
+		Where("episodes.collection_only = 0").
+		Where("episodes.discovery_recent_ms >= ?", until-discoveryRecentWindow.Milliseconds())
+	// Legacy callers can have future timestamps. Paged callers pin both ends.
+	if w.Until > 0 {
+		query = query.Where("episodes.discovery_recent_ms <= ?", until)
+	}
+	switch w.Filter {
+	case "unread":
+		query = query.Where("d.read_at IS NULL")
+	case "uncollected":
+		query = query.Where("d.queue_state IS NULL AND d.dismissed_at IS NULL")
+	}
+	return query
+}
+
+const recentDecisionJoin = "LEFT JOIN episode_triage_decisions d ON d.episode_id=episodes.id AND d.deleted_at IS NULL"
+
+func (s *DiscoveryService) RecentTotals(until int64) (RecentCounts, error) {
+	var counts RecentCounts
+	query := s.db.Model(&models.Episode{}).Joins("CROSS JOIN podcasts ON podcasts.id=episodes.podcast_id").Joins(recentDecisionJoin)
+	err := s.recentScope(query, RecentWindow{Until: until}).Select("COUNT(*) AS 'all', COUNT(*) FILTER(WHERE d.read_at IS NULL) AS unread, COUNT(*) FILTER(WHERE d.queue_state IS NULL AND d.dismissed_at IS NULL) AS uncollected").Scan(&counts).Error
+	return counts, err
 }

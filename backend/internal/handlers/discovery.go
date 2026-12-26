@@ -56,13 +56,45 @@ func (h *DiscoveryHandler) ListCandidates(c *gin.Context) {
 	ctx := c.Request.Context()
 	service := h.service.WithContext(ctx)
 	view := c.Query("view")
+	var window services.RecentWindow
+	if c.Query("paged") == "1" {
+		window.Until = service.RecentBoundary()
+		if c.Query("until") != "" {
+			until, parseErr := strconv.ParseInt(c.Query("until"), 10, 64)
+			if parseErr != nil || until <= 0 || until > window.Until {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			window.Until = until
+		}
+		offset, parseErr := strconv.Atoi(c.DefaultQuery("offset", "0"))
+		window.Filter = c.DefaultQuery("filter", "all")
+		if parseErr != nil || offset < 0 || (window.Filter != "all" && window.Filter != "unread" && window.Filter != "uncollected") {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		window.Offset = offset
+		if view == "counts" {
+			counts, err := service.RecentTotals(window.Until)
+			if err != nil {
+				middleware.InternalErrorResponseWithCode(c, "DATABASE_ERROR", "Failed to count recent episodes")
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"success": true, "counts": counts, "until": window.Until})
+			return
+		}
+		if view != "summary" || limit < 1 || limit > 100 {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+	}
 	var candidates []services.DiscoveryCandidate
 	var err error
 	switch view {
 	case "":
 		candidates, err = service.ListRecentCandidates(limit)
 	case "summary":
-		candidates, err = service.ListRecentCandidateSummaries(limit)
+		candidates, err = service.RecentPage(window, limit)
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
@@ -99,10 +131,11 @@ func (h *DiscoveryHandler) ListCandidates(c *gin.Context) {
 		}
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"data":    candidates,
-	})
+	response := gin.H{"success": true, "data": candidates}
+	if window.Until > 0 {
+		response["until"] = window.Until
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func (h *DiscoveryHandler) GetCandidate(c *gin.Context) {

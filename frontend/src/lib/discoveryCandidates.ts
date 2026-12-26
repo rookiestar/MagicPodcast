@@ -1,7 +1,7 @@
 import type { DiscoveryCandidate } from "@/types/discovery";
 
 export const DISCOVERY_CANDIDATES_PATH =
-  "/api/v1/discovery/candidates?limit=1000&view=summary";
+  "/api/v1/discovery/candidates?limit=8&view=summary&paged=1";
 export const DISCOVERY_CANDIDATES_CACHE_TTL_MS = 30 * 60 * 1000;
 
 const DISCOVERY_FETCH_TIMEOUT_MS = 8000;
@@ -19,6 +19,7 @@ const discoveryCandidateDetailRequests = new Map<
 >();
 
 interface DiscoveryCandidatesResponse {
+  until?: number;
   success: boolean;
   data?: DiscoveryCandidate[];
 }
@@ -208,6 +209,8 @@ export async function fetchDiscoveryCandidatesWithRetry(
   request: typeof fetch = fetch,
   retryDelaysMs: readonly number[] = DISCOVERY_RETRY_DELAYS_MS,
   signal?: AbortSignal,
+  onWindow?: (until: number) => void,
+  path = DISCOVERY_CANDIDATES_PATH,
 ): Promise<DiscoveryCandidate[]> {
   let lastError: unknown;
 
@@ -215,7 +218,7 @@ export async function fetchDiscoveryCandidatesWithRetry(
     try {
       signal?.throwIfAborted();
       const timeout = AbortSignal.timeout(DISCOVERY_FETCH_TIMEOUT_MS);
-      const response = await request(DISCOVERY_CANDIDATES_PATH, {
+      const response = await request(path, {
         cache: "no-store",
         headers: { Accept: "application/json" },
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -236,6 +239,8 @@ export async function fetchDiscoveryCandidatesWithRetry(
         );
       }
 
+      signal?.throwIfAborted();
+      if (payload.until) onWindow?.(payload.until);
       return payload.data;
     } catch (error) {
       signal?.throwIfAborted();

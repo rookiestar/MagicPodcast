@@ -28,7 +28,7 @@ function errorResponse(status: number) {
 describe("fetchDiscoveryCandidatesWithRetry", () => {
   it("requests the complete rolling window as lightweight summaries", () => {
     expect(DISCOVERY_CANDIDATES_PATH).toBe(
-      "/api/v1/discovery/candidates?limit=1000&view=summary",
+      "/api/v1/discovery/candidates?limit=8&view=summary&paged=1",
     );
   });
 

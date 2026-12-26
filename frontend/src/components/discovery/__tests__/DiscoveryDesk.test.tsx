@@ -455,6 +455,23 @@ describe("DiscoveryDesk", () => {
     expect(screen.queryByRole("separator")).not.toBeInTheDocument();
   });
 
+  it("loads a page beyond episode 1000 inside the original window", async () => {
+    const request = vi.fn(async (url: string) => Response.json(url.includes("view=counts")
+      ? { success: true, counts: { all: 1001, unread: 999, uncollected: 997 } }
+      : { success: true, data: [{ ...candidates[0], episode_title: "末页单集" }] }));
+    vi.stubGlobal("fetch", request);
+    try {
+      window.history.replaceState({}, "", "/discovery?page=251");
+      render(<DiscoveryDesk candidates={makePagedCandidates(8)} recentUntil={1711000100222} initialHref="/discovery?page=251" />);
+      expect(await screen.findByText("末页单集")).toBeInTheDocument();
+      expect(await screen.findByText("251 / 251")).toBeInTheDocument();
+      expect(request.mock.calls.some(([path]) => path.includes("until=1711000100222") && path.includes("offset=1000&limit=4"))).toBe(true);
+      expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("paginates four at a time in a 1024 by 768 viewport", () => {
     const pagedCandidates = makePagedCandidates(5);
 
