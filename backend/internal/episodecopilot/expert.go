@@ -34,10 +34,8 @@ func (s *Service) participants() participantReader {
 }
 
 func expertEpisodeScope(r QuestionRequest) uint {
-	for _, word := range []string{"本期", "这一期", "这期", "本集", "这集", "这一集", "这档单集", "本次节目"} {
-		if strings.Contains(r.Question, word) && !strings.Contains(r.Question, "对比") && !strings.Contains(r.Question, "相比") && !strings.Contains(r.Question, "历次") {
-			return r.EpisodeID
-		}
+	if experts.LimitToCurrentEpisode(r.Question) {
+		return r.EpisodeID
 	}
 	return 0
 }

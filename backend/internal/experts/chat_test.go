@@ -511,6 +511,11 @@ func TestChatOneQuoteCanCompareOptionsButNotSeparateInterviews(t *testing.T) {
 		needsMore bool
 	}{
 		{"他如何比较线上和线下培训？", false},
+		{"本期谈的线上和线下培训分别指什么？", false},
+		{"本集里这两种方式有什么不同？", false},
+		{"本期与上期分别谈到了什么？", true},
+		{"对比本期和上一集的培训方案", true},
+		{"对比本期和往期的看法", true},
 		{"与之前相比，他对线下培训的看法有什么不同？", true},
 		{"对比两次采访，他都谈到了线上课程吗？", true},
 	} {

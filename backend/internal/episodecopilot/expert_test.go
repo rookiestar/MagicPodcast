@@ -58,3 +58,22 @@ func TestExpertMentionChecksCurrentEpisodeAndEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestExpertEpisodeScopeSeparatesLocalAlternativesFromOtherAppearances(t *testing.T) {
+	for _, tc := range []struct {
+		question string
+		want     uint
+	}{
+		{"本期如何对比线上和线下培训？", 81},
+		{"本期谈项目的前期和后期分别做什么？", 81},
+		{"本集与线下课相比，线上课的优势是什么？", 81},
+		{"比较本期和上期的培训方案", 0},
+		{"这一集和上一集分别谈到了哪些变化？", 0},
+		{"对比这期和往期的看法", 0},
+		{"跨集比较他的看法", 0},
+	} {
+		if got := expertEpisodeScope(QuestionRequest{EpisodeID: 81, Question: tc.question}); got != tc.want {
+			t.Errorf("%s: got %d, want %d", tc.question, got, tc.want)
+		}
+	}
+}
