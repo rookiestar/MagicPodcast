@@ -6,17 +6,15 @@ import (
 	"time"
 
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/testdb"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 // 清单独有、尚未被普通同步识别的单集不进入日报候选；父节目已关注也一样（#378）。
 func TestReportGeneratorExcludesCollectionOnlyEpisodes(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:report_collection_isolation?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&models.Workflow{},
 		&models.Job{},

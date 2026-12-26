@@ -10,21 +10,16 @@ import (
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/repository"
 	"magicpodcast/internal/services"
-
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
+	"magicpodcast/internal/testdb"
 )
 
 // TestWorkflowServiceIntegration 测试WorkflowService集成
 func TestWorkflowServiceIntegration(t *testing.T) {
 	// 设置测试数据库
-	db, err := gorm.Open(sqlite.Open("file:service_test?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("Failed to open database: %v", err)
-	}
+	db := testdb.Open(t)
 
 	// 自动迁移
-	err = db.AutoMigrate(&models.Workflow{}, &models.Job{}, &models.JobExecution{})
+	err := db.AutoMigrate(&models.Workflow{}, &models.Job{}, &models.JobExecution{})
 	if err != nil {
 		t.Fatalf("Failed to migrate database: %v", err)
 	}

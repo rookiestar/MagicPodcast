@@ -6,11 +6,10 @@ import (
 	"time"
 
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/testdb"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestBuildStructuredEpisodes_UsesRealEpisodeIDsAndOrder(t *testing.T) {
@@ -46,8 +45,7 @@ func TestBuildStructuredEpisodes_UsesRealEpisodeIDsAndOrder(t *testing.T) {
 }
 
 func TestGenerateForJob_PersistsStructuredHomepageSnapshot(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:structured_homepage_report?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&models.Workflow{},
 		&models.Job{},
@@ -125,8 +123,7 @@ func TestGenerateForJob_PersistsStructuredHomepageSnapshot(t *testing.T) {
 }
 
 func TestGenerateForJob_ZeroEpisodesKeepsHomepageSnapshotButIsFilteredByService(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:structured_homepage_zero?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&models.Workflow{},
 		&models.Job{},
@@ -168,8 +165,7 @@ func TestGenerateForJob_ZeroEpisodesKeepsHomepageSnapshotButIsFilteredByService(
 }
 
 func TestGenerateForJob_LegacyPublishFlagDoesNotGateHomepageSnapshot(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:structured_homepage_off?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&models.Workflow{},
 		&models.Job{},

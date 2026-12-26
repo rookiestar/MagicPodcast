@@ -12,16 +12,15 @@ import (
 	"magicpodcast/internal/feed"
 	"magicpodcast/internal/models"
 	syncsvc "magicpodcast/internal/sync"
+	"magicpodcast/internal/testdb"
 
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
 func setupBatchTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:batch_"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&models.Podcast{},
 		&models.Episode{},

@@ -15,6 +15,7 @@ import (
 	"magicpodcast/internal/config"
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/runtimeprofile"
+	"magicpodcast/internal/testdb"
 )
 
 func TestRuntimeMetadataUsesReleaseEnvironment(t *testing.T) {
@@ -35,6 +36,10 @@ func TestRuntimeMetadataUsesReleaseEnvironment(t *testing.T) {
 }
 
 func TestRuntimeMetadataDefaultsToUnknown(t *testing.T) {
+	previous := config.Get()
+	config.SetTestConfig(nil)
+	t.Cleanup(func() { config.SetTestConfig(previous) })
+
 	t.Setenv("MAGICPODCAST_RELEASE_ID", "")
 	t.Setenv("MAGICPODCAST_FRONTEND_BUILD_ID", "")
 	t.Setenv("MAGICPODCAST_SERVER_MODE", "")
@@ -105,10 +110,7 @@ func TestReadinessIncludesManagedProfileWithoutDatabasePath(t *testing.T) {
 
 func TestReadinessFailsWhenManagedProfileMetadataIsInvalid(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	db, err := gorm.Open(sqlite.Open("file:health_invalid_profile?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := testdb.Open(t)
 	if err := database.ApplyMigrations(db); err != nil {
 		t.Fatal(err)
 	}
@@ -195,10 +197,7 @@ func TestLivenessDoesNotDependOnManagedProfileMetadata(t *testing.T) {
 
 func TestReadinessFailsWhenDatabaseIsUnavailable(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	db, err := gorm.Open(sqlite.Open("file:health_ready_test?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open test db: %v", err)
-	}
+	db := testdb.Open(t)
 	database.SetTestDB(db)
 	t.Cleanup(database.ResetDB)
 	sqlDB, err := db.DB()

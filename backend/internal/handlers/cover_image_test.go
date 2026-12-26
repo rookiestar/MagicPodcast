@@ -7,20 +7,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"magicpodcast/internal/testdb"
+
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestStoredCoverResolvesOnlyCurrentRecordSources(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	db := testdb.Open(t)
 	for _, statement := range []string{
 		"CREATE TABLE podcasts (id INTEGER PRIMARY KEY, cover_url TEXT, custom_cover_url TEXT, deleted_at DATETIME)",
 		"CREATE TABLE episodes (id INTEGER PRIMARY KEY, image_url TEXT, deleted_at DATETIME)",
@@ -102,11 +97,7 @@ func pngCoverResponse() *http.Response {
 
 func TestStoredCoverPrefersXiaoyuzhouThumbnailAndFallsBackToOriginal(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	db := testdb.Open(t)
 	require.NoError(t, db.Exec("CREATE TABLE episodes (id INTEGER PRIMARY KEY, image_url TEXT, deleted_at DATETIME)").Error)
 	require.NoError(t, db.Exec(`INSERT INTO episodes (id, image_url) VALUES
 		(1, 'https://image.xyzcdn.net/cover.jpg'),

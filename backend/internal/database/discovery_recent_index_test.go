@@ -4,17 +4,13 @@ import (
 	"testing"
 	"time"
 
+	"magicpodcast/internal/testdb"
+
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestDiscoveryIntegerIndexBackfillsAndTracksSourceTimes(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	defer sqlDB.Close()
+	db := testdb.Open(t)
 	require.NoError(t, db.Exec(`CREATE TABLE episodes (
 		id INTEGER PRIMARY KEY, fetched_at DATETIME, created_at DATETIME,
 		deleted_at DATETIME, collection_only INTEGER DEFAULT 0)`).Error)
