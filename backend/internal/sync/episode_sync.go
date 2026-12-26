@@ -8,6 +8,7 @@ import (
 	"magicpodcast/internal/feed"
 	"magicpodcast/internal/logger"
 	"magicpodcast/internal/originallink"
+	"sort"
 	"sync"
 	"time"
 
@@ -312,6 +313,42 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 	// 全量解析结果，没有外层增量视图；这里统一执行 7 天有界过滤，保证
 	// 日常入口（批量任务/普通/SSE）的窗口外条目不会被写入。历史补录
 	// （HistorySyncManager，Full 模式）不经过此筛选。
+	if rules := config.WorkflowRules; rules != nil {
+		config.preservePrimaryCursor = true
+		eligible := make([]*gofeed.Item, 0, len(items))
+		for _, item := range items {
+			if item == nil {
+				continue
+			}
+			ep := s.convertGofeedItemToEpisode(podcast, item)
+			effective := ep.PublishedDate
+			if ep.UpdatedDate != nil {
+				effective = *ep.UpdatedDate
+			}
+			if config.TimeRangeEnd != nil && effective.After(*config.TimeRangeEnd) {
+				continue
+			}
+			if rules.MatchesEpisode(ep.Title, ep.ShowNotes, ep.Duration) {
+				eligible = append(eligible, item)
+			}
+		}
+		items = eligible
+		if rules.MaxResults > 0 {
+			sort.SliceStable(items, func(i, j int) bool {
+				a, b := items[i], items[j]
+				if a.PublishedParsed == nil {
+					return false
+				}
+				if b.PublishedParsed == nil {
+					return true
+				}
+				if a.PublishedParsed.Equal(*b.PublishedParsed) {
+					return sourceEpisodeGUID(podcast.ID, a) > sourceEpisodeGUID(podcast.ID, b)
+				}
+				return a.PublishedParsed.After(*b.PublishedParsed)
+			})
+		}
+	}
 	syncStartedAt := time.Now()
 	// 窗口未覆盖到上次游标时（游标缺失或早于窗口），窗口外仍可能有未处理
 	// 条目：本次成功也不能推进游标，否则「自上次更新」等依赖游标的范围
@@ -616,6 +653,10 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		}
 
 		if !exists {
+			if config.WorkflowRules != nil && config.WorkflowRules.MaxResults > 0 && result.Created >= config.WorkflowRules.MaxResults {
+				result.Skipped++
+				continue
+			}
 			// 新增
 			episode.HistoryImport = config.historyImport
 			if err := s.db.Create(episode).Error; err != nil {

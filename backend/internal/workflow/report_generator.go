@@ -376,6 +376,12 @@ func jobEpisodeWindow(job *models.Job, workflow *models.Workflow, days int) (uti
 			triggeredAt = *workflow.NextRunAt
 		}
 	}
+	if days <= 0 || workflow != nil && (workflow.RulesConfig.SinceLastUpdate() || workflow.RulesConfig.TimeRangeMode == "all_time") {
+		if triggeredAt.IsZero() {
+			triggeredAt = time.Now()
+		}
+		return mode, time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC), triggeredAt, nil
+	}
 	start, end, err := utils.GetTimeRangeWindow(mode, days, triggeredAt)
 	return mode, start, end, err
 }
@@ -401,7 +407,7 @@ func (rg *ReportGenerator) collectMatchedEpisodes(job *models.Job, workflow *mod
 	} else {
 		query = workflowEpisodesInWindow(rg.db, start, end)
 	}
-	return rg.collectReportEpisodes(job, rg.excludeClaimed(query, job, 0))
+	return rg.collectReportEpisodes(job, rg.excludeClaimed(query, job, 0), workflow.RulesConfig)
 }
 
 // lateArrivalSelectionIDs 计算本轮定时报告应补入的晚到单集。
@@ -428,7 +434,7 @@ func (rg *ReportGenerator) lateArrivalSelectionIDs(job *models.Job, workflow *mo
 	return rg.eligibleLateEpisodeIDs(workflow, candidates)
 }
 
-func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *gorm.DB) ([]EpisodeReportData, error) {
+func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *gorm.DB, selection ...models.RulesConfig) ([]EpisodeReportData, error) {
 	// 从JobExecution中获取成功处理的podcast IDs
 	var executions []models.JobExecution
 	if err := rg.db.Where("job_id = ? AND status = ?", job.ID, models.ExecutionStatusSuccess).Find(&executions).Error; err != nil {
@@ -454,6 +460,22 @@ func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *
 	}
 
 	// 批量查询所有相关的 episodes（优化 N+1 查询）
+	var rules models.RulesConfig
+	if len(selection) > 0 {
+		rules = selection[0]
+	}
+	if rules.SinceLastUpdate() {
+		// Progress belongs to the last visible delivery of this workflow and
+		// podcast. Other workflows, manual previews and failed jobs cannot advance it.
+		previous := rg.db.Table("reports r").Select("max(julianday(r.time_range_end))").
+			Joins("JOIN jobs j ON j.id=r.job_id AND j.deleted_at IS NULL").
+			Joins("JOIN job_executions x ON x.job_id=j.id AND x.podcast_id=episodes.podcast_id").
+			Where("r.deleted_at IS NULL AND j.workflow_id=? AND j.id<? AND j.status IN ? AND x.status=? AND x.deleted_at IS NULL", job.WorkflowID, job.ID, []models.JobStatus{models.JobStatusCompleted, models.JobStatusPartial}, models.ExecutionStatusSuccess)
+		if models.OfficialReportTrigger(job.TriggeredBy) {
+			previous = previous.Where("j.triggered_by IN ?", []string{"cron", "cron-catchup", "compensation"})
+		}
+		episodeQuery = episodeQuery.Where(workflowEpisodeTime+" > COALESCE((?),0)", previous)
+	}
 	var allEpisodes []models.Episode
 	query := episodeQuery.Where("podcast_id IN ?", podcastIDs).
 		Order("podcast_id, " + workflowEpisodeTime + " DESC, id DESC")
@@ -465,6 +487,9 @@ func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *
 	// 按 podcast_id 分组
 	episodesByPodcast := make(map[uint][]models.Episode)
 	for _, ep := range allEpisodes {
+		if !rules.MatchesEpisode(ep.Title, ep.ShowNotes, ep.Duration) || (rules.MaxResults > 0 && len(episodesByPodcast[ep.PodcastID]) >= rules.MaxResults) {
+			continue
+		}
 		episodesByPodcast[ep.PodcastID] = append(episodesByPodcast[ep.PodcastID], ep)
 	}
 
@@ -747,6 +772,9 @@ func formatTime(t *time.Time) string {
 
 // formatTimeWindow 格式化时间窗口为人类可读的描述
 func (rg *ReportGenerator) formatTimeWindow(start, end time.Time) string {
+	if start.IsZero() {
+		return "不限起始日期，截至" + end.Format("2006-01-02 15:04")
+	}
 	duration := end.Sub(start)
 
 	days := int(duration.Hours() / 24)
