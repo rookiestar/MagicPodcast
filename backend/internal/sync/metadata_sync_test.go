@@ -129,6 +129,7 @@ func TestMetadataSyncPassesDeadlineToVideoProbe(t *testing.T) {
 	maxVideoProbeBatchDuration = 2 * time.Minute
 	t.Cleanup(func() { maxVideoProbeBatchDuration = originalProbeBatchDuration })
 
+	published := time.Now().UTC().Add(-time.Hour).Format(time.RFC1123Z)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveRobotsNotFoundSync(w, r) {
 			return
@@ -143,7 +144,7 @@ func TestMetadataSyncPassesDeadlineToVideoProbe(t *testing.T) {
       <title>Video Episode</title>
       <guid>metadata-deadline-video</guid>
       <link>https://www.xiaoyuzhoufm.com/episode/6a734c29ab3a91c24a1067fa</link>
-      <pubDate>`+time.Now().UTC().Add(-time.Hour).Format(time.RFC1123Z)+`</pubDate>
+      <pubDate>`+published+`</pubDate>
       <description>Video episode</description>
       <enclosure url="https://media.example.invalid/episode.m4a" type="audio/mp4" />
     </item>

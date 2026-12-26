@@ -177,6 +177,7 @@ start_backend_server() {
     # 密钥只经环境变量进入后端进程；不进配置文件、日志或发布产物。
     # 开发/隔离栈用 MAGICPODCAST_API_KEY_FILE 指定独立密钥文件，实现生产/开发密钥分离。
     # 注意：必须放在维护窗口等待之后，避免任何额外延迟进入部署锁的陈旧判定窗口。
+    local MAGICPODCAST_LLM_API_KEY="${MAGICPODCAST_LLM_API_KEY:-}"
     [ -f "${MAGICPODCAST_API_KEY_LOADER:-}" ] && source "${MAGICPODCAST_API_KEY_LOADER:-}" || true
 
     if command -v screen >/dev/null 2>&1; then
@@ -290,6 +291,7 @@ else
     fi
 
     if [ "$FRONTEND_MODE" = "production" ]; then
+        unset MAGICPODCAST_LLM_API_KEY MAGICPODCAST_API_KEY_FILE
         export MAGICPODCAST_SERVER_MODE="${MAGICPODCAST_SERVER_MODE:-release}"
         export MAGICPODCAST_DATABASE_DEBUG="${MAGICPODCAST_DATABASE_DEBUG:-false}"
         export MAGICPODCAST_DATA_PROFILE="${MAGICPODCAST_DATA_PROFILE:-production}"
