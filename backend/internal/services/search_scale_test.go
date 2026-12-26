@@ -2,13 +2,17 @@ package services
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"magicpodcast/internal/database"
+	"magicpodcast/internal/models"
 )
 
 func TestSearchScale802(t *testing.T) {
@@ -17,10 +21,22 @@ func TestSearchScale802(t *testing.T) {
 	}
 	s := newSearchServiceForAllEquivalenceTest(t)
 
-	require.NoError(t, s.db.Exec("CREATE INDEX IF NOT EXISTS scale_recent ON episodes(created_at DESC,id DESC) WHERE deleted_at IS NULL").Error)
+	require.NoError(t, s.db.Exec("ALTER TABLE episodes ADD COLUMN discovery_recent_ms integer").Error)
+	require.NoError(t, s.db.Exec(models.EpisodeDiscoveryRecentIndexSQL).Error)
+	require.NoError(t, s.db.Exec("UPDATE podcasts SET is_subscribed=1").Error)
+	home := NewDiscoveryService(s.db)
 	for _, size := range []int{26340, 79020} {
 		require.NoError(t, s.db.Exec(`WITH RECURSIVE nums(n) AS (SELECT (SELECT max(id)+1 FROM episodes) UNION ALL SELECT n+1 FROM nums WHERE n<?)
  INSERT INTO episodes(id,podcast_id,title,guid,show_notes) SELECT n,1,'访谈'||n,'scale'||n,?||CASE WHEN n%5=0 THEN 'daily AI 科技 podcast 人工智能' ELSE '其他' END FROM nums`, size, strings.Repeat("这是一段访谈 关于科学、文化、经济。", 40)).Error)
+		require.NoError(t, s.db.Exec("UPDATE episodes SET discovery_recent_ms=?", time.Now().UnixMilli()).Error)
+		path := filepath.Join(t.TempDir(), "isolated.sqlite")
+		require.NoError(t, s.db.Exec("VACUUM INTO ?", path).Error)
+		reader, err := database.OpenSearchReader(path)
+		require.NoError(t, err)
+		pool, err := reader.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, pool.Close()) })
+		search := NewSearchServiceWithDB(reader, defaultSearchConfig())
 		for _, word := range []string{"AI", "podcast", "科技", "人工智能", "AI科技", "AI!", "daily", "无结果文本"} {
 			samples := []time.Duration{}
 			var reads []time.Duration
@@ -35,11 +51,13 @@ func TestSearchScale802(t *testing.T) {
 				go func() {
 					time.Sleep(120 * time.Millisecond)
 					started := time.Now()
-					var ids []int
-					err := s.db.Raw("SELECT id FROM episodes WHERE deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 5").Scan(&ids).Error
+					items, err := home.ListRecentCandidateSummaries(5)
+					if err == nil && len(items) != 5 {
+						err = fmt.Errorf("recent results: %d", len(items))
+					}
 					recent <- recentSample{time.Since(started), err}
 				}()
-				result, err := s.Search(SearchRequest{Query: word, Type: "episodes", Page: 1, PageSize: 20, EpisodePage: 1, EpisodePageSize: 20, SkipTotals: true})
+				result, err := search.Search(SearchRequest{Query: word, Type: "episodes", Page: 1, PageSize: 20, EpisodePage: 1, EpisodePageSize: 20, SkipTotals: true})
 				elapsed := time.Since(start)
 				homeRead := <-recent
 				require.NoError(t, homeRead.err)
