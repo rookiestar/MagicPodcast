@@ -199,27 +199,33 @@ async function identify(port, cwd, executable) {
   return identity ? { pid, identity } : null;
 }
 
-// 生产密钥只经环境变量进入后端进程（与 scripts/load-api-keys.sh 同规则）：
-// 普通文件、0400/0600、≤4096 字节、trim 后非空且无内部空白。滚动发布与
-// supervisor 恢复都直接从本进程 spawn backend.api，bash 加载器（start.sh /
-// release.sh 子进程）的导出无法传回本父进程，故在此统一注入。前端进程不注入。
-async function backendEnvWithApiKey(baseEnv) {
-  const childEnv = { ...baseEnv };
-  if (childEnv.MAGICPODCAST_LLM_API_KEY) return childEnv;
-  const home = process.env.HOME;
-  const file = process.env.MAGICPODCAST_API_KEY_FILE
-    || (home ? join(home, '.config', 'magicpodcast', 'llm-api-key') : '');
-  if (!file) return childEnv;
+// 部署工具、前端和后台恢复共用父环境。只允许后端在启动时读取生产密钥。
+export function productionEnv(baseEnv) {
+  const env = { ...baseEnv };
+  delete env.MAGICPODCAST_LLM_API_KEY;
+  delete env.MAGICPODCAST_API_KEY_FILE;
+  return env;
+}
+
+export async function backendEnvWithApiKey(baseEnv) {
+  const childEnv = productionEnv(baseEnv);
+  const file = childEnv.HOME ? join(childEnv.HOME, '.config', 'magicpodcast', 'llm-api-key') : '';
+  const unconfigured = () => {
+    console.warn('LLM credential source: unconfigured (production file missing or invalid)');
+    return childEnv;
+  };
+  if (!file) return unconfigured();
   try {
     const info = await lstat(file);
-    if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size <= 0 || info.size > 4096) {
-      return childEnv;
+    if (!info.isFile() || ![0o400, 0o600].includes(info.mode & 0o7777) || info.uid !== process.getuid() || info.size <= 0 || info.size > 4096) {
+      return unconfigured();
     }
     const key = (await readFile(file, 'utf8')).trim();
-    if (!key || /\s/.test(key)) return childEnv;
+    if (!key || /\s/.test(key)) return unconfigured();
     childEnv.MAGICPODCAST_LLM_API_KEY = key;
+    console.info('LLM credential source: production file');
   } catch {
-    // 文件缺失或不可读时按未配置处理，不阻塞启动
+    return unconfigured();
   }
   return childEnv;
 }
@@ -232,7 +238,7 @@ async function startPair(pair, { activate = false } = {}) {
   const activation = activationFile(pair);
   if (activate) await writeFile(activation, '', { mode: 0o600 });
   const env = {
-    ...process.env, MAGICPODCAST_RELEASE_ID: pair.releaseId,
+    ...productionEnv(process.env), MAGICPODCAST_RELEASE_ID: pair.releaseId,
     MAGICPODCAST_FRONTEND_BUILD_ID: pair.frontendBuildId,
     MAGICPODCAST_SERVER_MODE: 'release', MAGICPODCAST_SERVER_HOST: '127.0.0.1',
     MAGICPODCAST_SERVER_PORT: String(pair.backendPort), MAGICPODCAST_DATA_PROFILE: 'production',
@@ -494,7 +500,7 @@ async function buildCandidate(active) {
   const { stdout } = await exec(join(projectDir, 'scripts', 'release.sh'), ['--prepare'], {
     cwd: projectDir, timeout: 600000, maxBuffer: 1024 * 1024,
     env: {
-      ...process.env, BACKEND_URL: origin(slot.backendPort),
+      ...productionEnv(process.env), BACKEND_URL: origin(slot.backendPort),
       MAGICPODCAST_RELEASE_BACKEND_PORT: String(slot.backendPort),
       MAGICPODCAST_CACHE_SOURCE_ID: active.releaseId,
     },

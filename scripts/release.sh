@@ -6,8 +6,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/production-maintenance.sh"
 source "$SCRIPT_DIR/sqlite-readonly.sh"
-# 密钥只经环境变量进入后端进程；不进配置文件、日志或发布产物。
-[ -f "$SCRIPT_DIR/load-api-keys.sh" ] && source "$SCRIPT_DIR/load-api-keys.sh" || true
+# 构建不需要摘要凭据，后端启动时才加载。
+unset MAGICPODCAST_LLM_API_KEY MAGICPODCAST_API_KEY_FILE
 PROJECT_DIR="${MAGICPODCAST_PROJECT_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FRONTEND_DIR="$PROJECT_DIR/frontend"
 BACKEND_DIR="$PROJECT_DIR/backend"
