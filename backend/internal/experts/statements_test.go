@@ -272,3 +272,22 @@ func TestExtractionUnavailableWithoutExtractor(t *testing.T) {
 	_, err = env.svc.RebuildStatements(context.Background(), detail.ID)
 	require.ErrorIs(t, err, ErrExtractionUnavailable)
 }
+
+func TestRebuildDoesNotRestoreResizedWithdrawal(t *testing.T) {
+	env, ext := extractTestEnv(t)
+	id := prepareExtractedExpert(t, env, ext)
+	before, err := env.svc.Timeline(t.Context(), id)
+	require.NoError(t, err)
+	old := before.Topics[0].Statements[0]
+	_, err = env.svc.WithdrawStatement(t.Context(), id, old.ID, "观点归纳有误")
+	require.NoError(t, err)
+	output := statementOutput("扩张节奏", "验证需求之前不要急着扩招，先小步验证。", "我认为验证需求之前不要急着扩招。", []int{4})
+	other := statementOutput("工程效率", "工程效率不等于人数。", "很多公司把工程效率误解为人数问题。", []int{9})
+	output.Statements = append(output.Statements, other.Statements...)
+	ext.outputs = append(ext.outputs, output)
+	env.setSpeech(2, 3, fact(4, 40_000, "我认为验证需求之前不要急着扩招。尤其是在早期。"), fact(9, 95_000, "很多公司把工程效率误解为人数问题。"))
+	after, err := env.svc.RebuildStatements(t.Context(), id)
+	require.NoError(t, err)
+	require.Len(t, after.Topics, 1)
+	require.Equal(t, "工程效率", after.Topics[0].Statements[0].Topic)
+}

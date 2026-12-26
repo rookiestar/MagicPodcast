@@ -439,8 +439,8 @@ func (s *Service) publishExtraction(ctx Ctx, expertID uint, target *models.Exper
 		if err := tx.Model(&models.ExpertAppearance{}).Where("id = ? AND source_version <> ?", target.ID, target.SourceVersion).Update("source_version", target.SourceVersion).Error; err != nil {
 			return err
 		}
-		var removed []string
-		if err := tx.Model(&models.ExpertStatement{}).Where("expert_id=? AND episode_id=? AND person_id=? AND status=?", expertID, target.EpisodeID, target.PersonID, models.ExpertStatementWithdrawn).Pluck("quote", &removed).Error; err != nil {
+		var removed []models.ExpertStatement
+		if err := tx.Model(&models.ExpertStatement{}).Where("expert_id=? AND episode_id=? AND person_id=? AND status=?", expertID, target.EpisodeID, target.PersonID, models.ExpertStatementWithdrawn).Find(&removed).Error; err != nil {
 			return err
 		}
 		// 清旧生成物：仅删除非用户撤销的机器记录（用户撤销保留，重建不复活）。
@@ -455,7 +455,7 @@ func (s *Service) publishExtraction(ctx Ctx, expertID uint, target *models.Exper
 			return fmt.Errorf("experts: clear old career: %w", err)
 		}
 		for i := range validated {
-			if slices.Contains(removed, validated[i].Quote) {
+			if withdrawnClaim(removed, validated[i]) {
 				continue
 			}
 			if err := tx.Create(&validated[i]).Error; err != nil {
@@ -509,6 +509,38 @@ func parseOrderList(raw json.RawMessage) []int {
 		result = append(result, value)
 	}
 	return result
+}
+
+// A generated quote may gain or lose a lead-in. Keep withdrawals scoped
+// to the same speaker and appearance, without suppressing a different claim.
+func withdrawnClaim(removed []models.ExpertStatement, incoming models.ExpertStatement) bool {
+	for _, old := range removed {
+		if old.ExpertID != incoming.ExpertID || old.EpisodeID != incoming.EpisodeID || old.PersonID != incoming.PersonID {
+			continue
+		}
+		left, right := strings.TrimSpace(old.Quote), strings.TrimSpace(incoming.Quote)
+		if left == "" || right == "" {
+			continue
+		}
+		sameClaim := strings.TrimSpace(old.Statement) == strings.TrimSpace(incoming.Statement)
+		if left == right || sameClaim && (strings.Contains(left, right) || strings.Contains(right, left)) {
+			return true
+		}
+		if old.SourceVersion != incoming.SourceVersion || old.Topic != incoming.Topic || old.Kind != incoming.Kind {
+			continue
+		}
+		var oldOrders, nextOrders []int
+		if json.Unmarshal([]byte(old.FragmentOrders), &oldOrders) != nil || json.Unmarshal([]byte(incoming.FragmentOrders), &nextOrders) != nil {
+			continue
+		}
+		if !slices.ContainsFunc(oldOrders, func(id int) bool { return slices.Contains(nextOrders, id) }) {
+			continue
+		}
+		if sameClaim || strings.Contains(left, right) || strings.Contains(right, left) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeStatementKind(kind string) string {
@@ -630,6 +662,10 @@ type ExtractionView struct {
 
 // Timeline 构建观点与履历时间线：失效引文立即退出；同议题按时间对照并打关系标签。
 func (s *Service) Timeline(ctx Ctx, expertID uint) (TimelineDetail, error) {
+	var removed []models.ExpertStatement
+	if err := s.db.WithContext(ctx).Where("expert_id=? AND status=?", expertID, models.ExpertStatementWithdrawn).Find(&removed).Error; err != nil {
+		return TimelineDetail{}, err
+	}
 	var expert models.Expert
 	if err := s.db.First(&expert, expertID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -669,6 +705,9 @@ func (s *Service) Timeline(ctx Ctx, expertID uint) (TimelineDetail, error) {
 	}
 	validStatements := make([]models.ExpertStatement, 0, len(rows))
 	for _, row := range rows {
+		if withdrawnClaim(removed, row) {
+			continue
+		}
 		var orders []int
 		if json.Unmarshal([]byte(row.FragmentOrders), &orders) != nil || len(orders) == 0 {
 			continue
