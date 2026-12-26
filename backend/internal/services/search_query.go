@@ -170,6 +170,9 @@ func searchPodcastPredicate(db *gorm.DB, keyword, pattern string) clause.Express
 		score.SQL += " > 0"
 		return clause.And(searchCandidatePredicate(keyword, false), score)
 	}
+	if tokenQuery(keyword) {
+		return sourceTokenPredicate(keyword, []string{"podcasts.title", "podcasts.author", "podcasts.description"})
+	}
 	return clause.Expr{SQL: "LOWER(podcasts.title) LIKE ? OR LOWER(podcasts.author) LIKE ? OR podcasts.description LIKE ?", Vars: []interface{}{pattern, pattern, pattern}}
 }
 
@@ -178,6 +181,9 @@ func searchEpisodePredicate(db *gorm.DB, keyword, pattern string) clause.Express
 		score := searchScoreExpression(db, keyword, true)
 		score.SQL += " > 0"
 		return clause.And(searchCandidatePredicate(keyword, true), score)
+	}
+	if tokenQuery(keyword) {
+		return sourceTokenPredicate(keyword, []string{"episodes.title", "episodes.show_notes"})
 	}
 	return clause.Expr{SQL: "LOWER(episodes.title) LIKE ? OR episodes.show_notes LIKE ?", Vars: []interface{}{pattern, pattern}}
 }
@@ -224,4 +230,30 @@ func searchCandidatePredicate(keyword string, episode bool) clause.Expr {
 		values = append(values, pattern.String())
 	}
 	return clause.Expr{SQL: "(" + strings.Join(conditions, " OR ") + ")", Vars: values}
+}
+
+// SQL rejects unrelated text cheaply before examining token boundaries.
+// Terms can match different fields, in any order, as in a prefix MATCH.
+func sourceTokenPredicate(keyword string, fields []string) clause.Expression {
+	var predicates []clause.Expression
+	for _, prefix := range strings.Fields(buildFTSMatchQuery(keyword)) {
+		term := strings.TrimSuffix(prefix, "*")
+		var alternatives []clause.Expression
+		for _, field := range fields {
+			alternatives = append(alternatives, clause.Expr{SQL: "(" + field + " LIKE ? AND search_prefix(" + field + ", ?))", Vars: []any{"%" + term + "%", term}})
+		}
+		predicates = append(predicates, clause.Or(alternatives...))
+	}
+	return clause.And(predicates...)
+}
+
+func searchPrefix(value, term string) bool {
+	for _, word := range strings.FieldsFunc(value, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) && !unicode.Is(unicode.Co, r)
+	}) {
+		if len(word) >= len(term) && strings.EqualFold(word[:len(term)], term) {
+			return true
+		}
+	}
+	return false
 }

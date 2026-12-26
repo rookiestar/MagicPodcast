@@ -20,11 +20,14 @@ func (s *SearchService) Search(req SearchRequest) (*SearchResponse, error) {
 // SearchContext keeps request cancellation in the pool, SQLite reads and ranking.
 func (s *SearchService) SearchContext(ctx context.Context, req SearchRequest) (*SearchResponse, error) {
 	started := time.Now()
+	for index := range s.indexes {
+		s.checkIndex(index)
+	}
 	var result *SearchResponse
 	var phases searchTimings
 	err := s.db.WithContext(ctx).Connection(func(db *gorm.DB) error {
 		phases.connectionWait = time.Since(started)
-		if hasSearchHan(req.Query) {
+		if hasSearchHan(req.Query) || tokenQuery(req.Query) {
 			if err := registerSearchNormalization(ctx, db); err != nil {
 				return err
 			}
@@ -76,6 +79,9 @@ func registerSearchNormalization(ctx context.Context, db *gorm.DB) error {
 			sqlite, ok := raw.(*sqlite3.SQLiteConn)
 			if !ok {
 				return fmt.Errorf("search requires the SQLite driver")
+			}
+			if err := sqlite.RegisterFunc("search_prefix", searchPrefix, true); err != nil {
+				return err
 			}
 			return sqlite.RegisterFunc("search_score", func(title, author, body, keyword string, episode bool, titleWeight, authorWeight, bodyWeight, exact, prefix, contains, occurrence float64) float64 {
 				cfg := config.SearchConfig{}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
@@ -18,39 +19,35 @@ const (
 
 var searchFTSTokenPattern = regexp.MustCompile(`[A-Za-z0-9]+`)
 
-func canUseSearchFTS(db *gorm.DB, tableName string, keyword string) bool {
-	if hasSearchHan(keyword) {
-		return false
-	}
-	if utf8.RuneCountInString(strings.TrimSpace(keyword)) < minFTSSearchRunes {
-		return false
-	}
-	if buildFTSMatchQuery(keyword) == "" {
-		return false
-	}
+func tokenQuery(keyword string) bool {
+	return !hasSearchHan(keyword) && utf8.RuneCountInString(strings.TrimSpace(keyword)) >= minFTSSearchRunes && buildFTSMatchQuery(keyword) != ""
+}
 
-	return searchFTSTableExists(db, tableName)
+func canUseSearchFTS(db *gorm.DB, tableName string, keyword string) bool {
+	return tokenQuery(keyword) && searchFTSTableExists(db, tableName)
 }
 
 func (s *SearchService) canUseFTS(tableName string, keyword string) bool {
-	if hasSearchHan(keyword) {
+	if !tokenQuery(keyword) {
 		return false
 	}
-	if utf8.RuneCountInString(strings.TrimSpace(keyword)) < minFTSSearchRunes {
+	h := s.indexes[tableName]
+	h.mu.RLock()
+	valid := h.reason == "" && time.Since(h.checked) < indexAuditLifetime
+	h.mu.RUnlock()
+	if !valid {
 		return false
 	}
-	if buildFTSMatchQuery(keyword) == "" {
+	if err := indexStructure(s.db, tableName); err != nil {
+		if s.db.Statement.Context.Err() == nil {
+			h.mu.Lock()
+			h.reason = err.Error()
+			h.checked = time.Time{}
+			h.mu.Unlock()
+		}
 		return false
 	}
-
-	return s.ftsTables[tableName]
-}
-
-func discoverSearchFTSTables(db *gorm.DB) map[string]bool {
-	return map[string]bool{
-		podcastSearchFTSTable: searchFTSTableExists(db, podcastSearchFTSTable),
-		episodeSearchFTSTable: searchFTSTableExists(db, episodeSearchFTSTable),
-	}
+	return true
 }
 
 func searchFTSTableExists(db *gorm.DB, tableName string) bool {

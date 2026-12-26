@@ -3,6 +3,7 @@ package services
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,10 +16,10 @@ import (
 
 // SearchService 搜索服务
 type SearchService struct {
-	db        *gorm.DB
-	config    config.SearchConfig
-	ftsTables map[string]bool
-	timings   *searchTimings
+	db      *gorm.DB
+	config  config.SearchConfig
+	indexes map[string]*searchIndexHealth
+	timings *searchTimings
 }
 
 // NewSearchService 创建搜索服务
@@ -45,11 +46,16 @@ func NewConfiguredSearchService(db *gorm.DB) *SearchService {
 }
 
 func NewSearchServiceWithDB(db *gorm.DB, searchConfig config.SearchConfig) *SearchService {
-	return &SearchService{
-		db:        db,
-		config:    searchConfig,
-		ftsTables: discoverSearchFTSTables(db),
+	service := &SearchService{
+		db:      db,
+		config:  searchConfig,
+		indexes: map[string]*searchIndexHealth{},
 	}
+	for index := range indexSources {
+		service.indexes[index] = &searchIndexHealth{reason: "pending verification"}
+		service.checkIndex(index)
+	}
+	return service
 }
 
 func defaultSearchConfig() config.SearchConfig {
@@ -189,35 +195,24 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 	useFTS := s.canUseFTS(podcastSearchFTSTable, keyword)
 	candidateLimit := buildSearchCandidateLimit(req.Page, req.PageSize)
 
+	query := buildPodcastQuery(s.db, keyword, req.TagIDs)
+	if useFTS {
+		query = buildPodcastFTSQuery(s.db, keyword, req.TagIDs)
+	}
 	var total int64
 	if !req.SkipTotals {
-		query := buildPodcastQuery(s.db, keyword, req.TagIDs)
-		if useFTS {
-			query = buildPodcastFTSQuery(s.db, keyword, req.TagIDs)
-		}
-
-		// 获取总数
 		started := time.Now()
-		err := query.Count(&total).Error
+		err := query.Session(&gorm.Session{}).Count(&total).Error
 		phases.count = time.Since(started)
 		if err != nil {
 			return nil, 0, err
 		}
 	}
-
-	optimizedQuery := buildPodcastOptimizedQuery(
-		s.db,
-		keyword,
-		req.TagIDs,
-		candidateLimit,
-	)
+	optimizedQuery := buildPodcastOptimizedQuery(s.db, keyword, req.TagIDs, candidateLimit)
 	if useFTS {
-		optimizedQuery = buildPodcastFTSOptimizedQuery(
-			s.db,
-			keyword,
-			req.TagIDs,
-			candidateLimit,
-		)
+		optimizedQuery = buildPodcastFTSOptimizedQuery(s.db, keyword, req.TagIDs, candidateLimit)
+	} else if tokenQuery(keyword) {
+		optimizedQuery = query.Order("podcasts.id DESC").Limit(candidateLimit)
 	}
 
 	allPodcasts, err := readSearchCandidates(
@@ -239,6 +234,11 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 			return nil, 0, err
 		}
 		score := calculatePodcastRelevance(p.Title, p.Author, p.Description, keyword, s.config)
+		// MATCH already proved all prefixes. A multi-term query can span
+		// separate fields and therefore have no literal phrase bonus.
+		if score == 0 && tokenQuery(keyword) && strings.Contains(buildFTSMatchQuery(keyword), " ") {
+			score = s.config.MatchMultipliers.Contains
+		}
 		results[i] = podcastWithScore{
 			Podcast:        p,
 			RelevanceScore: score,
@@ -318,35 +318,24 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 	useFTS := s.canUseFTS(episodeSearchFTSTable, keyword)
 	candidateLimit := buildSearchCandidateLimit(req.EpisodePage, req.EpisodePageSize)
 
+	query := buildEpisodeQuery(s.db, keyword, req.TagIDs)
+	if useFTS {
+		query = buildEpisodeFTSQuery(s.db, keyword, req.TagIDs)
+	}
 	var total int64
 	if !req.SkipTotals {
-		query := buildEpisodeQuery(s.db, keyword, req.TagIDs)
-		if useFTS {
-			query = buildEpisodeFTSQuery(s.db, keyword, req.TagIDs)
-		}
-
-		// 获取总数
 		started := time.Now()
-		err := query.Count(&total).Error
+		err := query.Session(&gorm.Session{}).Count(&total).Error
 		phases.count = time.Since(started)
 		if err != nil {
 			return nil, 0, err
 		}
 	}
-
-	optimizedQuery := buildEpisodeOptimizedQuery(
-		s.db,
-		keyword,
-		req.TagIDs,
-		candidateLimit,
-	)
+	optimizedQuery := buildEpisodeOptimizedQuery(s.db, keyword, req.TagIDs, candidateLimit)
 	if useFTS {
-		optimizedQuery = buildEpisodeFTSOptimizedQuery(
-			s.db,
-			keyword,
-			req.TagIDs,
-			candidateLimit,
-		)
+		optimizedQuery = buildEpisodeFTSOptimizedQuery(s.db, keyword, req.TagIDs, candidateLimit)
+	} else if tokenQuery(keyword) {
+		optimizedQuery = query.Order("episodes.id DESC").Limit(candidateLimit)
 	}
 
 	allEpisodes, err := readSearchCandidates(
@@ -369,6 +358,11 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 			return nil, 0, err
 		}
 		score := calculateEpisodeRelevance(allEpisodes[i].Title, allEpisodes[i].ShowNotes, keyword, s.config)
+		// MATCH already proved all prefixes. A multi-term query can span
+		// separate fields and therefore have no literal phrase bonus.
+		if score == 0 && tokenQuery(keyword) && strings.Contains(buildFTSMatchQuery(keyword), " ") {
+			score = s.config.MatchMultipliers.Contains
+		}
 		results[i] = episodeWithScore{
 			Episode:        allEpisodes[i],
 			RelevanceScore: score,
