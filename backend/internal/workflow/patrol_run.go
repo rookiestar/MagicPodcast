@@ -243,6 +243,16 @@ func runPatrol(ctx context.Context, db *gorm.DB, now time.Time, automatic bool) 
 		}
 	}
 	run.check = state.Pending
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if cleanupErr := patrolEvidenceTriggers(db.WithContext(cleanup), false); cleanupErr != nil {
+			logger.Warnf("patrol cleanup failed: %v", cleanupErr)
+		}
+	}()
+	if err = patrolEvidenceTriggers(db, true); err != nil {
+		return summary, err
+	}
 	for attempt := 0; attempt < 3; attempt++ {
 		if ctx.Err() != nil {
 			return summary, ctx.Err()
@@ -295,15 +305,46 @@ func runPatrol(ctx context.Context, db *gorm.DB, now time.Time, automatic bool) 
 	return summary, err
 }
 
-// total_changes 捕获本进程单连接写入，data_version 捕获其他连接提交。
-// BEGIN 后先固定快照，再比较，避免并发补报告、收录、抓取恢复和归档覆盖新事实。
+// 主库只开放一条连接。临时触发器只计算本连接对证据表的写入，
+// 与业务事务一起回滚。连接被替换后临时表消失，版本检查会安全失败。
+// 其他进程的提交继续用 data_version 保守校验。
+func patrolEvidenceTriggers(db *gorm.DB, enable bool) error {
+	return db.Connection(func(conn *gorm.DB) error {
+		if enable {
+			if err := conn.Exec("CREATE TEMP TABLE IF NOT EXISTS patrol_revision AS SELECT 0 AS revision").Error; err != nil {
+				return err
+			}
+		}
+		for _, table := range []string{"workflows", "jobs", "job_executions", "reports", "episodes", "podcasts", "podcast_feed_reviews", "report_episode_inclusions", "workflow_patrol_findings"} {
+			if enable && !conn.Migrator().HasTable(table) {
+				continue
+			}
+			for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
+				name := "patrol_" + table + "_" + op
+				sql := "DROP TRIGGER IF EXISTS temp." + name
+				if enable {
+					sql = "CREATE TEMP TRIGGER IF NOT EXISTS " + name + " AFTER " + op + " ON main." + table +
+						" BEGIN UPDATE patrol_revision SET revision=revision+1; END"
+				}
+				if err := conn.Exec(sql).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if !enable {
+			return conn.Exec("DROP TABLE IF EXISTS temp.patrol_revision").Error
+		}
+		return nil
+	})
+}
+
 type patrolRevision struct{ Local, External int64 }
 
 var errPatrolChanged = errors.New("巡检证据已变化，需重新核对")
 
 func patrolVersion(db *gorm.DB) (patrolRevision, error) {
 	var v patrolRevision
-	err := db.Raw("SELECT total_changes() AS local, data_version AS external FROM pragma_data_version").Scan(&v).Error
+	err := db.Raw("SELECT revision AS local, data_version AS external FROM temp.patrol_revision, pragma_data_version").Scan(&v).Error
 	return v, err
 }
 
@@ -321,6 +362,10 @@ func (run *patrolRun) commitFindings(db *gorm.DB, open map[string]models.Workflo
 			}
 		}
 		index[key] = f
+	}
+	summary.Detected = len(index)
+	for _, finding := range index {
+		summary.ByKind[finding.Kind]++
 	}
 	if len(keys) == 0 {
 		// 无异常时由最后的成功水位事务核对证据版本。

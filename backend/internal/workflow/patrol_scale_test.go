@@ -426,3 +426,51 @@ func TestPatrolMeasuredWaitAndHold(t *testing.T) {
 	time.Sleep(25 * time.Millisecond)
 	require.Equal(t, run.longest, run.held)
 }
+
+func TestPatrolHistoryProgressDoesNotStarveReportChecks(t *testing.T) {
+	db := newPatrolDB(t)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	wf := patrolWorkflow(t, db, "持续历史进度", false)
+	patrolJob(t, db, wf.ID, "manual", patrolNow.Add(-time.Hour), models.JobStatusCompleted, time.Minute)
+	require.NoError(t, db.Exec("CREATE TABLE fixture_sync_progress(id INTEGER PRIMARY KEY, progress INTEGER)").Error)
+	require.NoError(t, db.Exec("INSERT INTO fixture_sync_progress VALUES(1,0)").Error)
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("fixture:history", func(tx *gorm.DB) {
+		if tx.Statement.Table == "reports" && tx.Statement.Distinct {
+			tx.AddError(db.Exec("UPDATE fixture_sync_progress SET progress=progress+1").Error)
+		}
+	}))
+	summary, err := RunScheduledPatrol(t.Context(), db, patrolNow)
+	require.NoError(t, err)
+	require.Equal(t, 1, summary.ByKind[models.PatrolKindReportMissing])
+	var progress int
+	require.NoError(t, db.Raw("SELECT progress FROM fixture_sync_progress").Scan(&progress).Error)
+	require.Equal(t, 1, progress)
+	result, err := RunDailyPatrol(t.Context(), db, patrolNow.Add(time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Updated)
+}
+
+func TestPatrolGapAcrossPagesCountsOnce(t *testing.T) {
+	db := newPatrolDB(t)
+	require.NoError(t, db.AutoMigrate(&models.PodcastFeedReview{}))
+	wf := patrolWorkflow(t, db, "跨页", false)
+	pod := models.Podcast{Title: "窗口", XYZID: "fixture-gap", FeedURL: "https://example.invalid/fixture.rss"}
+	require.NoError(t, db.Create(&pod).Error)
+	start := patrolNow.Add(-time.Hour)
+	end := patrolNow
+	row := models.PodcastFeedReview{PodcastID: pod.ID, RecoveryFrom: &start, RecoveryUntil: &end, RecoveryOutcome: "pending"}
+	require.NoError(t, db.Create(&row).Error)
+	for j := 0; j < patrolPageSize+1; j++ {
+		job := patrolJob(t, db, wf.ID, "manual", start, models.JobStatusCompleted, time.Minute)
+		require.NoError(t, db.Create(&models.JobExecution{JobID: job.ID, PodcastID: &pod.ID, Status: models.ExecutionStatusSuccess}).Error)
+	}
+	summary, err := RunDailyPatrol(t.Context(), db, patrolNow)
+	require.NoError(t, err)
+	require.Equal(t, 1, summary.ByKind[models.PatrolKindWindowShortfall])
+	var rows []models.WorkflowPatrolFinding
+	require.NoError(t, db.Find(&rows).Error)
+	require.Len(t, rows, summary.Detected)
+	require.Len(t, rows, patrolPageSize+2)
+}

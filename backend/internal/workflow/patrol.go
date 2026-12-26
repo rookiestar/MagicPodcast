@@ -131,11 +131,6 @@ func (run *patrolRun) inspect(ctx context.Context, db *gorm.DB, now time.Time) (
 	}
 	detected = append(detected, late...)
 
-	summary.Detected = len(detected)
-	for _, finding := range detected {
-		summary.ByKind[finding.Kind]++
-	}
-
 	open, err := loadOpenFindings(db)
 	if err != nil {
 		return summary, err
