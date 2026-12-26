@@ -40,7 +40,8 @@ const SanitizerVersion = "v15"
 // v49 新增观点/履历/整理状态三表：观点原文与履历条目同属个人整理内容，
 // 快照整表清除（与 #768 四表同类审查）。
 // v50 excludes all tracking, public research and private conversation records.
-const sanitizerSchemaFingerprint = "bea2b3769987abf70cfd9eee5f810f87fc064610e4dafe1412064f3e426f7da6"
+// v51–53 retain numeric elapsed times. Identity digests, scheduling and recovery evidence stay local.
+const sanitizerSchemaFingerprint = "29fc06a2a8a1becffa5907a991263909c8200588b3ab6fbb5af706f23ae78e7f"
 
 // v38 adds the reviewed partial ordering index for recent updates. It
 // indexes existing episode timestamps. v39 adds the event lookup index and
@@ -50,7 +51,8 @@ const sanitizerSchemaFingerprint = "bea2b3769987abf70cfd9eee5f810f87fc064610e4da
 // v48 的专家库索引仅引用本票四表的追踪列（配对唯一、专家、单集、别名、台账）。
 // v49 三表索引仅引用本票追踪列（专家、单集、状态、配对唯一）。
 // v50 indexes only expert / episode identifiers.
-const sanitizerSchemaObjectsFingerprint = "b61110cb7cf97c488627cebd76b43f7692df13b09d00ee1eeb99a3cc18fc668c"
+// v52 due-time index contains only scheduled timestamps.
+const sanitizerSchemaObjectsFingerprint = "af103251f376480c5928d73da23daf0f25cb4bfc715f841d6fb24476436b08b1"
 
 var richTextURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 
@@ -101,6 +103,7 @@ func SanitizeSnapshot(db *sql.DB) error {
 		     rules_config = json_remove(COALESCE(rules_config, '{}'), '$.llm_user_prompt')`,
 		"UPDATE reports SET llm_error = '', llm_error_kind = '', llm_attempt_started_at = NULL, llm_attempt_instance = ''",
 		"DELETE FROM workflow_patrol_findings",
+		"DELETE FROM feed_gaps",
 		`UPDATE job_executions
 		 SET error_message = '',
 		     log_info = '',
@@ -223,6 +226,7 @@ func VerifySanitizedSnapshot(db *sql.DB) error {
 		     OR json_extract(COALESCE(rules_config, '{}'), '$.llm_user_prompt') IS NOT NULL`, "workflow private configuration"},
 		{"SELECT COUNT(*) FROM reports WHERE llm_error <> '' OR llm_error_kind <> '' OR llm_attempt_started_at IS NOT NULL OR llm_attempt_instance <> ''", "report LLM errors"},
 		{"SELECT COUNT(*) FROM workflow_patrol_findings", "workflow patrol diagnostics"},
+		{"SELECT COUNT(*) FROM feed_gaps", "workflow recovery evidence"},
 		{"SELECT COUNT(*) FROM podcast_feed_reviews", "feed recovery queue"},
 		{`SELECT COUNT(*) FROM job_executions
 		  WHERE error_message <> ''

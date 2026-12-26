@@ -104,6 +104,16 @@ func ConvertToLLMReportData(data []EpisodeReportData) []llm.EpisodeReportData {
 // GenerateForJob 为Job生成报告
 func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) (*models.Report, error) {
 	reportStarted := time.Now()
+	timing := job.Timing
+	if timing != nil {
+		defer func() {
+			elapsed := time.Since(reportStarted).Milliseconds()
+			if timing.Summary != nil {
+				elapsed -= *timing.Summary
+			}
+			timing.Report = &elapsed
+		}()
+	}
 	jobID := job.ID
 	defer func() {
 		logger.Infof("workflow timing job=%d phase=report_including_summary ms=%d", jobID, time.Since(reportStarted).Milliseconds())
@@ -161,6 +171,10 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 		logger.Infof("🤖 开始生成LLM摘要 [JobID=%d]", job.ID)
 		summaryStarted := time.Now()
 		result, err := rg.summarize(ctx, &workflow, reportData)
+		if timing != nil {
+			elapsed := time.Since(summaryStarted).Milliseconds()
+			timing.Summary = &elapsed
+		}
 		logger.Infof("workflow timing job=%d phase=remote_summary ms=%d ok=%t",
 			job.ID, time.Since(summaryStarted).Milliseconds(), err == nil)
 		ApplyLLMOutcomeWithCoverage(draft, rg.countEpisodes(reportData), result, err, false)
@@ -236,6 +250,12 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 		// 创建Report记录
 		if err := tx.Create(report).Error; err != nil {
 			return fmt.Errorf("保存报告失败: %w", err)
+		}
+
+		if (job.TriggeredBy == "cron" || job.TriggeredBy == "cron-catchup") && tx.Migrator().HasTable(&models.FeedGap{}) {
+			if err := registerReportGaps(tx, job, report); err != nil {
+				return err
+			}
 		}
 
 		// 更新Job的episodes_matched为实际匹配的单集数

@@ -180,6 +180,7 @@ func ParseEpisodeSyncMode(mode string) EpisodeSyncMode {
 
 // EpisodeSyncResult Episode同步结果
 type EpisodeSyncResult struct {
+	StoreMs      *int64 `json:"-"`
 	PodcastID    uint   `json:"podcast_id"`
 	PodcastTitle string `json:"podcast_title"`
 	Created      int    `json:"created"`             // 新增数量

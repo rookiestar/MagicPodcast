@@ -23,6 +23,9 @@ const patrolPageSize = 64
 const patrolStateKey = "workflow.patrol.daily.v1"
 
 type patrolRecovery struct {
+	job         models.Job
+	report      models.Report
+	execution   models.JobExecution
 	podcastID   uint
 	url         string
 	from, until time.Time
@@ -33,6 +36,7 @@ type patrolRecovery struct {
 type patrolState struct {
 	Pending     time.Time
 	LastSuccess time.Time
+	LastCheck   time.Time
 	Day         string
 	RetryAt     time.Time
 	Failures    int
@@ -286,7 +290,7 @@ func runPatrol(ctx context.Context, db *gorm.DB, now time.Time, automatic bool) 
 					if !PatrolReady() {
 						return context.Canceled
 					}
-					success := patrolState{LastSuccess: now.Add(time.Since(run.started)).UTC(), Day: patrolDay(run.check)}
+					success := patrolState{LastCheck: run.check, LastSuccess: now.Add(time.Since(run.started)).UTC(), Day: patrolDay(run.check)}
 					return success.save(tx)
 				})
 			})
@@ -315,7 +319,7 @@ func patrolEvidenceTriggers(db *gorm.DB, enable bool) error {
 				return err
 			}
 		}
-		for _, table := range []string{"workflows", "jobs", "job_executions", "reports", "episodes", "podcasts", "podcast_feed_reviews", "report_episode_inclusions", "workflow_patrol_findings"} {
+		for _, table := range []string{"workflows", "jobs", "job_executions", "reports", "episodes", "podcasts", "podcast_feed_reviews", "report_episode_inclusions", "workflow_patrol_findings", "feed_gaps"} {
 			if enable && !conn.Migrator().HasTable(table) {
 				continue
 			}
@@ -377,6 +381,65 @@ func (run *patrolRun) commitFindings(db *gorm.DB, open map[string]models.Workflo
 		return open[keys[i]].Kind != PatrolKindPatrolFailed && open[keys[j]].Kind == PatrolKindPatrolFailed
 	})
 	run.phase("verify", 0)
+	evaluated := map[string]models.FeedGap{}
+	backfill := map[string]*patrolRecovery{}
+	for _, key := range keys {
+		row := open[key]
+		if fresh, ok := index[key]; ok {
+			row.Kind, row.ObjectKey, row.WorkflowID = fresh.Kind, fresh.ObjectKey, fresh.WorkflowID
+		}
+		if row.Kind != models.PatrolKindFeedFailed {
+			continue
+		}
+		podcast, job, ok := gapIdentity(row.ObjectKey)
+		if !ok {
+			continue
+		}
+		err := run.batch(db, func(conn *gorm.DB) error {
+			if !conn.Migrator().HasTable(&models.FeedGap{}) {
+				return nil
+			}
+			var g models.FeedGap
+			if err := conn.Where("job_id=? AND podcast_id=? AND workflow_id=?", job, podcast, row.WorkflowID).Limit(1).Find(&g).Error; err != nil {
+				return err
+			}
+			if g.JobID == 0 || g.ReportID == 0 {
+				rec := &patrolRecovery{}
+				if err := conn.Where("workflow_id=? AND id=?", row.WorkflowID, job).Limit(1).Find(&rec.job).Error; err != nil {
+					return err
+				}
+				if rec.job.ID == 0 || !models.OfficialReportTrigger(rec.job.TriggeredBy) || models.IsActiveJobStatus(rec.job.Status) {
+					return nil
+				}
+				if err := conn.Where("job_id=? AND podcast_id=? AND status=?", job, podcast, models.ExecutionStatusFailed).Limit(1).Find(&rec.execution).Error; err != nil {
+					return err
+				}
+				if rec.execution.ID == 0 {
+					return nil
+				}
+				if err := conn.Where("job_id=?", job).Limit(1).Find(&rec.report).Error; err != nil {
+					return err
+				}
+				backfill[key] = rec
+				return nil
+			}
+			if g.LeaseUntil != nil && g.LeaseUntil.After(run.check) {
+				return nil
+			}
+
+			if err := EvaluateGap(conn, &g, run.check); err != nil {
+				return err
+			}
+			if GapComplete(g) {
+				delete(index, key)
+			}
+			evaluated[key] = g
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
 	for _, key := range keys {
 		if _, ok := index[key]; ok {
 			continue
@@ -384,6 +447,13 @@ func (run *patrolRun) commitFindings(db *gorm.DB, open map[string]models.Workflo
 		var resolved bool
 		err := run.batch(db, func(conn *gorm.DB) error {
 			var err error
+			if g, ok := evaluated[key]; ok {
+				resolved = GapComplete(g)
+				return nil
+			}
+			if backfill[key] != nil {
+				return nil
+			}
 			resolved, err = patrolResolved(conn, open[key])
 			return err
 		})
@@ -411,14 +481,48 @@ func (run *patrolRun) commitFindings(db *gorm.DB, open map[string]models.Workflo
 				}
 				for _, key := range keys[:n] {
 					existing, seen := open[key]
+					if rec := backfill[key]; rec != nil {
+						if err := syncsvc.RegisterReportGap(tx, &rec.job, &rec.report, rec.execution); err != nil {
+							return err
+						}
+					}
+					if g, ok := evaluated[key]; ok {
+						changes := map[string]any{"state": g.State, "evidence": g.Evidence, "pending": g.Pending, "included_report_id": g.IncludedReportID}
+						if g.State == models.GapManual || GapComplete(g) {
+							changes["due_at"] = nil
+						}
+						if g.LeaseUntil != nil {
+							changes["lease_until"] = nil
+						}
+						op := tx.Model(&models.FeedGap{}).Where("job_id=? AND podcast_id=? AND (lease_until IS NULL OR lease_until<=?) AND identity=? AND attempts=? AND report_id=? AND [from]=? AND until=?", g.JobID, g.PodcastID, run.check, g.Identity, g.Attempts, g.ReportID, g.From, g.Until).Updates(changes)
+						if op.Error != nil {
+							return op.Error
+						}
+						if op.RowsAffected != 1 {
+							return errPatrolChanged
+						}
+					}
 					f, positive := index[key]
+					if positive && f.historyOnly {
+						if !seen {
+							history := models.WorkflowPatrolFinding{WorkflowID: f.WorkflowID, Kind: f.Kind, ObjectKey: f.ObjectKey, CycleKey: f.CycleKey, Status: models.PatrolStatusArchived, Impact: f.Impact, Reason: f.Reason, LastAction: "单次偏慢，保留历史", FirstSeenAt: run.check, LastSeenAt: run.check, Occurrences: 1}
+							if err := tx.Where("workflow_id=? AND cycle_key=? AND kind=? AND object_key=?", f.WorkflowID, f.CycleKey, f.Kind, f.ObjectKey).FirstOrCreate(&history).Error; err != nil {
+								return err
+							}
+						}
+						continue
+					}
 					if positive && seen && existing.LastSeenAt.Equal(run.check) {
 						continue
 					}
 					switch {
 					case positive:
 						if rec := f.recovery; rec != nil {
-							if err := syncsvc.QueueVerifiedRecovery(tx, rec.podcastID, rec.url, rec.from, rec.until); err != nil {
+							if tx.Migrator().HasTable(&models.FeedGap{}) {
+								if err := syncsvc.RegisterReportGap(tx, &rec.job, &rec.report, rec.execution); err != nil {
+									return err
+								}
+							} else if err := syncsvc.QueueVerifiedRecovery(tx, rec.podcastID, rec.url, rec.from, rec.until); err != nil {
 								return err
 							}
 						}
@@ -440,7 +544,14 @@ func (run *patrolRun) commitFindings(db *gorm.DB, open map[string]models.Workflo
 							}
 						}
 					case seen:
-						archived, err := archiveFinding(tx, existing, run.check, "已核实恢复，自动归档")
+						var archived bool
+						var err error
+						if g, ok := evaluated[key]; ok {
+							plan := ReviewEvidence{Action: "可归档", Evidence: g.Evidence, State: g.State, IncludedReportID: g.IncludedReportID, Releasable: GapComplete(g)}
+							archived, err = applyReviewedFinding(tx, existing, plan, run.check)
+						} else {
+							archived, err = archiveFinding(tx, existing, run.check, "已核实恢复，自动归档")
+						}
 						if err != nil {
 							return err
 						}
@@ -469,4 +580,12 @@ func patrolReferenceTime(db *gorm.DB) time.Time {
 		return run.check
 	}
 	return time.Now()
+}
+
+func PatrolProgress(db *gorm.DB) (check, finished, pending time.Time, err error) {
+	if !db.Migrator().HasTable(&models.SyncConfig{}) {
+		return
+	}
+	state, err := readPatrolState(db)
+	return state.LastCheck, state.LastSuccess, state.Pending, err
 }

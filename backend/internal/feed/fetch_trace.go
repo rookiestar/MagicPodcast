@@ -3,6 +3,8 @@ package feed
 import (
 	"crypto/tls"
 	"net/http/httptrace"
+	"sync"
+	"time"
 
 	"github.com/sirupsen/logrus"
 )
@@ -16,24 +18,52 @@ import (
 // response_header/body_read, never connect.
 func newFeedFetchTrace(phase *FailurePhase) *httptrace.ClientTrace {
 	return &httptrace.ClientTrace{
-		DNSStart: func(httptrace.DNSStartInfo) {
-			*phase = FailurePhaseDNS
-		},
-		ConnectStart: func(string, string) {
-			*phase = FailurePhaseConnect
-		},
-		ConnectDone: func(string, string, error) {
-			*phase = FailurePhaseConnect
-		},
-		TLSHandshakeStart: func() {
-			*phase = FailurePhaseTLS
-		},
-		// On a TLS failure phase stays tls (set by TLSHandshakeStart). On
-		// success the Fetcher stamps response_header once headers arrive.
-		TLSHandshakeDone: func(tls.ConnectionState, error) {},
-		GotFirstResponseByte: func() {
-			*phase = FailurePhaseResponseHeader
-		},
+		DNSStart:             func(httptrace.DNSStartInfo) { *phase = FailurePhaseDNS },
+		ConnectStart:         func(string, string) { *phase = FailurePhaseConnect },
+		TLSHandshakeStart:    func() { *phase = FailurePhaseTLS },
+		TLSHandshakeDone:     func(tls.ConnectionState, error) {},
+		GotFirstResponseByte: func() { *phase = FailurePhaseResponseHeader },
+	}
+}
+
+// httptrace callbacks can race with cancellation and even outlive Do.
+// Snapshot once. Never expose a pointer to the persisted attempt.
+func traceStages(start time.Time, phase *FailurePhase) (*httptrace.ClientTrace, func(*AccessOutcome)) {
+	var mu sync.Mutex
+	networkPhase := *phase
+	trace := newFeedFetchTrace(&networkPhase)
+	dns, connect, tlsStart, header := trace.DNSStart, trace.ConnectStart, trace.TLSHandshakeStart, trace.GotFirstResponseByte
+	var ready, first time.Time
+	trace.DNSStart = func(info httptrace.DNSStartInfo) { mu.Lock(); defer mu.Unlock(); dns(info) }
+	trace.ConnectStart = func(network, addr string) { mu.Lock(); defer mu.Unlock(); connect(network, addr) }
+	trace.TLSHandshakeStart = func() { mu.Lock(); defer mu.Unlock(); tlsStart() }
+	trace.GotConn = func(httptrace.GotConnInfo) {
+		mu.Lock()
+		defer mu.Unlock()
+		if ready.IsZero() {
+			ready = time.Now()
+		}
+	}
+	trace.GotFirstResponseByte = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		header()
+		if first.IsZero() {
+			first = time.Now()
+		}
+	}
+	return trace, func(out *AccessOutcome) {
+		mu.Lock()
+		defer mu.Unlock()
+		*phase = networkPhase
+		if !ready.IsZero() {
+			ms := ready.Sub(start).Milliseconds()
+			out.ConnectMs = &ms
+			if !first.Before(ready) {
+				wait := first.Sub(ready).Milliseconds()
+				out.FirstByteMs = &wait
+			}
+		}
 	}
 }
 

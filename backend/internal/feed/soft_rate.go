@@ -32,6 +32,7 @@ const (
 // into SoftRateEnabled (Xiaoyuzhou default). It is independent of the circuit
 // breaker: a 403 only slows the shared queue, never OPEN-blocks siblings.
 type SoftRateController struct {
+	waitFor func(context.Context, time.Duration) error
 	mu      sync.Mutex
 	domains map[string]*softRateState
 	// now is injectable for deterministic tests.
@@ -99,6 +100,12 @@ func (c *SoftRateController) Wait(ctx context.Context, domain string) error {
 		delay := waitUntil.Sub(now)
 		c.mu.Unlock()
 
+		if c.waitFor != nil {
+			if err := c.waitFor(ctx, delay); err != nil {
+				return err
+			}
+			continue
+		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():

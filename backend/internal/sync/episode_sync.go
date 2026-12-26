@@ -69,6 +69,9 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		return nil, fmt.Errorf("failed to find podcast: %w", err)
 	}
 
+	if config.WorkflowJobID != 0 {
+		ctx = context.WithValue(ctx, workflowWindowKey{}, config.WorkflowJobID)
+	}
 	s.queueMissedEpisodeWindow(ctx, &podcast)
 
 	logger.Infof("🔄 开始同步podcast episodes: %s (模式: %s)", podcast.Title, config.Mode)
@@ -109,11 +112,11 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 	fetchStarted := time.Now()
 	var fetchResult *feed.FetchResult
 	var err error
-	// 排队、连接、读取和切源共用单档 45 秒，外层批次截止始终优先。
+	// Keep the batch cancellation and the budget installed before episode admission.
 	fetchCtx := ctx
-	if config.WorkflowJobID != 0 {
+	if config.WorkflowJobID != 0 && !feed.HasActiveBudget(ctx) {
 		var cancel context.CancelFunc
-		fetchCtx, cancel = context.WithTimeout(ctx, WorkflowFeedBudget)
+		fetchCtx, cancel = feed.WithActiveBudget(ctx, WorkflowFeedBudget, nil)
 		defer cancel()
 	}
 	trackPrimary := s.feedReviewsEnabled && (scheduledFeedCycle(ctx) != 0 || config.WorkflowJobID != 0)
@@ -122,14 +125,17 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		denied, verified := s.primaryProbePlan(podcast.ID)
 		deferredPrimary, repeatedlyDenied = denied && verified && config.UsePublicEpisodeList, denied
 	}
-	if deferredPrimary {
+	retryDomain, _ := ctx.Value(fallbackRetryKey{}).(string)
+	if retryDomain != "" {
+		err = fmt.Errorf("备用来源重试未取得可用内容")
+	} else if deferredPrimary {
 		err = fmt.Errorf("原订阅地址暂缓复查")
 	} else {
 		primaryCtx := fetchCtx
 		cancelPrimary := func() {}
 		if config.WorkflowJobID != 0 && config.UsePublicEpisodeList {
-			// A recheck includes time spent in the origin queue. Reserve the
-			// rest of the batch for the verified public source and later shows.
+			// Keep a short primary probe while preserving the page's own
+			// network allowance when the shared domain is busy.
 			budget := 25 * time.Second
 			if repeatedlyDenied {
 				budget = repeatedPrimaryProbeTimeout
@@ -137,7 +143,11 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 			if end, ok := fetchCtx.Deadline(); ok && time.Until(end)/2 < budget {
 				budget = time.Until(end) / 2
 			}
-			primaryCtx, cancelPrimary = context.WithTimeout(fetchCtx, budget)
+			if feed.SharedQueueDomain(podcast.FeedURL) == feed.XiaoyuzhouFeedDomain && budget > 0 {
+				primaryCtx = feed.WithOriginLimit(fetchCtx, budget)
+			} else {
+				primaryCtx, cancelPrimary = context.WithTimeout(fetchCtx, budget)
+			}
 		}
 		if useIncremental {
 			fetchResult, err = s.feedFetcher.FetchIncrementalWithContext(primaryCtx, podcast.FeedURL, lastFetchTime)
@@ -146,7 +156,7 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		}
 		cancelPrimary()
 	}
-	if trackPrimary && !deferredPrimary {
+	if trackPrimary && !deferredPrimary && retryDomain == "" {
 		// 受限原地址的复查成功后先核对身份与近期重叠，符合条件才恢复
 		// 优先级；未通过时本轮按原地址失败处理并保持升级复查节奏（#756 §03）。
 		if err == nil && repeatedlyDenied && !s.verifyPrimaryRecovery(&podcast, fetchResult) {
@@ -202,6 +212,9 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		config.preservePrimaryCursor = true
 		if len(items) == 0 {
 			result.Skipped = publicDuplicates
+			s.noteScheduledCoverage(ctx, &podcast, config.WorkflowJobID, fetchResult)
+			elapsed := time.Since(writeStarted).Milliseconds()
+			result.StoreMs = &elapsed
 			if config.WorkflowJobID != 0 {
 				logger.Infof("workflow timing job=%d podcast=%d phase=deduplicate_and_store ms=%d created=0 updated=0 skipped=%d ok=true",
 					config.WorkflowJobID, podcast.ID, time.Since(writeStarted).Milliseconds(), result.Skipped)
@@ -224,6 +237,8 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 	episodeResult.FeedAccess = result.FeedAccess
 	episodeResult.Skipped += publicDuplicates
 	result = episodeResult
+	elapsed := time.Since(writeStarted).Milliseconds()
+	result.StoreMs = &elapsed
 	if config.WorkflowJobID != 0 {
 		logger.Infof("workflow timing job=%d podcast=%d phase=deduplicate_and_store ms=%d created=%d updated=%d skipped=%d ok=%t",
 			config.WorkflowJobID, podcast.ID, time.Since(writeStarted).Milliseconds(), result.Created, result.Updated, result.Skipped, err == nil)
@@ -232,6 +247,9 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		return result, fmt.Errorf("同步单集并写回播客汇总失败: %w", err)
 	}
 
+	if result.Errors == 0 {
+		s.noteScheduledCoverage(ctx, &podcast, config.WorkflowJobID, fetchResult)
+	}
 	if s.feedReviewsEnabled && result.Created > 0 {
 		now := time.Now().UTC()
 		s.db.Model(&models.PodcastFeedReview{}).Where("podcast_id = ? AND outcome = ? AND check_after IS NULL", podcast.ID, "insufficient_evidence").

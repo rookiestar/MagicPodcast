@@ -21,6 +21,8 @@ func ErrorCategoryUserLabel(category string) string {
 		return "User-Agent 被上游 ACL 拒绝"
 	case feed.ErrorCategoryUserAgentBlocked:
 		return "User-Agent 已被同域策略阻断"
+	case feed.ErrorCategoryAdmission:
+		return "等待来源访问名额超时"
 	case feed.ErrorCategoryTimeout:
 		return "超时"
 	case feed.ErrorCategoryNetwork:
@@ -71,7 +73,7 @@ func PersistFeedAttempt(db *gorm.DB, attempt *models.JobFeedAttempt) error {
 
 func isDerivedPolicyCategory(category string) bool {
 	switch feed.ErrorCategory(category) {
-	case feed.ErrorCategoryCircuitOpen, feed.ErrorCategoryUserAgentBlocked:
+	case feed.ErrorCategoryAdmission, feed.ErrorCategoryCircuitOpen, feed.ErrorCategoryUserAgentBlocked:
 		return true
 	default:
 		return false
@@ -139,7 +141,7 @@ func BuildRootCauseSummary(attempts []models.JobFeedAttempt) RootCauseSummary {
 	}
 	for _, final := range finalByPodcast {
 		summary.TotalFeeds++
-		if final.ErrorCategory == string(feed.ErrorCategoryUnattempted) {
+		if final.ErrorCategory == string(feed.ErrorCategoryUnattempted) || final.ErrorCategory == string(feed.ErrorCategoryAdmission) {
 			summary.UnattemptedFeeds++
 			continue
 		}

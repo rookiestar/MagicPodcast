@@ -46,6 +46,9 @@ func (s *Service) StartFeedReviews() {
 				s.runFeedReviews(ctx)
 			}
 			s.runPrimaryProbes(ctx, s.feedFetcher.FetchFeedWithContextDetailed)
+			if s.db.Migrator().HasTable(&models.FeedGap{}) {
+				s.runDueFeedGaps(ctx, time.Now().UTC())
+			}
 			s.runEpisodeRecoveries(ctx)
 			select {
 			case <-ctx.Done():
@@ -222,6 +225,20 @@ func (s *Service) queueRecoveryWindow(ctx context.Context, podcast *models.Podca
 	if !s.feedReviewsEnabled || !podcast.IsSubscribed || window.from.IsZero() || !window.until.After(window.from) {
 		return
 	}
+	if jobID, _ := ctx.Value(workflowWindowKey{}).(uint); jobID != 0 && s.db.Migrator().HasTable(&models.FeedGap{}) {
+		var job models.Job
+		if err := s.db.WithContext(ctx).First(&job, jobID).Error; err != nil {
+			logger.Warnf("核实缺口任务失败 job=%d: %v", jobID, err)
+			return
+		}
+		if job.TriggeredBy == "cron" || job.TriggeredBy == "cron-catchup" {
+			exec := models.JobExecution{JobID: jobID, PodcastID: &podcast.ID, PodcastFeedURL: podcast.FeedURL}
+			if err := RegisterReportGap(s.db.WithContext(ctx), &job, nil, exec); err != nil {
+				logger.Warnf("暂存部分覆盖失败 job=%d: %v", jobID, err)
+			}
+			return
+		}
+	}
 	s.ensureFeedReview(podcast.ID)
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return extendRecoveryWindow(tx, podcast.ID, window)
@@ -281,7 +298,11 @@ func (s *Service) runEpisodeRecoveries(ctx context.Context) {
 		logger.Warnf("settle interrupted recovery: %v", err)
 		return
 	}
-	err := db.Table("podcast_feed_reviews AS r").Select("r.*").
+	queue := db
+	if db.Migrator().HasTable(&models.FeedGap{}) {
+		queue = queue.Where("NOT EXISTS (SELECT 1 FROM feed_gaps AS g WHERE g.podcast_id=r.podcast_id AND (g.due_at IS NOT NULL OR g.recovered_at IS NOT NULL) AND julianday(g.[from])<=julianday(r.recovery_from) AND julianday(g.until)>=julianday(r.recovery_until))")
+	}
+	err := queue.Table("podcast_feed_reviews AS r").Select("r.*").
 		Joins("JOIN podcasts p ON p.id = r.podcast_id AND p.deleted_at IS NULL AND p.is_subscribed").
 		Where("COALESCE(r.recovery_attempts,0)<3 AND r.recovery_next <= ? AND r.recovery_from IS NOT NULL AND r.recovery_until IS NOT NULL", time.Now().UTC()).
 		Order("r.recovery_next, r.podcast_id").Limit(2).Find(&due).Error
@@ -299,7 +320,7 @@ func (s *Service) runEpisodeRecoveries(ctx context.Context) {
 			continue
 		}
 		row.RecoveryNext = &lease
-		run, cancel := context.WithTimeout(ctx, 90*time.Second)
+		run, cancel := context.WithTimeout(feed.WithRequestPriority(ctx, feed.RecoveryAccess), 90*time.Second)
 		result, err := s.RecoverPodcastEpisodeWindow(run, row.PodcastID, *row.RecoveryFrom, *row.RecoveryUntil, nil)
 		cancel()
 		if ctx.Err() != nil {

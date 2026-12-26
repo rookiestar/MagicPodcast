@@ -37,9 +37,18 @@ func (h *WorkflowHandler) ListPatrolFindings(c *gin.Context) {
 		limit = parsed
 	}
 
+	if c.Query("view") == "review" {
+		result, err := patrolReview(db.WithContext(c.Request.Context()), c.Query("after"), limit, c.Query("preview") == "1")
+		if err != nil {
+			middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "巡检记录读取失败")
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "data": result})
+		return
+	}
 	var rows []models.WorkflowPatrolFinding
 	if err := db.Where("status = ? AND deleted_at IS NULL", status).
-		Order("last_seen_at DESC").Limit(limit).Find(&rows).Error; err != nil {
+		Order("last_seen_at DESC,id DESC").Limit(limit).Find(&rows).Error; err != nil {
 		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "Failed to load patrol findings")
 		return
 	}

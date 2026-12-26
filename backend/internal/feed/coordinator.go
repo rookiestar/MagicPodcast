@@ -91,6 +91,7 @@ type CoordinatorConfig struct {
 }
 
 type Coordinator struct {
+	sharedQueue  domainLine
 	mu           sync.Mutex
 	policies     map[string]DomainPolicy
 	inFlight     map[string]*inFlightFetch
@@ -380,9 +381,23 @@ func (c *Coordinator) Do(ctx context.Context, rawURL string, fetch func(context.
 	c.mu.Lock()
 	if call, ok := c.inFlight[key]; ok {
 		c.mu.Unlock()
+		if domain == XiaoyuzhouFeedDomain {
+			start := time.Now()
+			resume := pauseAdmission(ctx)
+			defer func() {
+				if resumeErr := resume(AdmissionTiming{Queue: time.Since(start)}); resumeErr != nil {
+					result = nil
+					err = resumeErr
+				}
+			}()
+		}
 		select {
 		case <-call.done:
 			result := cloneFetchResult(call.result)
+			if call.err != nil && ctx.Err() == nil && (errors.Is(call.err, context.Canceled) || errors.Is(call.err, context.DeadlineExceeded) && call.result == nil) {
+				// A cancelled leader cannot determine a live subscriber's result.
+				return c.Do(ctx, rawURL, fetch)
+			}
 			if call.err != nil {
 				return result, call.err
 			}
@@ -896,28 +911,43 @@ func (c *Coordinator) run(ctx context.Context, rawURL string, policy DomainPolic
 		}
 	}
 
+	var timing AdmissionTiming
+	resume := func(AdmissionTiming) error { return ctx.Err() }
+	if domain == XiaoyuzhouFeedDomain {
+		resume = pauseAdmission(ctx)
+	}
 	var release func()
-	if policy.MaxConcurrency > 0 {
-		state := c.domainSemaphore(TargetDomain(rawURL), policy.MaxConcurrency)
-		select {
-		case state <- struct{}{}:
-			release = func() { <-state }
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	var admitErr error
+	if domain == XiaoyuzhouFeedDomain {
+		release, admitErr = c.waitForAdmission(ctx, domain, &timing)
+	} else {
+		release, admitErr = c.acquireDomain(ctx, domain, &timing)
+	}
+	activeErr := resume(timing)
+	if admitErr != nil {
+		if timing.Phase != "" && errors.Is(admitErr, context.DeadlineExceeded) {
+			skipped := newPrimaryAccessOutcome(rawURL)
+			skipped.Admission = timing
+			skipped.ErrorCategory = ErrorCategoryAdmission
+			skipped.FailurePhase = timing.Phase
+			return &FetchResult{Access: skipped}, admitErr
 		}
+		return nil, admitErr
 	}
-	if release != nil {
-		defer release()
+	defer release()
+	if activeErr != nil {
+		return nil, activeErr
 	}
-
-	// Read the latest adaptive tier only after leaving the shared domain queue.
-	// Otherwise siblings queued while the tier was normal can all reserve a
-	// zero-spacing slot before the first 403 degrades the domain.
-	if policy.SoftRateEnabled && c.softRate != nil {
-		if waitErr := c.softRate.Wait(ctx, domain); waitErr != nil {
-			return nil, waitErr
+	if limit, ok := ctx.Value(originTimeKey{}).(time.Duration); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
+	defer func() {
+		if result != nil {
+			result.Access.Admission = timing
 		}
-	}
+	}()
 
 	if circuitEnabled {
 		c.mu.Lock()
@@ -1044,41 +1074,51 @@ func SharedQueueDomain(rawURL string) string {
 // queue used by Feed fetches. It does not snapshot the body, coalesce by URL,
 // or mutate the circuit. Xiaoyuzhou episode pages share feed.xyzfm.space.
 func (c *Coordinator) AcquireDomainSlot(ctx context.Context, rawURL string) (func(), error) {
-	noop := func() {}
-	if c == nil {
-		return noop, nil
-	}
+	return c.acquireDomain(ctx, SharedQueueDomain(rawURL), nil)
+}
+
+func (c *Coordinator) acquireDomain(ctx context.Context, domain string, metrics *AdmissionTiming) (func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	domain := SharedQueueDomain(rawURL)
-	if domain == "" {
-		return noop, nil
+	if c == nil || domain == "" {
+		return func() {}, ctx.Err()
 	}
 	policy := c.policyFor(domain)
-
-	var releaseSem func()
+	release := func() {}
 	if policy.MaxConcurrency > 0 {
-		state := c.domainSemaphore(domain, policy.MaxConcurrency)
-		select {
-		case state <- struct{}{}:
-			releaseSem = func() { <-state }
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		start := time.Now()
+		var err error
+		release, err = c.enterDomain(ctx, domain, policy.MaxConcurrency)
+		if metrics != nil {
+			metrics.Queue = time.Since(start)
 		}
-	}
-	if policy.SoftRateEnabled && c.softRate != nil {
-		if err := c.softRate.Wait(ctx, domain); err != nil {
-			if releaseSem != nil {
-				releaseSem()
+		if err != nil {
+			if metrics != nil {
+				metrics.Phase = FailurePhaseQueue
 			}
 			return nil, err
 		}
 	}
-	if releaseSem == nil {
-		return noop, nil
+	if policy.SoftRateEnabled && c.softRate != nil {
+		start := time.Now()
+		err := c.softRate.Wait(ctx, domain)
+		if metrics != nil {
+			metrics.Spacing = time.Since(start)
+		}
+		if err != nil {
+			if metrics != nil {
+				metrics.Phase = FailurePhaseSpacing
+			}
+			release()
+			return nil, err
+		}
 	}
-	return releaseSem, nil
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 // ObserveDomainProbe updates Xiaoyuzhou soft-rate from a video probe without

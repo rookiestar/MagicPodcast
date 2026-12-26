@@ -50,14 +50,15 @@ type PatrolRunSummary struct {
 }
 
 type patrolFinding struct {
-	WorkflowID uint
-	CycleKey   string
-	Kind       string
-	ObjectKey  string
-	Impact     string
-	Reason     string
-	ManualHint string
-	recovery   *patrolRecovery
+	WorkflowID  uint
+	CycleKey    string
+	Kind        string
+	ObjectKey   string
+	Impact      string
+	Reason      string
+	ManualHint  string
+	historyOnly bool
+	recovery    *patrolRecovery
 }
 
 var patrolLock sync.Mutex
@@ -265,10 +266,10 @@ func patrolEvidenceFindings(ctx context.Context, db *gorm.DB, workflow *models.W
 				continue
 			}
 			var report models.Report
-			if err := db.Select("time_range_start", "time_range_end").Where("job_id=?", job.ID).Limit(1).Find(&report).Error; err != nil {
+			if err := db.Select("id", "job_id", "time_range_start", "time_range_end", "generated_at").Where("job_id=?", job.ID).Limit(1).Find(&report).Error; err != nil {
 				return nil, err
 			}
-			recovery = &patrolRecovery{*exec.PodcastID, exec.PodcastFeedURL, report.TimeRangeStart, report.TimeRangeEnd}
+			recovery = &patrolRecovery{job: job, report: report, execution: exec, podcastID: *exec.PodcastID, url: exec.PodcastFeedURL, from: report.TimeRangeStart, until: report.TimeRangeEnd}
 		}
 		findings = append(findings, patrolFinding{
 			recovery:   recovery,
@@ -281,26 +282,62 @@ func patrolEvidenceFindings(ctx context.Context, db *gorm.DB, workflow *models.W
 		})
 	}
 
+	if db.Migrator().HasTable(&models.FeedGap{}) {
+		var gaps []models.FeedGap
+		if err := db.Where("job_id IN ? AND workflow_id=?", jobIDs, workflow.ID).Find(&gaps).Error; err != nil {
+			return nil, err
+		}
+		for _, g := range gaps {
+			if GapComplete(g) {
+				continue
+			}
+			key := fmt.Sprintf("podcast:%d/job:%d", g.PodcastID, g.JobID)
+			present := false
+			for _, f := range findings {
+				if f.ObjectKey == key && f.Kind == models.PatrolKindFeedFailed {
+					present = true
+					break
+				}
+			}
+			if !present {
+				if err := EvaluateGap(db, &g, patrolReferenceTime(db)); err != nil {
+					return nil, err
+				}
+				if !GapComplete(g) {
+					findings = append(findings, patrolFinding{WorkflowID: workflow.ID, CycleKey: jobCycleKeyByIDs(jobs, g.JobID), Kind: models.PatrolKindFeedFailed, ObjectKey: key, Impact: fmt.Sprintf("节目 %d 报告范围覆盖不足", g.PodcastID), Reason: g.Evidence})
+				}
+			}
+		}
+	}
+
 	// 慢任务：与同工作流同触发方式的近期正常样本比较；样本不足用固定预算。
 	for _, job := range jobs {
-		if job.TriggeredBy != "cron" && job.TriggeredBy != "cron-catchup" {
+		if job.TriggeredBy != "cron" && job.TriggeredBy != "cron-catchup" && job.TriggeredBy != "manual" {
 			continue
 		}
-		if job.StartTime == nil || job.EndTime == nil {
+		if !measuredJob(job) {
 			continue
 		}
 		duration := job.EndTime.Sub(*job.StartTime)
-		threshold, basis := slowRunThreshold(db, workflow.ID, job.TriggeredBy, fixedBudgets)
+		threshold, basis := slowRunThreshold(db, workflow.ID, job.TriggeredBy, fixedBudgets, job)
 		if duration <= threshold {
 			continue
 		}
+		isHistory, recoveryErr := patrolResolved(db, models.WorkflowPatrolFinding{WorkflowID: workflow.ID, Kind: models.PatrolKindSlowRun, ObjectKey: fmt.Sprintf("job:%d", job.ID)})
+		if recoveryErr != nil {
+			return nil, recoveryErr
+		}
+		if isHistory {
+			continue
+		}
 		findings = append(findings, patrolFinding{
-			WorkflowID: workflow.ID,
-			CycleKey:   jobCycleKey(job),
-			Kind:       models.PatrolKindSlowRun,
-			ObjectKey:  fmt.Sprintf("job:%d", job.ID),
-			Impact:     fmt.Sprintf("任务 %d 耗时 %s，超过阈值 %s", job.ID, formatPatrolDuration(duration), formatPatrolDuration(threshold)),
-			Reason:     basis,
+			WorkflowID:  workflow.ID,
+			CycleKey:    jobCycleKey(job),
+			Kind:        models.PatrolKindSlowRun,
+			ObjectKey:   fmt.Sprintf("job:%d", job.ID),
+			Impact:      fmt.Sprintf("任务 %d 耗时 %s，超过阈值 %s", job.ID, formatPatrolDuration(duration), formatPatrolDuration(threshold)),
+			Reason:      basis + timingReason(job),
+			historyOnly: duration <= slowRunFixedBudget && !persistentSlow(db, job, threshold),
 		})
 	}
 	return findings, nil
@@ -595,17 +632,19 @@ func jobCycleKeyByIDs(jobs []models.Job, jobID uint) string {
 
 // slowRunThreshold 计算慢任务阈值：同工作流同触发方式的近期成功样本中位数
 // ×2；样本不足 3 个时用固定预算（10 分钟批次窗口）并注明依据。
-func slowRunThreshold(db *gorm.DB, workflowID uint, triggeredBy string, fixedBudgets map[string]string) (time.Duration, string) {
-	since := patrolReferenceTime(db).UTC().AddDate(0, 0, -14)
+func slowRunThreshold(db *gorm.DB, workflowID uint, triggeredBy string, fixedBudgets map[string]string, target models.Job) (time.Duration, string) {
+	since := target.StartTime.UTC().AddDate(0, 0, -14)
 	var jobs []models.Job
-	if err := db.Where("workflow_id = ? AND triggered_by = ? AND status IN ? AND start_time IS NOT NULL AND end_time IS NOT NULL AND created_at >= ?",
+	if err := db.Where("julianday(end_time)<=julianday(?) AND id<>?", target.StartTime, target.ID).Where("workflow_id = ? AND triggered_by = ? AND status IN ? AND start_time IS NOT NULL AND end_time IS NOT NULL AND created_at >= ?",
 		workflowID, triggeredBy, []models.JobStatus{models.JobStatusCompleted}, since).
 		Order("id DESC").Limit(20).Find(&jobs).Error; err != nil {
 		return slowRunFixedBudget, fmt.Sprintf("样本查询失败，按固定预算 %s（批次窗口上限）", formatPatrolDuration(slowRunFixedBudget))
 	}
 	durations := make([]time.Duration, 0, len(jobs))
 	for _, job := range jobs {
-		durations = append(durations, job.EndTime.Sub(*job.StartTime))
+		if measuredJob(job) && job.EndTime.Sub(*job.StartTime) <= slowRunFixedBudget {
+			durations = append(durations, job.EndTime.Sub(*job.StartTime))
+		}
 	}
 	if len(durations) < slowRunMinSamples {
 		key := fmt.Sprintf("%d:%s", workflowID, triggeredBy)
@@ -615,7 +654,7 @@ func slowRunThreshold(db *gorm.DB, workflowID uint, triggeredBy string, fixedBud
 	}
 	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
 	median := durations[len(durations)/2]
-	threshold := median * slowRunMedianMultiple
+	threshold := min(median*slowRunMedianMultiple, slowRunFixedBudget)
 	return threshold, fmt.Sprintf("同工作流同触发方式 %d 份正常样本中位数 %s 的 %d 倍",
 		len(durations), formatPatrolDuration(median), slowRunMedianMultiple)
 }
@@ -694,6 +733,59 @@ func patrolResolved(db *gorm.DB, row models.WorkflowPatrolFinding) (bool, error)
 	switch row.Kind {
 	case PatrolKindPatrolFailed:
 		return true, nil
+	case models.PatrolKindSlowRun:
+		if _, err := fmt.Sscanf(row.ObjectKey, "job:%d", &id); err != nil {
+			return false, nil
+		}
+		var original models.Job
+		if err := db.Where("id=? AND workflow_id=?", id, row.WorkflowID).Limit(1).Find(&original).Error; err != nil {
+			return false, err
+		}
+		if !measuredJob(original) {
+			return false, nil
+		}
+		// Resolve the original incident at the first pair of healthy successors,
+		// even when a later batch has started an independent incident.
+		normal := 0
+		var after time.Time
+		var afterID uint
+		for {
+			var following []models.Job
+			q := db.Where("workflow_id=? AND triggered_by=? AND julianday(start_time)>=julianday(?) AND id<>? AND end_time IS NOT NULL", row.WorkflowID, original.TriggeredBy, original.EndTime, id)
+			if afterID > 0 {
+				q = q.Where("(julianday(start_time),id)>(julianday(?),?)", after, afterID)
+			}
+			if err := q.Order("julianday(start_time),id").Limit(8).Find(&following).Error; err != nil {
+				return false, err
+			}
+			for _, j := range following {
+				after, afterID = *j.StartTime, j.ID
+				if !measuredJob(j) || j.Status != models.JobStatusCompleted {
+					normal = 0
+					continue
+				}
+				threshold, _ := slowRunThreshold(db, j.WorkflowID, j.TriggeredBy, map[string]string{}, j)
+				if j.EndTime.Sub(*j.StartTime) > min(threshold, slowRunFixedBudget) {
+					normal = 0
+					continue
+				}
+				var reports int64
+				if err := db.Model(&models.Report{}).Where("job_id=?", j.ID).Count(&reports).Error; err != nil {
+					return false, err
+				}
+				if reports == 0 {
+					normal = 0
+					continue
+				}
+				normal++
+				if normal == 2 {
+					return true, nil
+				}
+			}
+			if len(following) < 8 {
+				return false, nil
+			}
+		}
 	case models.PatrolKindReportMissing:
 		if _, e := fmt.Sscanf(row.ObjectKey, "job:%d", &id); e != nil {
 			return false, nil
@@ -753,6 +845,21 @@ func patrolResolved(db *gorm.DB, row models.WorkflowPatrolFinding) (bool, error)
 		if _, e := fmt.Sscanf(row.ObjectKey, "podcast:%d/job:%d", &id, &original); e != nil {
 			return false, nil
 		}
+		if db.Migrator().HasTable(&models.FeedGap{}) {
+			var gap models.FeedGap
+			if err := db.Where("job_id=? AND podcast_id=?", original, id).Limit(1).Find(&gap).Error; err != nil {
+				return false, err
+			}
+			if gap.JobID != 0 {
+				if gap.LeaseUntil != nil && gap.LeaseUntil.After(patrolReferenceTime(db)) {
+					return false, nil
+				}
+				if err := EvaluateGap(db, &gap, patrolReferenceTime(db)); err != nil {
+					return false, err
+				}
+				return GapComplete(gap), nil
+			}
+		}
 		err := db.Model(&models.JobExecution{}).Where("podcast_id=? AND status=? AND (job_id=? OR job_id IN (?))", id, models.ExecutionStatusSuccess, original, db.Model(&models.Job{}).Select("compensated_by_job_id").Where("id=?", original)).Count(&n).Error
 		return n > 0, err
 	}
@@ -790,4 +897,42 @@ func patrolCoverageGaps(db *gorm.DB, jobs []models.Job) ([]patrolFinding, error)
 		}
 	}
 	return out, nil
+}
+
+func measuredJob(j models.Job) bool {
+	return j.StartTime != nil && j.EndTime != nil && j.EndTime.After(*j.StartTime) && (j.Status == models.JobStatusCompleted || j.Status == models.JobStatusPartial)
+}
+
+func persistentSlow(db *gorm.DB, target models.Job, threshold time.Duration) bool {
+	var previous []models.Job
+	if err := db.Where("workflow_id=? AND triggered_by=? AND id<>? AND julianday(end_time)<=julianday(?) AND status IN ?", target.WorkflowID, target.TriggeredBy, target.ID, target.StartTime, []models.JobStatus{models.JobStatusCompleted, models.JobStatusPartial}).Order("julianday(end_time) DESC,id DESC").Limit(4).Find(&previous).Error; err != nil {
+		return true
+	}
+	count := 1
+	for i, j := range previous {
+		if measuredJob(j) && j.EndTime.Sub(*j.StartTime) > min(threshold, slowRunFixedBudget) {
+			if i == 0 {
+				return true
+			}
+			count++
+		}
+	}
+	return count >= 3
+}
+
+func timingReason(j models.Job) string {
+	if j.Timing == nil {
+		return "。分阶段用时未知"
+	}
+	t := j.Timing
+	var parts []string
+	for _, phase := range []struct {
+		name string
+		ms   *int64
+	}{{"抓取批次", t.Fetch}, {"报告", t.Report}, {"摘要", t.Summary}, {"邮件", t.Mail}} {
+		if phase.ms != nil {
+			parts = append(parts, fmt.Sprintf("%s %d 毫秒", phase.name, *phase.ms))
+		}
+	}
+	return "。" + strings.Join(parts, "，")
 }

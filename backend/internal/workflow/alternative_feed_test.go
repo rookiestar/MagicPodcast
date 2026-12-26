@@ -79,6 +79,14 @@ CREATE TABLE podcasts (
 }
 
 func TestExecutePersistsVerifiedAlternativeSource(t *testing.T) {
+	exerciseVerifiedSource(t, false)
+}
+
+func TestSecondaryServiceUnavailableRetriesOnlyTrustedSource(t *testing.T) {
+	exerciseVerifiedSource(t, true)
+}
+
+func exerciseVerifiedSource(t *testing.T, transient bool) {
 	var primaryRequests, alternativeRequests int32
 	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveRobotsNotFoundWorkflow(w, r) {
@@ -92,7 +100,11 @@ func TestExecutePersistsVerifiedAlternativeSource(t *testing.T) {
 		if serveRobotsNotFoundWorkflow(w, r) {
 			return
 		}
-		atomic.AddInt32(&alternativeRequests, 1)
+		if atomic.AddInt32(&alternativeRequests, 1) == 1 && transient {
+			w.Header().Set("Retry-After", "4")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		w.Header().Set("Content-Type", "application/rss+xml")
 		_, _ = fmt.Fprint(w, `<?xml version="1.0"?><rss version="2.0"><channel><title>工作流稳定节目</title><item><title>替代单集</title><guid>workflow-alternative-episode</guid><pubDate>Tue, 14 Jul 2026 08:00:00 GMT</pubDate></item></channel></rss>`)
 	}))
@@ -144,16 +156,27 @@ func TestExecutePersistsVerifiedAlternativeSource(t *testing.T) {
 	require.Equal(t, feed.IdentityVerificationVerifiedMetadata, execution.FeedIdentityVerification)
 	require.Equal(t, "live", execution.FeedFreshness)
 	require.Equal(t, int32(1), atomic.LoadInt32(&primaryRequests))
-	require.Equal(t, int32(1), atomic.LoadInt32(&alternativeRequests))
+	expected := 1
+	if transient {
+		expected++
+	}
+	require.EqualValues(t, expected, atomic.LoadInt32(&alternativeRequests))
 
 	attempts, err := ListFeedAttempts(db, job.ID)
 	require.NoError(t, err)
-	require.Len(t, attempts, 2)
+	require.Len(t, attempts, expected+1)
 	require.Equal(t, string(feed.AccessSourcePrimary), attempts[0].SourceType)
 	require.Equal(t, string(feed.ErrorCategoryAccessDenied), attempts[0].ErrorCategory)
 	require.False(t, attempts[0].IsFinalResult)
-	require.Equal(t, string(feed.AccessSourceAlternative), attempts[1].SourceType)
-	require.Equal(t, string(feed.ErrorCategoryNone), attempts[1].ErrorCategory)
-	require.Equal(t, feed.IdentityVerificationVerifiedMetadata, attempts[1].IdentityVerification)
-	require.True(t, attempts[1].IsFinalResult)
+	require.Equal(t, string(feed.AccessSourceAlternative), attempts[expected].SourceType)
+	require.Equal(t, string(feed.ErrorCategoryNone), attempts[expected].ErrorCategory)
+	require.Equal(t, feed.IdentityVerificationVerifiedMetadata, attempts[expected].IdentityVerification)
+	require.True(t, attempts[expected].IsFinalResult)
+	if !transient {
+		return
+	}
+	require.Equal(t, "retry_after_or_backoff", attempts[1].RetryDecision)
+	require.EqualValues(t, 4000, *attempts[1].RetryWaitMs)
+	require.False(t, attempts[1].IsFinalResult)
+	require.Equal(t, string(feed.ErrorCategoryServiceUnavailable), attempts[1].ErrorCategory)
 }

@@ -299,6 +299,7 @@ interface WorkflowStats {
 }
 
 export interface Job {
+  timing?: Partial<Record<"fetch" | "store" | "report" | "summary" | "mail", number>>;
   id: number;
   workflow_id: number;
   status: JobStatus;
@@ -338,6 +339,12 @@ interface FeedAttempt {
   error_category: string;
   error_category_label: string;
   failure_phase?: string;
+  connect_ms?: number;
+  first_byte_ms?: number;
+  queue_ms?: number;
+  spacing_ms?: number;
+  request_ms?: number;
+  retry_wait_ms?: number;
   retry_decision?: string;
   identity_verification: string;
   target_domain: string;

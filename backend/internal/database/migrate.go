@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion = 50
+const CurrentSchemaVersion = 53
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -658,6 +658,45 @@ func migrationRegistry() []Migration {
 				{Operation: SchemaChangeCreateIndex, Table: models.ExpertTracking{}.TableName(), Object: "uniq_expert_tracking_episode"},
 				{Operation: SchemaChangeCreateIndex, Table: models.ExpertTracking{}.TableName(), Object: "idx_expert_tracking_episode"},
 			}}},
+		{
+			Version:     51,
+			Name:        "feed-admission-timing",
+			Description: "Distinguish local admission delays and actual fetch time (#786).",
+			Apply: func(db *gorm.DB) error {
+				for _, col := range []string{"queue_ms", "spacing_ms", "request_ms", "retry_wait_ms", "connect_ms", "first_byte_ms"} {
+					if err := addColumnIfMissing(db, &models.JobFeedAttempt{}, col, "INTEGER"); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeAddColumn, Table: "job_feed_attempts", Object: "connect_ms"},
+				{Operation: SchemaChangeAddColumn, Table: "job_feed_attempts", Object: "first_byte_ms"},
+				{Operation: SchemaChangeAddColumn, Table: "job_feed_attempts", Object: "queue_ms"},
+				{Operation: SchemaChangeAddColumn, Table: "job_feed_attempts", Object: "spacing_ms"},
+				{Operation: SchemaChangeAddColumn, Table: "job_feed_attempts", Object: "request_ms"},
+				{Operation: SchemaChangeAddColumn, Table: "job_feed_attempts", Object: "retry_wait_ms"},
+			}}},
+		{
+			Version:     52,
+			Name:        "workflow-feed-gaps",
+			Description: "Track successful coverage and outstanding episodes per workflow job and podcast (#788).",
+			Apply:       func(db *gorm.DB) error { return db.AutoMigrate(&models.FeedGap{}) },
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeCreateTable, Table: "feed_gaps"},
+				{Operation: SchemaChangeCreateIndex, Table: "feed_gaps", Object: "idx_feed_gaps_due"},
+			}}},
+		{
+			Version: 53, Name: "workflow-job-timing",
+			Description: "Persist elapsed report and feed stages (#790).",
+			Apply: func(db *gorm.DB) error {
+				if !db.Migrator().HasTable(&models.Job{}) {
+					return nil
+				}
+				return addColumnIfMissing(db, &models.Job{}, "timing", "TEXT")
+			},
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{{Operation: SchemaChangeAddColumn, Table: "jobs", Object: "timing"}}}},
 	}
 }
 

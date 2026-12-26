@@ -339,6 +339,9 @@ func ParseRetryAfter(raw string, now time.Time) (time.Duration, bool) {
 		if secs < 0 {
 			return 0, false
 		}
+		if int64(secs) > int64((1<<63-1)/time.Second) {
+			return time.Duration(1<<63 - 1), true
+		}
 		return time.Duration(secs) * time.Second, true
 	}
 	// HTTP-date: the three forms net/http accepts.

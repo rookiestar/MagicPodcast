@@ -17,18 +17,10 @@ var AccessDeniedRetryOffsets = []time.Duration{
 	8 * time.Minute,
 }
 
-// Transient retry bounds inside a batch (network / timeout / 5xx).
-const (
-	// MaxTransientRetries is the maximum number of retries AFTER the first
-	// attempt for network/timeout/5xx failures within one batch.
-	MaxTransientRetries = 3
-	// DefaultTransientBase is the full-jitter base for transient batch retries.
-	DefaultTransientBase = 2 * time.Second
-	// DefaultTransientMax caps a single transient backoff wait.
-	DefaultTransientMax = 30 * time.Second
-)
+// MaxTransientRetries is shared across switchable transient failures.
+const MaxTransientRetries = 3
 
-// BatchRetryDecision is the pure policy outcome for one failed attempt inside a
+// BatchRetryDecision is the policy outcome for one failed attempt inside a
 // bounded workflow batch. It never sleeps and never touches I/O.
 type BatchRetryDecision struct {
 	// Retry is true when another network attempt is allowed before the deadline.
@@ -63,6 +55,13 @@ type BatchRetryInput struct {
 	Now time.Time
 }
 
+func transientWait(attempt int) time.Duration {
+	seconds := [...]int{3, 15, 45}
+	jitter := [...]int{5, 15, 45}
+	i := max(0, min(attempt, len(seconds)-1))
+	return time.Duration(seconds[i])*time.Second + time.Duration(defaultRetryRand()*float64(jitter[i])*float64(time.Second))
+}
+
 // DecideBatchRetry classifies whether and when to retry inside the 10-minute
 // batch. Access denied uses fixed offsets (~2/5/8 min); 429/503 honor
 // Retry-After within remaining time; network/timeout/5xx use bounded backoff.
@@ -71,8 +70,9 @@ func DecideBatchRetry(in BatchRetryInput) BatchRetryDecision {
 	if in.BatchRemaining <= 0 {
 		return BatchRetryDecision{Retry: false, Reason: "batch_deadline"}
 	}
-	if in.Attempt < 1 {
-		in.Attempt = 1
+
+	if in.AccessDeniedRetries > 0 && in.TransientRetries > 0 && in.AccessDeniedRetries+in.TransientRetries >= MaxTransientRetries {
+		return BatchRetryDecision{Reason: "combined_budget_exhausted"}
 	}
 
 	switch in.Category {
@@ -99,14 +99,11 @@ func DecideBatchRetry(in BatchRetryInput) BatchRetryDecision {
 		if in.TransientRetries >= MaxTransientRetries {
 			return BatchRetryDecision{Retry: false, Reason: "transient_budget_exhausted"}
 		}
-		wait := DefaultTransientBase
+		var wait time.Duration
 		if d, ok := ParseRetryAfter(in.RetryAfter, in.Now); ok {
 			wait = d
 		} else {
-			wait = fullJitter(DefaultTransientBase, DefaultTransientMax, in.TransientRetries, func() float64 { return 0.5 })
-		}
-		if wait > MaxRetryAfter {
-			wait = MaxRetryAfter
+			wait = transientWait(in.TransientRetries)
 		}
 		if wait >= in.BatchRemaining {
 			return BatchRetryDecision{Retry: false, Reason: "retry_after_past_deadline"}
@@ -117,7 +114,7 @@ func DecideBatchRetry(in BatchRetryInput) BatchRetryDecision {
 		if in.TransientRetries >= MaxTransientRetries {
 			return BatchRetryDecision{Retry: false, Reason: "transient_budget_exhausted"}
 		}
-		wait := fullJitter(DefaultTransientBase, DefaultTransientMax, in.TransientRetries, func() float64 { return 0.5 })
+		wait := transientWait(in.TransientRetries)
 		if wait >= in.BatchRemaining {
 			return BatchRetryDecision{Retry: false, Reason: "transient_past_deadline"}
 		}

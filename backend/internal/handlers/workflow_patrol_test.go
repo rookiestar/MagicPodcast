@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -77,4 +78,42 @@ func TestListPatrolFindingsAndRun(t *testing.T) {
 	badReq := httptest.NewRequest(http.MethodGet, "/api/v1/workflows/patrol/findings?status=bogus", nil)
 	router.ServeHTTP(badRec, badReq)
 	require.Equal(t, http.StatusBadRequest, badRec.Code)
+}
+
+func TestReviewPagesAndTotals(t *testing.T) {
+	db, _ := setupReportAPI(t, nil)
+	require.NoError(t, db.AutoMigrate(&models.SyncConfig{}, &models.WorkflowPatrolFinding{}, &models.FeedGap{}))
+	now := time.Now().UTC()
+	for i := 1; i <= 55; i++ {
+		r := models.WorkflowPatrolFinding{WorkflowID: 1, Kind: models.PatrolKindFeedFailed, ObjectKey: fmt.Sprintf("podcast:%d/job:%d", i, i), CycleKey: fmt.Sprint(i), Status: models.PatrolStatusOpen, Occurrences: 3, FirstSeenAt: now, LastSeenAt: now}
+		if i > 51 {
+			r.ObjectKey = fmt.Sprintf("podcast:1/job:%d", i)
+		}
+		require.NoError(t, db.Create(&r).Error)
+	}
+	seen := map[uint]bool{}
+	pages := 0
+	after := ""
+	for {
+		data, err := patrolReview(db, after, 50, true)
+		require.NoError(t, err)
+		require.Equal(t, 55, data["counts"].(map[string]int)["open"])
+		require.Equal(t, 51, data["groups"])
+		for _, group := range data["items"].([]gin.H) {
+			for _, r := range group["periods"].([]gin.H) {
+				id := r["id"].(uint)
+				require.False(t, seen[id])
+				seen[id] = true
+				require.NotNil(t, r["job_id"])
+			}
+		}
+		pages++
+		after = data["next"].(string)
+		if after == "" {
+			break
+		}
+		require.Less(t, pages, 3)
+	}
+	require.Len(t, seen, 55)
+	require.Equal(t, 2, pages)
 }

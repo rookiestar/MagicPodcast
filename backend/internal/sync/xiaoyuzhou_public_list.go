@@ -57,10 +57,22 @@ func (s *Service) publicFallbackID(ctx context.Context, podcast *models.Podcast)
 	return xiaoyuzhouPodcastPathSegment(cached.AlternativeFeedURL)
 }
 
+type fallbackRetryKey struct{}
+
+// RetryFallback carries only the previously observed domain. Each pass
+// resolves candidates again through the current verified identity.
+func RetryFallback(ctx context.Context, domain string) context.Context {
+	return context.WithValue(ctx, fallbackRetryKey{}, domain)
+}
+
 func (s *Service) fetchEpisodeFallback(ctx context.Context, podcast *models.Podcast, since time.Time,
 	incremental, allowPublicList bool, failure *feed.FetchResult) (result *feed.FetchResult, publicList bool) {
 	if ctx.Err() != nil {
 		return nil, false
+	}
+	retryDomain, _ := ctx.Value(fallbackRetryKey{}).(string)
+	if retryDomain != "" && retryDomain != feed.XiaoyuzhouWebDomain {
+		allowPublicList = false
 	}
 	if allowPublicList {
 		if id := s.publicFallbackID(ctx, podcast); id != "" {
@@ -68,19 +80,13 @@ func (s *Service) fetchEpisodeFallback(ctx context.Context, podcast *models.Podc
 			if fetchPublicList == nil {
 				fetchPublicList = s.feedFetcher.FetchXiaoyuzhouPublicList
 			}
-			publicCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			public, err := fetchPublicList(publicCtx, id)
-			cancel()
-			if s.feedReviewsEnabled {
+			public, err := fetchPublicList(ctx, id)
+			if s.feedReviewsEnabled && err == nil && public != nil && public.Feed != nil {
 				s.ensureFeedReview(podcast.ID)
-				var verified *time.Time
-				if err == nil && public != nil && public.Feed != nil {
-					now := time.Now().UTC()
-					verified = &now
-				}
+				verified := time.Now().UTC()
 				s.db.Model(&models.PodcastFeedReview{}).Where("podcast_id=? AND EXISTS (?)", podcast.ID, s.db.Model(&models.Podcast{}).Select("1").Where("id=? AND feed_url=?", podcast.ID, podcast.FeedURL)).Update("public_success_at", verified)
 			}
-			if err == nil {
+			if err == nil && public != nil && public.Feed != nil {
 				publicSince := since
 				if !incremental {
 					// A complete-history workflow falls back to recent updates only.
@@ -119,7 +125,7 @@ func (s *Service) fetchEpisodeFallback(ctx context.Context, podcast *models.Podc
 			logger.Infof("小宇宙公开单集列表不可用（节目 %d）: %v", podcast.ID, err)
 		}
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || retryDomain == feed.XiaoyuzhouWebDomain {
 		return nil, false
 	}
 	if alternative, ok := s.fetchVerifiedAlternative(ctx, podcast, since, incremental, failure); ok {

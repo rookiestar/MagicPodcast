@@ -423,7 +423,14 @@ func (e *Executor) executeSync(
 				e.finalizeOpenRetryDecisions(job.ID, states, "batch_deadline")
 				break
 			}
-			e.clockSleep(minWait)
+			if e.sleep != nil {
+				e.clockSleep(minWait)
+			} else {
+				select {
+				case <-batchCtx.Done():
+				case <-time.After(minWait):
+				}
+			}
 			continue
 		}
 
@@ -446,6 +453,9 @@ func (e *Executor) decideRetry(state *batchFeedState, batchStart, deadline, now 
 	category := feed.ErrorCategory(state.execution.FeedErrorCategory)
 	if category == "" || category == "not_observed" {
 		category = feed.ErrorCategoryUnknown
+	}
+	if category == feed.ErrorCategoryAdmission {
+		return feed.BatchRetryDecision{Reason: "queue_budget_exhausted"}
 	}
 	remaining := deadline.Sub(now)
 	if remaining < 0 {
@@ -497,7 +507,7 @@ func (e *Executor) collectDueRetries(
 			continue
 		}
 		decision := e.decideRetry(state, batchStart, deadline, now)
-		e.patchLastAttemptRetryDecision(jobID, state.podcast.ID, decision.Reason)
+		e.patchLastAttemptRetryDecision(jobID, state.podcast.ID, decision.Reason, decision.Wait)
 		state.lastRetryDecision = decision.Reason
 		if !decision.Retry {
 			state.retryNotBefore = time.Time{}
@@ -544,7 +554,7 @@ func isRetryableDecision(reason string) bool {
 // patchLastAttemptRetryDecision writes the batch policy Reason onto the
 // execution's final-result attempt. A primary failure may be followed by
 // diagnostic/alternative attempts that are not the selected final result.
-func (e *Executor) patchLastAttemptRetryDecision(jobID, podcastID uint, reason string) {
+func (e *Executor) patchLastAttemptRetryDecision(jobID, podcastID uint, reason string, waits ...time.Duration) {
 	if e == nil || e.db == nil || reason == "" {
 		return
 	}
@@ -558,12 +568,23 @@ func (e *Executor) patchLastAttemptRetryDecision(jobID, podcastID uint, reason s
 	if err != nil {
 		return
 	}
-	_ = e.db.Model(&last).Update("retry_decision", reason).Error
+	updates := map[string]any{"retry_decision": reason, "retry_wait_ms": nil}
+	if len(waits) > 0 && waits[0] > 0 {
+		updates["retry_wait_ms"] = waits[0].Milliseconds()
+	}
+	_ = e.db.Model(&last).Updates(updates).Error
 }
 
 // runBatchPass executes the given states concurrently (bounded workers).
 // firstPass=true means every state is attempted once; otherwise only the
 // provided due set is retried and attempt counters advance by classification.
+type workerYieldKey struct{}
+
+func workerYield(ctx context.Context) func() func() {
+	yield, _ := ctx.Value(workerYieldKey{}).(func() func())
+	return yield
+}
+
 func (e *Executor) runBatchPass(
 	ctx context.Context,
 	workflow *models.Workflow,
@@ -592,59 +613,66 @@ func (e *Executor) runBatchPass(
 		concurrency = 1
 	}
 
-	type workItem struct {
-		state *batchFeedState
-	}
-	taskChan := make(chan workItem, len(states))
+	workers := make(chan struct{}, concurrency)
+	ctx = context.WithValue(ctx, workerYieldKey{}, func() func() {
+		<-workers
+		return func() { workers <- struct{}{} }
+	})
+	// Admit in the original order even when a single worker is configured.
+	// Queued operations temporarily return their token through workerYield.
 	var wg sync.WaitGroup
-	for i := 0; i < concurrency; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for item := range taskChan {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-				}
-				state := item.state
-				// On retry, count the classified retry before the attempt so
-				// DecideBatchRetry budgets stay accurate even if the process dies.
-				if !firstPass && state.execution != nil {
-					cat := feed.ErrorCategory(state.execution.FeedErrorCategory)
-					switch cat {
-					case feed.ErrorCategoryAccessDenied:
-						state.accessDeniedRetries++
-					case feed.ErrorCategoryRateLimited, feed.ErrorCategoryServiceUnavailable,
-						feed.ErrorCategoryTimeout, feed.ErrorCategoryNetwork:
-						state.transientRetries++
-					}
-				}
-				state.attempt++
-				// Clear prior decision so the new attempt is stamped fresh after.
-				state.lastRetryDecision = ""
-				state.retryNotBefore = time.Time{}
-				var observed []feed.AttemptObservation
-				state.execution, observed = e.syncPodcastWithAttempts(ctx, workflow, job.ID, state.podcast)
-				if state.execution != nil && state.execution.Status == models.ExecutionStatusSuccess {
-					e.recordObservedFeedAttempts(job.ID, &state.podcast, state.execution, observed, "not_needed")
-					state.lastRetryDecision = "not_needed"
-					state.done = true
-				} else if state.execution != nil {
-					// Retry decision is patched by collectDueRetries after this pass.
-					e.recordObservedFeedAttempts(job.ID, &state.podcast, state.execution, observed, "")
-				}
-			}
-		}()
-	}
+	defer wg.Wait()
 	for _, state := range states {
 		if state.done {
 			continue
 		}
-		taskChan <- workItem{state: state}
+		select {
+		case workers <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-workers }()
+			if ctx.Err() != nil {
+				return
+			}
+			// On retry, count the classified retry before the attempt so
+			// DecideBatchRetry budgets stay accurate even if the process dies.
+			if !firstPass && state.execution != nil {
+				cat := feed.ErrorCategory(state.execution.FeedErrorCategory)
+				switch cat {
+				case feed.ErrorCategoryAccessDenied:
+					state.accessDeniedRetries++
+				case feed.ErrorCategoryRateLimited, feed.ErrorCategoryServiceUnavailable,
+					feed.ErrorCategoryTimeout, feed.ErrorCategoryNetwork:
+					state.transientRetries++
+				}
+			}
+			state.attempt++
+			// Clear prior decision so the new attempt is stamped fresh after.
+			state.lastRetryDecision = ""
+			state.retryNotBefore = time.Time{}
+			var observed []feed.AttemptObservation
+			attemptCtx := ctx
+			if !firstPass {
+				attemptCtx = feed.WithRequestPriority(ctx, feed.RetryAccess)
+			}
+			if !firstPass && state.execution != nil && state.execution.FeedSourceType == string(feed.AccessSourceAlternative) {
+				attemptCtx = syncsvc.RetryFallback(attemptCtx, state.execution.FeedTargetDomain)
+			}
+			state.execution, observed = e.syncPodcastWithAttempts(attemptCtx, workflow, job.ID, state.podcast)
+			if state.execution != nil && state.execution.Status == models.ExecutionStatusSuccess {
+				e.recordObservedFeedAttempts(job.ID, &state.podcast, state.execution, observed, "not_needed")
+				state.lastRetryDecision = "not_needed"
+				state.done = true
+			} else if state.execution != nil {
+				// Retry decision is patched by collectDueRetries after this pass.
+				e.recordObservedFeedAttempts(job.ID, &state.podcast, state.execution, observed, "")
+			}
+		}()
 	}
-	close(taskChan)
-	wg.Wait()
 }
 
 func (e *Executor) recordSkippedBatchDeadline(jobID uint, podcast models.Podcast) *models.JobExecution {
@@ -696,6 +724,22 @@ func (e *Executor) syncPodcast(
 ) *models.JobExecution {
 	execution, _ := e.syncPodcastWithAttempts(ctx, workflow, jobID, podcast)
 	return execution
+}
+
+// A skipped or denied primary can be followed by a retryable public page
+// error. Use observed outcomes only while the operation is still fetching.
+func actionableFailure(primary *feed.AccessOutcome, attempts []feed.AttemptObservation) *feed.AccessOutcome {
+	for i := len(attempts) - 1; i >= 0; i-- {
+		a := &attempts[i].Outcome
+		if a.SourceType != feed.AccessSourceAlternative {
+			continue
+		}
+		switch a.ErrorCategory {
+		case feed.ErrorCategoryNetwork, feed.ErrorCategoryTimeout, feed.ErrorCategoryServiceUnavailable, feed.ErrorCategoryRateLimited, feed.ErrorCategoryAdmission:
+			return a
+		}
+	}
+	return primary
 }
 
 func (e *Executor) syncPodcastWithAttempts(
@@ -778,8 +822,8 @@ func (e *Executor) syncPodcastWithAttempts(
 
 	// 执行同步。同节目并发边界（#462）：等待历史同步任务释放该节目的
 	// 单集同步槽后再执行，避免并发写单集在 GUID 唯一索引上互相造成虚假
-	// 失败；等待、原来源与切源共享单档时限，不能越过批次截止。
-	ctx, cancelFeed := context.WithTimeout(ctx, syncsvc.WorkflowFeedBudget)
+	// 失败。单档实际处理与来源准入分开计时，均服从批次截止。
+	ctx, cancelFeed := feed.WithActiveBudget(ctx, syncsvc.WorkflowFeedBudget, workerYield(ctx))
 	defer cancelFeed()
 	slotStarted := time.Now()
 	releaseEpisodeSync, err := e.syncSvc.AcquirePodcastEpisodeSync(ctx, podcast.ID)
@@ -798,8 +842,29 @@ func (e *Executor) syncPodcastWithAttempts(
 		&silentReporter{}, // 不输出详细日志
 		syncConfig,
 	)
+	var access *feed.AccessOutcome
 	if result != nil {
-		applyFeedAccessOutcome(&execution, result.FeedAccess)
+		access = result.FeedAccess
+		execution.StoreMs = result.StoreMs
+	}
+	observed := collector.Observations()
+	if result != nil || len(observed) > 0 || err != nil {
+		if err != nil && ctx.Err() != nil {
+			access = &feed.AccessOutcome{ErrorCategory: feed.ErrorCategoryCancelled, FailurePhase: feed.FailurePhaseNotObserved, SourceType: feed.AccessSourceUnknown}
+			if context.Cause(ctx) == context.DeadlineExceeded {
+				access.ErrorCategory = feed.ErrorCategoryUnattempted
+			}
+		} else if err != nil && (access == nil || access.ErrorCategory != feed.ErrorCategoryNone) {
+			access = actionableFailure(access, observed)
+			if access != nil && (result == nil || access != result.FeedAccess) {
+				err = fmt.Errorf("备用来源 %s 抓取失败（%s）", access.TargetDomain, access.ErrorCategory)
+			}
+		}
+		if access == nil {
+			access = &feed.AccessOutcome{ErrorCategory: feed.ErrorCategoryNotObserved, SourceType: feed.AccessSourceUnknown, FailurePhase: feed.FailurePhaseNotObserved}
+		}
+		execution.FeedFailurePhase = ""
+		applyFeedAccessOutcome(&execution, access)
 	}
 
 	processingTime := int(time.Since(startTime).Milliseconds())
@@ -840,7 +905,7 @@ func (e *Executor) syncPodcastWithAttempts(
 
 	// Attempt history is recorded by runBatchPass so retry decisions from
 	// DecideBatchRetry can be attached on the real path (#39).
-	return &execution, collector.Observations()
+	return &execution, observed
 }
 
 // recordFeedAttempt persists one safe attempt. attemptNo<=0 means "next".
@@ -929,6 +994,15 @@ func (e *Executor) recordObservedFeedAttempts(
 			UserAgentApprovedBy:  outcome.UserAgentApprovedBy,
 			UserAgentApprovedAt:  outcome.UserAgentApprovedAt,
 			UserAgentLastProbeAt: outcome.UserAgentLastProbeAt,
+		}
+		attempt.ConnectMs, attempt.FirstByteMs = outcome.ConnectMs, outcome.FirstByteMs
+		if outcome.Admission.Queue > 0 || outcome.Admission.Spacing > 0 || outcome.Admission.Phase != "" {
+			queue, spacing := outcome.Admission.Queue.Milliseconds(), outcome.Admission.Spacing.Milliseconds()
+			attempt.QueueMs, attempt.SpacingMs = &queue, &spacing
+		}
+		if outcome.Admission.Phase == "" && (outcome.ResponseTimeMs > 0 || outcome.HTTPStatus != nil) {
+			ms := int64(outcome.ResponseTimeMs)
+			attempt.RequestMs = &ms
 		}
 		_ = PersistFeedAttempt(e.db, attempt)
 	}
@@ -1042,6 +1116,16 @@ func (e *Executor) finalizeJob(ctx context.Context, job *models.Job, executions 
 		Where("id = ?", job.WorkflowID).
 		Update("last_job_id", job.ID)
 
+	job.Timing = &models.JobTiming{}
+	if job.StartTime != nil {
+		elapsed := time.Since(*job.StartTime).Milliseconds()
+		job.Timing.Fetch = &elapsed
+	}
+	for _, execution := range executions {
+		if execution != nil && execution.StoreMs != nil && (job.Timing.Store == nil || *execution.StoreMs > *job.Timing.Store) {
+			job.Timing.Store = execution.StoreMs
+		}
+	}
 	reportGen := NewReportGenerator(e.db, e.summarizer)
 	// Idempotent: if a report already exists (retry after crash during terminal
 	// update), do not create a second one.
@@ -1059,7 +1143,11 @@ func (e *Executor) finalizeJob(ctx context.Context, job *models.Job, executions 
 			// completed/partial both get exactly one report; LLM failures keep
 			// the base report with LLMError warning (handled inside GenerateForJob).
 			if e.notifier != nil && terminal == models.JobStatusCompleted && job.TriggeredBy == "cron" {
-				if err := e.notifier.SendReport(report.Title, report.Content); err != nil {
+				started := time.Now()
+				err := e.notifier.SendReport(report.Title, report.Content)
+				elapsed := time.Since(started).Milliseconds()
+				job.Timing.Mail = &elapsed
+				if err != nil {
 					logger.Infof("❌ 发送邮件通知失败 [JobID=%d]: %v", job.ID, err)
 				} else {
 					logger.Infof("✅ 邮件通知已发送 [JobID=%d, TriggeredBy=%s]", job.ID, job.TriggeredBy)
@@ -1074,6 +1162,20 @@ func (e *Executor) finalizeJob(ctx context.Context, job *models.Job, executions 
 	if err := e.db.Omit("EpisodesMatched").Save(job).Error; err != nil {
 		logger.Infof("❌ 更新Job终态失败 [JobID=%d]: %v", job.ID, err)
 	} else if job.StartTime != nil {
+		if models.OfficialReportTrigger(job.TriggeredBy) && e.db.Migrator().HasTable(&models.FeedGap{}) {
+			if err := e.db.Transaction(func(tx *gorm.DB) error {
+				var report models.Report
+				if err := tx.Where("job_id=?", job.ID).Limit(1).Find(&report).Error; err != nil {
+					return err
+				}
+				if err := registerReportGaps(tx, job, &report); err != nil {
+					return err
+				}
+				return tx.Model(&models.FeedGap{}).Where("job_id=? AND attempts=0 AND due_at IS NOT NULL AND lease_until IS NULL", job.ID).Updates(map[string]any{"scheduled_at": endTime.UTC(), "due_at": endTime.UTC().Add(15 * time.Minute)}).Error
+			}); err != nil {
+				logger.Warnf("登记报告缺口失败 job=%d: %v", job.ID, err)
+			}
+		}
 		logger.Infof("✅ Job已完成 [JobID=%d, Status=%s, 总耗时=%dms]",
 			job.ID, job.Status, endTime.Sub(*job.StartTime).Milliseconds())
 	}

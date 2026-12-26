@@ -51,19 +51,20 @@ type WorkflowStats struct {
 
 // JobResponse Job 响应结构
 type JobResponse struct {
-	ID                uint             `json:"id"`
-	WorkflowID        uint             `json:"workflow_id"`
-	Status            models.JobStatus `json:"status"`
-	StartTime         *time.Time       `json:"start_time,omitempty"`
-	EndTime           *time.Time       `json:"end_time,omitempty"`
-	PodcastsProcessed int              `json:"podcasts_processed"`
-	EpisodesFound     int              `json:"episodes_found"`
-	EpisodesCreated   int              `json:"episodes_created"`
-	EpisodesMatched   int              `json:"episodes_matched"`
-	ErrorCount        int              `json:"error_count"`
-	TriggeredBy       string           `json:"triggered_by"`
-	CreatedAt         time.Time        `json:"created_at"`
-	Duration          *int64           `json:"duration,omitempty"` // 执行时长（毫秒）
+	Timing            *models.JobTiming `json:"timing,omitempty"`
+	ID                uint              `json:"id"`
+	WorkflowID        uint              `json:"workflow_id"`
+	Status            models.JobStatus  `json:"status"`
+	StartTime         *time.Time        `json:"start_time,omitempty"`
+	EndTime           *time.Time        `json:"end_time,omitempty"`
+	PodcastsProcessed int               `json:"podcasts_processed"`
+	EpisodesFound     int               `json:"episodes_found"`
+	EpisodesCreated   int               `json:"episodes_created"`
+	EpisodesMatched   int               `json:"episodes_matched"`
+	ErrorCount        int               `json:"error_count"`
+	TriggeredBy       string            `json:"triggered_by"`
+	CreatedAt         time.Time         `json:"created_at"`
+	Duration          *int64            `json:"duration,omitempty"` // 执行时长（毫秒）
 	// Compensation linkage (#40).
 	CompensationOfJobID *uint `json:"compensation_of_job_id,omitempty"`
 	CompensatedByJobID  *uint `json:"compensated_by_job_id,omitempty"`
@@ -97,6 +98,12 @@ type FeedAttemptResponse struct {
 	ErrorCategory        string     `json:"error_category"`
 	ErrorCategoryLabel   string     `json:"error_category_label"`
 	FailurePhase         string     `json:"failure_phase,omitempty"`
+	ConnectMs            *int64     `json:"connect_ms,omitempty"`
+	FirstByteMs          *int64     `json:"first_byte_ms,omitempty"`
+	QueueMs              *int64     `json:"queue_ms,omitempty"`
+	SpacingMs            *int64     `json:"spacing_ms,omitempty"`
+	RequestMs            *int64     `json:"request_ms,omitempty"`
+	RetryWaitMs          *int64     `json:"retry_wait_ms,omitempty"`
 	RetryDecision        string     `json:"retry_decision,omitempty"`
 	IdentityVerification string     `json:"identity_verification"`
 	TargetDomain         string     `json:"target_domain"`
