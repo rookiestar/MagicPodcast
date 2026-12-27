@@ -1,7 +1,7 @@
 name: Test stability
 on:
   schedule:
-    - cron: '53 4 * * *'
+    - cron: '13,53 * * * *'
   workflow_dispatch:
     inputs:
       commit:
@@ -20,6 +20,9 @@ permissions:
 
 jobs:
   plan:
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -27,11 +30,33 @@ jobs:
       seed: ${{ steps.plan.outputs.seed }}
       rounds: ${{ steps.plan.outputs.rounds }}
     steps:
-      - uses: actions/checkout@v7
+      - id: window
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs="repos/$GITHUB_REPOSITORY/actions/runs"
+          created=$(gh api "$runs/$GITHUB_RUN_ID" --jq .created_at)
+          # Each day starts at 04:53 UTC. Use creation time even if a runner starts later.
+          timestamp=$(date -u -d "$created" +%s)
+          day=$(date -u -d "@$((timestamp - 4 * 3600 - 53 * 60))" +%F)
+          first=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/test-stability.yml/runs" \
+            -f event=schedule -f branch=main -f "created=>=${day}T04:53:00Z" -F per_page=100 \
+            --jq '.workflow_runs | min_by(.run_number) | .id')
+          [[ $first =~ ^[1-9][0-9]*$ ]] || exit 1
+          echo "Scheduled window $day · created $created · first run $first"
+          if [[ $first != "$GITHUB_RUN_ID" ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Daily run already recorded: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$first" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - if: steps.window.outputs.skip != 'true'
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
       - id: plan
+        if: steps.window.outputs.skip != 'true'
         env:
           TARGET: ${{ inputs.commit || github.sha }}
           INPUT_SEED: ${{ inputs.seed }}
@@ -54,6 +79,7 @@ jobs:
 
   backend:
     needs: plan
+    if: needs.plan.outputs.sha != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -101,6 +127,7 @@ jobs:
 
   frontend:
     needs: plan
+    if: needs.plan.outputs.sha != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -145,7 +172,7 @@ jobs:
 
   coverage:
     needs: [plan, frontend]
-    if: always() && needs.plan.result == 'success'
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.sha != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
