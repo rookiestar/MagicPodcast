@@ -9,7 +9,7 @@ import styles from "@/app/workflows/[id]/WorkflowDetail.module.css";
 import JobExecutionDetails from "./JobExecutionDetails";
 import { JobStatusBadge } from "@/components/ui/StatusBadge";
 
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { workflowApi } from "@/lib/api/workflow";
 import { toast } from "@/lib/toast";
 import { useWorkflowJobs } from "@/hooks/useWorkflowSWR";
@@ -21,6 +21,16 @@ const ReportModal = dynamic(
   () => import("./ReportModal"),
   { ssr: false }
 );
+
+function triggerLabel(trigger: Job["triggered_by"]) {
+  switch (trigger) {
+    case "cron": return "定时";
+    case "cron-catchup": return "定时补跑";
+    case "compensation": return "失败补偿";
+    case "manual": return "手动";
+    default: return "来源未知";
+  }
+}
 
 function mailReceipt(job: Job) {
   switch (job.timing?.mail_status) {
@@ -65,6 +75,7 @@ export default function WorkflowJobsPanel({
   onPageChange,
   pageSize = 10,
 }: WorkflowJobsPanelProps) {
+  const reportButtonRef = useRef<HTMLButtonElement>(null);
   const [compensationErrorJobId, setCompensationErrorJobId] = useState<number | null>(null);
   const panelId = useId();
   const { selectedJobId, jobDetails, loadingJobId, fetchJobDetail, error: jobReadError, retryRead } = useJobExpansion(
@@ -194,9 +205,12 @@ export default function WorkflowJobsPanel({
                     <time dateTime={job.created_at}>{new Date(job.created_at).toLocaleString("zh-CN")}</time>
                     <JobStatusBadge status={job.status} />
                     {receipt && <span id={receiptId} data-mail-status className={receipt.className}>{receipt.label}</span>}
-                    <span>{job.triggered_by === "cron" ? "定时" : "手动"}</span>
+                    <span>{triggerLabel(job.triggered_by)}</span>
                     {job.duration != null && <span>耗时 {Math.floor(job.duration / 1000)}秒</span>}
-                    {job.llm_error ? (
+                    {/* The compact job API carries models.LLMErrorDisabled in llm_error. */}
+                    {job.llm_error?.trim() === "AI未启用" ? (
+                      <span>AI 未启用</span>
+                    ) : job.llm_error ? (
                       <span className={styles.error}>AI摘要失败</span>
                     ) : job.llm_tokens_used && job.llm_model_used ? (
                       <span className={styles.ai}>AI: {formatTokenCount(job.llm_tokens_used)} ({job.llm_model_used})</span>
@@ -213,6 +227,7 @@ export default function WorkflowJobsPanel({
                 <div className={styles.actions}>
                   <button
                     type="button"
+                    ref={reportJobId === job.id ? reportButtonRef : undefined}
                     onClick={() => setReportJobId(job.id)}
                     title={job.status === "completed" || job.status === "partial" ? "查看报告" : "暂无可查看的报告"}
                     disabled={job.status !== "completed" && job.status !== "partial"}
@@ -307,6 +322,7 @@ export default function WorkflowJobsPanel({
           onClose={() => setReportJobId(null)}
           jobId={reportJobId}
           jobStatus={selectedJob.status}
+          returnFocusRef={reportButtonRef}
         />
       )}
     </div>

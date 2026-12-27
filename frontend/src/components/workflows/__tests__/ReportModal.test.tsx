@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { acquireDocumentScrollLock } from "@/lib/documentScrollLock";
 import ReportModal from "@/components/workflows/ReportModal";
 import { reportStatsSamples } from "@/lib/reportStatsSamples";
 
@@ -97,4 +98,40 @@ it("restores keyboard focus after retry removes the focused button", async () =>
   await waitFor(() => expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true));
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("locks the background while reading and keeps a parent drawer locked on close", () => {
+  const root = document.documentElement;
+  const body = document.body;
+  const initial = [root.style.overflow, body.style.overflow];
+  const trigger = document.createElement("button");
+  body.append(trigger);
+  getMock.mockReturnValue(new Promise(() => {}));
+  root.style.overflow = "auto";
+  body.style.overflow = "scroll";
+  const releaseDrawer = acquireDocumentScrollLock();
+  try {
+    const props = { onClose: vi.fn(), jobId: 9, jobStatus: "completed", returnFocusRef: { current: trigger } };
+    const modal = render(<ReportModal isOpen {...props} />);
+    expect(root.style.overflow).toBe("hidden");
+    expect(body.style.overflow).toBe("hidden");
+    expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
+    modal.rerender(<ReportModal isOpen={false} {...props} />);
+    expect(trigger).toHaveFocus();
+    expect(root.style.overflow).toBe("auto");
+    expect(body.style.overflow).toBe("hidden");
+    releaseDrawer();
+    expect(body.style.overflow).toBe("scroll");
+
+    modal.rerender(<ReportModal isOpen {...props} />);
+    expect(body.style.overflow).toBe("hidden");
+    modal.unmount();
+    expect(body.style.overflow).toBe("scroll");
+    expect(root.style.overflow).toBe("auto");
+    expect(trigger).toHaveFocus();
+  } finally {
+    releaseDrawer();
+    trigger.remove();
+    [root.style.overflow, body.style.overflow] = initial;
+  }
 });

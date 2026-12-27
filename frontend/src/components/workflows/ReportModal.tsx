@@ -1,7 +1,8 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { acquireDocumentScrollLock } from '@/lib/documentScrollLock'
 import { IconAlertTriangle, IconDownload, IconRefresh, IconX } from '@tabler/icons-react'
 import { api } from '@/lib/api/client'
 import { workflowApi } from '@/lib/api'
@@ -17,6 +18,7 @@ interface ReportModalProps {
   onClose: () => void
   jobId: number
   jobStatus: string
+  returnFocusRef?: RefObject<HTMLButtonElement>
 }
 
 interface Report {
@@ -37,7 +39,7 @@ interface Report {
   report_stats?: ReportStats
 }
 
-export default function ReportModal({ isOpen, onClose, jobId, jobStatus }: ReportModalProps) {
+export default function ReportModal({ isOpen, onClose, jobId, jobStatus, returnFocusRef }: ReportModalProps) {
   const requestSequence = useRef(0)
   const closeRef = useRef<HTMLButtonElement>(null)
   const [report, setReport] = useState<Report | null>(null)
@@ -68,12 +70,19 @@ export default function ReportModal({ isOpen, onClose, jobId, jobStatus }: Repor
     const sequence=requestSequence
     return ()=>{sequence.current++}
   }, [fetchReport, isOpen, jobId])
-  useEffect(()=>{
-    if(!isOpen)return
-    const previous=document.activeElement instanceof HTMLElement ? document.activeElement : null
-    closeRef.current?.focus()
-    return ()=>previous?.focus()
-  },[isOpen])
+  useEffect(() => {
+    if (!isOpen) return
+    const unlock = acquireDocumentScrollLock({ lockDocumentElement: true })
+    // Direct links and touch activation can open without a focused trigger.
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const trigger = returnFocusRef?.current
+    closeRef.current?.focus({ preventScroll: true })
+    return () => {
+      unlock()
+      const target = trigger?.isConnected ? trigger : previous
+      target?.focus({ preventScroll: true })
+    }
+  }, [isOpen, returnFocusRef])
 
   // Retrying removes its focused button; restore keyboard access after loading.
   useEffect(() => {
