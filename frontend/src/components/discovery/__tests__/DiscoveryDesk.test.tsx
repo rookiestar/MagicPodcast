@@ -495,8 +495,37 @@ describe("DiscoveryDesk", () => {
     expect(screen.queryByRole("separator")).not.toBeInTheDocument();
   });
 
-  it("keeps the last usable page through slow reads, failure and retry", async () => {
+
+  it("rechecks the first batch when returning from a filtered view", async () => {
     const rows = makePagedCandidates(12);
+    const request = vi.fn(async (url: string) => {
+      const params = new URL(url, "http://local").searchParams;
+      if (params.get("view") === "counts") {
+        return Response.json({ success: true, counts: { all: 10, unread: 10, uncollected: 10 } });
+      }
+      return Response.json({ success: true, data: rows.slice(2, 6) });
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      render(<DiscoveryDesk candidates={rows.slice(0,8)} recentUntil={1711000100224} recentThroughID="41" />);
+      const unread = await screen.findByRole("button", { name: "未读 10" });
+      fireEvent.click(unread);
+      await waitFor(() => expect(screen.queryByText("分页单集 1")).not.toBeInTheDocument());
+      fireEvent.click(screen.getByRole("button", { name:"全部 10" }));
+      await waitFor(() => expect(request.mock.calls.some(([url])=>{
+        const params = new URL(url,"http://local").searchParams;
+        return params.get("view")==="summary" && params.get("filter")==="all" &&
+          params.get("offset")==="0" && params.get("through_id")==="41" &&
+          !params.has("after") && !params.has("before");
+      })).toBe(true));
+      expect(screen.queryByText("分页单集 1")).not.toBeInTheDocument();
+      expect(screen.getByText("分页单集 3")).toBeVisible();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("keeps the last usable page through slow reads, failure and retry", async () => {
+    const rows = makePagedCandidates(12).map((row, i) => ({ ...row, recent_after: `1711000100000:${12 - i}` }));
     let rejectPage!: (error: Error) => void;
     const slow = new Promise<Response>((_, reject) => { rejectPage = reject; });
     let requests = 0;
@@ -508,13 +537,19 @@ describe("DiscoveryDesk", () => {
     });
     vi.stubGlobal("fetch", request);
     try {
-      render(<DiscoveryDesk candidates={rows.slice(0,8)} recentUntil={1711000100223} />);
+      render(<DiscoveryDesk candidates={rows.slice(0,8)} recentUntil={1711000100223} recentThroughID="9007199254740993" />);
       const next = screen.getByRole("button", { name: "下一页" });
       await waitFor(() => expect(next).toBeEnabled());
       fireEvent.click(next);
       expect(await screen.findByText("分页单集 5")).toBeInTheDocument();
       fireEvent.click(next);
       await waitFor(() => expect(requests).toBe(1));
+      const touched = request.mock.calls.map(([url]) => new URL(url, "http://local").searchParams);
+      expect(touched.some((q) => q.get("view") === "counts")).toBe(true);
+      expect(touched.some((q) => q.get("offset") === "8" && q.get("after") === "1711000100000:5")).toBe(true);
+      expect(touched.every((q) => q.get("view") !== "counts" || !q.has("after"))).toBe(true);
+      expect(touched.every((q) => q.get("through_id") === "9007199254740993")).toBe(true);
+
       expect(screen.getByText("分页单集 5")).toBeVisible();
       expect(screen.getByText("2 / 3")).toBeVisible();
       rejectPage(new Error("offline"));
@@ -548,6 +583,35 @@ describe("DiscoveryDesk", () => {
       expect(screen.getByText("分页单集 5")).toBeVisible();
       expect(screen.getByText("2 / 3")).toBeVisible();
       expect(screen.queryByText("分页单集 1")).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+
+  it("locates a selected episode under the current filter before loading the target page", async () => {
+    const anchor = { ...candidates[0], episode_id: 971, episode_title: "定位第 1001 项" };
+    const request = vi.fn(async (url: string) => {
+      const q = new URL(url, "http://local").searchParams;
+      if (q.get("view") === "counts") {
+        return Response.json({ success: true, counts: { all: 1101, unread: 1001, uncollected: 802 }, position: 1001 });
+      }
+      return Response.json({ success: true, data: q.get("offset") === "1000" ? [anchor] : makePagedCandidates(4) });
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      const href = "/discovery?filter=unread&episode=971&page=3";
+      window.history.replaceState({}, "", href);
+      render(
+        <DiscoveryDesk candidates={makePagedCandidates(8)} recentUntil={1711000100429}
+          recentThroughID="1101" initialHref={href} />
+      );
+      expect(await screen.findByText("251 / 251")).toBeInTheDocument();
+      await waitFor(() => expect(new URL(window.location.href).searchParams.get("page")).toBe("251"));
+      const windows = request.mock.calls.map(([url]) => new URL(url, "http://local").searchParams);
+      expect(windows.some((q) => q.get("view")==="counts" && q.get("focus_id")==="971" && q.get("filter")==="unread")).toBe(true);
+      expect(windows.some((q) => q.get("view")==="summary" && q.get("offset")==="1000" && q.get("limit")==="4")).toBe(true);
+      expect(windows.every((q) => q.get("through_id")==="1101")).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }

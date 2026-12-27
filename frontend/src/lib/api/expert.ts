@@ -268,8 +268,8 @@ export const expertApi = {
     return handleResponse(response);
   },
 
-  undo: async (id: number, operationID: number): Promise<ExpertDetail> => {
-    const response = await api.post<ApiResponse<ExpertDetail>>(`/api/v1/experts/${id}/undo`, { operation_id: operationID }, inlineApiErrorConfig);
+  undo: async (id: number, operationID: number): Promise<ExpertDetail | null> => {
+    const response = await api.post<ApiResponse<ExpertDetail | null>>(`/api/v1/experts/${id}/undo`, { operation_id: operationID }, inlineApiErrorConfig);
     return handleResponse(response);
   },
 

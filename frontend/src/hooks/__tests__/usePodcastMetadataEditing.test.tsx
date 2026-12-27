@@ -140,6 +140,55 @@ describe("usePodcastMetadataEditing", () => {
     consoleSpy.mockRestore();
   });
 
+  it("uses the fetched text on the very first ready render, including after clearing", () => {
+    const renders: Array<string | undefined> = [];
+    const { rerender } = renderHook(
+      ({ swrNotes }: { swrNotes?: string }) => {
+        const state = usePodcastMetadataEditing({
+          podcastId: 1,
+          tags: [],
+          swrNotes,
+          mutateTags: vi.fn(),
+          mutateNotes: vi.fn(),
+        });
+        if (swrNotes !== undefined) renders.push(state.notes);
+      },
+      { initialProps: { swrNotes: undefined } as { swrNotes?: string } },
+    );
+
+    for (const incoming of ["已有备注", "外部修订", "", "重新填写"]) {
+      renders.length = 0;
+      rerender({ swrNotes: incoming });
+      expect(renders[0]).toBe(incoming);
+    }
+  });
+
+  it("never submits an unread baseline or a draft inherited from an earlier edit", async () => {
+    const { result, rerender } = renderHook(
+      ({ swrNotes }: { swrNotes?: string }) => usePodcastMetadataEditing({
+        podcastId: 1, tags: [], swrNotes, mutateTags: vi.fn(), mutateNotes: vi.fn(),
+      }),
+      { initialProps: { swrNotes: undefined } as { swrNotes?: string } },
+    );
+    act(() => result.current.setIsEditingNotes(true));
+    await act(() => result.current.handleNotesSave());
+    expect(result.current.isEditingNotes).toBe(false);
+    expect(updateNotes).not.toHaveBeenCalled();
+
+    rerender({ swrNotes: "" });
+    act(() => result.current.setIsEditingNotes(true));
+    act(() => result.current.setNotes("我在编辑"));
+    rerender({ swrNotes: "新原文" });
+    expect(result.current.notes).toBe("我在编辑");
+    act(() => result.current.cancelNotesEdit());
+    expect(result.current.notes).toBe("新原文");
+    act(() => result.current.setIsEditingNotes(true));
+    expect(result.current.notes).toBe("新原文");
+    act(() => result.current.setNotes(""));
+    await act(() => result.current.handleNotesSave());
+    expect(updateNotes).toHaveBeenCalledExactlyOnceWith(1, "", "新原文");
+  });
+
   it("saves notes and leaves editing mode", async () => {
     const mutateNotes = vi.fn();
     const { result } = renderHook(() =>

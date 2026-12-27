@@ -259,6 +259,14 @@ func (s *Service) gapSource(ctx context.Context, row models.FeedGap, p *models.P
 // scheduled probes were used. Never send another feed request from this path.
 // Each original range must be supported by this one live observation.
 func (s *Service) noteScheduledCoverage(ctx context.Context, p *models.Podcast, job uint, source *feed.FetchResult) {
+	var audioProbe func(context.Context, string) error
+	if s.publicAlternativeFetcher != nil {
+		audioProbe = s.publicAlternativeFetcher.CheckPublicAudio
+	}
+	s.noteScheduledCoverageWithProbe(ctx, p, job, source, audioProbe)
+}
+
+func (s *Service) noteScheduledCoverageWithProbe(ctx context.Context, p *models.Podcast, job uint, source *feed.FetchResult, audioProbe func(context.Context, string) error) {
 	if !s.feedReviewsEnabled || job == 0 || source == nil || source.Feed == nil || source.Access.Freshness != feed.FreshnessLive || !p.IsSubscribed || !s.db.Migrator().HasTable(&models.FeedGap{}) {
 		return
 	}
@@ -276,7 +284,7 @@ func (s *Service) noteScheduledCoverage(ctx context.Context, p *models.Podcast, 
 	// Keep the normal workflow on its own deadline; unconfirmed items stay pending.
 	probe, cancel := context.WithTimeout(feed.WithRequestPriority(ctx, feed.RecoveryAccess), 3*time.Second)
 	defer cancel()
-	verified := map[string]bool{}
+	playableByURL := map[string]bool{}
 	for _, window := range windows {
 		if window.From.IsZero() || !window.Until.After(window.From) || probe.Err() != nil {
 			return
@@ -288,24 +296,26 @@ func (s *Service) noteScheduledCoverage(ctx context.Context, p *models.Podcast, 
 		complete := true
 		for _, item := range episodes {
 			audio := item.Enclosures[0].URL
-			if known, ok := verified[audio]; ok {
-				if !known {
-					complete = false
-					break
-				}
-				continue
-			}
+			// Cache only the audio check. Two different releases may use one URL,
+			// and each release still needs its own stored episode.
 			episode := s.convertGofeedItemToEpisode(p, item)
 			var matches []models.Episode
-			if err := db.Where("podcast_id=? AND collection_only=0 AND COALESCE(history_import,0)=0 AND ((guid<>'' AND guid=?) OR (link<>'' AND link=?) OR julianday(published_date)=julianday(?))", p.ID, episode.GUID, item.Link, *item.PublishedParsed).Limit(5).Find(&matches).Error; err != nil {
+			if err := db.Where("podcast_id=? AND collection_only=0 AND COALESCE(history_import,0)=0 AND ((guid<>'' AND guid=?) OR julianday(published_date)=julianday(?))", p.ID, episode.GUID, *item.PublishedParsed).Limit(5).Find(&matches).Error; err != nil {
 				return
 			}
-			if !existingRecoveryEpisode(item, episode, matches) || s.publicAlternativeFetcher == nil || s.publicAlternativeFetcher.CheckPublicAudio(probe, audio) != nil {
+			if !existingRecoveryEpisode(item, episode, matches) {
 				complete = false
-				verified[audio] = false
 				break
 			}
-			verified[audio] = true
+			playable, seen := playableByURL[audio]
+			if !seen {
+				playable = audioProbe != nil && audioProbe(probe, audio) == nil
+				playableByURL[audio] = playable
+			}
+			if !playable {
+				complete = false
+				break
+			}
 		}
 		if !complete || probe.Err() != nil {
 			continue

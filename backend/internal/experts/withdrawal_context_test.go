@@ -334,3 +334,32 @@ func TestWithdrawalPreservesIndependentOriginalWithoutExtractedHint(t *testing.T
 		})
 	}
 }
+
+func TestWithdrawalSurvivesMinorTranscriptCorrection(t *testing.T) {
+	const oldText = "在需求验证之前不要急着扩招。"
+	old := models.ExpertStatement{ExpertID: 1, EpisodeID: 2, PersonID: 3, SourceVersion: "v1", FragmentOrders: "[4]", StartMS: 40000, Statement: oldText, Quote: oldText}
+	removed := []models.ExpertStatement{old}
+	for _, sample := range []struct {
+		quote  string
+		hidden bool
+	}{
+		{"在需求验证之前不要太急着扩招。", true},
+		{"在需求验证之前不要过于急着扩招。", true},
+		{"在需求验证之前别急着扩招。", true},
+		{"在需求验证之前要急着扩招。", false},
+		{"在需求验证之前不要急着降价。", false},
+		// A narrower object inside the same literal quotation is ambiguous.
+		// Preserve the existing hold until there is separate supporting speech.
+		{"在需求验证之前不要急着扩招海外员工。", true},
+		{"在需求验证之前不要急着招海外员工。", false},
+		{"在需求验证之前不要急着开设分公司。", false},
+	} {
+		row := old
+		row.Statement = "验证需求前不应急于扩招。"
+		row.Quote = sample.quote
+		require.Equal(t, sample.hidden, withdrawnClaim(removed, row), sample.quote)
+		row.FragmentOrders = "[8]"
+		row.StartMS = 90000
+		require.False(t, withdrawnClaim(removed, row))
+	}
+}

@@ -50,7 +50,14 @@ func stanceAntonymSwapped(utterance, claim string) bool {
 	utteranceRunes, claimRunes := []rune(utterance), []rune(claim)
 	for _, pair := range stanceAntonyms {
 		for _, way := range [][2]string{{pair[0], pair[1]}, {pair[1], pair[0]}} {
-			if strings.Contains(utterance, way[1]) || strings.Contains(claim, way[0]) {
+			if strings.Contains(utterance, way[1]) {
+				if strings.Contains(utterance, way[0]) && strings.Contains(claim, way[1]) &&
+					dropsDecisionTime(utteranceRunes, claimRunes, []rune(way[1])) {
+					return true
+				}
+				continue
+			}
+			if strings.Contains(claim, way[0]) {
 				continue
 			}
 			said := indexRunes(utteranceRunes, []rune(way[0]))
@@ -63,6 +70,33 @@ func stanceAntonymSwapped(utterance, claim string) bool {
 			if saidNegations%2 == restatedNegations%2 {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// When both stances appear, the same topic can anchor opposite decisions.
+// Check the time of the repeated decision itself, not just the shared topic.
+func dropsDecisionTime(source, claim, verb []rune) bool {
+	for at := indexRunes(claim, verb); at >= 0; at = nextAnchor(claim, verb, at) {
+		_, when := scanBack(claim, at)
+		decision := claim[at:clauseEnd(claim, at)]
+		if len(decision) == len(verb) {
+			continue
+		}
+		pos := indexRunes(source, decision)
+		if pos < 0 {
+			continue
+		}
+		for pos >= 0 {
+			_, original := scanBack(source, pos)
+			if original == "" || original == when {
+				break
+			}
+			pos = nextAnchor(source, decision, pos)
+		}
+		if pos < 0 {
+			return true
 		}
 	}
 	return false

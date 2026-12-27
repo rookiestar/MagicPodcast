@@ -51,21 +51,25 @@ const RichText = dynamic(() => import("@/components/RichText"), {
   ),
 });
 
-type RecentCounts = Record<RecentFilter, number>;
+type RecentCounts = Record<RecentFilter, number> & { position?: number };
 
 async function readCounts(path: string): Promise<RecentCounts> {
   const response = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(8000) });
   if (!response.ok) throw new Error("计数失败");
-  const { counts } = await response.json();
+  const { counts, position } = await response.json();
   if (![counts?.all, counts?.unread, counts?.uncollected].every(Number.isSafeInteger)) {
     throw new Error("计数失败");
   }
-  return counts;
+  if (position !== undefined && (!Number.isSafeInteger(position) || position < 0)) {
+    throw new Error("单集位置无效");
+  }
+  return position === undefined ? counts : { ...counts, position };
 }
 
 interface DiscoveryDeskProps {
   changes?: Record<number, DiscoveryConsumptionResponse>;
   recentUntil?: number;
+  recentThroughID?: string;
   candidates: DiscoveryCandidate[];
   candidatesLoading?: boolean;
   candidatesIncomplete?: boolean;
@@ -209,6 +213,7 @@ export default function DiscoveryDesk({
   candidates,
   changes,
   recentUntil,
+  recentThroughID,
   candidatesLoading = false,
   candidatesIncomplete = false,
   onRequestFullCandidates,
@@ -227,13 +232,6 @@ export default function DiscoveryDesk({
   const rawPage = singleParam(params, "page");
   const pageParam = positiveID(rawPage);
   const requestedRecentPage = pageParam === null ? 0 : pageParam - 1;
-  const setActiveFilter = (value: RecentFilter) => {
-    if (candidatesIncomplete) onRequestFullCandidates?.();
-    updateQuery({
-      filter: value === "all" ? null : value,
-      page: null,
-    });
-  };
   useEffect(() => {
     if (params.has("filter") && !["all", "unread", "uncollected"].includes(filter ?? "")) updateQuery({ filter: null }, true);
   }, [params, filter]);
@@ -266,16 +264,57 @@ export default function DiscoveryDesk({
     previousChanges.current = changes;
   }, [changes, recentUntil]);
   const { page: recentPage, pageSize: recentPageSize } = recentPagination;
-  const windowPath = `/api/v1/discovery/candidates?paged=1&until=${recentUntil}&v=${revision}`;
+  const fence = recentThroughID === undefined ? "" : `&through_id=${encodeURIComponent(recentThroughID)}`;
+  const windowPath = `/api/v1/discovery/candidates?paged=1&until=${recentUntil}${fence}&v=${revision}`;
   const options = { revalidateOnFocus: false, shouldRetryOnError: false };
-  const totals = useSWR(recentUntil ? windowPath + "&view=counts" : null, readCounts, options);
+  const locate = selectedID ? `&focus_id=${selectedID}&filter=${activeFilter}` : "";
+  const totals = useSWR(recentUntil ? windowPath + "&view=counts" + locate : null, readCounts, options);
   const counts = recentUntil ? totals.data : undefined;
   const count = counts?.[activeFilter];
+  const recentPageParamRef = useRef(requestedRecentPage);
+  const restoringLocation = recentPageParamRef.current !== requestedRecentPage;
+  const focusKey = recentUntil && selectedID ? windowPath + locate : null;
+  const alignedFocus = useRef<string | null>(null);
+  const focusIndex = counts?.position ? counts.position - 1 : -1;
+  // Reposition once per selection/window, without undoing later manual paging.
+  useEffect(() => {
+    if (!focusKey) {
+      alignedFocus.current = null;
+      return;
+    }
+    if (!counts || restoringLocation || alignedFocus.current === focusKey) return;
+    alignedFocus.current = focusKey;
+    if (focusIndex < 0) return;
+    const target = Math.floor(focusIndex / recentPageSize);
+    if (target !== recentPage) {
+      dispatchRecentPagination({ type: "set-page", page: target });
+    }
+  }, [counts, focusIndex, focusKey, recentPage, recentPageSize, restoringLocation]);
   const remotePage = count === undefined ? recentPage : Math.min(recentPage, Math.max(0, Math.ceil(count / recentPageSize) - 1));
   const offset = remotePage * recentPageSize;
   const firstBatch = activeFilter === "all" && remotePage === 0 && revision === 0;
-  const path = recentUntil && !firstBatch
-    ? `${windowPath}&view=summary&filter=${activeFilter}&offset=${offset}&limit=${recentPageSize}`
+  // The preceding page can shrink after a sync. Follow its last displayed
+  // key for adjacent moves, while retaining offsets for direct jumps.
+  const [resumePoint, setResumePoint] = useState<{ path: string; token: string; direction: "before" | "after" }>();
+  const setActiveFilter = (value: RecentFilter) => {
+    if (candidatesIncomplete) onRequestFullCandidates?.();
+    // A page-one preview is no longer authoritative after the user
+    // returns from a different filter. Reload within the same window.
+    if (recentUntil && value !== activeFilter) {
+      setResumePoint(undefined);
+      refreshWindow();
+    }
+    updateQuery({
+      filter: value === "all" ? null : value,
+      page: null,
+    });
+  };
+  const portion = `${windowPath}&view=summary&filter=${activeFilter}&offset=${offset}&limit=${recentPageSize}`;
+  const continuation = resumePoint?.path === portion
+    ? `&${resumePoint.direction}=${encodeURIComponent(resumePoint.token)}`
+    : "";
+  const path = recentUntil && (!firstBatch || continuation)
+    ? portion + continuation
     : null;
   const pageRequest = useSWR(path, (url: string) =>
     fetchDiscoveryCandidatesWithRetry(fetch, [], undefined, undefined, url), options);
@@ -305,7 +344,6 @@ export default function DiscoveryDesk({
   const shownCount = counts?.[shownFilter];
   const visibleCandidatesRef = useRef<DiscoveryCandidate[]>([]);
   const selectedIDRef = useRef<number | null>(null);
-  const recentPageParamRef = useRef(requestedRecentPage);
   const recentPageSizeRef = useRef(DEFAULT_RECENT_PAGE_SIZE);
   const pendingResizeFocusRef = useRef<{
     episodeID: number;
@@ -413,7 +451,6 @@ export default function DiscoveryDesk({
     };
   }, [recentUntil]);
 
-  const restoringLocation = recentPageParamRef.current !== requestedRecentPage;
   useEffect(() => {
     if (recentPageParamRef.current === requestedRecentPage) return;
     recentPageParamRef.current = requestedRecentPage;
@@ -454,6 +491,18 @@ export default function DiscoveryDesk({
     const nextPage = candidatesIncomplete
       ? Math.max(page, 0)
       : Math.min(Math.max(page, 0), recentPageCount - 1);
+    const backwards = nextPage === safeRecentPage - 1;
+    const edge = pagedCandidates.at(backwards ? 0 : -1)?.recent_after;
+    if (recentThroughID && (backwards || nextPage === safeRecentPage + 1) && edge) {
+      const nextOffset = nextPage * recentPageSize;
+      setResumePoint({
+        path: `${windowPath}&view=summary&filter=${activeFilter}&offset=${nextOffset}&limit=${recentPageSize}`,
+        token: edge,
+        direction: backwards ? "before" : "after",
+      });
+    } else {
+      setResumePoint(undefined);
+    }
     dispatchRecentPagination({ type: "set-page", page: nextPage });
     updateQuery({ page: nextPage > 0 ? String(nextPage + 1) : null });
   };
@@ -513,10 +562,10 @@ export default function DiscoveryDesk({
   }, [selected?.episode_id]);
 
   useEffect(() => {
-    if (!changingPage && !candidatesLoading && appliedCandidates === currentCandidates && recentPage !== safeRecentPage) {
+    if (!countsPending && !changingPage && !candidatesLoading && appliedCandidates === currentCandidates && recentPage !== safeRecentPage) {
       dispatchRecentPagination({ type: "set-page", page: safeRecentPage });
     }
-  }, [activeFilter, changingPage, candidatesLoading, currentCandidates, appliedCandidates, recentPage, safeRecentPage]);
+  }, [activeFilter, changingPage, candidatesLoading, countsPending, currentCandidates, appliedCandidates, recentPage, safeRecentPage]);
 
   const selectedEpisodeID = selected?.episode_id;
   const selectedMetadataOnly = Boolean(selected?.metadata_only);

@@ -265,7 +265,9 @@ function EpisodeProcessingPanel({
   const [logPreference, setLogPreference] = useState<{key: string; open: boolean} | null>(null);
   const [isMutating, setIsMutating] = useState(false);
   const [isRecoveringAudio, setIsRecoveringAudio] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setError] = useState<string | null>(null);
+  const [focusReadFailed, setFocusReadFailed] = useState(false);
+  const error = actionError ?? (focusReadFailed ? "转写状态读取失败，请重试。" : null);
   const [artifactReadFailures, setArtifactReadFailures] = useState<
     Set<ArtifactContentKind>
   >(() => new Set());
@@ -293,7 +295,21 @@ function EpisodeProcessingPanel({
   const [scheduleError, setScheduleError] = useState<string | null>(null);
   const hasLoadedScheduleStatus = useRef(false);
   const scheduleStatusInFlight = useRef(false);
-  const loadingEpisodeIDs = useRef(new Set<number>());
+  const pendingRunRequests = useRef(new Map<number, symbol>());
+  // A focus refresh can return an empty list after a click has already
+  // identified an unresolved upload. Give the action priority until it settles.
+  const beginRunAction = useCallback((episodeID: number) => {
+    const requests = pendingRunRequests.current;
+    const token = Symbol();
+    requests.set(episodeID, token);
+    setIsMutating(true);
+    setFocusReadFailed(false);
+    setError(null);
+    return () => {
+      if (requests.get(episodeID) === token) requests.delete(episodeID);
+      setIsMutating(false);
+    };
+  }, []);
   const artifactReadSequence = useRef(0);
   const artifactReadInFlight = useRef<{
     artifactSetId: number;
@@ -337,43 +353,47 @@ function EpisodeProcessingPanel({
 
   const loadLatest = useCallback(async () => {
     const episodeID = item.episode_id;
-    if (loadingEpisodeIDs.current.has(episodeID)) return;
-    loadingEpisodeIDs.current.add(episodeID);
-    const isCurrentEpisode = () => activeEpisodeID.current === episodeID;
+    if (pendingRunRequests.current.has(episodeID)) return;
+    const token = Symbol();
+    pendingRunRequests.current.set(episodeID, token);
+    const isCurrentRead = () =>
+      activeEpisodeID.current === episodeID &&
+      pendingRunRequests.current.get(episodeID) === token;
     void loadScheduleStatus();
     try {
       const runs = await processingApi.listEpisodeRuns(episodeID);
-      if (!isCurrentEpisode()) return;
+      if (!isCurrentRead()) return;
       if (runs.length === 0) {
         setDetail(null);
         try {
           const latestAudio = await processingApi.getLatestAudio(episodeID);
-          if (isCurrentEpisode()) {
+          if (isCurrentRead()) {
             setAudioAsset(latestAudio);
           }
         } catch (audioError) {
           if (getProcessingErrorDetails(audioError).status === 404) {
-            if (isCurrentEpisode()) {
+            if (isCurrentRead()) {
               setAudioAsset(null);
             }
           } else {
             throw audioError;
           }
         }
+        if (isCurrentRead()) setFocusReadFailed(false);
         return;
       }
       const nextDetail = await processingApi.getRun(runs[0].id);
-      if (!isCurrentEpisode()) return;
+      if (!isCurrentRead()) return;
       setDetail(nextDetail);
       if (nextDetail.run.current_step === "audio_prepare") {
         try {
           const latestAudio = await processingApi.getLatestAudio(episodeID);
-          if (isCurrentEpisode()) {
+          if (isCurrentRead()) {
             setAudioAsset(latestAudio);
           }
         } catch (audioError) {
           if (getProcessingErrorDetails(audioError).status === 404) {
-            if (isCurrentEpisode()) {
+            if (isCurrentRead()) {
               setAudioAsset(null);
             }
           } else {
@@ -383,12 +403,15 @@ function EpisodeProcessingPanel({
       } else {
         setAudioAsset(null);
       }
+      if (isCurrentRead()) setFocusReadFailed(false);
     } catch (loadError) {
-      if (isCurrentEpisode()) {
+      if (isCurrentRead()) {
         throw loadError;
       }
     } finally {
-      loadingEpisodeIDs.current.delete(episodeID);
+      if (pendingRunRequests.current.get(episodeID) === token) {
+        pendingRunRequests.current.delete(episodeID);
+      }
     }
   }, [item.episode_id, loadScheduleStatus]);
 
@@ -407,6 +430,7 @@ function EpisodeProcessingPanel({
     artifactReadSequence.current += 1;
     artifactReadInFlight.current = null;
     setIsLoading(true);
+    setFocusReadFailed(false);
     setError(null);
     void loadLatest()
       .catch((loadError: unknown) => {
@@ -462,8 +486,7 @@ function EpisodeProcessingPanel({
 
   const mutateRun = async (operation: () => Promise<ProcessingRun>) => {
     if (isMutating) return;
-    setIsMutating(true);
-    setError(null);
+    const finish = beginRunAction(item.episode_id);
     try {
       const result = await operation();
       setDetail(await processingApi.getRun(result.id));
@@ -471,14 +494,14 @@ function EpisodeProcessingPanel({
       const failure = getProcessingErrorDetails(operationError);
       setError(`${failure.code ? `${failure.code}：` : ""}${failure.message}`);
     } finally {
-      setIsMutating(false);
+      finish();
     }
   };
 
   useEffect(() => {
     const refresh = () => {
       if (!isMutating && document.visibilityState === "visible") {
-        void loadLatest().catch(() => setError("转写状态读取失败，请重试。"));
+        void loadLatest().catch(() => setFocusReadFailed(true));
       }
     };
     window.addEventListener("focus", refresh);
@@ -487,8 +510,7 @@ function EpisodeProcessingPanel({
 
   const startProcessing = useCallback(async () => {
     if (isMutating) return;
-    setIsMutating(true);
-    setError(null);
+    const finish = beginRunAction(item.episode_id);
     try {
       const result = await processingApi.start(item.episode_id);
       if (activeEpisodeID.current !== item.episode_id) return;
@@ -507,9 +529,9 @@ function EpisodeProcessingPanel({
       const failure = getProcessingErrorDetails(operationError);
       setError(`${failure.code ? `${failure.code}：` : ""}${failure.message}`);
     } finally {
-      setIsMutating(false);
+      finish();
     }
-  }, [isMutating, item.episode_id]);
+  }, [beginRunAction, isMutating, item.episode_id]);
 
   const readArtifact = useCallback(
     async (artifactSetId: number, kind: ArtifactContentKind) => {
@@ -936,8 +958,7 @@ function EpisodeProcessingPanel({
 
   const retryProcessing = useCallback(async (recovery?: FeishuRetryResolution) => {
     if (isMutating || !run) return;
-    setIsMutating(true);
-    setError(null);
+    const finish = beginRunAction(item.episode_id);
     setFeishuRetryError(null);
     try {
       const result = recovery
@@ -956,9 +977,9 @@ function EpisodeProcessingPanel({
         setError(`${failure.code ? `${failure.code}：` : ""}${failure.message}`);
       }
     } finally {
-      setIsMutating(false);
+      finish();
     }
-  }, [isMutating, run]);
+  }, [beginRunAction, isMutating, item.episode_id, run]);
 
   const headerState = useMemo<EpisodeProcessingHeaderState>(() => {
     if (isLoading && !run && !audioAsset) {

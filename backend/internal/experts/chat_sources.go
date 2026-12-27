@@ -148,7 +148,7 @@ func (s *Service) chatEvidence(ctx Ctx, id, onlyEpisode uint) (chatEvidence, err
 					if anchored && !slices.Contains(orders, n) {
 						continue
 					}
-					if sameExcerpt(needle, originalText(part.Text)) {
+					if sameWithdrawnExcerpt(needle, originalText(part.Text)) {
 						removed[n] = append(removed[n], row)
 					}
 				}

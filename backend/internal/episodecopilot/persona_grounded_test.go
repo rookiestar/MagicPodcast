@@ -511,3 +511,42 @@ func TestComparisonGateDistinguishesModalQuestionsFromNegation(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonaPreservesDecisionTimeAcrossOutputs(t *testing.T) {
+	for _, tc := range []struct{ name, said, quote, bad, good string }{
+		{"past", "过去我反对远程开会，如今我支持远程开会。", "如今我支持远程开会", "我反对远程开会", "如今我支持远程开会"},
+		{"reverse", "我以前支持夜班轮岗，现在我反对夜班轮岗。", "现在我反对夜班轮岗", "我支持夜班轮岗", "现在我反对夜班轮岗"},
+		{"old", "当初我赞成迁出大楼，目前我反对迁出大楼。", "目前我反对迁出大楼", "我赞成迁出大楼", "目前我反对迁出大楼"},
+		{"both", "过去我反对远程开会，如今我支持远程开会。", "过去我反对远程开会，如今我支持远程开会", "我反对远程开会", "过去我反对远程开会，如今我支持远程开会"},
+		{"opposite", "去年我拒绝换新电脑，现在我接受换新电脑。", "现在我接受换新电脑", "我拒绝换新电脑", "现在我接受换新电脑"},
+		{"year", "2023年我喜欢看晚场，2026年我讨厌看晚场。", "2026年我讨厌看晚场", "我喜欢看晚场", "2026年我讨厌看晚场"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := confirmedUtterance(tc.said)
+			id := uint(9)
+			h.PersonID = &id
+			hits := []contentsearch.Hit{h}
+			for _, c := range []string{tc.bad, tc.good} {
+				pass := c == tc.good
+				a := libraryAssessment{Sufficient: true, Paragraphs: []groundedPersonaParagraph{{Answer: c + "。", Quote: tc.quote, Source: 1}}}
+				f := findingVerdict{Eligible: true, Episode: 8, Source: 1, Quote: tc.quote, Finding: c + "。"}
+				visible := newPersonaStanceGate(hits)
+				out := ""
+				for _, part := range []string{c, "。", " [库", "内 S", "1]", "\n"} {
+					out += visible.Write(part)
+					if !pass && strings.Contains(out, c) {
+						t.Error("published before verification")
+					}
+				}
+				out += visible.Flush()
+				direct := len(a.directAnswer(id, hits)) > 0
+				found := f.checked(id, hits) != nil
+				stream := strings.Contains(out, c)
+
+				require.Equal(t, pass, direct, "prepared answer: %s", c)
+				require.Equal(t, pass, found, "finding: %s", c)
+				require.Equal(t, pass, stream, "stream: %s", c)
+			}
+		})
+	}
+}

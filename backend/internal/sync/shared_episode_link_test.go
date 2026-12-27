@@ -106,10 +106,34 @@ func TestDistinctEpisodesSharedFeedLink(t *testing.T) {
 				cfg.UsePublicEpisodeList = true
 			}
 			require.NoError(t, db.Create(&podcast).Error)
-			_, err = s.SyncPodcastEpisodesWithContext(ctx, podcast.ID, &recordingReporter{}, cfg)
+			created, err := s.SyncPodcastEpisodesWithContext(ctx, podcast.ID, &recordingReporter{}, cfg)
 			require.NoError(t, err)
 			actual := linkReuseCount(t, s, podcast.ID)
 			require.Equal(t, int64(expected), actual)
+			require.Equal(t, expected, created.Created)
+			require.Zero(t, created.Conflicts)
+			var rows []models.Episode
+			require.NoError(t, db.Order("id").Find(&rows).Error)
+			for left, right := 0, len(parsed.Items)-1; left < right; left, right = left+1, right-1 {
+				parsed.Items[left], parsed.Items[right] = parsed.Items[right], parsed.Items[left]
+				items[left], items[right] = items[right], items[left]
+			}
+			body = linkReuseFeed(items)
+			for limit := 1; limit <= 3; limit++ {
+				cfg.MaxEpisodesPerPodcast = limit
+				repeat, err := s.SyncPodcastEpisodesWithContext(ctx, podcast.ID, &recordingReporter{}, cfg)
+				require.NoError(t, err)
+				require.Zero(t, repeat.Created)
+				require.Zero(t, repeat.Conflicts)
+				var after []models.Episode
+				require.NoError(t, db.Order("id").Find(&after).Error)
+				require.Len(t, after, expected)
+				for idx, row := range after {
+					require.Equal(t, rows[idx].ID, row.ID)
+					require.Equal(t, rows[idx].GUID, row.GUID)
+					require.Equal(t, rows[idx].Title, row.Title)
+				}
+			}
 		})
 	}
 }

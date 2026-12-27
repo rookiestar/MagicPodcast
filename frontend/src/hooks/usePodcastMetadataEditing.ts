@@ -1,9 +1,8 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useUnsavedNavigation } from "@/lib/navigation";
 import { podcastApi } from "@/lib/api";
 import { getErrorMessage, getNoteSaveError } from "@/lib/errorMessage";
 import {
-  getPodcastNotesAfterCancel,
   getPodcastNotesOptimisticPayload,
   getPodcastTagChanges,
   getPodcastTagsOptimisticPayload,
@@ -34,14 +33,23 @@ export function usePodcastMetadataEditing({
   mutateTags,
   mutateNotes,
 }: UsePodcastMetadataEditingOptions) {
-  const [notes, setNotes] = useState("");
-  const [originalNotes, setOriginalNotes] = useState<string>();
+  const [draft, setDraft] = useState<{ original: string; value: string }>();
   const [notesSaveError, setNotesSaveError] = useState("");
-  const isEditingNotes = originalNotes !== undefined;
+  const isEditingNotes = draft !== undefined;
+  const originalNotes = draft?.original;
+  const notes = draft?.value ?? swrNotes ?? "";
+  const setNotes = (value: string) => {
+    setDraft((current) => current && { ...current, value });
+  };
   const setIsEditingNotes = (editing: boolean) => {
-    if (editing && swrNotes === undefined) return;
+    if (editing && isEditingNotes) return;
+    if (editing) {
+      if (swrNotes === undefined) return;
+      setDraft({ original: swrNotes, value: swrNotes });
+    } else {
+      setDraft(undefined);
+    }
     setNotesSaveError("");
-    setOriginalNotes(editing ? swrNotes : undefined);
   };
   const [isSavingNotes, setIsSavingNotes] = useState(false);
   const [isUpdatingTags, setIsUpdatingTags] = useState(false);
@@ -49,12 +57,6 @@ export function usePodcastMetadataEditing({
   const runNotesSave = useExclusiveAsyncAction({ isBlocked: false });
 
   useUnsavedNavigation(isEditingNotes && notes !== originalNotes, (href) => new URL(href, "http://navigation.local").pathname === `/podcasts/${podcastId}`);
-
-  useEffect(() => {
-    if (!isEditingNotes && swrNotes !== undefined) {
-      setNotes(swrNotes);
-    }
-  }, [swrNotes, isEditingNotes]);
 
   const handleTagsChange = async (newTags: Tag[]) => {
     await runTagsUpdate(async () => {
@@ -106,7 +108,6 @@ export function usePodcastMetadataEditing({
     if (isSavingNotes) return;
 
     setIsEditingNotes(false);
-    setNotes(getPodcastNotesAfterCancel(swrNotes));
   };
 
   return {
