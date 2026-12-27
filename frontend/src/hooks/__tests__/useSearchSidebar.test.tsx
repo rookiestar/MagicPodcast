@@ -18,33 +18,6 @@ vi.mock("@/lib/api", () => ({
 }));
 
 const search = vi.mocked(searchApi.search);
-const memoryStorage = new Map<string, string>();
-
-function installLocalStorageMock() {
-  memoryStorage.clear();
-
-  const localStorageMock = {
-    getItem: vi.fn((key: string) => memoryStorage.get(key) ?? null),
-    setItem: vi.fn((key: string, value: string) => {
-      memoryStorage.set(key, value);
-    }),
-    removeItem: vi.fn((key: string) => {
-      memoryStorage.delete(key);
-    }),
-    clear: vi.fn(() => {
-      memoryStorage.clear();
-    }),
-  };
-
-  Object.defineProperty(globalThis, "localStorage", {
-    value: localStorageMock,
-    configurable: true,
-  });
-  Object.defineProperty(window, "localStorage", {
-    value: localStorageMock,
-    configurable: true,
-  });
-}
 
 const emptyPagination = {
   page: 1,
@@ -105,10 +78,6 @@ function deferred<T>() {
 }
 
 describe("search history helpers", () => {
-  beforeEach(() => {
-    installLocalStorageMock();
-  });
-
   it("deduplicates and caps search history", () => {
     ["a", "b", "c", "d", "e", "f"].forEach(addToSearchHistory);
 
@@ -160,7 +129,6 @@ describe("useSearchSidebar", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
-    installLocalStorageMock();
   });
 
   afterEach(() => {

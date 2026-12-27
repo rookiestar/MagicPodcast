@@ -31,14 +31,6 @@ vi.mock("next/link", () => ({
   ),
 }));
 
-function installSearchHistoryStorage() {
-  const storage = new Map<string, string>();
-  vi.stubGlobal("localStorage", {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => storage.set(key, value),
-  });
-}
-
 function makeResults(label: string): Partial<SearchData> {
   return {
     podcasts: [],
@@ -67,7 +59,6 @@ function SearchAndDetail() {
 describe("return to standalone search results", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    installSearchHistoryStorage();
     window.history.replaceState({}, "", "/search?type=episodes");
     api.getItem.mockImplementation(async (id) => ({ episode_id: id }));
     api.search.mockReset().mockResolvedValueOnce({ data: makeResults("旧") });
@@ -191,7 +182,6 @@ describe("return to standalone search results", () => {
 describe("SearchSidebar input method composition", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    installSearchHistoryStorage();
     window.history.replaceState({}, "", "/search");
     api.search.mockReset().mockResolvedValue({ data: { podcasts: [], episodes: [] } });
   });

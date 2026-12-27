@@ -19,33 +19,17 @@ vi.mock("@/components/layout/PageLayout", () => ({
   ),
 }));
 
+vi.mock("@/lib/api/syncBatch", () => ({
+  syncBatchApi: { latest: vi.fn().mockResolvedValue(null) },
+}));
+
 vi.mock("@/lib/api", () => ({
   syncApi: {
     syncPodcastsMetadataSSE: vi.fn(),
   },
 }));
 
-const memoryStorage = new Map<string, string>();
 const syncPodcastsMetadataSSE = vi.mocked(syncApi.syncPodcastsMetadataSSE);
-
-function installLocalStorageMock() {
-  memoryStorage.clear();
-
-  const localStorageMock = {
-    getItem: vi.fn((key: string) => memoryStorage.get(key) ?? null),
-    setItem: vi.fn((key: string, value: string) => {
-      memoryStorage.set(key, value);
-    }),
-    removeItem: vi.fn((key: string) => {
-      memoryStorage.delete(key);
-    }),
-    clear: vi.fn(() => {
-      memoryStorage.clear();
-    }),
-  };
-
-  vi.stubGlobal("localStorage", localStorageMock);
-}
 
 function deferred<T = void>() {
   let resolve: (value: T | PromiseLike<T>) => void = () => {};
@@ -66,8 +50,6 @@ describe("SyncPage（同步节目分区）", () => {
     window.history.replaceState({}, "", "/sync");
     vi.stubGlobal("confirm", vi.fn(() => true));
     vi.stubGlobal("prompt", vi.fn(() => "SYNC ALL"));
-    installLocalStorageMock();
-    localStorage.clear();
   });
 
   it("does not start any import or sync merely by mounting the zone", () => {

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import ExpertPublic from "../ExpertPublic";
 
 const get = vi.hoisted(() => vi.fn());
@@ -25,6 +25,11 @@ const page = {
 };
 
 describe("专家公开资料", () => {
+  beforeEach(() => {
+    get.mockReset();
+    post.mockReset();
+  });
+
   it("标明履历时效与出处，核对后排除", async () => {
     const onChange = vi.fn();
     window.addEventListener("expert-public-changed", onChange, { once: true });
