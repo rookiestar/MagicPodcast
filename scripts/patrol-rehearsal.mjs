@@ -32,6 +32,9 @@ function stats(report) {
 }
 
 test('patrol overlap through both isolated ingress listeners', { timeout: 400_000 }, async (t) => {
+  const days = Number(process.env.PATROL_OUTAGE_DAYS || 0);
+  assert.ok([0, 30, 90].includes(days));
+  console.log('outage days', days);
   const root = await mkdtemp(join(tmpdir(), 'patrol-fixture-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const server = join(root, 'fixture');
@@ -71,6 +74,7 @@ test('patrol overlap through both isolated ingress listeners', { timeout: 400_00
     const marker = join(root, releaseId);
     const child = start(server, ['-test.run=^TestPatrolContinuityFixture$', '-test.timeout=320s'], {
       PATROL_FIXTURE_RELEASE: releaseId,
+      PATROL_OUTAGE_DAYS: String(days),
       PATROL_FIXTURE_MARKER: marker,
     });
     const lines = createInterface({ input: child.stdout });
@@ -86,6 +90,7 @@ test('patrol overlap through both isolated ingress listeners', { timeout: 400_00
         if (
           line.includes('patrol run=') ||
           line.includes('stage=write') ||
+          line.includes('stage=cycles workflow=11 ') ||
           line.includes('stage=workflow workflow=1 ')
         )
           console.log(line);
@@ -302,7 +307,8 @@ test('patrol overlap through both isolated ingress listeners', { timeout: 400_00
       assert.ok(result.pause_ms >= 61000 && result.runs === 1);
       assert.equal(result.findings, controlResult.findings);
       assert.equal(result.overlaps, 1);
-      assert.equal(result.findings, 39);
+      // The synthetic schedule is ten minutes past its last due slot.
+      assert.equal(result.findings - 39, days * 24);
       assert.equal(result.recoveries, controlResult.recoveries);
       assert.equal(result.pending, false);
       assert.ok(performance.now() - begin >= 61000);

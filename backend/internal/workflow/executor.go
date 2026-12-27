@@ -194,7 +194,14 @@ func (e *Executor) Execute(ctx context.Context, workflow *models.Workflow, trigg
 		slot := workflow.NextRunAt.UTC()
 		planned = &slot
 	}
-	job, err := claimScheduledJob(e.db, workflow.ID, triggeredBy, planned)
+	claimDB := e.db
+	if triggeredBy == "cron-catchup" && ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		claimDB = e.db.WithContext(ctx)
+	}
+	job, err := claimScheduledJob(claimDB, workflow.ID, triggeredBy, planned)
 	if err != nil {
 		if errors.Is(err, ErrWorkflowJobActive) {
 			return nil, fmt.Errorf("%w: workflow_id=%d", ErrWorkflowJobActive, workflow.ID)
@@ -203,6 +210,19 @@ func (e *Executor) Execute(ctx context.Context, workflow *models.Workflow, trigg
 	}
 
 	logger.Infof("✅ Job记录已创建 [ID=%d]", job.ID)
+	if triggeredBy == "cron-catchup" {
+		defer func() {
+			if err := e.db.Transaction(func(tx *gorm.DB) error {
+				var final models.Job
+				if err := tx.First(&final, job.ID).Error; err != nil {
+					return err
+				}
+				return reconcileRecovery(tx, &final)
+			}); err != nil {
+				logger.Warnf("补跑记录待巡检复核 job=%d: %v", job.ID, err)
+			}
+		}()
+	}
 
 	// 2. 解析配置并获取目标播客
 	podcasts, err := e.getTargetPodcasts(workflow)

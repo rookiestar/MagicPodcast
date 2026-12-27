@@ -3,6 +3,7 @@
 // 工作流巡检面板（#756 §04）：在工作流管理页集中展示每日巡检的未处理
 // 异常——影响、原因、最近动作与时间，并提供任务/报告的可追溯入口。
 // 正常切源与无新内容不产生记录；巡检自身失败也在面板顶部提示。
+import { PatrolCycles } from "./PatrolCycles";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { api, handleVoidResponse } from "@/lib/api";
@@ -136,6 +137,7 @@ export default function WorkflowPatrolPanel() {
           {data && "下方保留上次读取的结果。"}
         </p>
       )}
+      {data && <PatrolCycles key={data.finished_at} />}
       {data?.finished_at && <p className="patrol-panel__time">最近成功巡检 {formatDateTime(data.finished_at)}</p>}
       {!!counts?.open && (
         <button

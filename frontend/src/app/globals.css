@@ -10521,3 +10521,38 @@ select.expert-create-input {
   outline: 1px solid var(--editorial-ink, #28231e);
   outline-offset: 3px;
 }
+
+.patrol-cycles__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  margin-block: 0.5rem;
+}
+.patrol-cycles__actions :is(select, input) {
+  max-width: 100%;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 0.4rem;
+  padding: 0.3rem 0.5rem;
+}
+.patrol-cycles ul {
+  list-style: none;
+  padding: 0;
+  max-height: 24rem;
+  overflow: auto;
+}
+.patrol-cycles li {
+  padding: 0.6rem 0;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+.patrol-cycles li a {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.patrol-cycles :is(time, a, .patrol-panel__time, .patrol-cycles__summary, input[type="date"]) {
+  font-family: var(--font-mono);
+}

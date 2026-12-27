@@ -39,7 +39,15 @@ func claimScheduledJob(db *gorm.DB, workflowID uint, triggeredBy string, planned
 		StartTime:   &start,
 		TriggeredBy: triggeredBy,
 	}
-	err := db.Create(&job).Error
+	var err error
+	if triggeredBy == "cron-catchup" {
+		err = db.Transaction(func(tx *gorm.DB) error { return claimCatchup(tx, &job) })
+		if err == nil && job.ID == 0 {
+			return nil, ErrCatchupConsumed
+		}
+	} else {
+		err = db.Create(&job).Error
+	}
 	if err != nil {
 		var sqliteErr sqlite3.Error
 		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
@@ -159,6 +167,9 @@ func SettleInterruptedJobs(db *gorm.DB) (jobsSettled, executionsSettled int, err
 				job.ErrorCount = 1
 			}
 			if err := tx.Save(job).Error; err != nil {
+				return err
+			}
+			if err := reconcileRecovery(tx, job); err != nil {
 				return err
 			}
 			jobsSettled++

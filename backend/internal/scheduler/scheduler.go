@@ -2,13 +2,14 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"magicpodcast/internal/logger"
-
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"magicpodcast/internal/logger"
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/workflow"
 
@@ -24,8 +25,12 @@ type Scheduler struct {
 	jobIDs   map[uint]cron.EntryID // workflowID -> cron.EntryID
 	mu       sync.RWMutex
 
-	patrolCancel context.CancelFunc
-	patrolWG     sync.WaitGroup
+	patrolWake     chan struct{}
+	activeRecovery *runningRecovery // guarded by mu
+	catchupCancel  context.CancelFunc
+	catchupWG      sync.WaitGroup
+	patrolCancel   context.CancelFunc
+	patrolWG       sync.WaitGroup
 }
 
 // NewScheduler 创建调度器
@@ -34,10 +39,11 @@ func NewScheduler(db *gorm.DB, executor *workflow.Executor) *Scheduler {
 	// 这样schedule表达式（如 "0 35 8 * * *"）会按本地时间早上8:35执行
 	localLoc := time.Local
 	return &Scheduler{
-		db:       db,
-		executor: executor,
-		cron:     cron.New(cron.WithSeconds(), cron.WithLocation(localLoc)),
-		jobIDs:   make(map[uint]cron.EntryID),
+		patrolWake: make(chan struct{}, 1),
+		db:         db,
+		executor:   executor,
+		cron:       cron.New(cron.WithSeconds(), cron.WithLocation(localLoc)),
+		jobIDs:     make(map[uint]cron.EntryID),
 	}
 }
 
@@ -83,13 +89,21 @@ func (s *Scheduler) Start() error {
 	logger.Infof("🚀 调度器已启动，共注册 %d 个工作流", registeredCount)
 
 	// 3. 检查并补偿错过的任务执行（在遗留 Job 收口之后）
-	s.checkAndExecuteMissedWorkflows(&workflows)
+	s.startCatchups(workflows)
 
 	// 4. 每日巡检（#756 §04）：稳定接管后按本地日历日核对；
 	// 巡检自身失败可见且不影响下一轮。
 	s.startDailyPatrol()
 
 	return nil
+}
+
+// A manual check can add a grace deadline while the worker sleeps until midnight.
+func (s *Scheduler) RefreshPatrolTimer() {
+	select {
+	case s.patrolWake <- struct{}{}:
+	default:
+	}
 }
 
 func (s *Scheduler) startDailyPatrol() {
@@ -140,94 +154,157 @@ func (s *Scheduler) startDailyPatrol() {
 			case <-ctx.Done():
 				timer.Stop()
 				return
+			case <-s.patrolWake:
+				timer.Stop()
 			case <-timer.C:
 			}
 		}
 	}()
 }
 
-// checkAndExecuteMissedWorkflows 检查并执行错过的任务
-func (s *Scheduler) checkAndExecuteMissedWorkflows(workflows *[]models.Workflow) {
-	logger.Info("🔍 检查是否有错过的任务需要补偿执行...")
+const workflowBudget = 30 * time.Minute
 
-	now := time.Now()
-	missedCount := 0
+type runningRecovery struct {
+	id   uint
+	stop context.CancelFunc
+	done chan struct{}
+}
 
-	for _, wf := range *workflows {
-		// 检查是否设置了下次执行时间
-		if wf.NextRunAt == nil {
-			// 首次运行或未设置，初始化下次执行时间
-			nextRun, err := wf.GetNextRunTime()
-			if err != nil {
-				logger.Infof("⚠️  计算下次执行时间失败 [ID=%d]: %v", wf.ID, err)
-				continue
+// Reserve the execution window for the next regular run. Frequent schedules
+// with a shorter interval use a shortened deadline and a handoff at the tick.
+func (s *Scheduler) runCatchup(ctx context.Context, wf *models.Workflow) (*models.Job, error) {
+	s.mu.Lock()
+	entryID, registered := s.jobIDs[wf.ID]
+	deadline := time.Now().Add(workflowBudget)
+	if registered {
+		entry := s.cron.Entry(entryID)
+		if !entry.Next.IsZero() && entry.Next.Before(deadline) {
+			if entry.Schedule.Next(entry.Next).Sub(entry.Next) > workflowBudget {
+				s.mu.Unlock()
+				return nil, workflow.ErrWorkflowJobActive
 			}
-
-			// 更新到数据库 (使用 UTC)
-			s.db.Model(&wf).Update("next_run_at", nextRun.UTC())
-			logger.Infof("📅 初始化下次执行时间 [ID=%d, NextRun=%s]", wf.ID, nextRun.UTC().Format("2006-01-02 15:04:05"))
-			continue
-		}
-
-		// 检查是否错过了执行时间
-		// 统一使用 UTC 时间进行比较,避免时区混淆
-		nowUTC := now.UTC()
-		nextRunUTC := wf.NextRunAt.UTC()
-
-		if nextRunUTC.Before(nowUTC) {
-			missedCount++
-			logger.Infof("⚠️  发现错过的执行 [ID=%d, 计划时间=%s, 当前时间=%s]",
-				wf.ID,
-				wf.NextRunAt.Format("2006-01-02 15:04:05"),
-				now.Format("2006-01-02 15:04:05"))
-
-			// 异步补偿执行（避免阻塞调度器启动）
-			go s.executeMissedWorkflow(&wf)
-		} else {
-			logger.Infof("✅ 调度正常 [ID=%d, NextRun=%s]",
-				wf.ID,
-				wf.NextRunAt.Format("2006-01-02 15:04:05"))
+			deadline = entry.Next.Add(-2 * time.Second)
 		}
 	}
+	if !deadline.After(time.Now()) {
+		s.mu.Unlock()
+		return nil, workflow.ErrWorkflowJobActive
+	}
+	jobCtx, stop := context.WithDeadline(ctx, deadline)
+	active := &runningRecovery{wf.ID, stop, make(chan struct{})}
+	s.activeRecovery = active
+	s.mu.Unlock()
+	defer func() {
+		stop()
+		s.mu.Lock()
+		s.activeRecovery = nil
+		close(active.done)
+		s.mu.Unlock()
+	}()
+	return s.executor.Execute(jobCtx, wf, "cron-catchup")
+}
 
-	if missedCount == 0 {
-		logger.Info("✅ 没有错过的任务")
-	} else {
-		logger.Infof("🔧 发现 %d 个错过的任务，正在异步补偿执行...", missedCount)
+func (s *Scheduler) yieldToRegular(id uint) {
+	s.mu.RLock()
+	active := s.activeRecovery
+	s.mu.RUnlock()
+	if active != nil && active.id == id {
+		active.stop()
+		<-active.done
 	}
 }
 
-// executeMissedWorkflow 执行错过的任务
-func (s *Scheduler) executeMissedWorkflow(workflow *models.Workflow) {
-	// 添加短暂的延迟，避免与其他启动任务冲突
-	time.Sleep(2 * time.Second)
-
-	logger.Infof("🔄 开始补偿执行 [ID=%d, Name=%s]", workflow.ID, workflow.Name)
-
-	// 执行工作流（标记为补偿执行）。ClaimActiveJob 会拒绝与活动任务重叠。
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
-
-	job, err := s.executor.Execute(ctx, workflow, "cron-catchup")
-	if err != nil {
-		logger.Infof("❌ 补偿执行失败 [ID=%d]: %v", workflow.ID, err)
-	} else {
-		logger.Infof("✅ 补偿执行成功 [ID=%d, JobID=%d]", workflow.ID, job.ID)
+// startCatchups keeps a single queue. Delayed ownership or an active job
+// leaves the original slot eligible across retries, including process restarts.
+func (s *Scheduler) startCatchups(workflows []models.Workflow) {
+	if s.catchupCancel != nil {
+		s.catchupCancel()
+		s.catchupWG.Wait()
 	}
-
-	// 计算并更新下次执行时间
-	nextRun, err := workflow.GetNextRunTime()
-	if err == nil {
-		s.db.Model(workflow).Updates(map[string]interface{}{
-			"last_execution_at": time.Now().UTC(),
-			"next_run_at":       nextRun.UTC(),
-		})
-		logger.Infof("📅 更新下次执行时间 [ID=%d, NextRun=%s]", workflow.ID, nextRun.UTC().Format("2006-01-02 15:04:05"))
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.catchupCancel = cancel
+	s.catchupWG.Add(1)
+	go func() {
+		defer s.catchupWG.Done()
+		defer cancel()
+		for !workflow.PatrolReady() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
+		recovered := time.Now()
+		queue := make([]models.Workflow, 0)
+		for i := range workflows {
+			if ctx.Err() != nil || !workflow.PatrolReady() {
+				return
+			}
+			id := workflows[i].ID
+			group, pending, err := workflow.FreezeRecovery(s.db.WithContext(ctx), id, recovered)
+			if err != nil {
+				logger.Errorf("补跑计划核实失败 workflow=%d: %v", id, err)
+				continue
+			}
+			if pending {
+				queue = append(queue, models.Workflow{BaseModel: models.BaseModel{ID: id}, NextRunAt: &group.First})
+			}
+		}
+		sort.SliceStable(queue, func(i, j int) bool { return queue[i].NextRunAt.Before(*queue[j].NextRunAt) })
+		delay := 2 * time.Second
+		const maxAttempts = 8
+		for attempt := 0; len(queue) > 0 && attempt < maxAttempts; attempt++ {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			delay = min(10*time.Minute, time.Minute<<attempt)
+			waiting := queue[:0]
+			for _, item := range queue {
+				if ctx.Err() != nil || !workflow.PatrolReady() {
+					return
+				}
+				wf, err := workflow.PendingRecovery(s.db.WithContext(ctx), item.ID)
+				if err != nil {
+					if !errors.Is(err, gorm.ErrRecordNotFound) {
+						logger.Warnf("补跑暂缓 workflow=%d: %v", item.ID, err)
+						waiting = append(waiting, item)
+					}
+					continue
+				}
+				if wf == nil {
+					continue
+				}
+				if s.executor == nil {
+					logger.Error("补跑执行器未就绪")
+					return
+				}
+				job, err := s.runCatchup(ctx, wf)
+				if err != nil {
+					logger.Warnf("补跑 workflow=%d: %v", wf.ID, err)
+					if job == nil && !errors.Is(err, workflow.ErrCatchupConsumed) {
+						waiting = append(waiting, item)
+					}
+				} else {
+					logger.Infof("补跑 workflow=%d job=%d status=%s", wf.ID, job.ID, job.Status)
+				}
+			}
+			queue = waiting
+		}
+		for _, item := range queue {
+			err := workflow.PauseRecovery(s.db.WithContext(ctx), item.ID, *item.NextRunAt)
+			logger.Warnf("启动补跑重试已达上限，保留原计划供核实 workflow=%d attempts=%d pause_error=%v", item.ID, maxAttempts, err)
+		}
+	}()
 }
 
 // Stop 停止调度器
 func (s *Scheduler) Stop() {
+	if s.catchupCancel != nil {
+		s.catchupCancel()
+		s.catchupWG.Wait()
+	}
 	logger.Info("🛑 停止工作流调度器")
 	if s.patrolCancel != nil {
 		s.patrolCancel()
@@ -284,6 +361,15 @@ func (s *Scheduler) registerWorkflow(workflow *models.Workflow) error {
 func (s *Scheduler) executeWorkflow(workflowID uint) {
 	logger.Infof("⏰ [调度] 触发工作流 [ID=%d]", workflowID)
 
+	// Pin the trigger before waiting for a catch-up to relinquish its job.
+	s.mu.RLock()
+	entryID, registered := s.jobIDs[workflowID]
+	s.mu.RUnlock()
+	var planned time.Time
+	if registered {
+		planned = s.cron.Entry(entryID).Prev
+	}
+	s.yieldToRegular(workflowID)
 	// 重新加载工作流（确保获取最新状态）
 	var wf models.Workflow
 	if err := s.db.First(&wf, workflowID).Error; err != nil {
@@ -310,17 +396,15 @@ func (s *Scheduler) executeWorkflow(workflowID uint) {
 	}
 
 	// 执行工作流
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), workflowBudget)
 	defer cancel()
 
 	// cron.Prev 是本次实际触发的计划点，数据库中的下一次执行可能已推进。
-	s.mu.Lock()
-	entryID, registered := s.jobIDs[workflowID]
-	s.mu.Unlock()
-	if registered {
-		if slot := s.cron.Entry(entryID).Prev; !slot.IsZero() {
-			wf.NextRunAt = &slot
+	if !planned.IsZero() {
+		if wf.ScheduleSince != nil && !planned.After(*wf.ScheduleSince) {
+			return
 		}
+		wf.NextRunAt = &planned
 	}
 	job, err := s.executor.Execute(ctx, &wf, "cron")
 	if err != nil {

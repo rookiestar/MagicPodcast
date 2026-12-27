@@ -352,11 +352,7 @@ func (h *WorkflowHandler) Update(c *gin.Context) {
 
 	// 覆盖入口（#462）：记录编辑前的范围与启用状态，用于计算本次变化
 	// 新增覆盖了哪些节目。
-	oldWorkflow := models.Workflow{
-		IsEnabled:   workflow.IsEnabled,
-		ScopeType:   workflow.ScopeType,
-		ScopeConfig: workflow.ScopeConfig,
-	}
+	oldWorkflow := workflow
 
 	// 验证cron表达式
 	if err := models.ValidateCron(req.Schedule); err != nil {
@@ -413,7 +409,7 @@ func (h *WorkflowHandler) Update(c *gin.Context) {
 	workflow.ReportType = string(models.InferHomepageReportType(req.Schedule))
 
 	// 如果工作流启用且配置了schedule，计算并更新下次执行时间
-	if workflow.IsEnabled && workflow.Schedule != "" {
+	if scheduleChanged && workflow.IsEnabled && workflow.Schedule != "" {
 		nextRun, err := workflow.GetNextRunTime()
 		if err == nil {
 			workflow.NextRunAt = &nextRun
@@ -437,9 +433,15 @@ func (h *WorkflowHandler) Update(c *gin.Context) {
 	}
 
 	if scheduleChanged {
-		updates["schedule_since"] = time.Now().UTC()
+		changedAt := time.Now().UTC()
+		workflow.ScheduleSince = &changedAt
+		updates["schedule_since"] = changedAt
+		if !workflow.IsEnabled {
+			workflow.NextRunAt = nil
+			updates["next_run_at"] = nil
+		}
 	}
-	if workflow.NextRunAt != nil {
+	if scheduleChanged && workflow.NextRunAt != nil {
 		updates["next_run_at"] = workflow.NextRunAt
 	}
 
@@ -526,6 +528,9 @@ func (h *WorkflowHandler) Toggle(c *gin.Context) {
 	workflow.IsEnabled = !workflow.IsEnabled
 	changedAt := time.Now().UTC()
 	workflow.ScheduleSince = &changedAt
+	if !workflow.IsEnabled {
+		workflow.NextRunAt = nil
+	}
 
 	// 如果启用工作流且配置了schedule，计算并更新下次执行时间
 	if workflow.IsEnabled && workflow.Schedule != "" {

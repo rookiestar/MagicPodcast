@@ -27,6 +27,26 @@ import (
 // @Router /api/v1/workflows/patrol/findings [get]
 func (h *WorkflowHandler) ListPatrolFindings(c *gin.Context) {
 	db := database.GetDB()
+	if c.Query("view") == "cycles" {
+		id, idErr := strconv.ParseUint(c.DefaultQuery("workflow", "0"), 10, 32)
+		from, fromErr := time.Parse(time.RFC3339, c.DefaultQuery("from", "0001-01-01T00:00:00Z"))
+		until, untilErr := time.Parse(time.RFC3339, c.DefaultQuery("until", "0001-01-01T00:00:00Z"))
+		if idErr != nil || fromErr != nil || untilErr != nil || (!until.IsZero() && from.After(until)) {
+			middleware.BadRequestResponse(c, "INVALID_RANGE", "工作流或日期格式错误")
+			return
+		}
+		page, err := workflow.ReadCycleHistory(db.WithContext(c.Request.Context()), uint(id), from, until, time.Now(), c.Query("history") == "1")
+		if err == workflow.ErrCycleRange {
+			middleware.BadRequestResponse(c, "INVALID_RANGE", err.Error())
+			return
+		}
+		if err != nil {
+			middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "巡检进度或排期无法读取，请核实")
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "data": page})
+		return
+	}
 	status := c.DefaultQuery("status", models.PatrolStatusOpen)
 	if status != models.PatrolStatusOpen && status != models.PatrolStatusArchived {
 		middleware.BadRequestResponse(c, "INVALID_STATUS", "status 仅支持 open 或 archived")
@@ -137,6 +157,9 @@ func (h *WorkflowHandler) RunPatrolNow(c *gin.Context) {
 	if !workflow.PatrolReady() {
 		middleware.ConflictResponse(c, "PATROL_BUSY", "后台尚未稳定接管，请稍后重试")
 		return
+	}
+	if h.scheduler != nil {
+		defer h.scheduler.RefreshPatrolTimer()
 	}
 	summary, err := workflow.RunDailyPatrol(c.Request.Context(), database.GetDB(), time.Now())
 	if err == workflow.ErrPatrolBusy {

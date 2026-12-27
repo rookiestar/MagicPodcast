@@ -21,7 +21,7 @@ import (
 // PatrolKindPatrolFailed 巡检自身失败的可见记录（workflow_id=0）。
 const PatrolKindPatrolFailed = "patrol_failed"
 
-// PatrolWindow 是每日巡检的核对窗口。
+// PatrolWindow 只限制常规证据窗口及首次基线。按期核对沿用独立进度。
 var PatrolWindow = 24 * time.Hour
 
 // slowRunFixedBudget 样本不足时的固定耗时预算：单轮批次网络窗口上限。
@@ -99,9 +99,6 @@ func (run *patrolRun) inspect(ctx context.Context, db *gorm.DB, now time.Time) (
 		workflowJobs := jobsForWorkflow(windowJobs, workflow.ID)
 		summary.ManualNotCount += countByTrigger(workflowJobs, "manual")
 		run.phase("compute", workflow.ID)
-		if workflow.IsEnabled {
-			detected = append(detected, patrolSlotFindings(workflow, workflowJobs, windowStart, now)...)
-		}
 		run.phase("workflow", workflow.ID)
 		for len(workflowJobs) > 0 {
 			n := min(len(workflowJobs), patrolPageSize)
@@ -143,64 +140,6 @@ func (run *patrolRun) inspect(ctx context.Context, db *gorm.DB, now time.Time) (
 	logger.Infof("🔍 每日巡检完成：工作流 %d，检测 %d，更新 %d，归档 %d，重开 %d",
 		summary.Workflows, summary.Detected, summary.Updated, summary.Archived, summary.Reopened)
 	return summary, nil
-}
-
-// patrolSlotFindings 按计划时刻核对漏跑与重复执行。手动运行只记录数量，
-// 不抵扣定时任务；追赶（cron-catchup）视为对应周期的正式轮次。
-func patrolSlotFindings(workflow *models.Workflow, jobs []models.Job, windowStart, now time.Time) []patrolFinding {
-	schedule, err := parseWorkflowSchedule(workflow.Schedule)
-	if err != nil {
-		return nil
-	}
-	// 按调度器本地时区计算，再用绝对时刻关联。每个任务只能归属一个计划点。
-	if workflow.CreatedAt.After(windowStart) {
-		windowStart = workflow.CreatedAt
-	}
-	if workflow.ScheduleSince != nil && workflow.ScheduleSince.After(windowStart) {
-		windowStart = *workflow.ScheduleSince
-	}
-	slots := plannedSlots(schedule, windowStart.In(time.Local), now)
-	findings := make([]patrolFinding, 0, 2)
-	groups := make(map[int][]string)
-	manuals := make(map[int]int)
-	for _, job := range jobs {
-		index := matchPlannedSlot(job, slots)
-		if index < 0 {
-			continue
-		}
-		switch job.TriggeredBy {
-		case "cron", "cron-catchup":
-			groups[index] = append(groups[index], fmt.Sprint(job.ID))
-		case "manual":
-			manuals[index]++
-		}
-	}
-	for i, slot := range slots {
-		slotKey := slot.UTC().Format(time.RFC3339)
-		matchedIDs := groups[i]
-		matched, manual := len(matchedIDs), manuals[i]
-		if matched == 0 {
-			findings = append(findings, patrolFinding{
-				WorkflowID: workflow.ID,
-				CycleKey:   slotKey,
-				Kind:       models.PatrolKindMissedRun,
-				Impact:     "该计划周期没有执行记录，读者当期未收到报告",
-				Reason:     fmt.Sprintf("计划时刻 %s 在窗口内无 cron/cron-catchup 任务（手动 %d 次不抵扣）", slot.Local().Format("2006-01-02 15:04"), manual),
-			})
-			continue
-		}
-		if matched > 1 {
-			findings = append(findings, patrolFinding{
-				WorkflowID: workflow.ID,
-				CycleKey:   slotKey,
-				Kind:       models.PatrolKindDuplicateRun,
-				ObjectKey:  "",
-				Impact:     fmt.Sprintf("同一周期执行了 %d 次（任务 %s）", matched, strings.Join(matchedIDs, ", ")),
-				Reason:     "同一计划周期存在多个定时/追赶任务；正式收录去重保证报告不重复推荐，但耗时与请求翻倍",
-			})
-		}
-	}
-	return findings
 }
 
 // patrolEvidenceFindings 核对窗口内任务的节目失败、报告缺失与慢任务。
@@ -526,12 +465,7 @@ func reopenOrCreateFinding(db *gorm.DB, finding patrolFinding, now time.Time) (b
 	if err != nil && err != gorm.ErrRecordNotFound {
 		return false, err
 	}
-	row := models.WorkflowPatrolFinding{
-		WorkflowID: finding.WorkflowID, CycleKey: finding.CycleKey, Kind: finding.Kind,
-		ObjectKey: finding.ObjectKey, Status: models.PatrolStatusOpen,
-		Impact: finding.Impact, Reason: finding.Reason, ManualHint: finding.ManualHint,
-		Occurrences: 1, FirstSeenAt: now, LastSeenAt: now,
-	}
+	row := newPatrolFinding(finding, now)
 	if err := db.Create(&row).Error; err != nil {
 		return false, err
 	}
@@ -574,21 +508,6 @@ func parseWorkflowSchedule(schedule string) (cron.Schedule, error) {
 	}
 	parser := cron.NewParser(cron.Second | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 	return parser.Parse(schedule)
-}
-
-// plannedSlots 枚举窗口内的计划触发时刻。
-func plannedSlots(schedule cron.Schedule, windowStart, now time.Time) []time.Time {
-	slots := make([]time.Time, 0, 4)
-	next := windowStart
-	for {
-		next = schedule.Next(next)
-		if next.IsZero() || next.After(now) {
-			break
-		}
-		slots = append(slots, next)
-
-	}
-	return slots
 }
 
 func jobsForWorkflow(jobs []models.Job, workflowID uint) []models.Job {
@@ -817,14 +736,42 @@ func patrolResolved(db *gorm.DB, row models.WorkflowPatrolFinding) (bool, error)
 			return false, err
 		}
 		for _, j := range jobs {
+			if j.TriggeredBy == "cron-catchup" && j.Status != models.JobStatusCompleted {
+				continue
+			}
 			if j.PlannedAt != nil {
 				return true, nil
 			}
-			if wf.ID == 0 || (wf.ScheduleSince != nil && wf.ScheduleSince.After(slot)) {
+			if wf.ID == 0 || j.StartTime == nil {
 				continue
 			}
-			if sched, e := parseWorkflowSchedule(wf.Schedule); e == nil && j.StartTime != nil && j.StartTime.Before(sched.Next(slot.In(time.Local))) {
-				return true, nil
+			rules, err := epochs(db, &wf)
+			if err != nil {
+				return false, err
+			}
+			// The caller already holds the single connection. Resolve legacy records
+			// using only the matching epoch, without borrowing another connection.
+			for k := len(rules) - 1; k >= 0; k-- {
+				epoch := rules[k]
+				if !slot.After(epoch.From) {
+					continue
+				}
+				zone, err := epoch.location()
+				schedule, parseErr := parseWorkflowSchedule(epoch.Rule)
+				if err != nil || parseErr != nil || !epoch.Enabled {
+					break
+				}
+				local := slot.In(zone)
+				if !schedule.Next(local.Add(-time.Second)).Equal(slot) {
+					break
+				}
+				if k+1 < len(rules) && j.StartTime.After(rules[k+1].From) {
+					break
+				}
+				if j.StartTime.Before(schedule.Next(local)) {
+					return true, nil
+				}
+				break
 			}
 		}
 	case models.PatrolKindLateGap:
@@ -935,4 +882,13 @@ func timingReason(j models.Job) string {
 		}
 	}
 	return "。" + strings.Join(parts, "，")
+}
+
+func newPatrolFinding(finding patrolFinding, now time.Time) models.WorkflowPatrolFinding {
+	return models.WorkflowPatrolFinding{
+		WorkflowID: finding.WorkflowID, CycleKey: finding.CycleKey, Kind: finding.Kind,
+		ObjectKey: finding.ObjectKey, Status: models.PatrolStatusOpen,
+		Impact: finding.Impact, Reason: finding.Reason, ManualHint: finding.ManualHint,
+		Occurrences: 1, FirstSeenAt: now, LastSeenAt: now,
+	}
 }

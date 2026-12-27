@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -57,9 +58,23 @@ func TestPatrolContinuityFixture(t *testing.T) {
 	t.Setenv("MAGICPODCAST_RELEASE_ID", release)
 	t.Setenv("MAGICPODCAST_FRONTEND_BUILD_ID", "build-"+release)
 	t.Setenv("MAGICPODCAST_BACKGROUND_ACTIVATION", os.Getenv("PATROL_FIXTURE_MARKER"))
+	// Both listeners exercise the candidate. The legacy branch isolates the
+	// long lock. Real version comparisons run in patrol-upgrade-rehearsal.sh.
+	days, errDays := strconv.Atoi("0" + os.Getenv("PATROL_OUTAGE_DAYS"))
+	require.NoError(t, errDays)
+	require.Contains(t, []int{0, 30, 90}, days)
+	anchor := time.Now().UTC().Truncate(time.Minute).Add(-10 * time.Minute)
+	check := anchor.AddDate(0, 0, -days)
+	saved := fmt.Sprintf(`{"LastCheck":%q,"LastSuccess":%q,"Day":%q}`, check.Format(time.RFC3339), check.Format(time.RFC3339), check.Local().Format(time.DateOnly))
+	if days > 0 {
+		require.NoError(t, db.Create(&models.SyncConfig{ConfigKey: "workflow.patrol.daily.v1", ConfigValue: saved}).Error)
+	}
 	for i := 1; i <= 11; i++ {
 		wf := models.Workflow{Name: fmt.Sprintf("日报%d", i), Schedule: "0 15 6 * * *", ScopeType: models.ScopeTypeAllSubscribed, RulesConfig: models.RulesConfig{TimeRange: 1}}
 		require.NoError(t, db.Create(&wf).Error)
+		if days > 0 && i == 11 {
+			require.NoError(t, db.Model(&wf).Updates(map[string]any{"created_at": check.Add(-time.Hour), "schedule": fmt.Sprintf("0 %d * * * *", anchor.Minute()), "is_enabled": true}).Error)
+		}
 		job := models.Job{WorkflowID: wf.ID, Status: models.JobStatusCompleted, TriggeredBy: "cron"}
 		require.NoError(t, db.Create(&job).Error)
 		if i == 11 {
