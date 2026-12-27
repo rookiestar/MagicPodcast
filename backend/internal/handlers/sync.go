@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"magicpodcast/internal/config"
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/logger"
 	"magicpodcast/internal/middleware"
@@ -29,19 +28,7 @@ type SyncHandler struct {
 }
 
 // NewSyncHandler 创建同步处理器
-func NewSyncHandler() (*SyncHandler, error) {
-	db := database.GetDB()
-
-	// 从配置读取PodcastIndex数据库路径
-	cfg := config.Get()
-	podcastIndexPath := cfg.PodcastIndex.Path
-
-	// 创建同步服务
-	syncService, err := sync.NewService(db, podcastIndexPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create sync service: %w", err)
-	}
-
+func NewSyncHandler(db *gorm.DB, syncService *sync.Service) *SyncHandler {
 	// #603 T5：持久批量任务管理器（进程单例，随后台启动）。
 	instanceID := fmt.Sprintf("boot-%d-%s", os.Getpid(), time.Now().Format("0102150405"))
 	batchManager := sync.NewSyncBatchManager(db, syncService, instanceID)
@@ -50,7 +37,7 @@ func NewSyncHandler() (*SyncHandler, error) {
 		syncService:  syncService,
 		db:           db,
 		batchManager: batchManager,
-	}, nil
+	}
 }
 
 // StartSyncBatchManager 启动批量任务 runner（router 装配后台时调用一次）。

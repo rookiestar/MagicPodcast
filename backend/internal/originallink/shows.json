@@ -1,0 +1,200 @@
+[
+  {
+    "feed": "https://feeds.danlirencomedy.com/yybh.xml",
+    "xyz": "",
+    "apple": "1224483812",
+    "wav": "/danlirencomedy/",
+    "evidence": "WavPub 单集 GUID 路径，Apple vol.260、257 标题、发布时间、时长三项完全一致且各自唯一，单集仍须核对 GUID，WavPub 只允许 hosting.wavpub.cn 下相同站点路径"
+  },
+  {
+    "feed": "https://feeds.daopub.com/all.xml",
+    "xyz": "",
+    "apple": "1086442347",
+    "wav": "/dao/",
+    "evidence": "Apple 目录订阅地址一致，WavPub 单集 GUID 路径，WavPub 只允许 hosting.wavpub.cn 下相同站点路径",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://aezfm.meldingcloud.com/rss/program/19",
+    "xyz": "",
+    "apple": "793073060",
+    "wav": "",
+    "evidence": "Apple 目录订阅地址一致",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://aezfm.meldingcloud.com/rss/program/11",
+    "xyz": "",
+    "apple": "793040690",
+    "wav": "",
+    "evidence": "Apple 目录订阅地址一致",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://rss.art19.com/tim-ferriss-show",
+    "xyz": "",
+    "apple": "863897795",
+    "wav": "",
+    "evidence": "Apple 目录订阅地址一致",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://feeds.daopub.com/ld.xml",
+    "xyz": "",
+    "apple": "1492740686",
+    "wav": "/dao-sub/",
+    "evidence": "Apple 目录订阅地址一致，WavPub 单集 GUID 路径，WavPub 只允许 hosting.wavpub.cn 下相同站点路径",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://s2.proxy.wavpub.com/vibration.xml",
+    "xyz": "",
+    "apple": "1481229699",
+    "wav": "/vibration/",
+    "evidence": "Apple 目录订阅地址一致，WavPub 单集 GUID 路径，WavPub 只允许 hosting.wavpub.cn 下相同站点路径",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://rss.shenghuomanyou.com/shenghuomanyou.xml",
+    "xyz": "",
+    "apple": "1496117594",
+    "wav": "",
+    "evidence": "Apple 目录订阅地址一致",
+    "requireFeed": true
+  },
+  {
+    "feed": "http://rss.lizhi.fm/rss/46523960.xml",
+    "xyz": "",
+    "apple": "1504791054",
+    "wav": "",
+    "evidence": "Apple 目录订阅地址一致",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://proxy.wavpub.com/whyforjazz.xml",
+    "xyz": "",
+    "apple": "1523684680",
+    "wav": "/whyforjazz/",
+    "evidence": "Apple 目录订阅地址一致，WavPub 单集 GUID 路径，WavPub 只允许 hosting.wavpub.cn 下相同站点路径",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://feed.xyzfm.space/6fqtp9h4u8vm",
+    "xyz": "5f31177b9504bbdb779e1857",
+    "apple": "1527514372",
+    "wav": "",
+    "evidence": "Apple 目录订阅地址一致，订阅源声明小宇宙节目主页，第 115、116 期标题及时长相同，音频地址与时间冲突，单集匹配跳过",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://proxy.wavpub.com/ahsmmy.xml",
+    "xyz": "",
+    "apple": "1554436397",
+    "wav": "",
+    "evidence": "Apple 目录订阅地址一致",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://proxy.wavpub.com/pie.xml",
+    "xyz": "6252b281d32de5100e54352d",
+    "apple": "1612014744",
+    "wav": "",
+    "evidence": "Apple 目录订阅地址一致，小宇宙 236–239、241–244 期音频、标题、发布时间、时长一致",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://proxy.wavpub.com/meaframework.xml",
+    "xyz": "",
+    "apple": "1726337568",
+    "wav": "/meaframework/",
+    "evidence": "Apple 目录订阅地址一致，WavPub 单集 GUID 路径，WavPub 只允许 hosting.wavpub.cn 下相同站点路径",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://feeds.smfm2016.com/smfm.xml",
+    "xyz": "",
+    "apple": "1382690180",
+    "wav": "",
+    "evidence": "Apple 目录订阅地址一致",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://feeds.npr.org/510289/podcast.xml",
+    "xyz": "",
+    "apple": "290783428",
+    "wav": "",
+    "evidence": "Apple 目录订阅地址一致",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://feeds.daopub.com/jjyw.xml",
+    "xyz": "",
+    "apple": "1517042753",
+    "wav": "/dao-jjywbsbs/",
+    "evidence": "Apple 目录订阅地址一致，WavPub 单集 GUID 路径，WavPub 只允许 hosting.wavpub.cn 下相同站点路径",
+    "requireFeed": true
+  },
+  {
+    "feed": "http://rss.lizhi.fm/rss/63014419.xml",
+    "xyz": "",
+    "apple": "1572763673",
+    "wav": "",
+    "evidence": "Apple 目录订阅地址一致",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://proxy.wavpub.com/xiaoshuaifm.xml",
+    "xyz": "",
+    "apple": "1591860301",
+    "wav": "/xiaoshuaifm/",
+    "evidence": "Apple 目录订阅地址一致，WavPub 单集 GUID 路径，WavPub 只允许 hosting.wavpub.cn 下相同站点路径",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://feeds.osf2f.net/osf2f.xml",
+    "xyz": "",
+    "apple": "1587487089",
+    "wav": "/osf2f/",
+    "evidence": "Apple 目录订阅地址一致，WavPub 单集 GUID 路径，WavPub 只允许 hosting.wavpub.cn 下相同站点路径",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://feeds.daopub.com/ythys.xml",
+    "xyz": "",
+    "apple": "1594155052",
+    "wav": "/dao-ythys/",
+    "evidence": "Apple 目录订阅地址一致，WavPub 单集 GUID 路径，WavPub 只允许 hosting.wavpub.cn 下相同站点路径",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://proxy.wavpub.com/men-in-deep.xml",
+    "xyz": "",
+    "apple": "1594488364",
+    "wav": "/yuesheng/",
+    "evidence": "Apple 目录订阅地址一致，WavPub 单集 GUID 路径，WavPub 只允许 hosting.wavpub.cn 下相同站点路径，旧 /breakpod/ 样本 404，排除",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://proxy.wavpub.com/graduation.xml",
+    "xyz": "",
+    "apple": "1744805485",
+    "wav": "/graduation/",
+    "evidence": "Apple 目录订阅地址一致，WavPub 单集 GUID 路径，WavPub 只允许 hosting.wavpub.cn 下相同站点路径",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://proxy.wavpub.com/noninsurance.xml",
+    "xyz": "",
+    "apple": "1753167574",
+    "wav": "/noninsurance/",
+    "evidence": "Apple 目录订阅地址一致，WavPub 单集 GUID 路径，WavPub 只允许 hosting.wavpub.cn 下相同站点路径",
+    "requireFeed": true
+  },
+  {
+    "feed": "https://proxy.wavpub.com/iting-webworker.xml",
+    "xyz": "",
+    "apple": "",
+    "wav": "/webworker/",
+    "evidence": "WavPub 单集 GUID 路径，Apple 1586927144 订阅源不同且缺少共同单集，跳过，WavPub 只允许 hosting.wavpub.cn 下相同站点路径"
+  }
+]

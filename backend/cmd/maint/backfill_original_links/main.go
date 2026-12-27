@@ -2,8 +2,9 @@
 // historical episodes whose original link (原节目链接) is empty but
 // restorable through the shared strict originallink resolution entry.
 //
-// The tool never decides link rules itself: every planned value comes from
-// originallink.Resolve. It never overwrites a non-empty stored link.
+// The default audit uses originallink.Resolve. With --plan, Batch.Plan adds
+// verified publisher and platform pages. Writes fill blanks only. Undo
+// requires a matching change journal, episode identity and stored address.
 //
 // Default mode is a read-only dry run that prints every planned write and
 // every skip with an explicit reason. Only `--apply --confirm <确认串>` writes,
@@ -37,10 +38,12 @@ const (
 )
 
 type config struct {
-	dbPath     string
-	backupPath string
-	apply      bool
-	confirm    string
+	planPath, operation, reviewed string
+	onlyShow                      uint
+	dbPath                        string
+	backupPath                    string
+	apply                         bool
+	confirm                       string
 }
 
 type auditSummary struct {
@@ -84,6 +87,10 @@ func main() {
 func parseFlags(args []string) (config, error) {
 	cfg := config{}
 	fs := flag.NewFlagSet("backfill_original_links", flag.ContinueOnError)
+	fs.StringVar(&cfg.planPath, "plan", "", "冻结的跨平台清单文件，默认仅预览")
+	fs.StringVar(&cfg.reviewed, "reviewed-sha256", "", "已审阅的清单摘要")
+	fs.StringVar(&cfg.operation, "operation", "preview", "preview / write / undo / audit")
+	fs.UintVar(&cfg.onlyShow, "show", 0, "限定写入或撤销的播客 ID")
 	fs.StringVar(&cfg.dbPath, "db", defaultDBPath, "目标 SQLite 数据库路径")
 	fs.BoolVar(&cfg.apply, "apply", false, "写入模式（默认 dry-run，只预览零写入）")
 	fs.StringVar(&cfg.confirm, "confirm", "", "--apply 必须同时提供 --confirm "+applyConfirmation)
@@ -104,6 +111,12 @@ func parseFlags(args []string) (config, error) {
 }
 
 func run(cfg config, out io.Writer) error {
+	if cfg.planPath != "" {
+		return runManifest(cfg, out)
+	}
+	if cfg.operation != "" && cfg.operation != "preview" || cfg.reviewed != "" || cfg.onlyShow != 0 {
+		return errors.New("需指定 --plan")
+	}
 	db, err := openDB(cfg.dbPath, !cfg.apply)
 	if err != nil {
 		return err

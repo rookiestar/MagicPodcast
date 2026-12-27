@@ -25,8 +25,10 @@ const (
 )
 
 var (
-	publicPageData = regexp.MustCompile(`(?is)<script[^>]*\bid="__NEXT_DATA__"[^>]*>(.*?)</script>`)
-	publicXYZID    = regexp.MustCompile(`^[a-f0-9]{24}$`)
+	ErrPublicShowMismatch = errors.New("Xiaoyuzhou public list belongs to another show")
+	ErrPublicListDenied   = errors.New("Xiaoyuzhou public page disallowed by robots.txt")
+	publicPageData        = regexp.MustCompile(`(?is)<script[^>]*\bid="__NEXT_DATA__"[^>]*>(.*?)</script>`)
+	publicXYZID           = regexp.MustCompile(`^[a-f0-9]{24}$`)
 )
 
 type xyzPublicEpisode struct {
@@ -121,7 +123,7 @@ func (f *Fetcher) readPublicPage(ctx context.Context, podcastID string, observat
 	}
 	if !decision.Allowed {
 		access.ErrorCategory = ErrorCategoryPolicyRejected
-		return fmt.Errorf("Xiaoyuzhou public page disallowed by robots.txt")
+		return ErrPublicListDenied
 	}
 	release, err := f.coordinator.waitForAdmission(ctx, SharedQueueDomain(rawURL), &access.Admission)
 	if err != nil {
@@ -193,7 +195,7 @@ func (f *Fetcher) readPublicPage(ctx context.Context, podcastID string, observat
 	if len(body) > maxPublicListBytes {
 		return fmt.Errorf("Xiaoyuzhou public page exceeded size limit")
 	}
-	parsed, err := parseXiaoyuzhouPublicList(body, podcastID)
+	parsed, err := parsePublicReferences(body, podcastID, &observation.PublicReferences)
 	if err != nil {
 		return err
 	}
@@ -217,7 +219,14 @@ func publicListRequestCategory(err error) ErrorCategory {
 	}
 }
 
-func parseXiaoyuzhouPublicList(body []byte, podcastID string) (*gofeed.Feed, error) {
+// PublicReference never participates in media ingestion.
+type PublicReference struct {
+	ID, Title, Audio string
+	Published        time.Time
+	Duration         int
+}
+
+func parsePublicReferences(body []byte, podcastID string, refs *[]PublicReference) (*gofeed.Feed, error) {
 	data := publicPageData.FindSubmatch(body)
 	if len(data) != 2 {
 		return nil, fmt.Errorf("Xiaoyuzhou public page has no episode data")
@@ -240,7 +249,10 @@ func parseXiaoyuzhouPublicList(body []byte, podcastID string) (*gofeed.Feed, err
 		return nil, fmt.Errorf("decode Xiaoyuzhou public list: %w", err)
 	}
 	show := page.Props.PageProps.Podcast
-	if show.ID != podcastID || show.Title == "" || show.Status != "NORMAL" || show.Episodes == nil {
+	if show.ID != "" && show.ID != podcastID {
+		return nil, ErrPublicShowMismatch
+	}
+	if show.ID == "" || show.Title == "" || show.Status != "NORMAL" || show.Episodes == nil {
 		return nil, fmt.Errorf("Xiaoyuzhou public list did not verify the requested show")
 	}
 	result := &gofeed.Feed{Title: show.Title}
@@ -249,6 +261,9 @@ func parseXiaoyuzhouPublicList(body []byte, podcastID string) (*gofeed.Feed, err
 	}
 	seen := make(map[string]bool)
 	for _, episode := range show.Episodes {
+		if refs != nil && episode.PodcastID == podcastID && episode.publicAudio() {
+			*refs = append(*refs, PublicReference{episode.ID, episode.Title, episode.Enclosure.URL, episode.Published, episode.Duration})
+		}
 		if seen[episode.ID] {
 			continue
 		}
@@ -266,10 +281,14 @@ func parseXiaoyuzhouPublicList(body []byte, podcastID string) (*gofeed.Feed, err
 	return result, nil
 }
 
+func (episode xyzPublicEpisode) publicAudio() bool {
+	return episode.Status == "NORMAL" && episode.PayType == "FREE" && episode.Private != nil && !*episode.Private &&
+		publicXYZID.MatchString(episode.ID) && publicXYZID.MatchString(episode.PodcastID) &&
+		strings.TrimSpace(episode.Title) != "" && !episode.Published.IsZero() && strings.HasPrefix(episode.Media.MIME, "audio/")
+}
+
 func (episode xyzPublicEpisode) feedItem(podcastID string) *gofeed.Item {
-	if episode.Status != "NORMAL" || episode.PayType != "FREE" || episode.Private == nil || *episode.Private ||
-		!publicXYZID.MatchString(episode.ID) || !publicXYZID.MatchString(episode.PodcastID) ||
-		strings.TrimSpace(episode.Title) == "" || episode.Published.IsZero() {
+	if !episode.publicAudio() {
 		return nil
 	}
 	guid := episode.ID
@@ -288,7 +307,7 @@ func (episode xyzPublicEpisode) feedItem(podcastID string) *gofeed.Item {
 	}
 	media, err := url.Parse(episode.Enclosure.URL)
 	if err != nil || media.Scheme != "https" || media.Host != "media.xyzcdn.net" || media.User != nil ||
-		media.Path == "" || media.RawQuery != "" || !strings.HasPrefix(episode.Media.MIME, "audio/") {
+		media.Path == "" || media.RawQuery != "" {
 		return nil
 	}
 	item := &gofeed.Item{

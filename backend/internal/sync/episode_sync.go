@@ -212,6 +212,7 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		config.UpdateExisting = false
 		config.preservePrimaryCursor = true
 		if len(items) == 0 {
+			s.finishLinkBatch(&podcast)
 			result.Skipped = publicDuplicates
 			s.noteScheduledCoverage(ctx, &podcast, config.WorkflowJobID, fetchResult)
 			elapsed := time.Since(writeStarted).Milliseconds()
@@ -308,6 +309,7 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 		PodcastID:    podcast.ID,
 		PodcastTitle: podcast.Title,
 	}
+	defer s.finishLinkBatch(podcast)
 
 	// #605 T7：智能模式在写入前按窗口筛选条目——元数据同步路径直接传入
 	// 全量解析结果，没有外层增量视图；这里统一执行 7 天有界过滤，保证
@@ -743,7 +745,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			}
 			// 新增
 			episode.HistoryImport = config.historyImport
-			if err := s.db.Create(episode).Error; err != nil {
+			if err := s.createEpisodeWithLinkTask(podcast, episode); err != nil {
 				logger.Infof("   ❌ 创建episode失败: %s - %v", item.Title, err)
 				result.Errors++
 				if firstWriteErr == nil {
@@ -798,7 +800,11 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 					Where("id = ? AND podcast_id = ? AND guid = ?", existing.ID, podcast.ID, existing.GUID).
 					Select("EpisodeNo", "Title", "MediumURL", "ShowNotes", "PublishedDate",
 						"Duration", "Link", "Content", "ImageURL", "EnclosureType", "EnclosureLength",
-						"UpdatedDate", "GUID", "FetchedAt", "VideoAvailability").Updates(episode)
+						"UpdatedDate", "GUID", "FetchedAt", "VideoAvailability")
+				if episode.Link == "" {
+					update = update.Omit("Link")
+				}
+				update = update.Updates(episode)
 				err := update.Error
 				if err == nil && update.RowsAffected != 1 {
 					err = fmt.Errorf("单集 %d 已删除或归属发生变化，请重新同步", existing.ID)
