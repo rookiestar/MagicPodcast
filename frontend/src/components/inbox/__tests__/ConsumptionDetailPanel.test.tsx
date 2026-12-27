@@ -557,7 +557,7 @@ describe("ConsumptionDetailPanel", () => {
     ).toBeVisible();
     expect(screen.queryByText("备注与标签")).not.toBeInTheDocument();
     expect(
-      screen.getByText("记下这一集值得留下的想法…"),
+      await screen.findByText("记下这一集值得留下的想法…"),
     ).toBeVisible();
     expect(screen.getByText("尚未添加标签")).toBeVisible();
     expect(
