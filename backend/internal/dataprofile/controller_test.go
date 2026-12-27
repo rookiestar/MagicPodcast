@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,13 +21,22 @@ import (
 	"magicpodcast/internal/database"
 )
 
-func failingTestCommand(t *testing.T) []string {
+func testScript(t *testing.T, body string) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	path := filepath.Join(dir, "exit-with-error")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0o700))
-	return []string{path}
+	// Only the copy subprocess may hold a writer for the executable.
+	source := filepath.Join(dir, "source.sh")
+	require.NoError(t, os.WriteFile(source, []byte("#!/bin/sh\n"+body), 0o600))
+	path := filepath.Join(dir, "command")
+	require.NoError(t, exec.Command("cp", source, path).Run())
+	require.NoError(t, os.Chmod(path, 0o700))
+	return path
+}
+
+func failingTestCommand(t *testing.T) []string {
+	t.Helper()
+	return []string{testScript(t, "exit 1\n")}
 }
 
 func TestProfileStopHelperProcess(t *testing.T) {
@@ -51,50 +59,88 @@ func TestControllerFixtureEndToEndUsesRealBackend(t *testing.T) {
 	require.NoError(t, err)
 	port, err := FreeLoopbackPort()
 	require.NoError(t, err)
+	ctx := t.Context()
+	// UTC 03:59:58 对应上海 11:59:58。只推进这个控制器的版本时钟。
+	before := time.Date(2026, 8, 14, 3, 59, 58, 0, time.UTC)
+	now := before
 	controller := Controller{
 		ProjectDir:  projectDir,
 		ProfileHome: t.TempDir(),
 		Port:        port,
 		Timeout:     30 * time.Second,
+		fixtureNow:  func() time.Time { return now },
 	}
-	fixture, err := EnsureFixture(controller.ProfileHome)
-	require.NoError(t, err)
-	baselineHash, err := SHA256File(fixture.DatabasePath)
-	require.NoError(t, err)
+	baseline := func(at time.Time) Fixture {
+		t.Helper()
+		fixture, err := ensureFixtureScenarioAt(controller.ProfileHome, DefaultFixtureScenario, at)
+		require.NoError(t, err)
+		hash, err := SHA256File(fixture.DatabasePath)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			after, err := SHA256File(fixture.DatabasePath)
+			require.NoError(t, err)
+			require.Equal(t, hash, after)
+		})
+		return fixture
+	}
+	// 准备完上个小时的基线后才首次选择场景。
+	previousFixture := baseline(before.Add(-time.Hour))
+	firstFixture := baseline(before)
 	t.Cleanup(func() {
 		if state, readErr := controller.readState(); readErr == nil {
 			_ = controller.stop(state)
 		}
 	})
 
-	first, err := controller.UseFixture(context.Background())
-	require.NoError(t, err)
-	require.True(t, first.Managed)
-	require.True(t, first.Ready)
-	require.Equal(t, "fixture", first.Profile)
-	require.Equal(t, fixture.Version, first.FixtureVersion)
-	require.Equal(t, DefaultFixtureScenario, first.FixtureScenario)
-	require.Equal(t, fixture.AnchorAt.Format(time.RFC3339), first.FixtureAnchorAt)
+	selectFixture := func(fixture Fixture, anchor string) RuntimeState {
+		t.Helper()
+		status, err := controller.UseFixture(ctx)
+		require.NoError(t, err)
+		require.True(t, status.Managed)
+		require.True(t, status.Ready)
+		require.Equal(t, "fixture", status.Profile)
+		require.Equal(t, fixture.Version, status.FixtureVersion)
+		require.Equal(t, DefaultFixtureScenario, status.FixtureScenario)
+		require.Equal(t, anchor, status.FixtureAnchorAt)
+		state, err := controller.readState()
+		require.NoError(t, err)
+		require.Equal(t, status.InstanceID, state.InstanceID)
+		require.Equal(t, fixture.ManifestPath, state.ManifestPath)
+		require.NotEqual(t, fixture.DatabasePath, state.DatabasePath)
+		require.FileExists(t, state.DatabasePath)
+		require.Contains(t, getPodcastListBody(t, port), "Fixture：深度科技")
+		return state
+	}
 
-	response, err := http.Get("http://127.0.0.1:" + portString(port) + "/api/v1/podcasts?page=1&page_size=10")
-	require.NoError(t, err)
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, response.StatusCode, string(body))
-	require.Contains(t, string(body), "Fixture：深度科技")
+	const morning = "2026-08-14T11:00:00+08:00"
+	first := selectFixture(firstFixture, morning)
+	require.NotEqual(t, previousFixture.Version, first.FixtureVersion)
+	now = before.Add(time.Second)
+	reused := selectFixture(firstFixture, morning)
+	require.Equal(t, first.InstanceID, reused.InstanceID)
+	require.Equal(t, first.PID, reused.PID)
+	require.Equal(t, first.DatabasePath, reused.DatabasePath)
 
-	second, err := controller.UseFixture(context.Background())
+	now = before.Add(3 * time.Second)
+	nextFixture := baseline(now)
+	require.NotEqual(t, firstFixture.Version, nextFixture.Version)
+	next := selectFixture(nextFixture, "2026-08-14T12:00:00+08:00")
+	require.NotEqual(t, first.InstanceID, next.InstanceID)
+	require.NoFileExists(t, first.DatabasePath)
+	require.NoFileExists(t, first.CommandPath)
+	running, err := processExists(first.PID)
 	require.NoError(t, err)
-	require.Equal(t, first.InstanceID, second.InstanceID, "repeat use fixture should keep the ready process")
+	require.False(t, running)
 
-	status, err := controller.Status(context.Background())
+	// 状态文件仍指向同版本的旧进程，但该进程已退出。
+	require.NoError(t, controller.stop(next))
+	restarted := selectFixture(nextFixture, "2026-08-14T12:00:00+08:00")
+	require.NotEqual(t, next.InstanceID, restarted.InstanceID)
+	require.NoFileExists(t, next.DatabasePath)
+	status, err := controller.Status(ctx)
 	require.NoError(t, err)
 	require.True(t, status.Ready)
-	require.Equal(t, first.InstanceID, status.InstanceID)
-	afterHash, err := SHA256File(fixture.DatabasePath)
-	require.NoError(t, err)
-	require.Equal(t, baselineHash, afterHash)
+	require.Equal(t, restarted.InstanceID, status.InstanceID)
 }
 
 func TestDataProfileWrapperExitLeavesManagedBackendReady(t *testing.T) {
@@ -464,7 +510,7 @@ func TestControllerStopWaitsForForcedProcessExit(t *testing.T) {
 	commandPath := filepath.Join(binDir, "magicpodcast-api-forced-stop")
 	testExecutable, err := os.Executable()
 	require.NoError(t, err)
-	require.NoError(t, copyRegularFile(testExecutable, commandPath, 0o700))
+	require.NoError(t, linkTestExecutable(testExecutable, commandPath))
 
 	marker := filepath.Join(t.TempDir(), "ready")
 	command := exec.Command(commandPath, "-test.run=^TestProfileStopHelperProcess$")
@@ -553,7 +599,8 @@ func TestControllerReplacesPriorSchemaProfileState(t *testing.T) {
 	projectDir, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	require.NoError(t, err)
 	home := t.TempDir()
-	fixture, err := EnsureFixture(home)
+	now := time.Date(2026, 8, 14, 3, 59, 58, 0, time.UTC)
+	fixture, err := ensureFixtureScenarioAt(home, DefaultFixtureScenario, now)
 	require.NoError(t, err)
 	port, err := FreeLoopbackPort()
 	require.NoError(t, err)
@@ -562,6 +609,7 @@ func TestControllerReplacesPriorSchemaProfileState(t *testing.T) {
 		ProfileHome: home,
 		Port:        port,
 		Timeout:     30 * time.Second,
+		fixtureNow:  func() time.Time { return now },
 	})
 	t.Cleanup(func() {
 		if state, readErr := controller.readState(); readErr == nil {
@@ -596,6 +644,7 @@ func TestControllerReplacesPriorSchemaProfileState(t *testing.T) {
 	status, err := controller.UseFixture(context.Background())
 	require.NoError(t, err)
 	require.True(t, status.Ready)
+	require.Equal(t, fixture.Version, status.FixtureVersion)
 	require.Equal(t, database.CurrentSchemaVersion, status.SchemaVersion)
 	require.NoFileExists(t, workPath)
 	require.NoFileExists(t, commandPath)

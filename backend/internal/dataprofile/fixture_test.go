@@ -203,13 +203,16 @@ func fixtureSemanticFingerprint(t *testing.T, path string) []string {
 
 func TestEnsureFixturePreservesCorruptExistingFixture(t *testing.T) {
 	root := t.TempDir()
-	fixtureDir := filepath.Join(root, "fixtures", CurrentFixtureVersion())
+	now := time.Now()
+	version, err := fixtureVersion(DefaultFixtureScenario, fixtureAnchor(now))
+	require.NoError(t, err)
+	fixtureDir := filepath.Join(root, "fixtures", version)
 	require.NoError(t, os.MkdirAll(fixtureDir, 0o700))
 	databasePath := filepath.Join(fixtureDir, "magicpodcast.db")
 	original := []byte("not sqlite")
 	require.NoError(t, os.WriteFile(databasePath, original, 0o600))
 
-	_, err := EnsureFixture(root)
+	_, err = ensureFixtureScenarioAt(root, DefaultFixtureScenario, now)
 	require.ErrorContains(t, err, "existing fixture is invalid and was preserved")
 	after, readErr := os.ReadFile(databasePath)
 	require.NoError(t, readErr)

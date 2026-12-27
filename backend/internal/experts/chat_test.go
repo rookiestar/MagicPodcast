@@ -101,14 +101,14 @@ func TestChatIsolationAndGrounding(t *testing.T) {
 
 func TestChatEvidenceTimeScopeAndComparisons(t *testing.T) {
 	f := newChatFixture(t)
-	require.NoError(t, f.db.Model(&models.Episode{}).Where("id=?", 2).Update("published_date", time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)).Error)
+	require.NoError(t, f.db.Model(&models.Episode{}).Where("id=?", 2).Update("published_date", time.Date(2021, 1, 1, 0, 0, 0, 0, time.Local)).Error)
 	f.seedEpisode(t, 5, "artifact-1", personView(4, "李四", personidentity.StatusConfirmed, 1, 0))
 	f.setSpeech(5, 4, fact(5, 5000, "但现在可以适当扩招。"))
 	bindChatSpeech(f.testEnv, 5, 4)
 	// Crossed (episode,person) records are not part of either linked pair.
 	f.setSpeech(2, 4, fact(6, 6000, "交叉错误一"))
 	f.setSpeech(5, 3, fact(7, 7000, "交叉错误二"))
-	require.NoError(t, f.db.Model(&models.Episode{}).Where("id=?", 5).Update("published_date", time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)).Error)
+	require.NoError(t, f.db.Model(&models.Episode{}).Where("id=?", 5).Update("published_date", time.Date(2024, 1, 1, 0, 0, 0, 0, time.Local)).Error)
 	_, err := f.svc.AddAppearances(t.Context(), f.id, []AppearanceSeed{{EpisodeID: 5, PersonID: 4}})
 	require.NoError(t, err)
 	sources, err := f.svc.ChatSources(t.Context(), f.id, "扩招", "", 0, time.Time{})
@@ -447,7 +447,7 @@ func TestChatCompletingModelDoesNotInterruptPendingEvidenceRead(t *testing.T) {
 
 func TestChatFollowUpCutoffAndMultipleYears(t *testing.T) {
 	f := newChatFixture(t)
-	require.NoError(t, f.db.Model(&models.Episode{}).Where("id=?", 2).Update("published_date", time.Date(2023, 5, 1, 0, 0, 0, 0, time.UTC)).Error)
+	require.NoError(t, f.db.Model(&models.Episode{}).Where("id=?", 2).Update("published_date", time.Date(2023, 5, 1, 0, 0, 0, 0, time.Local)).Error)
 	w := f.do(t, ChatRequest{Action: "ask", Question: "截至2022年底，他怎么看扩招？"})
 	require.Empty(t, w.Threads[0].Turns[0].Sources)
 	w = f.do(t, ChatRequest{Action: "ask", ThreadID: w.ActiveThread, Question: "那他当时为什么这么说？"})
@@ -507,17 +507,44 @@ func TestChatReopensLastConversationWithoutCrossingExperts(t *testing.T) {
 
 func TestChatTimeRangeIgnoresDatesInSelection(t *testing.T) {
 	f := newChatFixture(t)
-	require.NoError(t, f.db.Model(&models.Episode{}).Where("id=?", 2).Update("published_date", time.Date(2023, 5, 1, 0, 0, 0, 0, time.UTC)).Error)
-	for q, want := range map[string]int{
-		"从2023年以来，他怎么看待扩招？":         2,
-		"2023年以后，他怎么看待扩招？":          0,
-		"2023年4月底前的说法":              0,
-		"截至2023年5月1日，他怎么看待扩招？":      2,
-		"为什么？\n本集选段（仅作问题背景） 在2020年": 2,
+	may := time.Date(2023, 5, 1, 0, 0, 0, 0, time.Local)
+	january := time.Date(2024, 1, 1, 0, 0, 0, 0, time.Local)
+	// 同一绝对时刻在洛杉矶是 4 月 30 日，在上海是 5 月 1 日。
+	instant := time.Date(2023, 5, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		published time.Time
+		question  string
+		included  bool
+	}{
+		{may, "从2023年以来，他怎么看待扩招？", true},
+		{may, "2023年以后，他怎么看待扩招？", false},
+		{may.Add(-time.Second), "截至2023年4月底的说法", true},
+		{may, "2023年4月底前的说法", false},
+		{may, "从2023年5月1日以来，他怎么看待扩招？", true},
+		{may.Add(-time.Second), "从2023年5月1日以来，他怎么看待扩招？", false},
+		{may.AddDate(0, 0, 1).Add(-time.Second), "截至2023年5月1日，他怎么看待扩招？", true},
+		{may.AddDate(0, 0, 1), "截至2023年5月1日，他怎么看待扩招？", false},
+		{january.Add(-time.Second), "截至2023年，他怎么看待扩招？", true},
+		{january, "截至2023年，他怎么看待扩招？", false},
+		{instant, "截至2023年4月，他怎么看待扩招？", instant.Local().Month() == time.April},
+		{may, "为什么？\n本集选段（仅作问题背景） 在2020年", true},
 	} {
-		got, err := f.svc.PersonaSources(t.Context(), f.id, q, 2)
-		require.NoError(t, err)
-		require.Len(t, got, want, q)
+		require.NoError(t, f.db.Model(&models.Episode{}).Where("id=?", 2).Update("published_date", tc.published).Error)
+		for _, scope := range []uint{0, 2} {
+			got, err := f.svc.PersonaSources(t.Context(), f.id, tc.question, scope)
+			require.NoError(t, err)
+			if !tc.included {
+				require.Empty(t, got, tc.question)
+				continue
+			}
+			require.Len(t, got, 2, tc.question)
+			for _, src := range got {
+				require.Equal(t, uint(2), src.EpisodeID)
+				require.Equal(t, uint(3), src.PersonID)
+				require.Equal(t, tc.published.Format(time.RFC3339), src.PublishedAt)
+			}
+			require.ElementsMatch(t, []string{"我认为验证需求之前不要急着扩招。", "很多公司把工程效率误解为人数问题。"}, []string{got[0].Quote, got[1].Quote})
+		}
 	}
 }
 
