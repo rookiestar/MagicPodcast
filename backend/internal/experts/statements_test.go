@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -330,4 +331,71 @@ func TestExpertDoesNotAdoptAnotherSpeakersBudgetClaim(t *testing.T) {
 		require.Contains(t, answer, "小陈认为应该追加预算，我没有这个主张。")
 		require.Len(t, refs, 1)
 	}
+}
+
+type withdrawDuringExtraction struct {
+	t   *testing.T
+	svc *Service
+	old models.ExpertStatement
+}
+
+func (w withdrawDuringExtraction) Extract(ctx context.Context, _ ExtractInput) (ExtractOutput, error) {
+	_, err := w.svc.WithdrawStatement(ctx, w.old.ExpertID, w.old.ID, "撤回错误归纳")
+	require.NoError(w.t, err)
+	out := statementOutput("招聘", "验证需求之前不要急着扩招。", "我认为验证需求之前不要急着扩招", []int{4})
+	other := statementOutput("扩张节奏", "先测试渠道。", "先测试渠道。", []int{4})
+	out.Statements = append(out.Statements, other.Statements...)
+	return out, nil
+}
+
+func TestWithdrawalDuringExtractionPreservesIndependentClaim(t *testing.T) {
+	env, ext := extractTestEnv(t)
+	id := prepareExtractedExpert(t, env, ext)
+	var old models.ExpertStatement
+	require.NoError(t, env.svc.db.First(&old).Error)
+	env.setSpeech(2, 3, fact(4, 40_000, "我认为验证需求之前不要急着扩招。先测试渠道。"))
+	bindChatSpeech(env, 2, 3)
+	env.svc.WithStatementExtractor(withdrawDuringExtraction{t, env.svc, old})
+	after, err := env.svc.RebuildStatements(t.Context(), id)
+	require.NoError(t, err)
+	require.Len(t, after.Topics, 1)
+	require.Len(t, after.Topics[0].Statements, 1)
+	require.Equal(t, "先测试渠道。", after.Topics[0].Statements[0].Quote)
+	sources, err := env.svc.ChatSources(t.Context(), id, "测试渠道", "", 2, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	require.Equal(t, "先测试渠道。", sources[0].Quote)
+	// A historical withdrawal that lost its orders is still recoverable
+	// from the literal quote after a transcript version change.
+	require.NoError(t, env.svc.db.Model(&old).Updates(map[string]any{"source_version": "v0", "fragment_orders": "[]"}).Error)
+	sources, err = env.svc.ChatSources(t.Context(), id, "测试渠道", "", 2, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	require.Equal(t, "先测试渠道。", sources[0].Quote)
+}
+
+func TestWithdrawalScopeAndLegacyLocation(t *testing.T) {
+	old := models.ExpertStatement{ExpertID: 1, EpisodeID: 2, PersonID: 3, SourceVersion: "v1", FragmentOrders: "[4]", Statement: "不宜扩招。", Quote: "验证需求之前不要急着扩招。"}
+	removed := []models.ExpertStatement{old}
+	for _, quote := range []string{old.Quote, "我认为验证需求之前不要急着扩招。", "验证需求之前不要急着扩招", "验证需求之前，不要急着扩招！"} {
+		next := old
+		next.Quote = quote
+		next.Statement = "别急于增加人手。"
+		require.True(t, withdrawnClaim(removed, next), quote)
+	}
+	next := old
+	next.FragmentOrders = "[5]"
+	require.False(t, withdrawnClaim(removed, next))
+	next = old
+	next.PersonID++
+	require.False(t, withdrawnClaim(removed, next))
+	next = old
+	next.Quote = "现在需要扩招。"
+	next.Statement = "现在需要扩招。"
+	require.False(t, withdrawnClaim(removed, next))
+	next = old
+	next.FragmentOrders = "[]"
+	next.SourceVersion = "v2"
+	next.Quote = "验证需求之前不要急着扩招"
+	require.True(t, withdrawnClaim(removed, next))
 }

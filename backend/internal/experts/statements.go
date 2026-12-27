@@ -522,25 +522,21 @@ func withdrawnClaim(removed []models.ExpertStatement, incoming models.ExpertStat
 		if old.ExpertID != incoming.ExpertID || old.EpisodeID != incoming.EpisodeID || old.PersonID != incoming.PersonID {
 			continue
 		}
-		left, right := strings.TrimSpace(old.Quote), strings.TrimSpace(incoming.Quote)
+		left, right := originalText(old.Quote), originalText(incoming.Quote)
 		if left == "" || right == "" {
 			continue
 		}
-		sameClaim := strings.TrimSpace(old.Statement) == strings.TrimSpace(incoming.Statement)
-		if left == right || sameClaim && (strings.Contains(left, right) || strings.Contains(right, left)) {
-			return true
-		}
-		if old.SourceVersion != incoming.SourceVersion || old.Topic != incoming.Topic || old.Kind != incoming.Kind {
-			continue
-		}
 		var oldOrders, nextOrders []int
-		if json.Unmarshal([]byte(old.FragmentOrders), &oldOrders) != nil || json.Unmarshal([]byte(incoming.FragmentOrders), &nextOrders) != nil {
+		if old.SourceVersion != "" && old.SourceVersion == incoming.SourceVersion &&
+			json.Unmarshal([]byte(old.FragmentOrders), &oldOrders) == nil && len(oldOrders) > 0 &&
+			json.Unmarshal([]byte(incoming.FragmentOrders), &nextOrders) == nil && len(nextOrders) > 0 &&
+			!slices.ContainsFunc(oldOrders, func(id int) bool { return slices.Contains(nextOrders, id) }) {
 			continue
 		}
-		if !slices.ContainsFunc(oldOrders, func(id int) bool { return slices.Contains(nextOrders, id) }) {
-			continue
-		}
-		if sameClaim || strings.Contains(left, right) || strings.Contains(right, left) {
+		// Topic labels can change between runs. Compare the anchored
+		// excerpts, including historical rows without a reliable position.
+		claim := originalText(old.Statement)
+		if strings.Contains(left, right) || strings.Contains(right, left) || (claim != "" && claim == originalText(incoming.Statement)) {
 			return true
 		}
 	}
