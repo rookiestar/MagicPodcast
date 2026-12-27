@@ -1,11 +1,11 @@
 import { IconDeviceMobile, IconExternalLink } from "@tabler/icons-react";
 import {
   originalEpisodeAccessText,
+  originalEpisodeWebLabel,
   type OriginalEpisodeAccess,
 } from "@/lib/originalEpisodeOpen";
 
 const actionClass = "editorial-quiet-action editorial-quiet-action--icon";
-const webLabel = "原节目网页";
 const appLabel = "在小宇宙 App 中打开";
 
 interface OriginalEpisodeActionsProps {
@@ -25,6 +25,7 @@ export function OriginalEpisodeActions({
     );
   }
 
+  const webLabel = originalEpisodeWebLabel(access);
   return (
     <div
       className="original-episode-actions"

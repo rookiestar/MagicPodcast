@@ -1259,7 +1259,7 @@ describe("WorkflowReportWorkbench", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /物理AI单集/ }));
-    const web = screen.getByRole("link", { name: "原节目网页" });
+    const web = screen.getByRole("link", { name: "在小宇宙打开" });
     const app = screen.getByRole("link", { name: "在小宇宙 App 中打开" });
     expect(web).toHaveAttribute(
       "href",

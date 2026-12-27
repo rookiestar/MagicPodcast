@@ -33,6 +33,12 @@
 4. 普通 API 启动不得承担结构迁移；迁移失败时禁止启动服务。
 5. 不确定用途的命令不直接删除，也不自动执行，统一放入 `docs/HUMAN_REVIEW_QUEUE.md`。
 
+## 原节目链接的历史预览与撤销（#858）
+
+在 `backend/` 下对隔离快照运行 `go run ./cmd/maint/backfill_original_links --db "$SNAPSHOT" --plan "$PLAN"`。首次使用新的清单路径。预览只读数据库，会查询公开目录并将进度写入清单。中断后沿用同一快照和清单继续。已完成清单不会重新联网，刷新候选要另选文件。未指定 `--plan` 时仍走原有的订阅源解析流程。
+
+核对清单中的原值、归属、候选、证据与缺口，保存输出的 SHA256。分批操作沿用 `--db`、`--plan` 和 `--reviewed-sha256`，以 `--show` 限定单档播客。写入用 `--operation write`，撤销用 `--operation undo`，两者均须 `--apply`、命令帮助列出的确认串和独立备份。用 `--operation audit` 只读对账。清单旁的 `.changes.db` 记录实际变更，绑定数据库路径及清单摘要。演练和正式执行分开存放，不能共用变更记录。保留每批输出和备份，异常时暂停后续批次。生产发布与真实数据回补分别按 #867 核实授权。
+
 ## PodcastIndex 数据集安全流程
 
 从仓库根目录执行 `go run ./backend/cmd/podcastindex_dataset ...`，或从 `backend/` 目录执行 `go run ./cmd/podcastindex_dataset ...`。完整顺序是：

@@ -276,7 +276,7 @@ describe("EpisodeCard", () => {
       const card = screen.getByRole("link", { name: title }).closest(".podcast-episode-card");
       expect(card).toBeInstanceOf(HTMLElement);
       const actions = within(card as HTMLElement).getByRole("group", { name: "打开原节目" });
-      expect(within(actions).getByRole("link", { name: "原节目网页" })).toHaveAttribute(
+      expect(within(actions).getByRole("link", { name: "在小宇宙打开" })).toHaveAttribute(
         "href",
         `https://www.xiaoyuzhoufm.com/episode/${id}?utm_source=rss`,
       );

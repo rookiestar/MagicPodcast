@@ -4,6 +4,7 @@ import {
   ORIGINAL_EPISODE_MISSING_TEXT,
   ORIGINAL_EPISODE_REJECTED_TEXT,
   originalEpisodeAccessText,
+  originalEpisodeWebLabel,
   planOriginalEpisodeAccess,
 } from "../originalEpisodeOpen";
 
@@ -12,9 +13,14 @@ const XYZ_ID = "6a8cf80a1352af56ff3b7e2d";
 describe("Xiaoyuzhou app access", () => {
   it.each([
     `https://www.xiaoyuzhoufm.com/episode/${XYZ_ID}?utm_source=rss`,
+    `https://xiaoyuzhoufm.com/episode/${XYZ_ID}`,
+    `https://www.xiaoyuzhoufm.com./episode/${XYZ_ID}`,
     `https://web.xiaoyuzhoufm.com/episode/${XYZ_ID}/`,
   ])("preserves the web destination and derives the app link from %s", (openUrl) => {
-    expect(planOriginalEpisodeAccess(openUrl)).toEqual({
+    const access = planOriginalEpisodeAccess(openUrl);
+    if (access.state !== "openable") throw new Error(openUrl);
+    expect(originalEpisodeWebLabel(access)).toBe("在小宇宙打开");
+    expect(access).toEqual({
       state: "openable",
       openUrl,
       appUrl: `cosmos://page.cos/episode/${XYZ_ID}`,
@@ -80,6 +86,8 @@ describe("planOriginalEpisodeAccess", () => {
 
   it("rejects incomplete schemes, dangerous protocols, and parse failures", () => {
     for (const value of [
+      "https:example.com",
+      "https:///example.org",
       "https://",
       "http://",
       "javascript:alert(1)",

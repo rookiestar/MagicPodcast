@@ -1196,7 +1196,7 @@ describe("DiscoveryDesk", () => {
     ]} />);
 
     openPreview(11);
-    const web = screen.getByRole("link", { name: "原节目网页" });
+    const web = screen.getByRole("link", { name: "在小宇宙打开" });
     expect(web).toHaveAttribute("href", openUrl);
     expect(screen.getByRole("link", { name: "在小宇宙 App 中打开" })).toHaveAttribute(
       "href",
@@ -1219,7 +1219,7 @@ describe("DiscoveryDesk", () => {
     openPreview(11);
     fireEvent.click(screen.getByRole("button", { name: "编辑标签与备注" }));
 
-    expect(screen.getByRole("link", { name: "原节目网页" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "在小宇宙打开" })).toBeVisible();
     expect(screen.getByRole("link", { name: "在小宇宙 App 中打开" })).toBeVisible();
     const showNotes = screen.getByRole("region", { name: "Show Notes" });
     const editor = screen.getByRole("complementary", {

@@ -422,10 +422,16 @@ func SetupRouter(options ...Option) *gin.Engine {
 		}
 
 		// Sync 路由
-		syncHandler, err := handlers.NewSyncHandler()
+		// 手动、定时及历史同步共用同档写入保护与补链队列。
+		db := database.GetDB()
+		syncService, err := syncsvc.NewService(db, workflowPodcastIndexPath(cfg))
 		if err != nil {
 			panic(err) // 同步服务初始化失败，无法继续
 		}
+		if os.Getenv("MAGICPODCAST_DISABLE_SCHEDULER") != "1" {
+			syncService.StartOriginalLinkWorker()
+		}
+		syncHandler := handlers.NewSyncHandler(db, syncService)
 		sync := v1.Group("/sync")
 		{
 			sync.POST("/import/preview", middleware.RequestBodyLimit(middleware.DefaultUploadRequestLimitBytes), syncHandler.PreviewOPMLImport)        // 导入预览（只读，不写库）
@@ -454,17 +460,9 @@ func SetupRouter(options ...Option) *gin.Engine {
 
 		// Workflow 路由
 		// 创建workflow执行器
-		db := database.GetDB()
 		handlers.RegisterGrantAdmin(v1, db, dependencies.trial)
 		handlers.RegisterPlaybackAdmin(v1, processingService, false)
 		v1.GET("/admin/grant/local-port", handlers.LocalPortHandler(dependencies.localAdminPort))
-		syncService, err := syncsvc.NewService(db, workflowPodcastIndexPath(cfg))
-		if err != nil {
-			// sync service初始化失败不影响workflow handler创建
-			// workflow trigger会返回错误
-			syncService = nil
-		}
-
 		// 创建邮件通知器
 		var emailNotifier *notifier.EmailNotifier
 		if cfg.Email.Enabled {

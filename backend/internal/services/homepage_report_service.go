@@ -264,7 +264,7 @@ func (s *HomepageReportService) listPublished(from, to time.Time, limit int, vie
 				candidateIDs = append(candidateIDs, item.EpisodeID)
 			}
 		}
-		liveIDs, err := s.liveEpisodeIDSet(candidateIDs)
+		liveLinks, err := s.liveEpisodeLinks(candidateIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -272,7 +272,7 @@ func (s *HomepageReportService) listPublished(from, to time.Time, limit int, vie
 		for _, row := range rows {
 			row.Report.ReportType = resolveHomepageReportType(row.Report, row.WorkflowSchedule)
 			directoryOnly := view == homepageReportDirectory || (view == homepageReportInitial && len(out) > 0)
-			report := s.toHomepageReportFiltered(row.Report, row.WorkflowID, row.JobEndTime, view == homepageReportHistory || directoryOnly, liveIDs)
+			report := s.toHomepageReportFiltered(row.Report, row.WorkflowID, row.JobEndTime, view == homepageReportHistory || directoryOnly, liveLinks)
 			if report == nil {
 				continue
 			}
@@ -314,8 +314,8 @@ func resolveHomepageReportType(report models.Report, schedule string) string {
 	return string(models.HomepageReportTypeCustom)
 }
 
-func (s *HomepageReportService) liveEpisodeIDSet(ids []uint) (map[uint]struct{}, error) {
-	result := make(map[uint]struct{})
+func (s *HomepageReportService) liveEpisodeLinks(ids []uint) (map[uint]string, error) {
+	result := make(map[uint]string)
 	if len(ids) == 0 {
 		return result, nil
 	}
@@ -336,14 +336,17 @@ func (s *HomepageReportService) liveEpisodeIDSet(ids []uint) (map[uint]struct{},
 		return result, nil
 	}
 	// GORM soft-delete scope excludes deleted_at IS NOT NULL automatically.
-	var existing []uint
+	var existing []struct {
+		ID   uint
+		Link string
+	}
 	if err := s.db.Model(&models.Episode{}).
 		Where("id IN ?", database.IDList(unique)).
-		Pluck("id", &existing).Error; err != nil {
+		Select("id", "link").Find(&existing).Error; err != nil {
 		return nil, err
 	}
-	for _, id := range existing {
-		result[id] = struct{}{}
+	for _, row := range existing {
+		result[row.ID] = row.Link
 	}
 	return result, nil
 }
@@ -354,11 +357,11 @@ func (s *HomepageReportService) toHomepageReport(
 	jobEndTime *time.Time,
 	metadataOnly bool,
 ) *HomepageReport {
-	ids, err := s.liveEpisodeIDSet(collectStructuredIDs(report.StructuredEpisodes))
+	liveLinks, err := s.liveEpisodeLinks(collectStructuredIDs(report.StructuredEpisodes))
 	if err != nil {
 		return nil
 	}
-	return s.toHomepageReportFiltered(report, workflowID, jobEndTime, metadataOnly, ids)
+	return s.toHomepageReportFiltered(report, workflowID, jobEndTime, metadataOnly, liveLinks)
 }
 
 func collectStructuredIDs(list models.ReportEpisodeList) []uint {
@@ -374,7 +377,7 @@ func (s *HomepageReportService) toHomepageReportFiltered(
 	workflowID uint,
 	jobEndTime *time.Time,
 	metadataOnly bool,
-	liveIDs map[uint]struct{},
+	liveLinks map[uint]string,
 ) *HomepageReport {
 	valid := report.StructuredEpisodes.ValidEpisodes()
 	if len(valid) == 0 {
@@ -397,9 +400,14 @@ func (s *HomepageReportService) toHomepageReportFiltered(
 	}
 	episodes := make([]HomepageReportEpisode, 0, len(valid))
 	for _, item := range valid {
-		if _, ok := liveIDs[item.EpisodeID]; !ok {
+		currentLink, ok := liveLinks[item.EpisodeID]
+		if !ok {
 			// Missing or soft-deleted library episodes never surface on homepage (#93).
 			continue
+		}
+		link := item.Link
+		if strings.TrimSpace(link) == "" {
+			link = currentLink
 		}
 		order := item.Order
 		if order <= 0 {
@@ -427,7 +435,7 @@ func (s *HomepageReportService) toHomepageReportFiltered(
 			ImageURL:        item.ImageURL,
 			// Preserve rejected non-empty candidates for the shared frontend
 			// planner; this API value is data, never a server-approved action.
-			Link:           item.Link,
+			Link:           link,
 			Recommendation: recommendation,
 			Context:        contextText,
 			// Do not re-export legacy excerpt as recommendation; omit unless empty context needs alias.

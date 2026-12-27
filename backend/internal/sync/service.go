@@ -30,6 +30,7 @@ var DefaultImportConfig = ImportConfig{
 
 // Service 同步服务
 type Service struct {
+	links             *linkWorker
 	importWriteMu     sync.Mutex // serialize identity checks and writes, not network fetches
 	db                *gorm.DB
 	opmlParser        *opml.Parser
@@ -323,6 +324,10 @@ func (s *Service) Close() error {
 	}
 	s.alternativePrewarmMu.Unlock()
 	s.alternativePrewarmWG.Wait()
+	if s.links != nil {
+		s.links.cancel()
+		<-s.links.done
+	}
 	if s.podcastIndexQuery != nil {
 		return s.podcastIndexQuery.Close()
 	}
