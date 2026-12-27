@@ -14,6 +14,7 @@ interface DiscoveryMetadataEditorProps {
   episodeId: number;
   podcastId: number;
   onClose: () => void;
+  confirmDiscard: () => boolean;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
@@ -26,6 +27,7 @@ export default function DiscoveryMetadataEditor({
   episodeId,
   podcastId,
   onClose,
+  confirmDiscard,
   onDirtyChange,
 }: DiscoveryMetadataEditorProps) {
   const [target, setTarget] =
@@ -67,7 +69,9 @@ export default function DiscoveryMetadataEditor({
               aria-selected={target === item}
               aria-controls="discovery-metadata-content"
               disabled={isBusy}
-              onClick={() => { if (item === target || !metadata.notesDirty || window.confirm("有未保存的修改，确定放弃？")) setTarget(item); }}
+              onClick={() => {
+                if (item !== target && (!metadata.notesDirty || confirmDiscard())) setTarget(item);
+              }}
             >
               {targetLabels[item]}
             </button>
@@ -110,6 +114,7 @@ export default function DiscoveryMetadataEditor({
               notes={metadata.notes}
               isEditingNotes={metadata.isEditingNotes}
               isSavingNotes={isBusy}
+              notesSaveError={metadata.saveError || (metadata.isError ? "无法刷新备注，草稿已保留。恢复连接后可再次保存。" : undefined)}
               textareaRows={5}
               editButtonClassName="podcast-management-link"
               saveButtonClassName="editorial-btn editorial-btn--primary"
@@ -121,11 +126,6 @@ export default function DiscoveryMetadataEditor({
               onSaveNotes={() => void metadata.handleNotesSave()}
               onCancelNotesEdit={metadata.cancelNotesEdit}
             />
-            {metadata.isError && (
-              <p className="discovery-metadata-state is-error" role="alert">
-                无法刷新备注，草稿已保留。恢复连接后可再次保存。
-              </p>
-            )}
           </>
         ) : null}
       </div>

@@ -108,6 +108,7 @@ function PodcastDetail({ podcastId }: { podcastId: number | null }) {
     isEditingNotes,
     setIsEditingNotes,
     isSavingNotes,
+    notesSaveError,
     isUpdatingTags,
     handleTagsChange,
     handleNotesSave,
@@ -171,6 +172,7 @@ function PodcastDetail({ podcastId }: { podcastId: number | null }) {
           notes={notes}
           isEditingNotes={isEditingNotes}
           isSavingNotes={isSavingNotes}
+          notesSaveError={notesSaveError}
           isUpdatingTags={isUpdatingTags}
           episodes={episodes}
           episodesLoading={episodesLoading}

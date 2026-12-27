@@ -152,6 +152,18 @@ func TestGapEvidenceAndConcurrentCorrection(t *testing.T) {
 	require.Equal(t, models.GapCovered, g.State)
 	ep := models.Episode{PodcastID: p.ID, Title: "same boundary", GUID: "episode", PublishedDate: g.Until}
 	require.NoError(t, db.Create(&ep).Error)
+
+	// Legacy registration has no recorded filter. The date alone is not a claim.
+	require.Nil(t, g.Selection)
+	require.NoError(t, EvaluateGap(db, &g, now))
+	require.Equal(t, models.GapManual, g.State)
+	require.Equal(t, 1, g.Pending)
+	require.False(t, GapComplete(g))
+
+	// Report creation records even an unrestricted selection in the same transaction.
+	require.NoError(t, db.Model(&g).Update("selection", models.RulesConfig{}).Error)
+	require.NoError(t, db.First(&g).Error)
+	require.Equal(t, &models.RulesConfig{}, g.Selection)
 	require.NoError(t, EvaluateGap(db, &g, now))
 	require.Equal(t, models.GapAwaitReport, g.State)
 	require.Equal(t, 1, g.Pending)
@@ -235,6 +247,16 @@ func TestGapAppliesOriginalSelectionBeforePerShowLimit(t *testing.T) {
 	require.NoError(t, EvaluateGap(db, &saved, now))
 	require.Equal(t, 3, saved.Pending)
 	require.False(t, GapComplete(saved))
+	require.Equal(t, models.GapManual, saved.State)
+	require.Contains(t, saved.Evidence, "缺少原筛选条件")
+	require.Contains(t, saved.Evidence, "3 集")
+	require.NotContains(t, saved.Evidence, "等待正式收录")
+
+	// An explicitly empty snapshot is proof that the original run had no filter.
+	saved.Selection = &models.RulesConfig{}
+	require.NoError(t, EvaluateGap(db, &saved, now))
+	require.Equal(t, models.GapAwaitReport, saved.State)
+	require.Equal(t, 3, saved.Pending)
 }
 
 func TestPerformanceHistoryAndRecovery(t *testing.T) {

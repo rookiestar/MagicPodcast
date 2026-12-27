@@ -83,9 +83,9 @@ func TestSearchScale802(t *testing.T) {
 
 func TestSearchFastRankingMatchesFullNormalization(t *testing.T) {
 	cfg := defaultSearchConfig()
-	for _, query := range []string{"AI科技", "科技", "AI 科技", "2026话题", "AI科技科技", "AI人工智能"} {
+	for _, query := range []string{"AI科技", "科技", "AI 科技", "AI\t科技", "Ai　科技", "AI  科技", "AI科技 科技", "2026话题", "AI科技科技", "AI人工智能"} {
 		for _, title := range []string{"科技", "AI 科技", "AI科技 访谈", "访谈"} {
-			for _, notes := range []string{"", "科技科技", "AI 科技", "AI\t科技 aI科技", "科技AI科技科技", "2AI  科技", "ai人工智能", "2026 话题", "Aİ科技", "AI科技 AI   科技"} {
+			for _, notes := range []string{"", "科技科技", "AI 科技", "AI\t科技 aI科技", "科技AI科技科技", "2AI  科技", "ai人工智能", "2026 话题", "Aİ科技", "AI科技 AI   科技", "AI　科技ai科技", "aI  科技", "AI\n科技", "Aİ 科技"} {
 				raw := calculateEpisodeRelevanceRaw(normalizeSearchText(title), normalizeSearchText(notes), normalizeSearchText(query), cfg)
 				want := searchTitlePriority(title, query, raw, strings.Contains(strings.ToLower(notes), strings.ToLower(query)))
 				require.Equal(t, want, calculateEpisodeRelevance(title, notes, query, cfg), query, title, notes)

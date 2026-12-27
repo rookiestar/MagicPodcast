@@ -170,6 +170,37 @@ describe("usePodcastMetadataEditing", () => {
     expect(result.current.isEditingNotes).toBe(false);
   });
 
+  it("keeps the draft and its original value until the reader checks a conflict", async () => {
+    const mutateNotes = vi.fn();
+    updateNotes.mockRejectedValueOnce(new Error("已在其他窗口修改"));
+    const { result, rerender } = renderHook(
+      (swrNotes) => usePodcastMetadataEditing({
+        podcastId: 1,
+        tags: [],
+        swrNotes,
+        mutateTags: vi.fn(),
+        mutateNotes,
+      }),
+      { initialProps: "旧备注" },
+    );
+
+    act(() => {
+      result.current.setIsEditingNotes(true);
+      result.current.setNotes("本地草稿");
+    });
+    await act(async () => { await result.current.handleNotesSave(); });
+    rerender("新版本");
+    expect(result.current.notes).toBe("本地草稿");
+    expect(result.current.notesSaveError).toContain("已在其他窗口修改");
+    expect(updateNotes).toHaveBeenCalledWith(1, "本地草稿", "旧备注");
+    expect(mutateNotes).toHaveBeenCalledWith();
+    expect(showError).not.toHaveBeenCalled();
+
+    act(() => result.current.cancelNotesEdit());
+    expect(result.current.notesSaveError).toBe("");
+    expect(result.current.notes).toBe("新版本");
+  });
+
   it("prevents duplicate note saves while one save is running", async () => {
     const saveRun = deferred();
     updateNotes.mockReturnValue(saveRun.promise);

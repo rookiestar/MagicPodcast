@@ -17,6 +17,7 @@ interface PodcastDetailContentProps {
   onReloadNotes?: () => void;
   isEditingNotes: boolean;
   isSavingNotes?: boolean;
+  notesSaveError?: string;
   isUpdatingTags?: boolean;
   onQueueChange?: (episodeId: number, queue: Episode["queue_state"]) => void;
   episodes: Episode[];
@@ -63,6 +64,7 @@ export default function PodcastDetailContent({
   onReloadNotes,
   isEditingNotes,
   isSavingNotes,
+  notesSaveError,
   isUpdatingTags,
   onQueueChange,
   episodes,
@@ -94,6 +96,7 @@ export default function PodcastDetailContent({
           notes={notes}
           isEditingNotes={isEditingNotes}
           isSavingNotes={isSavingNotes}
+          notesSaveError={notesSaveError}
           isUpdatingTags={isUpdatingTags}
           onNotesChange={onNotesChange}
           onEditNotes={onEditNotes}

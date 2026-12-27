@@ -29,7 +29,8 @@ import {
   consumptionApi,
   getConsumptionErrorDetails,
 } from "@/lib/api/consumption";
-import { getErrorMessage } from "@/lib/errorMessage";
+import { getErrorMessage, getNoteSaveError } from "@/lib/errorMessage";
+import { useNoteDraftRef } from "@/hooks/useNoteDraftRef";
 import {
   originalEpisodeAccessText,
   planOriginalEpisodeAccess,
@@ -134,12 +135,12 @@ function EpisodeMetadata({
   const tagPicker = useMenuPopover(tagSearchRef);
   const { dismissMenu } = tagPicker;
   const [tagPickerAbove, setTagPickerAbove] = useState(false);
-  const editorRef = useRef<HTMLTextAreaElement>(null);
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const restoreEditFocus = useRef(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isEditingNotes, setIsEditingNotes] = useState(false);
   const [isSavingNotes, setIsSavingNotes] = useState(false);
+  const editorRef = useNoteDraftRef(isSavingNotes);
   const [isUpdatingTags, setIsUpdatingTags] = useState(false);
   const [isSubmittingTag, setIsSubmittingTag] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -157,7 +158,7 @@ function EpisodeMetadata({
       restoreEditFocus.current = false;
       editButtonRef.current?.focus({ preventScroll: true });
     }
-  }, [isEditingNotes]);
+  }, [isEditingNotes, editorRef]);
 
   useEffect(() => {
     if (!active) dismissMenu();
@@ -249,7 +250,7 @@ function EpisodeMetadata({
       finishEditing();
       onItemChange({ ...latestItem.current, notes });
     } catch (saveError) {
-      setError(`备注保存失败：${getErrorMessage(saveError)}`);
+      setError(`备注保存失败：${getNoteSaveError(saveError)}`);
     } finally {
       setIsSavingNotes(false);
     }

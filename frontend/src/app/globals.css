@@ -2880,6 +2880,14 @@
     line-height: 1.6;
   }
 
+  .podcast-notes-error {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+
+  .podcast-notes-error,
   .discovery-metadata-state.is-error {
     color: #9d2d20;
   }

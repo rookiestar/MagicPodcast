@@ -568,8 +568,19 @@ export default function DiscoveryDesk({
     selectedMetadataOnly,
   ]);
 
+  const confirmDiscard = useCallback(() => {
+    if (window.confirm("有未保存的修改，确定放弃？")) return true;
+    previewRef.current?.querySelector<HTMLTextAreaElement>("#discovery-metadata-editor textarea")?.focus({ preventScroll: true });
+    return false;
+  }, []);
+
+  const closeMetadataEditor = useCallback(() => {
+    if (!isMetadataEditorOpen || (metadataDirty && !confirmDiscard())) return;
+    setIsMetadataEditorOpen(false);
+  }, [confirmDiscard, isMetadataEditorOpen, metadataDirty]);
+
   const closePreview = useCallback(() => {
-    if (isMetadataEditorOpen && metadataDirty && !window.confirm("有未保存的修改，确定放弃？")) return;
+    if (isMetadataEditorOpen && metadataDirty && !confirmDiscard()) return;
     const episodeID = selectedEpisodeID;
     const parent = new URL(window.location.href);
     parent.searchParams.delete("episode");
@@ -580,7 +591,7 @@ export default function DiscoveryDesk({
         candidateLinkRefs.current.get(episodeID)?.focus();
       }
     });
-  }, [selectedEpisodeID, isMetadataEditorOpen, metadataDirty]);
+  }, [confirmDiscard, selectedEpisodeID, isMetadataEditorOpen, metadataDirty]);
 
   useEffect(() => {
     if (selectedEpisodeID === undefined) return;
@@ -599,7 +610,7 @@ export default function DiscoveryDesk({
       if (event.key === "Escape") {
         event.preventDefault();
         if (isMetadataEditorOpen) {
-          if (!metadataDirty || window.confirm("有未保存的修改，确定放弃？")) setIsMetadataEditorOpen(false);
+          closeMetadataEditor();
         } else {
           closePreview();
         }
@@ -625,7 +636,7 @@ export default function DiscoveryDesk({
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [closePreview, isMetadataEditorOpen, metadataDirty, selectedEpisodeID]);
+  }, [closePreview, closeMetadataEditor, isMetadataEditorOpen, selectedEpisodeID]);
 
   const updateDecision = async (
     candidate: DiscoveryCandidate,
@@ -750,11 +761,6 @@ export default function DiscoveryDesk({
   const openMetadataEditor = () => {
     if (isMetadataEditorOpen) return;
     setIsMetadataEditorOpen(true);
-  };
-
-  const closeMetadataEditor = () => {
-    if (!isMetadataEditorOpen || (metadataDirty && !window.confirm("有未保存的修改，确定放弃？"))) return;
-    setIsMetadataEditorOpen(false);
   };
 
   const handleTouchStart = (event: TouchEvent<HTMLElement>) => {
@@ -1357,6 +1363,7 @@ export default function DiscoveryDesk({
                   episodeId={selected.episode_id}
                   podcastId={selected.podcast_id}
                   onClose={closeMetadataEditor}
+                  confirmDiscard={confirmDiscard}
                   onDirtyChange={setMetadataDirty}
                 />
               ) : null}

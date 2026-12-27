@@ -95,6 +95,9 @@ func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
 		row.State, row.Evidence = models.GapCovered, "已核实原区间没有符合条件的新集"
 	case row.Pending == 0:
 		row.State, row.Evidence = models.GapIncluded, "原区间应收单集均已正式收录"
+	case row.Selection == nil:
+		// Without the original filters, unmatched rows are candidates, not confirmed omissions.
+		row.State, row.Evidence = models.GapManual, fmt.Sprintf("缺少原筛选条件，%d 集未查到正式收录，请核对是否符合原规则", row.Pending)
 	default:
 		row.State, row.Evidence = models.GapAwaitReport, fmt.Sprintf("已有 %d 集入库，等待正式收录", row.Pending)
 		var latest models.Report

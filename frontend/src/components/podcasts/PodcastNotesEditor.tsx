@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
+import { useNoteDraftRef } from "@/hooks/useNoteDraftRef";
 import {
   arePodcastNotesControlsDisabled,
   getPodcastNotesReadOnlyText,
@@ -12,6 +13,7 @@ interface PodcastNotesEditorProps {
   notes: string;
   isEditingNotes: boolean;
   isSavingNotes?: boolean;
+  notesSaveError?: string;
   textareaRows: number;
   editButtonClassName: string;
   saveButtonClassName: string;
@@ -29,6 +31,7 @@ export default function PodcastNotesEditor({
   notes,
   isEditingNotes,
   isSavingNotes = false,
+  notesSaveError,
   textareaRows,
   editButtonClassName,
   saveButtonClassName,
@@ -41,6 +44,8 @@ export default function PodcastNotesEditor({
   onSaveNotes,
   onCancelNotesEdit,
 }: PodcastNotesEditorProps) {
+  const draftRef = useNoteDraftRef(isSavingNotes);
+  const problemId = useId();
   const hasNotes = hasPodcastNotes(notes);
   const showEditButton = shouldShowPodcastNotesEditButton(
     isEditingNotes,
@@ -72,6 +77,8 @@ export default function PodcastNotesEditor({
       {isEditingNotes ? (
         <div className="space-y-2">
           <textarea
+            ref={draftRef}
+            aria-describedby={notesSaveError ? problemId : undefined}
             value={notes}
             onChange={(event) => onNotesChange(event.target.value)}
             disabled={controlsDisabled}
@@ -79,6 +86,11 @@ export default function PodcastNotesEditor({
             rows={textareaRows}
             placeholder="添加备注..."
           />
+          {notesSaveError && (
+            <p id={problemId} className="podcast-notes-error" role="alert">
+              {notesSaveError}
+            </p>
+          )}
           <div className="flex gap-2">
             <button
               type="button"
