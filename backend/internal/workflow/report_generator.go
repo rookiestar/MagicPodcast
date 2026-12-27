@@ -282,6 +282,12 @@ func (rg *ReportGenerator) generateForJob(ctx context.Context, job *models.Job, 
 			if err := registerReportGaps(tx, job, report); err != nil {
 				return err
 			}
+			// Freeze only selection criteria, never prompts or delivery settings.
+			rules := run.RulesConfig
+			selection := models.RulesConfig{MinDuration: rules.MinDuration, Keywords: rules.Keywords, ExcludeWords: rules.ExcludeWords, MaxResults: rules.MaxResults}
+			if err := tx.Model(&models.FeedGap{}).Where("job_id=? AND report_id=? AND selection IS NULL", job.ID, report.ID).Update("selection", selection).Error; err != nil {
+				return err
+			}
 		}
 
 		// 正式轮次：登记跨期收录去重；手动运行不抢占正式收录。

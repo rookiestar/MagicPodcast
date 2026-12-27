@@ -77,34 +77,9 @@ func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
 		}
 	}
 	row.Pending, row.IncludedReportID = 0, 0
-	var last uint
-	total := 0
-	for {
-		var page []struct {
-			ID       uint
-			ReportID uint
-		}
-		err := db.Table("episodes AS e").Select("e.id,r.id as report_id").
-			Joins("LEFT JOIN report_episode_inclusions i ON i.episode_id=e.id AND i.workflow_id=? AND i.deleted_at IS NULL", row.WorkflowID).
-			Joins("LEFT JOIN reports r ON r.id=i.report_id AND r.deleted_at IS NULL AND r.job_id=i.job_id AND EXISTS (SELECT 1 FROM jobs j WHERE j.id=r.job_id AND j.workflow_id=i.workflow_id AND j.deleted_at IS NULL AND j.triggered_by IN ('cron','cron-catchup','compensation'))").
-			Where("e.podcast_id=? AND e.id>? AND +e.deleted_at IS NULL AND e.collection_only=0 AND COALESCE(e.history_import,0)=0", row.PodcastID, last).
-			Where("julianday(COALESCE(e.updated_date,e.published_date)) BETWEEN julianday(?) AND julianday(?)", row.From, row.Until).
-			Order("e.id").Limit(patrolPageSize).Scan(&page).Error
-		if err != nil {
-			return err
-		}
-		total += len(page)
-		for _, item := range page {
-			last = item.ID
-			if item.ReportID == 0 {
-				row.Pending++
-			} else {
-				row.IncludedReportID = item.ReportID
-			}
-		}
-		if len(page) < patrolPageSize {
-			break
-		}
+	total, excluded, err := evaluateGapSelection(db, row)
+	if err != nil {
+		return err
 	}
 	if row.RecoveredAt == nil {
 		if row.Attempts >= 3 && row.DueAt == nil {
@@ -132,7 +107,61 @@ func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
 			row.State, row.Evidence = models.GapManual, "已超出晚到自动选集范围，请核对原任务"
 		}
 	}
+	if excluded > 0 {
+		row.Evidence += fmt.Sprintf("；原规则排除 %d 集", excluded)
+	}
 	return nil
+}
+
+// The gap belongs to one podcast. Follow report ordering and exclude earlier
+// claims before applying its limit. A later report can satisfy a selected slot
+// but must not make another, lower-ranked episode eligible for the same slot.
+func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (int, int, error) {
+	var rules models.RulesConfig
+	if row.Selection != nil {
+		rules = *row.Selection
+	}
+	needText := rules.Keywords != "" || rules.ExcludeWords != ""
+	rows, err := db.Table("episodes AS e").
+		Select(`e.id, CASE WHEN ? THEN COALESCE(e.title,'') ELSE '' END,
+			CASE WHEN ? THEN COALESCE(e.show_notes,'') ELSE '' END,
+			COALESCE(e.duration,0), r.id`, needText, needText).
+		Joins("LEFT JOIN report_episode_inclusions i ON i.episode_id=e.id AND i.workflow_id=? AND i.deleted_at IS NULL", row.WorkflowID).
+		Joins("LEFT JOIN reports r ON r.id=i.report_id AND r.deleted_at IS NULL AND r.job_id=i.job_id AND EXISTS (SELECT 1 FROM jobs j WHERE j.id=r.job_id AND j.workflow_id=i.workflow_id AND j.deleted_at IS NULL AND j.triggered_by IN ('cron','cron-catchup','compensation'))").
+		Where("e.podcast_id=? AND +e.deleted_at IS NULL AND e.collection_only=0 AND COALESCE(e.history_import,0)=0", row.PodcastID).
+		Where("julianday(COALESCE(e.updated_date,e.published_date)) BETWEEN julianday(?) AND julianday(?)", row.From, row.Until).
+		Order("julianday(COALESCE(e.updated_date,e.published_date)) DESC, e.id DESC").Rows()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	selected, total, excluded := 0, 0, 0
+	for rows.Next() {
+		var ep models.Episode
+		var reportID *uint
+		if err := rows.Scan(&ep.ID, &ep.Title, &ep.ShowNotes, &ep.Duration, &reportID); err != nil {
+			return 0, 0, err
+		}
+		// Report and official claims are saved in one transaction. Job IDs
+		// order starts, not publication, when runs finish out of order.
+		if reportID != nil && *reportID < row.ReportID {
+			row.IncludedReportID = *reportID
+			total++
+			continue
+		}
+		if (rules.MaxResults > 0 && selected >= rules.MaxResults) || !rules.MatchesEpisode(ep.Title, ep.ShowNotes, ep.Duration) {
+			excluded++
+			continue
+		}
+		selected++
+		total++
+		if reportID == nil {
+			row.Pending++
+		} else {
+			row.IncludedReportID = *reportID
+		}
+	}
+	return total, excluded, rows.Err()
 }
 
 func GapComplete(row models.FeedGap) bool {

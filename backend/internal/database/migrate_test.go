@@ -36,6 +36,21 @@ func openMigrationTestDBAt(t *testing.T, path string, busyTimeoutMS int) *gorm.D
 	return db
 }
 
+func TestGapSelectionUpgradePreservesUnknownRules(t *testing.T) {
+	db := openMigrationTestDB(t, defaultSQLiteBusyTimeoutMS)
+	require.NoError(t, applyMigrationSet(db, migrationRegistry()[:54]))
+	require.False(t, db.Migrator().HasColumn(&models.FeedGap{}, "selection"))
+	require.NoError(t, db.Exec("INSERT INTO feed_gaps(job_id,podcast_id,workflow_id,evidence) VALUES (7,3,5,'原期待核实')").Error)
+	require.ErrorIs(t, RequireSchemaReady(db), ErrSchemaNotReady)
+	require.NoError(t, ApplyMigrations(db))
+	require.NoError(t, ApplyMigrations(db))
+	require.NoError(t, RequireSchemaReady(db))
+	var gap models.FeedGap
+	require.NoError(t, db.First(&gap, "job_id=7 AND podcast_id=3").Error)
+	require.Equal(t, "原期待核实", gap.Evidence)
+	require.Nil(t, gap.Selection)
+}
+
 func TestApplyMigrationsCreatesVersionedReadySchema(t *testing.T) {
 	db := openMigrationTestDB(t, defaultSQLiteBusyTimeoutMS)
 

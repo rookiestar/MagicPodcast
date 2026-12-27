@@ -24,6 +24,9 @@ func TestExportAndRefreshSanitizesAndDoesNotSwitchActiveProfile(t *testing.T) {
 	require.NoError(t, copyRegularFile(fixture.DatabasePath, sourcePath, 0o600))
 	sourceDB, err := sql.Open("sqlite3", sourcePath)
 	require.NoError(t, err)
+	_, err = sourceDB.Exec(`INSERT INTO feed_gaps(job_id,podcast_id,workflow_id,selection)
+        VALUES (9001,1001,9001,'{"keywords":"private-filter"}')`)
+	require.NoError(t, err)
 	_, err = sourceDB.Exec(`
 		INSERT INTO sync_configs(id, config_key, config_value, created_at, updated_at)
 		VALUES (1, 'access_token', 'TOP-SECRET', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
@@ -207,7 +210,7 @@ func TestExportAndRefreshSanitizesAndDoesNotSwitchActiveProfile(t *testing.T) {
 	exportDB, err := sql.Open("sqlite3", "file:"+exported.DatabasePath+"?mode=ro")
 	require.NoError(t, err)
 	var sensitiveRows int
-	for _, table := range []string{"ai_routes", "ai_attempts", "ai_adjustments", "ai_grant_snapshots", "ai_grants", "ai_pauses"} {
+	for _, table := range []string{"feed_gaps", "ai_routes", "ai_attempts", "ai_adjustments", "ai_grant_snapshots", "ai_grants", "ai_pauses"} {
 		require.NoError(t, exportDB.QueryRow("SELECT COUNT(*) FROM "+table).Scan(&sensitiveRows))
 		require.Zero(t, sensitiveRows, table)
 	}

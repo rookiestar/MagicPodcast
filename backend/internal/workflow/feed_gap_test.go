@@ -163,6 +163,80 @@ func TestGapEvidenceAndConcurrentCorrection(t *testing.T) {
 	require.Equal(t, models.GapManual, g.State)
 }
 
+func TestScheduledGapFreezesOnlyOriginalEpisodeFilters(t *testing.T) {
+	f := newLateArrivalFixture(t)
+	pool, err := f.db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	require.NoError(t, f.db.AutoMigrate(&models.FeedGap{}))
+	job := f.createOfficialRound(t, "cron", time.Now().UTC().Add(-time.Hour))
+	require.NoError(t, f.db.Model(&models.JobExecution{}).Where("job_id=?", job.ID).Update("status", models.ExecutionStatusFailed).Error)
+	run := f.workflow
+	run.RulesConfig = models.RulesConfig{TimeRange: 1, Keywords: "原词", ExcludeWords: "排除", MinDuration: 1800, MaxResults: 2, LLMUserPrompt: "不应保存"}
+	require.NoError(t, f.db.Model(&f.workflow).Update("rules_config", models.RulesConfig{Keywords: "改后"}).Error)
+	report, err := NewReportGenerator(f.db, nil).generateForJob(t.Context(), &job, &run, "")
+	require.NoError(t, err)
+	var saved models.FeedGap
+	require.NoError(t, f.db.Where("job_id=? AND podcast_id=?", job.ID, f.podcast.ID).First(&saved).Error)
+	require.Equal(t, report.ID, saved.ReportID)
+	require.Equal(t, &models.RulesConfig{Keywords: "原词", ExcludeWords: "排除", MinDuration: 1800, MaxResults: 2}, saved.Selection)
+}
+
+func TestGapAppliesOriginalSelectionBeforePerShowLimit(t *testing.T) {
+	db := newPatrolDB(t)
+	require.NoError(t, db.AutoMigrate(&models.FeedGap{}))
+	w := patrolWorkflow(t, db, "原规则", true)
+	now := patrolNow.UTC()
+	p := models.Podcast{FeedURL: "https://fixture.invalid/scope", IsSubscribed: true}
+	require.NoError(t, db.Create(&p).Error)
+	// A slow attempt can start before this job and publish the catch-up
+	// report afterwards. Only claims already published consume no slot.
+	later := patrolJob(t, db, w.ID, "cron-catchup", now.Add(-time.Minute), models.JobStatusCompleted, time.Second)
+	job := patrolJob(t, db, w.ID, "cron", now.Add(-time.Hour), models.JobStatusPartial, time.Second)
+	prior := patrolJob(t, db, w.ID, "cron", now.Add(-48*time.Hour), models.JobStatusCompleted, time.Second)
+	from, until := now.Add(-25*time.Hour), now.Add(-time.Hour)
+	report := func(j models.Job) models.Report {
+		r := models.Report{JobID: j.ID, TimeRangeStart: from, TimeRangeEnd: until, GeneratedAt: now}
+		require.NoError(t, db.Create(&r).Error)
+		return r
+	}
+	old, original, catchup := report(prior), report(job), report(later)
+	gap := models.FeedGap{JobID: job.ID, WorkflowID: w.ID, PodcastID: p.ID, ReportID: original.ID, Identity: syncsvc.FeedBinding(&p), From: from, Until: until, State: models.GapPending, Selection: &models.RulesConfig{Keywords: "技术", ExcludeWords: "广告", MinDuration: 1800, MaxResults: 1}}
+	require.NoError(t, db.Create(&gap).Error)
+	insert := func(title string, duration int) uint {
+		ep := models.Episode{PodcastID: p.ID, Title: title, GUID: title, ShowNotes: "技术", Duration: duration, PublishedDate: until}
+		require.NoError(t, db.Create(&ep).Error)
+		return ep.ID
+	}
+	claim := func(id uint, r models.Report) {
+		require.NoError(t, db.Create(&models.ReportEpisodeInclusion{WorkflowID: w.ID, JobID: r.JobID, EpisodeID: id, ReportID: r.ID, Trigger: "cron"}).Error)
+	}
+	insert("超出上限", 1801)
+	selected := insert("只在简介命中", 1801)
+	claim(insert("旧报告", 2400), old)
+	insert("技术广告", 3600)
+	insert("恰好门槛", 1800)
+	require.NoError(t, db.Model(&w).Update("rules_config", models.RulesConfig{}).Error)
+	var saved models.FeedGap
+	require.NoError(t, db.First(&saved).Error)
+	require.NoError(t, EvaluateGap(db, &saved, now))
+	require.Equal(t, 1, saved.Pending)
+	claim(selected, catchup)
+	require.NoError(t, EvaluateGap(db, &saved, now))
+	require.False(t, GapComplete(saved))
+	saved.RecoveredAt = &now
+	require.NoError(t, EvaluateGap(db, &saved, now))
+	require.Equal(t, models.GapIncluded, saved.State)
+	require.Zero(t, saved.Pending)
+	require.Equal(t, catchup.ID, saved.IncludedReportID)
+	require.Contains(t, saved.Evidence, "原规则排除 3 集")
+	// No snapshot: do not reinterpret old reports using today's settings.
+	saved.Selection = nil
+	require.NoError(t, EvaluateGap(db, &saved, now))
+	require.Equal(t, 3, saved.Pending)
+	require.False(t, GapComplete(saved))
+}
+
 func TestPerformanceHistoryAndRecovery(t *testing.T) {
 	db := newPatrolDB(t)
 	w := patrolWorkflow(t, db, "慢任务复发", true)

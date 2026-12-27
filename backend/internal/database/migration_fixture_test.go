@@ -79,6 +79,7 @@ func TestSchema24FixtureIsHistoricalSanitizedAndComplete(t *testing.T) {
 		"52:workflow-feed-gaps",
 		"53:workflow-job-timing",
 		"54:grant-budget-percent",
+		"55:feed-gap-selection",
 	}, migrationNames(status.Pending))
 
 	for table, want := range map[string]int64{
@@ -714,6 +715,47 @@ func TestApplyProductionMigrationReportRejectsEveryPlanDriftBeforeWriting(t *tes
 	}
 }
 
+func TestGapSelectionUpgradeRollsBackAndRetriesVerifiedPlan(t *testing.T) {
+	db := openMigrationTestDB(t, defaultSQLiteBusyTimeoutMS)
+	registry := migrationRegistry()
+	require.NoError(t, applyMigrationSet(db, registry[:54]))
+	require.NoError(t, db.Exec("INSERT INTO feed_gaps(job_id,podcast_id,workflow_id,evidence,pending) VALUES (7,3,5,'原期待核实',8)").Error)
+	require.NoError(t, db.Exec("PRAGMA wal_checkpoint(TRUNCATE)").Error)
+	commit := strings.Repeat("b", 40)
+	backup := createVerifiedMigrationBackup(t, db, commit)
+	m := registry[54]
+	require.Equal(t, 55, m.Version)
+	runner := newMigrationRunner([]Migration{m})
+	plan, err := runner.preflight(db, MigrationPreflightOptions{BackupPath: backup, TargetCommit: commit})
+	require.NoError(t, err)
+	require.Len(t, plan.SchemaChanges, 1)
+	require.Equal(t, "selection", plan.SchemaChanges[0].Object)
+	options := MigrationApplyOptions{BackupPath: backup, TargetCommit: commit}
+	interrupted := m
+	interrupted.Apply = func(tx *gorm.DB) error {
+		if err := m.Apply(tx); err != nil {
+			return err
+		}
+		return errors.New("interrupted after adding selection")
+	}
+	failed, err := applyMigrationReportWithRunner(newMigrationRunner([]Migration{interrupted}), db, plan, options)
+	require.ErrorContains(t, err, "interrupted after adding selection")
+	require.Equal(t, "rolled_back", failed.Status)
+	require.False(t, failed.DatabaseCommitted)
+	require.Equal(t, 54, mustSchemaStatus(t, db).CurrentVersion)
+	require.False(t, db.Migrator().HasColumn(&models.FeedGap{}, "selection"))
+	applied, err := applyMigrationReportWithRunner(runner, db, plan, options)
+	require.NoError(t, err)
+	require.True(t, applied.DatabaseCommitted)
+	require.Equal(t, 55, mustSchemaStatus(t, db).CurrentVersion)
+	var gap models.FeedGap
+	require.NoError(t, db.First(&gap, "job_id=7 AND podcast_id=3").Error)
+	require.Equal(t, "原期待核实", gap.Evidence)
+	require.Equal(t, 8, gap.Pending)
+	require.Nil(t, gap.Selection)
+	assertMigrationDatabaseHealthy(t, db)
+}
+
 func TestApplyMigrationReportRollsBackInterruptedTransaction(t *testing.T) {
 	target := openSchema24MigrationFixture(t)
 	targetCommit := strings.Repeat("2", 40)
@@ -950,15 +992,17 @@ func TestSchemaReadinessRejectsMissingPersonAppearanceOverrides(t *testing.T) {
 func TestGrantBudgetUpgrade(t *testing.T) {
 	db := openSchema24MigrationFixture(t)
 	migrations := migrationRegistry()
-	require.NoError(t, applyMigrationSet(db, migrations[:len(migrations)-1]))
+	require.NoError(t, applyMigrationSet(db, migrations[:53]))
 	require.NoError(t, db.Exec(`INSERT INTO ai_grants(id,org,project,observed,expires,remaining,ceiling,verified,trial_key)
  VALUES ('current','org','project',1,100,100000000,27000000,0,'prior-approval')`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO ai_attempts(id,grant_id,step,model,fast,pilot,price_version,reserved,created,state) VALUES('pending','current','pending','model',0,1,'v',600150,2,'unknown')`).Error)
 	reports, err := newProductionMigrationRunner().run(db)
 	require.NoError(t, err)
-	require.Len(t, reports, 1)
+	require.Len(t, reports, 2)
 	require.Equal(t, 54, reports[0].Version)
 	require.Empty(t, reports[0].Violations)
+	require.Equal(t, 55, reports[1].Version)
+	require.Empty(t, reports[1].Violations)
 	var count int64
 	require.NoError(t, db.Raw("SELECT COUNT(*) FROM ai_grants WHERE budget_percent=99 AND ceiling=99000000 AND remaining=100000000 AND trial_key=''").Scan(&count).Error)
 	require.EqualValues(t, 1, count)

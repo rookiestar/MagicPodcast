@@ -10,6 +10,7 @@ type FeedGap struct {
 	WorkflowID       uint `gorm:"not null"`
 	ReportID         uint
 	From, Until      time.Time
+	Selection        *RulesConfig `gorm:"type:text" json:"-"`
 	Identity         string
 	State            string
 	Evidence         string
