@@ -1,5 +1,4 @@
-import { api } from "./client";
-import { handleResponse, type ApiRequestConfig } from "./client";
+import { api, handleResponse, inlineApiErrorConfig, type ApiRequestConfig } from "./client";
 import type { ApiResponse } from "@/types";
 
 /** 一段可回跳的可靠发言样本。 */
@@ -265,12 +264,12 @@ export const expertApi = {
   },
 
   undoPreview: async (id: number): Promise<ExpertUndoPreview> => {
-    const response = await api.post<ApiResponse<ExpertUndoPreview>>(`/api/v1/experts/${id}/undo/preview`, {});
+    const response = await api.post<ApiResponse<ExpertUndoPreview>>(`/api/v1/experts/${id}/undo/preview`, {}, inlineApiErrorConfig);
     return handleResponse(response);
   },
 
   undo: async (id: number, operationID: number): Promise<ExpertDetail> => {
-    const response = await api.post<ApiResponse<ExpertDetail>>(`/api/v1/experts/${id}/undo`, { operation_id: operationID });
+    const response = await api.post<ApiResponse<ExpertDetail>>(`/api/v1/experts/${id}/undo`, { operation_id: operationID }, inlineApiErrorConfig);
     return handleResponse(response);
   },
 

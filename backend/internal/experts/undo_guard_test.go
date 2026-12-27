@@ -78,3 +78,53 @@ func TestSplitUndoKeepsNewConversationAndConclusions(t *testing.T) {
 	require.NoError(t, env.db.First(&workspace, "expert_id=?", target).Error)
 	require.Equal(t, saved, workspace)
 }
+
+func TestUndoRenameConcurrentConfirmationAndRollback(t *testing.T) {
+	ctx := t.Context()
+	env := setup(t)
+	env.seedEpisode(t, 2, "version", personView(3, "李四", personidentity.StatusConfirmed, 1, 0))
+	detail, err := env.svc.Create(ctx, CreateRequest{DisplayName: "李四", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}}})
+	require.NoError(t, err)
+	name := "李先生"
+	_, err = env.svc.Update(ctx, detail.ID, UpdateRequest{DisplayName: &name})
+	require.NoError(t, err)
+	a, err := env.svc.PreviewUndo(ctx, detail.ID)
+	require.NoError(t, err)
+	b, err := env.svc.PreviewUndo(ctx, detail.ID)
+	require.NoError(t, err)
+	require.Equal(t, a.Operation.ID, b.Operation.ID)
+	pool, err := env.db.DB()
+	require.NoError(t, err)
+	// Use the same single writer as the application.
+	pool.SetMaxOpenConns(1)
+	require.NoError(t, env.db.Exec("CREATE TRIGGER abort_undo BEFORE UPDATE OF undone_at ON expert_operations BEGIN SELECT RAISE(ABORT, 'interrupted'); END;").Error)
+	_, err = env.svc.Undo(ctx, detail.ID, a.Operation.ID)
+	require.ErrorContains(t, err, "interrupted")
+	require.NoError(t, env.db.Exec("DROP TRIGGER abort_undo").Error)
+	current, err := env.svc.Get(ctx, detail.ID)
+	require.NoError(t, err)
+	require.Equal(t, name, current.DisplayName)
+	_, err = env.svc.Undo(ctx, detail.ID, 0)
+	require.ErrorIs(t, err, ErrInvalidExpertRequest)
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, preview := range []UndoPreview{a, b} {
+		go func() {
+			<-start
+			_, err := env.svc.Undo(ctx, detail.ID, preview.Operation.ID)
+			results <- err
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
+	}
+	require.NoError(t, first)
+	require.ErrorIs(t, second, ErrSourcesChanged)
+	current, err = env.svc.Get(ctx, detail.ID)
+	require.NoError(t, err)
+	require.Equal(t, "李四", current.DisplayName)
+	require.Len(t, current.Appearances, 1)
+}

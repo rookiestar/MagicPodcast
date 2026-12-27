@@ -327,14 +327,27 @@ export default function ExpertDetailPage() {
         .then((data) => setMergeCandidates(data.items.filter((item) => item.id !== detail.id)))
         .catch(() => setMergeCandidates([]));
     }
-    if (next.kind === "undo") {
-      setUndoPreview(null);
-      expertApi
-        .undoPreview(detail.id)
-        .then(setUndoPreview)
-        .catch((cause) => setNotice(getApiErrorMessage(cause)));
-    }
+    if (next.kind === "undo") setUndoPreview(null);
   }, [detail]);
+
+  useEffect(() => {
+    if (dialog.kind !== "undo" || !expertID) return;
+    let current = true;
+    setUndoPreview(null);
+    expertApi
+      .undoPreview(expertID)
+      .then((preview) => {
+        if (current) setUndoPreview(preview);
+      })
+      .catch((cause) => {
+        if (!current) return;
+        setDialog({ kind: "none" });
+        setNotice(getApiErrorMessage(cause) || "无法读取撤销范围，请重试。");
+      });
+    return () => {
+      current = false;
+    };
+  }, [dialog, expertID]);
 
   const run = useCallback(
     async (action: () => Promise<unknown>, successMessage: string) => {
@@ -432,7 +445,7 @@ export default function ExpertDetailPage() {
       setNotice("已撤销");
     } catch (cause) {
       setDialog({ kind: "none" });
-      setNotice(getApiErrorMessage(cause));
+      setNotice(getApiErrorMessage(cause) || "撤销结果未确认，请重新预览。");
       await reload().catch(() => {});
     } finally {
       setBusy(false);
