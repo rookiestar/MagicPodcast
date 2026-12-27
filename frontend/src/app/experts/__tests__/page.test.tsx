@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const listMock = vi.hoisted(() => vi.fn());
@@ -57,12 +57,6 @@ beforeEach(() => {
   window.history.replaceState({}, "", "/experts");
 });
 
-async function settle() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-}
-
 describe("experts list page (#768)", () => {
   it("renders expert cards with affiliation, aliases and episode count", async () => {
     listMock.mockResolvedValue({
@@ -93,9 +87,8 @@ describe("experts list page (#768)", () => {
       total: 2,
     });
     render(<ExpertsPage />);
-    await settle();
 
-    expect(screen.getByText("2 位专家")).toBeInTheDocument();
+    expect(await screen.findByText("2 位专家")).toBeInTheDocument();
     const card = screen.getByRole("link", { name: /李四/ });
     expect(card).toHaveAttribute("href", "/experts/1");
     expect(screen.getByText("甲公司")).toBeInTheDocument();
@@ -107,9 +100,8 @@ describe("experts list page (#768)", () => {
   it("shows an empty state with guidance and does not auto-create profiles", async () => {
     listMock.mockResolvedValue({ items: [], total: 0 });
     render(<ExpertsPage />);
-    await settle();
 
-    expect(screen.getByText("还没有专家档案")).toBeInTheDocument();
+    expect(await screen.findByText("还没有专家档案")).toBeInTheDocument();
     expect(screen.getByText(/系统不会自动为库中人物建档/)).toBeInTheDocument();
     expect(listMock).toHaveBeenCalledWith({ q: undefined, limit: 200 });
   });
@@ -117,7 +109,6 @@ describe("experts list page (#768)", () => {
   it("writes search query into the URL so returning restores it", async () => {
     listMock.mockResolvedValue({ items: [], total: 0 });
     render(<ExpertsPage />);
-    await settle();
 
     fireEvent.change(screen.getByRole("searchbox", { name: "查找专家" }), {
       target: { value: "李四" },
@@ -125,17 +116,16 @@ describe("experts list page (#768)", () => {
     await waitFor(
       () => {
         expect(window.location.search).toContain("q=");
+        expect(listMock).toHaveBeenCalledWith({ q: "李四", limit: 200 });
       },
       { timeout: 1500 },
     );
-    expect(listMock).toHaveBeenCalledWith({ q: "李四", limit: 200 });
   });
 
   it("passes the URL query to list on load", async () => {
     window.history.replaceState({}, "", "/experts?q=%E6%9D%8E%E5%9B%9B");
     listMock.mockResolvedValue({ items: [], total: 0 });
     render(<ExpertsPage />);
-    await settle();
 
     expect(listMock).toHaveBeenCalledWith({ q: "李四", limit: 200 });
     const input = screen.getByRole("searchbox", { name: "查找专家" }) as HTMLInputElement;
@@ -145,12 +135,11 @@ describe("experts list page (#768)", () => {
   it("opens the create dialog from the empty state CTA", async () => {
     listMock.mockResolvedValue({ items: [], total: 0 });
     render(<ExpertsPage />);
-    await settle();
 
+    await screen.findByText("还没有专家档案");
     const buttons = screen.getAllByRole("button", { name: "从单集建档" });
     fireEvent.click(buttons[buttons.length - 1]);
-    await settle();
-    expect(screen.getByRole("dialog", { name: /建立专家档案/ })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: /建立专家档案/ })).toBeInTheDocument();
     expect(screen.getByText(/不会重复建档/)).toBeInTheDocument();
   });
 });

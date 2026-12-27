@@ -3,12 +3,14 @@ package dataprofile
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -27,6 +29,17 @@ func TestMain(m *testing.M) {
 		_ = os.RemoveAll(sharedBackendDir)
 	}
 	os.Exit(code)
+}
+
+// Link a completed executable so concurrent forks cannot inherit a writable
+// descriptor for the program being started (Linux ETXTBSY). On separate
+// volumes, only the copy subprocess opens the destination for writing.
+func linkTestExecutable(source, target string) error {
+	err := os.Link(source, target)
+	if !errors.Is(err, syscall.EXDEV) {
+		return err
+	}
+	return exec.Command("cp", source, target).Run()
 }
 
 func withSharedTestBackend(t *testing.T, controller Controller) Controller {
@@ -70,7 +83,7 @@ func withSharedTestBackend(t *testing.T, controller Controller) Controller {
 			return nil, err
 		}
 		commandPath := filepath.Join(binDir, "magicpodcast-api-"+instanceID)
-		if err := copyRegularFile(sharedBackendPath, commandPath, 0o700); err != nil {
+		if err := linkTestExecutable(sharedBackendPath, commandPath); err != nil {
 			return nil, err
 		}
 		return []string{commandPath}, nil

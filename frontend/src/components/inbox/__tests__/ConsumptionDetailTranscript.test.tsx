@@ -162,7 +162,9 @@ describe("ConsumptionDetailPanel", () => {
       await act(async () => { resolveRuns([focusRun]); });
       await waitFor(() => expect(apiMocks.getRun).toHaveBeenCalled());
       await waitFor(() => expect(apiMocks.getArtifactContent).toHaveBeenCalled());
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      await act(async () => {
+        await apiMocks.getArtifactContent.mock.results[0].value;
+      });
       expect(window.location.pathname + window.location.search).toBe("/discovery?filter=unread");
     });
 

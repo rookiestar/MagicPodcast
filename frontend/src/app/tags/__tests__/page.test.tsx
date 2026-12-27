@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Tag } from "@/types";
 
@@ -59,16 +59,11 @@ import TagsPage from "../page";
 
 beforeEach(() => {
   mockTagState.tags = [];
+  tagMutate.mockClear();
   getTagMock.mockReset();
   deleteTagMock.mockReset();
   window.history.replaceState({}, "", "/tags");
 });
-
-async function settleAsyncEffects() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-}
 
 describe("tags page editorial chrome (#53)", () => {
   it("restores an edit target outside the currently loaded tag list", async () => {
@@ -83,7 +78,6 @@ describe("tags page editorial chrome (#53)", () => {
 
   it("adopts the management shell chrome with tags as the current zone (#768)", async () => {
     const { container } = render(<TagsPage />);
-    await settleAsyncEffects();
 
     expect(container.querySelector(".editorial-page-shell")).toBeTruthy();
     expect(container.querySelector(".tag-page")).toBeTruthy();
@@ -101,14 +95,12 @@ describe("tags page editorial chrome (#53)", () => {
 
   it("does not repeat the global home navigation in the page toolbar", async () => {
     render(<TagsPage />);
-    await settleAsyncEffects();
 
     expect(screen.queryByRole("link", { name: "返回首页" })).not.toBeInTheDocument();
   });
 
   it("renders the editorial empty state with the create CTA", async () => {
     render(<TagsPage />);
-    await settleAsyncEffects();
 
     const state = screen.getByText("还没有创建任何标签").closest(".editorial-state");
     expect(state).toBeTruthy();
@@ -117,7 +109,6 @@ describe("tags page editorial chrome (#53)", () => {
 
   it("uses the editorial primary button for 新建 and underlined sort choices", async () => {
     render(<TagsPage />);
-    await settleAsyncEffects();
 
     const createBtn = screen.getByRole("button", { name: "新建" });
     expect(createBtn.className).toContain("editorial-btn--primary");
@@ -134,7 +125,6 @@ describe("tags page editorial chrome (#53)", () => {
 
   it("separates page actions from the tag sort choices", async () => {
     render(<TagsPage />);
-    await settleAsyncEffects();
 
     const actions = document.querySelector(".tag-toolbar-primary");
     const sortGroup = screen.getByRole("group", { name: "标签排序" });
@@ -152,7 +142,6 @@ describe("tags page editorial chrome (#53)", () => {
     getTagMock.mockResolvedValue(tag);
 
     render(<TagsPage />);
-    await settleAsyncEffects();
 
     const editButton = await screen.findByRole("button", {
       name: "编辑标签 技术与产品",
@@ -174,9 +163,8 @@ describe("tags page editorial chrome (#53)", () => {
     expect(deleteTagMock).toHaveBeenCalledExactlyOnceWith(tag.id, expect.any(Object));
     expect(editButton).toBeDisabled();
     expect(deleteButton).toBeDisabled();
-    await settleAsyncEffects();
+    await waitFor(() => expect(tagMutate).toHaveBeenCalledWith(expect.any(Function)));
     expect(getTagMock).not.toHaveBeenCalled();
-    expect(tagMutate).toHaveBeenCalledWith(expect.any(Function));
   });
 
   it("keeps tag cards wide enough and exposes the full name on hover", async () => {
@@ -185,7 +173,6 @@ describe("tags page editorial chrome (#53)", () => {
     ];
 
     const { container } = render(<TagsPage />);
-    await settleAsyncEffects();
 
     expect(container.querySelector(".tag-grid")).toBeTruthy();
     expect(

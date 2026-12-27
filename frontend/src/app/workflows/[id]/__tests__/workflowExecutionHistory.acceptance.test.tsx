@@ -175,10 +175,10 @@ function installApi(controller: ApiController) {
   });
 }
 
-function installBatchGet(controller: ApiController) {
+function installBatchGet(controller: ApiController, gate?: Promise<void>) {
   return vi.spyOn(podcastApi, "batchGet").mockImplementation(async () => {
     controller.batchGetCalls += 1;
-    await new Promise((r) => setTimeout(r, 50));
+    if (gate) await gate;
     return [
       { id: 101, title: "节目 A", cover_url: "https://example.com/a.png" },
       { id: 102, title: "节目 B", cover_url: "https://example.com/b.png" },
@@ -548,7 +548,7 @@ describe("工作流执行历史可见等待验收 (#34)", () => {
   });
 
   it("运行中任务按既有节奏轮询刷新", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     const controller: ApiController = {
       workflowDelayMs: 0,
       jobsDelayMs: 0,
@@ -561,20 +561,24 @@ describe("工作流执行历史可见等待验收 (#34)", () => {
     installApi(controller);
     installBatchGet(controller);
 
-    renderDetail();
-    await waitForWorkflowReady();
-    clickJobsTab();
-    await waitFor(() =>
-      expect(screen.getAllByText(/匹配数/).length).toBeGreaterThan(0),
-    );
+    await act(async () => {
+      renderDetail();
+    });
+    expect(screen.getAllByText(/验收工作流/).length).toBeGreaterThan(0);
+    await act(async () => {
+      clickJobsTab();
+    });
+    expect(screen.getAllByText(/匹配数/).length).toBeGreaterThan(0);
 
     const before = jobsSummaryCalls(controller).length;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(3100);
+      await vi.advanceTimersByTimeAsync(2999);
     });
-    await waitFor(() => {
-      expect(jobsSummaryCalls(controller).length).toBeGreaterThan(before);
+    expect(jobsSummaryCalls(controller)).toHaveLength(before);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
     });
+    expect(jobsSummaryCalls(controller)).toHaveLength(before + 1);
   });
 
   it("补偿失败可重试，成功后提示并立即刷新列表", async () => {
@@ -714,7 +718,8 @@ describe("工作流执行历史可见等待验收 (#34)", () => {
       calls: [],
     };
     installApi(controller);
-    const batchGet = installBatchGet(controller);
+    const covers = Promise.withResolvers<void>();
+    const batchGet = installBatchGet(controller, covers.promise);
 
     renderDetail();
     await waitForWorkflowReady();
@@ -733,10 +738,13 @@ describe("工作流执行历史可见等待验收 (#34)", () => {
     await waitFor(() =>
       expect(screen.getAllByText(/匹配数/).length).toBeGreaterThan(0),
     );
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 80));
-    });
     expect(batchGetOptions?.signal?.aborted).toBe(true);
+    await act(async () => {
+      covers.resolve();
+      await batchGet.mock.results[0].value;
+    });
+    expect(screen.getAllByText(/匹配数/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("tab", { name: /概览/ })).toHaveAttribute("aria-selected", "false");
     expect(controller.batchGetCalls).toBe(afterOverview);
   });
 

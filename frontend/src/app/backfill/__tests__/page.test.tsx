@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // #696 M1：历史补录独立分区。挂载即读候选预览（只读），不发起任何补录写入。
 vi.mock("@/components/layout/PageLayout", () => ({
@@ -20,6 +20,10 @@ vi.mock("@/lib/api/syncBatch", () => ({
 import BackfillPageClient from "../BackfillPageClient";
 
 describe("BackfillPage（历史补录分区）", () => {
+  beforeEach(() => {
+    previewMock.mockReset();
+  });
+
   it("renders the zone shell and loads backfill candidates read-only", async () => {
     previewMock.mockResolvedValue([
       {

@@ -1,10 +1,24 @@
 package testdb
 
 import (
+	"database/sql"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestMemoryDatabaseCleanup(t *testing.T) {
+	var pool *sql.DB
+	t.Run("owner", func(t *testing.T) {
+		var err error
+		pool, err = Open(t).DB()
+		require.NoError(t, err)
+		require.NoError(t, pool.Ping())
+	})
+	require.NotNil(t, pool)
+	require.Error(t, pool.Ping(), "测试退出后不应再能通过旧连接池访问数据库")
+	require.Zero(t, pool.Stats().OpenConnections)
+}
 
 func TestMemoryDatabaseIsolation(t *testing.T) {
 	// 两个同时存活的测试库可以独立创建同名表。

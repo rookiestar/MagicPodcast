@@ -136,18 +136,15 @@ beforeEach(() => {
   window.history.replaceState({}, "", "/experts/1");
 });
 
-async function settle() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+async function renderExpertDetail() {
+  const view = render(<ExpertDetailPage />);
+  await screen.findByRole("heading", { name: "李四" });
+  return view;
 }
 
 describe("expert detail page (#768)", () => {
   it("renders profile info, stats and appearance with jump links", async () => {
-    render(<ExpertDetailPage />);
-    await settle();
-
-    expect(screen.getByRole("heading", { name: "李四" })).toBeInTheDocument();
+    await renderExpertDetail();
     expect(screen.getByText("甲公司")).toBeInTheDocument();
     expect(screen.getByText("老李")).toBeInTheDocument();
     expect(screen.getByText(/关联 1 集 · 可用 1 · 待核对 0/)).toBeInTheDocument();
@@ -176,8 +173,7 @@ describe("expert detail page (#768)", () => {
         stats: { episode_count: 1, valid_count: 0, needs_review_count: 1 },
       }),
     );
-    render(<ExpertDetailPage />);
-    await settle();
+    await renderExpertDetail();
 
     expect(screen.getByText("待核对")).toBeInTheDocument();
     expect(screen.getByText("人物确认已失效，需重新核对")).toBeInTheDocument();
@@ -186,14 +182,12 @@ describe("expert detail page (#768)", () => {
 
   it("removes an appearance with a reason and refreshes the detail", async () => {
     removeAppearanceMock.mockResolvedValue(detail({ appearances: [] }));
-    const { baseElement } = render(<ExpertDetailPage />);
-    await settle();
+    const { baseElement } = await renderExpertDetail();
 
     // 出场行的「移出」按钮打开对话框。
     const rowButton = baseElement.querySelector(".expert-appearance-actions button") as HTMLButtonElement;
     fireEvent.click(rowButton);
-    await settle();
-    expect(screen.getByRole("dialog")).toHaveTextContent(/从本档案移出/);
+    expect(await screen.findByRole("dialog")).toHaveTextContent(/从本档案移出/);
     expect(screen.getByText(/人物确认与发言归属不受影响/)).toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText("例如：认错人了"), {
@@ -224,11 +218,9 @@ describe("expert detail page (#768)", () => {
       appearance_ids: [11],
     });
     undoMock.mockResolvedValue(detail());
-    render(<ExpertDetailPage />);
-    await settle();
+    await renderExpertDetail();
 
     fireEvent.click(screen.getByRole("button", { name: "撤销变更" }));
-    await settle();
     await waitFor(() => {
       expect(screen.getByText(/将撤销：移出一个出场/)).toBeInTheDocument();
     });
@@ -245,8 +237,7 @@ describe("expert detail page (#768)", () => {
       blocked: true,
       effect: "档案已有新增资料",
     });
-    render(<ExpertDetailPage />);
-    await settle();
+    await renderExpertDetail();
     const open = screen.getByRole("button", { name: "撤销变更" });
     fireEvent.click(open);
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
@@ -265,8 +256,7 @@ describe("expert detail page (#768)", () => {
       operation: { id: 13, summary: "修改姓名" },
     });
     undoMock.mockRejectedValueOnce(new Error("资料已变化，请重新预览"));
-    render(<ExpertDetailPage />);
-    await settle();
+    await renderExpertDetail();
     const open = screen.getByRole("button", { name: "撤销变更" });
     fireEvent.click(open);
     await screen.findByText("预览读取失败");
@@ -281,12 +271,10 @@ describe("expert detail page (#768)", () => {
 
   it("explains delete scope and deletes the profile", async () => {
     deleteMock.mockResolvedValue(undefined);
-    render(<ExpertDetailPage />);
-    await settle();
+    await renderExpertDetail();
 
     fireEvent.click(screen.getByRole("button", { name: "删除档案" }));
-    await settle();
-    expect(screen.getByText(/原节目、单集、人物确认与发言归属全部保留/)).toBeInTheDocument();
+    expect(await screen.findByText(/原节目、单集、人物确认与发言归属全部保留/)).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole("button", { name: "删除档案" }).at(-1)!);
     await waitFor(() => {
       expect(deleteMock).toHaveBeenCalledWith(1);
@@ -296,8 +284,7 @@ describe("expert detail page (#768)", () => {
 
   it("pauses tracking via the status toggle", async () => {
     setStatusMock.mockResolvedValue(detail({ status: "paused" }));
-    render(<ExpertDetailPage />);
-    await settle();
+    await renderExpertDetail();
 
     fireEvent.click(screen.getByRole("button", { name: "暂停追踪" }));
     await waitFor(() => {
@@ -384,11 +371,10 @@ describe("expert detail page (#768)", () => {
       needs_recompute: 1,
     });
     timelineWithdrawMock.mockResolvedValue({ topics: [], career: [], extractions: [], needs_recompute: 0 });
-    render(<ExpertDetailPage />);
-    await settle();
+    await renderExpertDetail();
 
     expect(screen.getByText("观点与时间线")).toBeInTheDocument();
-    expect(screen.getByText("扩张节奏")).toBeInTheDocument();
+    expect(await screen.findByText("扩张节奏")).toBeInTheDocument();
     expect(screen.getByText("观点")).toBeInTheDocument();
     expect(screen.getByText("条件")).toBeInTheDocument();
     expect(screen.getByText("条件差异")).toBeInTheDocument();
@@ -435,11 +421,10 @@ describe("expert detail page (#768)", () => {
       source_ops: 3,
     });
     mergeMock.mockResolvedValue(detail());
-    render(<ExpertDetailPage />);
-    await settle();
+    await renderExpertDetail();
 
     fireEvent.click(screen.getByRole("button", { name: "合并其他档案" }));
-    await settle();
+    await screen.findByRole("option", { name: /李四（同名）/ });
     fireEvent.change(screen.getByLabelText(/来源档案/), { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "预览变更" }));
     await waitFor(() => {

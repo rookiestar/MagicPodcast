@@ -69,6 +69,7 @@ type Controller struct {
 	Timeout     time.Duration
 	Command     []string
 
+	fixtureNow         func() time.Time
 	writeStateHook     func(RuntimeState) error
 	writeLatestHook    func(Snapshot) error
 	retentionHook      func(*snapshotRetention) error
@@ -100,7 +101,11 @@ func (c Controller) UseFixtureScenario(ctx context.Context, scenario string) (Pu
 		return PublicStatus{}, err
 	}
 	defer unlock()
-	fixture, err := EnsureFixtureScenario(c.ProfileHome, scenario)
+	now := time.Now
+	if c.fixtureNow != nil {
+		now = c.fixtureNow
+	}
+	fixture, err := ensureFixtureScenarioAt(c.ProfileHome, scenario, now())
 	if err != nil {
 		return PublicStatus{}, err
 	}
