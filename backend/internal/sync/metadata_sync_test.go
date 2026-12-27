@@ -8,9 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"magicpodcast/internal/feed"
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/xyzvideo"
 
+	"github.com/mmcdole/gofeed"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -182,4 +184,56 @@ func TestMetadataSyncPassesDeadlineToVideoProbe(t *testing.T) {
 	require.True(t, getter.hasDeadline)
 	require.Greater(t, time.Until(getter.deadline), 0*time.Second)
 	require.Less(t, time.Until(getter.deadline), 45*time.Second)
+}
+
+func TestMetadataSharedQueueDoesNotUseFetchBudget(t *testing.T) {
+	c := feed.NewCoordinator(feed.DefaultCoordinatorConfig())
+	service, err := NewServiceWithFeedCoordinator(setupTestDB(t), "", c)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+	podcast := &models.Podcast{Title: "Queue", FeedURL: "https://" + feed.XiaoyuzhouFeedDomain + "/queue-test", DataSource: "rss"}
+	require.NoError(t, service.db.Create(podcast).Error)
+
+	// 复用同一地址正在进行的请求，借本地结果模拟等待超过抓取预算。
+	started := make(chan struct{})
+	completed := make(chan error, 1)
+	go func() {
+		_, err := c.Do(t.Context(), podcast.FeedURL, func(ctx context.Context, _ feed.RequestValidators) (*feed.FetchResult, error) {
+			close(started)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+				return &feed.FetchResult{Feed: &gofeed.Feed{Title: "Queue"}}, nil
+			}
+		})
+		completed <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("leader did not start")
+	}
+	err, _, _ = service.syncPodcastMetadataWithBudget(podcast, 100*time.Millisecond)
+	require.NoError(t, <-completed)
+	require.NoError(t, err)
+}
+
+func TestMetadataFetchBudgetStillBoundsSlowOrigin(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveRobotsNotFoundSync(w, r) {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+			http.Error(w, "late", http.StatusGatewayTimeout)
+		}
+	}))
+	defer server.Close()
+	service := &Service{feedFetcher: feed.NewFetcherWithCoordinator(3*time.Second, feed.NewCoordinator(feed.DefaultCoordinatorConfig()))}
+	start := time.Now()
+	err, _, _ := service.syncPodcastMetadataWithBudget(&models.Podcast{FeedURL: server.URL}, 100*time.Millisecond)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), time.Second)
 }
