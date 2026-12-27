@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SWRConfig } from "swr";
 import { SearchProvider } from "@/contexts/SearchContext";
 import { podcastApi, workflowApi } from "@/lib/api";
+import * as prefetch from "@/lib/prefetch";
 import { apiClient } from "@/lib/fetcher";
 import { ToastNotices, ToastProvider } from "@/lib/toast";
 import { buildWorkflowJobsSummaryPath } from "@/lib/workflowJobsPaths";
@@ -441,9 +442,12 @@ describe("工作流执行历史可见等待验收 (#34)", () => {
     renderDetail();
     await waitForWorkflowReady();
 
+    const preload = vi.spyOn(prefetch, "prefetchWorkflowJobsSummary");
     intentPrefetchJobsTab();
-    await waitFor(() => {
-      expect(firstPageJobsCalls(controller).length).toBeGreaterThanOrEqual(1);
+    // 缓存命中的计时从预取完成后开始，排除仍在等待的网络请求。
+    expect(preload).toHaveBeenCalledWith(WORKFLOW_ID);
+    await act(async () => {
+      await preload.mock.results[0].value;
     });
     const prefetchCount = firstPageJobsCalls(controller).length;
     fireEvent.focus(screen.getByRole("tab", { name: /执行历史/ }));
