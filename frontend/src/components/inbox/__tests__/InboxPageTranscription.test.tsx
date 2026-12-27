@@ -20,6 +20,7 @@ import {
   mockNativeMinutesProcessing,
   openNativeMinutesDetail,
   openNativeTranscript,
+  openTranscriptTab,
   resetMocks,
 } from "./fixtures/InboxPageClient";
 import InboxPageClient from "../InboxPageClient";
@@ -574,7 +575,7 @@ describe("InboxPageClient", () => {
       within(dialog).queryByRole("heading", { name: "关键词" }),
     ).not.toBeInTheDocument();
 
-    fireEvent.click(within(dialog).getByRole("tab", { name: "逐字稿" }));
+    await openTranscriptTab(dialog);
     const chapterNav = await within(dialog).findByText("章节 8", {
       selector: "summary",
     });
@@ -781,7 +782,7 @@ describe("InboxPageClient", () => {
       await within(dialog).findByRole("button", { name: "重试读取纪要" }),
     ).toBeVisible();
     expect(within(dialog).queryByText("正文")).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("tab", { name: "逐字稿" }));
+    await openTranscriptTab(dialog);
     fireEvent.click(await within(dialog).findByText("章节 1"));
     fireEvent.click(
       within(dialog).getByRole("button", { name: /00:45\s+中段章节/ }),

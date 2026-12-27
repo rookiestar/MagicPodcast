@@ -1,6 +1,6 @@
 import type { EpisodeArtifactSet, ProcessingRun, ProcessingRunDetail } from "@/types/processing";
 import type { ShowNotesDocument } from "@/types/showNotes";
-import { fireEvent, render as renderView, screen, within } from "@testing-library/react";
+import { act, fireEvent, render as renderView, screen, within } from "@testing-library/react";
 import { vi } from "vitest";
 import InboxPageClient from "../../InboxPageClient";
 import { CompletionUndoProvider } from "../../CompletionUndoProvider";
@@ -465,9 +465,20 @@ export async function openNativeMinutesDetail() {
 export async function openNativeTranscript() {
   const dialog = await openNativeMinutesDetail();
   await within(dialog).findByRole("heading", { name: "妙记原生纪要" });
-  fireEvent.click(within(dialog).getByRole("tab", { name: "逐字稿" }));
+  await openTranscriptTab(dialog);
   await within(dialog).findByText("开场");
   return dialog;
+}
+
+// 文字可能在播放器初始化之前出现。先完成逐字稿读取及其 React 更新，再点击播放。
+export async function openTranscriptTab(dialog: HTMLElement) {
+  const reads = apiMocks.getArtifactContent.mock;
+  const start = reads.calls.length;
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole("tab", { name: "逐字稿" }));
+    const index = reads.calls.findIndex(([, kind], i) => i >= start && kind === "transcript");
+    if (index >= 0) await reads.results[index].value;
+  });
 }
 
 export function resetMocks() {
