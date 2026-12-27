@@ -546,6 +546,24 @@ func TestMigrationPreflightRejectsBackupOrSourceDrift(t *testing.T) {
 	require.Equal(t, "backup_verification_failed", report.Result.FailureCode)
 }
 
+func unsafeEpisodeRebuildForDrill(version int, name string) Migration {
+	dangerous := dangerousEpisodeRebuildMigration()
+	dangerous.Version = version
+	dangerous.Name = name
+	// Deliberately remove the referencing trigger in this unsafe shadow-only
+	// fixture so the rebuild reaches the data-loss gate instead of stopping
+	// at SQLite's earlier schema-reference error. The loss assertion remains.
+	originalApply := dangerous.Apply
+	dangerous.Apply = func(db *gorm.DB) error {
+		if err := db.Exec("DROP TRIGGER IF EXISTS invalidate_person_preparation_on_podcast_metadata").Error; err != nil {
+			return err
+		}
+		return originalApply(db)
+	}
+	dangerous.Contract.SchemaChanges = append(dangerous.Contract.SchemaChanges, SchemaChangeRule{Operation: SchemaChangeDropTrigger, Table: "podcasts", Object: "invalidate_person_preparation_on_podcast_metadata"})
+	return dangerous
+}
+
 func TestAuthorizedBackupDestructiveMigrationDrill(t *testing.T) {
 	backup := strings.TrimSpace(os.Getenv("MAGICPODCAST_AUTHORIZED_DRILL_BACKUP"))
 	if backup == "" {
@@ -562,14 +580,23 @@ func TestAuthorizedBackupDestructiveMigrationDrill(t *testing.T) {
 	require.NoError(t, err)
 	var triageCountBefore int64
 	require.NoError(t, source.Table("episode_triage_decisions").Count(&triageCountBefore).Error)
-	dangerous := dangerousEpisodeRebuildMigration()
-	dangerous.Version = status.CurrentVersion + 1
-	dangerous.Name = "authorized-drill-episode-parent-rebuild"
-
+	dangerous := unsafeEpisodeRebuildForDrill(status.CurrentVersion+1, "authorized-drill-episode-parent-rebuild")
 	executions, err := newMigrationRunner([]Migration{dangerous}).run(source)
 	require.Error(t, err)
-	require.NotEmpty(t, executions)
+	require.NotEmpty(t, executions, "drill aborted before contract validation: %v", err)
 	require.NotEmpty(t, executions[0].Violations)
+	var rejection *MigrationGateError
+	require.ErrorAs(t, err, &rejection)
+	require.Equal(t, "rejected", executions[0].Status)
+	if triageCountBefore > 0 {
+		lost := false
+		for _, v := range executions[0].Violations {
+			if v.Code == "protected_data_decreased" && v.Table == "episode_triage_decisions" {
+				lost = true
+			}
+		}
+		require.True(t, lost, "must detect loss of protected decisions")
+	}
 	report := MigrationReport{
 		ReportVersion:       MigrationReportVersion,
 		TargetCommit:        targetCommit,
@@ -603,20 +630,7 @@ func TestDestructiveDrillRemainsRedAtCurrentSchema(t *testing.T) {
 	require.NoError(t, err)
 	targetCommit := strings.Repeat("4", 40)
 	backup := createVerifiedMigrationBackup(t, source, targetCommit)
-	dangerous := dangerousEpisodeRebuildMigration()
-	dangerous.Version = CurrentSchemaVersion + 1
-	dangerous.Name = "test-current-schema-episode-parent-rebuild"
-	// Deliberately remove the referencing trigger in this unsafe shadow-only
-	// fixture so the rebuild reaches the data-loss gate instead of stopping
-	// at SQLite's earlier schema-reference error. The loss assertion remains.
-	originalApply := dangerous.Apply
-	dangerous.Apply = func(db *gorm.DB) error {
-		if err := db.Exec("DROP TRIGGER invalidate_person_preparation_on_podcast_metadata").Error; err != nil {
-			return err
-		}
-		return originalApply(db)
-	}
-	dangerous.Contract.SchemaChanges = append(dangerous.Contract.SchemaChanges, SchemaChangeRule{Operation: SchemaChangeDropTrigger, Table: "podcasts", Object: "invalidate_person_preparation_on_podcast_metadata"})
+	dangerous := unsafeEpisodeRebuildForDrill(CurrentSchemaVersion+1, "test-current-schema-episode-parent-rebuild")
 	report, err := newMigrationRunner([]Migration{dangerous}).preflight(source, MigrationPreflightOptions{
 		BackupPath: backup, TargetCommit: targetCommit,
 	})
