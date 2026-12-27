@@ -1,0 +1,166 @@
+name: Test stability
+on:
+  schedule:
+    - cron: '53 4 * * *'
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 'Full commit on main (defaults to the selected main revision)'
+        type: string
+      seed:
+        description: 'Shuffle seed (1–999999999)'
+        type: string
+      rounds:
+        description: 'Backend repetitions (1–5)'
+        default: '3'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      seed: ${{ steps.plan.outputs.seed }}
+      rounds: ${{ steps.plan.outputs.rounds }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          TARGET: ${{ inputs.commit || github.sha }}
+          INPUT_SEED: ${{ inputs.seed }}
+          ROUNDS: ${{ inputs.rounds || '3' }}
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_REF == refs/heads/main ]] || exit 2
+          [[ $TARGET =~ ^[a-f0-9]{40}$ ]] || exit 2
+          git merge-base --is-ancestor "$TARGET" "$GITHUB_SHA"
+          seed=${INPUT_SEED:-$((GITHUB_RUN_ID % 999999999 + 1))}
+          [[ $seed =~ ^[1-9][0-9]{0,8}$ && $ROUNDS =~ ^[1-5]$ ]] || exit 2
+          echo "sha=$TARGET" >> "$GITHUB_OUTPUT"
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          echo "rounds=$ROUNDS" >> "$GITHUB_OUTPUT"
+          {
+            echo "Linux · $GITHUB_EVENT_NAME · attempt $GITHUB_RUN_ATTEMPT · $TARGET · seed $seed · rounds $ROUNDS"
+            echo
+            echo "\`gh workflow run test-stability.yml --ref main -f commit=$TARGET -f seed=$seed -f rounds=$ROUNDS\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  backend:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SEED: ${{ needs.plan.outputs.seed }}
+      ROUNDS: ${{ needs.plan.outputs.rounds }}
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Linux process lifecycle and Shanghai hour boundaries
+        working-directory: backend
+        run: |
+          cases=(
+            BackendExecutableBusyAtStart BackendExitBeforeReadiness
+            BackendExecutablePublishedWithoutReopeningForWrite
+            ControllerFixtureEndToEndUsesRealBackend EnsureFixturePreservesCorruptExistingFixture
+            ControllerReplacesPriorSchemaProfileState ControllerSwitchesFixtureSnapshotFixtureAndPreservesBaseline
+            ControllerStateCommitFailureRestoresRunningFixture SnapshotStartFailureRestoresRunningFixture
+            ControllerPortConflictDoesNotPublishProfileState ControllerStopWaitsForForcedProcessExit
+          )
+          printf -v pattern '%s|' "${cases[@]}"
+          go test -shuffle="$SEED" -count="$ROUNDS" -parallel=6 -run "^Test(${pattern%|})$" ./internal/dataprofile
+      - name: Expert evidence across four time zones
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        run: |
+          failed=0
+          for zone in UTC Asia/Shanghai America/Los_Angeles Pacific/Kiritimati; do
+            echo "TZ=$zone seed=$SEED rounds=$ROUNDS"
+            TZ="$zone" go test -shuffle="$SEED" -count="$ROUNDS" -run '^TestChat' ./internal/experts || failed=1
+          done
+          exit "$failed"
+      - name: Database and configuration isolation
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-backend-stability.sh "$SEED" "$ROUNDS" isolation
+      - name: Race detector
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-backend-stability.sh "$SEED" "$ROUNDS" race
+
+  frontend:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      SEED: ${{ needs.plan.outputs.seed }}
+      SHARD: ${{ matrix.shard }}
+      TZ: Pacific/Kiritimati
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --prefer-offline --no-audit
+      - name: List all suites before sharding
+        if: matrix.shard == 1
+        run: node_modules/.bin/vitest list --filesOnly --json > "$RUNNER_TEMP/list.json"
+      - name: Run shuffled tests
+        run: |
+          echo "TZ=$TZ seed=$SEED shard=$SHARD/3"
+          npm run test:run -- --shard="$SHARD/3" --sequence.shuffle --sequence.seed="$SEED" --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/results.json"
+      - name: Keep file names and failed cases
+        if: always() && !cancelled()
+        run: node ../scripts/check-test-shards.mjs record "$RUNNER_TEMP" "$SHARD"
+      - uses: actions/upload-artifact@v7
+        if: always() && !cancelled()
+        with:
+          name: stability-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/coverage-*.json
+          if-no-files-found: error
+          retention-days: 14
+
+  coverage:
+    needs: [plan, frontend]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: stability-${{ github.run_id }}-${{ github.run_attempt }}-*
+          merge-multiple: true
+          path: reports
+      - name: Verify every suite ran once
+        env:
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+        run: |
+          node scripts/check-test-shards.mjs verify reports
+          test "$FRONTEND_RESULT" = success
