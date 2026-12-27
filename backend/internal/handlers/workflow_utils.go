@@ -480,6 +480,7 @@ func (h *WorkflowHandler) getBatchReports(jobIDs []uint, includeLongFields bool)
 // toJobResponseWithReport 使用预加载的 Report 转换为响应格式（优化 N+1 查询）
 func (h *WorkflowHandler) toJobResponseWithReport(job *models.Job, report *models.Report) dto.JobResponse {
 	resp := dto.JobResponse{
+		Timing:              job.Timing,
 		ID:                  job.ID,
 		WorkflowID:          job.WorkflowID,
 		Status:              job.Status,

@@ -3,11 +3,15 @@ package notifier
 import (
 	"bytes"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"html/template"
-	"magicpodcast/internal/logger"
+	"io"
+	"net/textproto"
 
 	"magicpodcast/internal/config"
+	"magicpodcast/internal/logger"
+	"magicpodcast/internal/models"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
@@ -45,11 +49,15 @@ func NewEmailNotifier(cfg *config.EmailConfig) *EmailNotifier {
 	}
 }
 
+func (n *EmailNotifier) Enabled() bool {
+	return n != nil && n.config != nil && n.config.Enabled
+}
+
 // SendReport 发送报告邮件
-func (n *EmailNotifier) SendReport(title, content string) error {
-	if !n.config.Enabled {
+func (n *EmailNotifier) SendReport(title, content string) (models.MailStatus, error) {
+	if !n.Enabled() {
 		logger.Info("📧 邮件通知未启用，跳过发送")
-		return nil
+		return "", nil
 	}
 
 	// 构建邮件内容
@@ -69,9 +77,29 @@ func (n *EmailNotifier) SendReport(title, content string) error {
 	logger.Infof("📧 正在发送邮件 [SMTP: %s:%d, From: %s, To: %s]",
 		n.config.SMTPHost, n.config.SMTPPort, n.config.From, n.config.To)
 
-	if err := n.dialer.DialAndSend(m); err != nil {
+	sender, err := n.dialer.Dial()
+	if err != nil {
+		return models.MailNotSent, fmt.Errorf("连接邮件服务失败: %w", err)
+	}
+	defer sender.Close()
+	// gomail.Send formats send errors with %v, discarding the SMTP reply type.
+	// Keep the original error so a lost acknowledgement cannot look like a refusal.
+	var transportErr error
+	err = gomail.Send(gomail.SendFunc(func(from string, to []string, body io.WriterTo) error {
+		transportErr = sender.Send(from, to, body)
+		return transportErr
+	}), m)
+	if err != nil {
 		logger.Infof("❌ SMTP发送失败: %v", err)
-		return fmt.Errorf("发送邮件失败: %w", err)
+		status := models.MailUnconfirmed
+		var reply *textproto.Error
+		switch {
+		case transportErr == nil:
+			status = models.MailNotSent
+		case errors.As(transportErr, &reply) && reply.Code >= 400 && reply.Code < 600:
+			status = models.MailRejected
+		}
+		return status, fmt.Errorf("发送邮件失败: %w", err)
 	}
 
 	logger.Infof("✅ 报告邮件已发送 [To: %s, Title: %s]", n.config.To, title)
@@ -79,7 +107,7 @@ func (n *EmailNotifier) SendReport(title, content string) error {
 	logger.Infof("   1. 垃圾邮件/推广邮件文件夹")
 	logger.Infof("   2. 163邮箱的SMTP授权码是否有效")
 	logger.Infof("   3. 163邮箱是否开启了SMTP服务")
-	return nil
+	return models.MailAccepted, nil
 }
 
 // buildEmailBody 构建邮件正文（使用goldmark将Markdown转换为HTML）

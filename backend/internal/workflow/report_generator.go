@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -311,6 +312,15 @@ func (rg *ReportGenerator) generateForJob(ctx context.Context, job *models.Job, 
 				return ctx.Err()
 			}
 			update = update.Where("status=?", models.JobStatusFinalizing)
+			// Persist uncertainty before the first possible external write. A crash
+			// or a failed timing update must leave the report readable without a resend.
+			if timing != nil && timing.MailStatus == models.MailUnconfirmed {
+				pending, err := json.Marshal(timing)
+				if err != nil {
+					return fmt.Errorf("记录邮件待确认状态失败: %w", err)
+				}
+				fields["timing"] = string(pending)
+			}
 			fields["status"] = terminal
 			fields["end_time"] = report.GeneratedAt
 		}

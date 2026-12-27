@@ -235,14 +235,25 @@ func IsActiveJobStatus(status JobStatus) bool {
 }
 
 // Job 任务模型（工作流的单次执行）
-// JobTiming contains elapsed milliseconds. Parallel podcasts report maxima,
+// MailStatus records only the transport outcome. Acceptance does not prove inbox delivery.
+type MailStatus string
+
+const (
+	MailUnconfirmed MailStatus = "unconfirmed"
+	MailAccepted    MailStatus = "accepted"
+	MailRejected    MailStatus = "rejected"
+	MailNotSent     MailStatus = "not_sent"
+)
+
+// JobTiming contains elapsed milliseconds and the optional mail outcome. Parallel podcasts report maxima,
 // never a sum. Missing measurements are distinct from a measured zero.
 type JobTiming struct {
-	Fetch   *int64 `json:"fetch,omitempty"`
-	Store   *int64 `json:"store,omitempty"`
-	Report  *int64 `json:"report,omitempty"`
-	Summary *int64 `json:"summary,omitempty"`
-	Mail    *int64 `json:"mail,omitempty"`
+	MailStatus MailStatus `json:"mail_status,omitempty"`
+	Fetch      *int64     `json:"fetch,omitempty"`
+	Store      *int64     `json:"store,omitempty"`
+	Report     *int64     `json:"report,omitempty"`
+	Summary    *int64     `json:"summary,omitempty"`
+	Mail       *int64     `json:"mail,omitempty"`
 }
 type Job struct {
 	Timing    *JobTiming `gorm:"serializer:json;type:text" json:"timing,omitempty"`

@@ -1158,6 +1158,10 @@ func (e *Executor) finalizeJob(ctx context.Context, job *models.Job, executions 
 			job.Timing.Store = execution.StoreMs
 		}
 	}
+	shouldNotify := e.notifier.Enabled() && terminal == models.JobStatusCompleted && job.TriggeredBy == "cron"
+	if shouldNotify {
+		job.Timing.MailStatus = models.MailUnconfirmed
+	}
 	reportGen := NewReportGenerator(e.db, e.summarizer)
 	report, err := reportGen.generateForJob(ctx, job, workflow, terminal)
 	if err != nil {
@@ -1172,9 +1176,10 @@ func (e *Executor) finalizeJob(ctx context.Context, job *models.Job, executions 
 	job.EpisodesMatched = report.MatchedCount
 	// Notification is outside the publication transaction. A lost response
 	// cannot make the committed report unreadable or authorize another send.
-	if e.notifier != nil && terminal == models.JobStatusCompleted && job.TriggeredBy == "cron" {
+	if shouldNotify {
 		started := time.Now()
-		err := e.notifier.SendReport(report.Title, report.Content)
+		outcome, err := e.notifier.SendReport(report.Title, reportMailBody(report))
+		job.Timing.MailStatus = outcome
 		elapsed := time.Since(started).Milliseconds()
 		job.Timing.Mail = &elapsed
 		if err != nil {
@@ -1183,6 +1188,19 @@ func (e *Executor) finalizeJob(ctx context.Context, job *models.Job, executions 
 	}
 	if err := e.db.Model(&models.Job{}).Where("id=? AND status=?", job.ID, terminal).Select("Timing").Updates(job).Error; err != nil {
 		logger.Warnf("记录任务耗时失败 [JobID=%d]: %v", job.ID, err)
+	}
+}
+
+// The web view renders coverage from report_stats. SMTP gets only Markdown,
+// so keep the same coverage facts beside the summary in that copy as well.
+func reportMailBody(report *models.Report) string {
+	switch report.DeriveAIStatus() {
+	case models.AIStatusSampling:
+		return fmt.Sprintf("> 本次摘要采用抽样，仅覆盖 %d/%d 集。\n\n%s", report.LLMSummaryCovered, report.LLMSummaryTotal, report.Content)
+	case models.AIStatusPartial:
+		return fmt.Sprintf("> 本次摘要仅覆盖 %d/%d 集。\n\n%s", report.LLMSummaryCovered, report.LLMSummaryTotal, report.Content)
+	default:
+		return report.Content
 	}
 }
 
