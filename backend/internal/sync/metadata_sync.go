@@ -3,11 +3,12 @@ package sync
 import (
 	"context"
 	"fmt"
-	"magicpodcast/internal/logger"
 	"strings"
 	"sync"
 	"time"
 
+	"magicpodcast/internal/feed"
+	"magicpodcast/internal/logger"
 	"magicpodcast/internal/models"
 
 	"github.com/mmcdole/gofeed"
@@ -194,11 +195,16 @@ func (s *Service) syncPodcastMetadataWithSlot(podcast *models.Podcast, workerID 
 // syncPodcastMetadataWithUpdateCheck 同步单个播客的元数据，并检测是否有更新
 // 返回: 错误, 是否无更新, 单集同步结果
 func (s *Service) syncPodcastMetadataWithUpdateCheck(podcast *models.Podcast) (error, bool, *EpisodeSyncResult) {
+	return s.syncPodcastMetadataWithBudget(podcast, 30*time.Second)
+}
+
+func (s *Service) syncPodcastMetadataWithBudget(podcast *models.Podcast, budget time.Duration) (error, bool, *EpisodeSyncResult) {
 	logger.Infof("正在抓取: %s", podcast.Title)
 
-	// 添加context超时控制：每个播客最多30秒
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel() // 确保context被取消，释放资源
+	// 和工作流共用域名排队规则。只在等候小宇宙准入时暂停计时；
+	// 排队上限由 Coordinator 控制，实际抓取与后续写入共用剩余时间。
+	ctx, cancel := feed.WithActiveBudget(context.Background(), budget, nil)
+	defer cancel()
 
 	resultChan := make(chan *gofeed.Feed, 1)
 	errChan := make(chan error, 1)
@@ -212,20 +218,33 @@ func (s *Service) syncPodcastMetadataWithUpdateCheck(podcast *models.Podcast) (e
 		}()
 
 		// 在线抓取RSS feed（使用feedFetcher，支持context）
-		gofeed, err := s.feedFetcher.FetchFeedWithContext(ctx, podcast.FeedURL)
+		result, err := s.feedFetcher.FetchFeedWithContextDetailed(ctx, podcast.FeedURL)
 		if err != nil {
+			if result != nil && result.Access.ErrorCategory == feed.ErrorCategoryAdmission {
+				// 仅本地排队耗尽，不应将其记作网络失败或消耗来源重试。
+				err = fmt.Errorf("等待订阅源队列超时，尚未发起抓取: %w", context.DeadlineExceeded)
+			}
 			errChan <- err
 			return
 		}
-		resultChan <- gofeed
+		if result == nil || result.Feed == nil {
+			errChan <- fmt.Errorf("订阅源未返回节目内容")
+			return
+		}
+		resultChan <- result.Feed
 	}()
 
-	// 等待结果或超时
+	timeoutErr := func() error { return fmt.Errorf("fetch feed timeout after %s: %w", budget, context.Cause(ctx)) }
 	select {
 	case <-ctx.Done():
-		// 超时或context取消
-		return fmt.Errorf("fetch feed timeout after 30s"), false, nil
+		return timeoutErr(), false, nil
 	case gofeed := <-resultChan:
+		// 探测器需要具体的截止时间，父上下文仍在剩余预算耗尽时取消。
+		writeCtx, stop := context.WithTimeout(ctx, budget)
+		defer stop()
+		if err := context.Cause(writeCtx); err != nil {
+			return err, false, nil
+		}
 		// 使用convertGofeedToModel提取元数据
 		updatedPodcast := s.convertGofeedToModel(gofeed, podcast.DataSource, podcast.FeedURL)
 		updateCheck := detectPodcastMetadataUpdate(podcast, updatedPodcast)
@@ -287,7 +306,7 @@ func (s *Service) syncPodcastMetadataWithUpdateCheck(podcast *models.Podcast) (e
 			MaxEpisodesPerPodcast: 1000, // 限制每个podcast最多1000个单集
 		}
 
-		episodeResult, err = s.syncPodcastEpisodeItemsWithContext(ctx, podcast, gofeed.Items, config, true, nil)
+		episodeResult, err = s.syncPodcastEpisodeItemsWithContext(writeCtx, podcast, gofeed.Items, config, true, nil)
 		if err != nil {
 			return fmt.Errorf("同步单集并写回播客汇总失败: %w", err), false, episodeResult
 		}
@@ -296,9 +315,9 @@ func (s *Service) syncPodcastMetadataWithUpdateCheck(podcast *models.Podcast) (e
 		return nil, !updateCheck.hasUpdate, episodeResult
 
 	case err := <-errChan:
+		if ctx.Err() != nil {
+			return timeoutErr(), false, nil
+		}
 		return fmt.Errorf("fetch feed failed: %w", err), false, nil
-
-	case <-time.After(30 * time.Second):
-		return fmt.Errorf("fetch feed timeout after 30s"), false, nil
 	}
 }
