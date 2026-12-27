@@ -78,7 +78,7 @@ func TestGrantAdminOnlyExplicitCalibration(t *testing.T) {
 	body := strings.Replace(ok, "29", "12", 1)
 	changed := strings.Replace(body, "{", fmt.Sprintf(`{"previousObserved":%d,"budgetPercent":90,`, stamp.Observed), 1)
 	require.Contains(t, call(true, a.secret, changed, 200), `"Ceiling":26100000`)
-	require.Contains(t, call(true, a.secret, strings.Replace(changed, "90,", "100,", 1), 409), "budget_changed")
+	require.Contains(t, call(true, a.secret, strings.Replace(changed, `"budgetPercent":90,`, `"budgetPercent":100,`, 1), 409), "budget_changed")
 	require.Contains(t, call(false, a.secret, "", 200), `"BudgetPercent":90`)
 	require.ErrorIs(t, a.ledger.Reserve(context.Background(), aibudget.Request{Grant: g.ID, ID: "test", Step: "test", Model: "gpt-6.1-terra", InputLimit: 100, OutputLimit: 100}), aibudget.ErrDenied)
 }
