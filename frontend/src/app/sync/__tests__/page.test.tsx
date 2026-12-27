@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SyncPageClient from "../SyncPageClient";
 import { syncApi } from "@/lib/api";
 
@@ -44,14 +44,7 @@ function installLocalStorageMock() {
     }),
   };
 
-  Object.defineProperty(globalThis, "localStorage", {
-    value: localStorageMock,
-    configurable: true,
-  });
-  Object.defineProperty(window, "localStorage", {
-    value: localStorageMock,
-    configurable: true,
-  });
+  vi.stubGlobal("localStorage", localStorageMock);
 }
 
 function deferred<T = void>() {
@@ -64,19 +57,15 @@ function deferred<T = void>() {
 }
 
 describe("SyncPage（同步节目分区）", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     window.history.replaceState({}, "", "/sync");
-    Object.defineProperty(window, "confirm", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(() => true),
-    });
-    Object.defineProperty(window, "prompt", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(() => "SYNC ALL"),
-    });
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    vi.stubGlobal("prompt", vi.fn(() => "SYNC ALL"));
     installLocalStorageMock();
     localStorage.clear();
   });

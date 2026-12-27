@@ -3,25 +3,17 @@ import { requestTypedConfirmation } from "../confirmation";
 
 describe("requestTypedConfirmation", () => {
   beforeEach(() => {
-    Object.defineProperty(window, "confirm", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(),
-    });
-    Object.defineProperty(window, "prompt", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(),
-    });
+    vi.stubGlobal("confirm", vi.fn());
+    vi.stubGlobal("prompt", vi.fn());
   });
 
   afterEach(() => {
-    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("returns the exact phrase only after impact acknowledgement", () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    vi.spyOn(window, "prompt").mockReturnValue("CLEAR CACHE");
+    vi.mocked(window.confirm).mockReturnValue(true);
+    vi.mocked(window.prompt).mockReturnValue("CLEAR CACHE");
 
     expect(
       requestTypedConfirmation({
@@ -36,8 +28,8 @@ describe("requestTypedConfirmation", () => {
   });
 
   it("returns null and never prompts for text when cancelled", () => {
-    vi.spyOn(window, "confirm").mockReturnValue(false);
-    const prompt = vi.spyOn(window, "prompt");
+    vi.mocked(window.confirm).mockReturnValue(false);
+    const prompt = vi.mocked(window.prompt);
 
     expect(
       requestTypedConfirmation({
@@ -50,8 +42,8 @@ describe("requestTypedConfirmation", () => {
   });
 
   it("rejects a mismatched phrase", () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    vi.spyOn(window, "prompt").mockReturnValue("DELETE WORKFLOW 2");
+    vi.mocked(window.confirm).mockReturnValue(true);
+    vi.mocked(window.prompt).mockReturnValue("DELETE WORKFLOW 2");
 
     expect(
       requestTypedConfirmation({

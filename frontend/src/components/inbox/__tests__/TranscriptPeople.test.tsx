@@ -6,7 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToString } from "react-dom/server";
 import { parseEpisodeRoute, useLocationHref } from "@/lib/navigation";
 import { episodeCopilotApi, PersonPreparationFailure } from "@/lib/api/episodeCopilot";
@@ -116,6 +116,10 @@ function RoutedPlayer() {
     />
   );
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -232,11 +236,7 @@ describe("逐字稿人物确认", () => {
       "/episodes/7?tab=transcript&artifact=transcript&panel=people",
     );
     const confirm = vi.fn(() => false);
-    const originalConfirm = window.confirm;
-    Object.defineProperty(window, "confirm", {
-      configurable: true,
-      value: confirm,
-    });
+    vi.stubGlobal("confirm", confirm);
     vi.mocked(episodeCopilotApi.getPeople).mockResolvedValue(proposal);
     vi.mocked(episodeCopilotApi.reviewPeople).mockResolvedValue(applied);
     render(<RoutedPlayer />);
@@ -254,10 +254,6 @@ describe("逐字稿人物确认", () => {
     await waitFor(() => expect(dialog).not.toBeVisible());
     expect(confirm).not.toHaveBeenCalled();
     expect(new URLSearchParams(window.location.search).has("panel")).toBe(false);
-    Object.defineProperty(window, "confirm", {
-      configurable: true,
-      value: originalConfirm,
-    });
     window.history.replaceState({}, "", "/inbox");
   });
 

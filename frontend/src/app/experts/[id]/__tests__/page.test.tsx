@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExpertAppearanceView, ExpertDetail } from "@/lib/api/expert";
 
 const getMock = vi.hoisted(() => vi.fn());
@@ -118,6 +118,10 @@ function detail(overrides: Partial<ExpertDetail> = {}): ExpertDetail {
     ...overrides,
   };
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -397,7 +401,7 @@ describe("expert detail page (#768)", () => {
     expect(screen.getByRole("button", { name: /重建受影响内容/ })).toBeInTheDocument();
 
     // 撤销一条观点。
-    window.prompt = vi.fn(() => "不认同");
+    vi.stubGlobal("prompt", vi.fn(() => "不认同"));
     fireEvent.click(screen.getAllByRole("button", { name: "撤销" })[0]);
     await waitFor(() => {
       expect(timelineWithdrawMock).toHaveBeenCalledWith(1, 31, "不认同");
