@@ -6,6 +6,7 @@ import { formatWorkflowSchedule } from "@/components/workflows/workflowFormConst
 import { useEffect, useState, useRef, useMemo } from "react";
 import { closeTo, navigate, positiveID, singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
 import dynamic from "next/dynamic";
+import { acquireDocumentScrollLock } from "@/lib/documentScrollLock";
 import { workflowApi } from "@/lib/api";
 import { showSuccess } from "@/lib/api/errorHandler";
 import { requestTypedConfirmation } from "@/lib/confirmation";
@@ -74,9 +75,7 @@ export default function WorkflowsPage() {
   // 抽屉打开时锁定页面滚动，关闭时恢复（与表单模态一致）。
   useEffect(() => {
     if (!detailRequested) return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = previousOverflow; };
+    return acquireDocumentScrollLock();
   }, [detailRequested]);
 
   // 地址校验：dialog=detail 必须带有效 workflow；job/report 仅在抽屉内有效。

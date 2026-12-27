@@ -179,6 +179,33 @@ it("报告可读时独立标识邮件回执，旧任务不推断发送成功", (
   expect(screen.getAllByTitle("查看报告")).toHaveLength(6);
 });
 
+it("补跑报告与执行历史的 AI 状态一致，真实失败与邮件回执独立显示", () => {
+  jobsValue = [
+    { ...job(41, 5), triggered_by: "cron-catchup", llm_error: "AI未启用", timing: { mail_status: "unconfirmed" } },
+    { ...job(42, 5), triggered_by: "manual", llm_error: "摘要请求超时" },
+    { ...job(43, 5), triggered_by: "compensation" },
+    job(44, 5),
+  ];
+  jobsPagination = { page: 1, total: 4, total_pages: 1, page_size: 10 };
+  render(
+    <WorkflowJobsPanel
+      workflowId={5}
+      requestedJobId={null}
+      selectJob={() => {}}
+      reportJobId={null}
+      setReportJobId={() => {}}
+    />,
+  );
+  const catchup = screen.getByText("定时补跑").closest("button");
+  expect(catchup).toHaveTextContent("AI 未启用");
+  expect(catchup).toHaveTextContent("邮件待确认");
+  expect(catchup).not.toHaveTextContent("AI摘要失败");
+  expect(screen.getByText("手动").closest("button")).toHaveTextContent("AI摘要失败");
+  expect(screen.getByText("失败补偿")).toBeVisible();
+  expect(screen.getByText("定时")).toBeVisible();
+  expect(screen.getAllByTitle("查看报告")).toHaveLength(4);
+});
+
 it("报告生成后短时追踪邮件回执，收到结果或等待超时即停止", () => {
   vi.useFakeTimers();
   refreshJobs.mockClear();
