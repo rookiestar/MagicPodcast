@@ -255,7 +255,7 @@ func TestPatrolMergeArchiveReopen(t *testing.T) {
 	require.NotNil(t, archived.ResolvedAt)
 	assert.Contains(t, archived.LastAction, "自动归档")
 
-	// 第四轮：再次漏跑（新周期）→ 新发现；原周期已满足不重开旧档。
+	// 第四轮：跨过两天，追赶只覆盖第一天，第二天和第四天漏跑→ 新发现；原周期已满足不重开旧档。
 	summary, err = RunDailyPatrol(context.Background(), db, patrolNow.Add(72*time.Hour))
 	require.NoError(t, err)
 	assert.Equal(t, 1, summary.ByKind[models.PatrolKindMissedRun])
@@ -263,7 +263,7 @@ func TestPatrolMergeArchiveReopen(t *testing.T) {
 	require.NoError(t, db.Model(&models.WorkflowPatrolFinding{}).
 		Where("kind = ? AND status = ?", models.PatrolKindMissedRun, models.PatrolStatusOpen).
 		Count(&openCount).Error)
-	assert.Equal(t, int64(1), openCount)
+	assert.Equal(t, int64(2), openCount)
 }
 
 // TestPatrolRecordFailureVisible 巡检自身失败可见。

@@ -15,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // TestListPatrolFindingsAndRun 巡检结果 API：列表含影响/原因/最近动作与
@@ -226,4 +227,60 @@ func TestPatrolReviewKeepsOriginalSelectionThroughCatchup(t *testing.T) {
 	read("included", false, 0, models.PatrolStatusArchived, catchup.ID)
 	run(3)
 	read("repeat", true, 0, models.PatrolStatusArchived, catchup.ID)
+}
+
+func TestCycleHistoryPreviewHTTP(t *testing.T) {
+	db, _ := setupReportAPI(t, nil)
+	require.NoError(t, db.AutoMigrate(&models.SyncConfig{}, &models.WorkflowPatrolFinding{}))
+	wf := models.Workflow{Name: "演练周报", Schedule: "0 0 6 * * 5", ScopeType: models.ScopeTypeAllSubscribed, IsEnabled: true, RulesConfig: models.RulesConfig{TimeRange: 7}}
+	require.NoError(t, db.Create(&wf).Error)
+	require.NoError(t, db.Model(&wf).Update("created_at", time.Now().AddDate(0, 0, -60)).Error)
+	app := gin.New()
+	app.GET("/findings", NewWorkflowHandler(nil, nil, nil).ListPatrolFindings)
+	request := func(query string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/findings?view=cycles&workflow=%d", wf.ID)+query, nil))
+		return rec
+	}
+	require.Equal(t, 400, request("&from=bad").Code)
+	rec := request("&history=1")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var result struct {
+		Data struct {
+			WorkflowID uint `json:"workflow_id"`
+			Items      []struct{ Status string }
+			Warning    string
+		}
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+	require.Equal(t, wf.ID, result.Data.WorkflowID)
+	require.NotEmpty(t, result.Data.Items)
+	require.Contains(t, result.Data.Warning, "只读")
+	require.Equal(t, 200, request("").Code)
+	for _, m := range []any{&models.Job{}, &models.Report{}, &models.SyncConfig{}, &models.WorkflowPatrolFinding{}} {
+		var count int64
+		require.NoError(t, db.Model(m).Count(&count).Error)
+		require.Zero(t, count)
+	}
+}
+
+func TestPatrolConcurrentEditPreservesScheduleHistory(t *testing.T) {
+	db, _ := setupReportAPI(t, nil)
+	require.NoError(t, db.AutoMigrate(&models.SyncConfig{}))
+	wf := models.Workflow{Name: "并发修改", Schedule: "0 0 7 * * *", ScopeType: models.ScopeTypeAllSubscribed, IsEnabled: true}
+	require.NoError(t, db.Create(&wf).Error)
+	saved := wf
+	since := time.Now().UTC().Add(time.Minute)
+	saved.ScheduleSince = &since
+	saved.IsEnabled = false
+	require.NoError(t, saveWorkflowWithHistory(db, &wf, &saved, func(tx *gorm.DB) error { return tx.Save(&saved).Error }))
+	stale := wf
+	stale.Schedule = "0 30 8 * * *"
+	err := saveWorkflowWithHistory(db, &wf, &stale, func(tx *gorm.DB) error { return tx.Save(&stale).Error })
+	require.ErrorContains(t, err, "排期已变更")
+	var actual models.Workflow
+	require.NoError(t, db.First(&actual, wf.ID).Error)
+	require.False(t, actual.IsEnabled)
+	require.Equal(t, wf.Schedule, actual.Schedule)
+	require.True(t, actual.ScheduleSince.Equal(since))
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-
 	"sort"
 	"strings"
 	"time"
@@ -16,7 +15,6 @@ import (
 	syncsvc "magicpodcast/internal/sync"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const patrolPageSize = 64
@@ -34,38 +32,111 @@ type patrolRecovery struct {
 // Pending 是固定窗口的轮次身份。异常行 last_seen_at 与恢复登记同批提交，
 // 进程退出后可重读最新证据，跳过该轮已提交的对象。
 type patrolState struct {
-	Pending     time.Time
-	LastSuccess time.Time
-	LastCheck   time.Time
-	Day         string
-	RetryAt     time.Time
-	Failures    int
+	// A rollback can confirm one day but cannot establish continuous coverage.
+	LegacyChecked   time.Time `json:",omitempty"`
+	Pending         time.Time
+	From            time.Time
+	Baseline        time.Time
+	Cursor          patrolCursor
+	Recheck         time.Time
+	GraceOnly       bool
+	UnknownSchedule bool
+	Warning         string
+	LastSuccess     time.Time
+	LastCheck       time.Time
+	Day             string
+	RetryAt         time.Time
+	Failures        int
 }
 
 // 巡检水位与历史同步水位同属现有同步配置。旧程序忽略此键，沿用原表约束。
+const confirmedCycleKey = "workflow.patrol.continuous.v1"
+
+// The previous release rewrites the daily JSON as a whole. Keep the last
+// complete continuous interval independently. If a rollback has advanced
+// the daily marker, validate that interval again with the new rules.
 func readPatrolState(db *gorm.DB) (patrolState, error) {
 	var row models.SyncConfig
 	result := db.Where("config_key=?", patrolStateKey).Limit(1).Find(&row)
 	var state patrolState
-	if result.Error != nil || result.RowsAffected == 0 {
+	if result.Error != nil {
 		return state, result.Error
 	}
-	if err := json.Unmarshal([]byte(row.ConfigValue), &state); err != nil {
+	if result.RowsAffected == 0 {
+		var anchor patrolState
+		if _, err := readConfig(db, confirmedCycleKey, &anchor); err != nil {
+			return state, err
+		}
+		return anchor, nil
+	}
+	if err := json.Unmarshal([]byte(row.ConfigValue), &state); err != nil || (state.Pending.IsZero() && state.LastSuccess.IsZero() && state.LastCheck.IsZero()) {
 		return patrolState{}, errors.New("每日巡检进度不可读，请复核持久化状态")
 	}
-	if state.LastSuccess.IsZero() {
+	if state.Baseline.IsZero() && state.Cursor.Workflow == 0 {
+		var anchor patrolState
+		found, err := readConfig(db, confirmedCycleKey, &anchor)
+		if err != nil {
+			return state, err
+		}
+		if found {
+			if anchor.LastCheck.IsZero() || anchor.LastSuccess.IsZero() || anchor.Baseline.IsZero() || anchor.LastCheck.Before(anchor.Baseline) {
+				return state, errors.New("上次连续巡检的区间无法核实")
+			}
+			if state.LastCheck.After(anchor.LastCheck) || state.LastCheck.IsZero() {
+				anchor.LegacyChecked = state.LastCheck
+				anchor.Day = ""
+				anchor.Warning = "检测到旧版核对记录，已从上次完整核对位置继续"
+				anchor.Pending = state.Pending
+				anchor.RetryAt = state.RetryAt
+				anchor.Failures = state.Failures
+				return anchor, nil
+			}
+			if state.LastCheck.Before(anchor.LastCheck) {
+				return state, errors.New("巡检记录与已确认的范围不一致，请核实")
+			}
+			state.Baseline = anchor.Baseline
+			state.Recheck = anchor.Recheck
+		}
+	}
+	if state.LastSuccess.IsZero() || state.LastCheck.IsZero() {
 		state.Day = ""
 	}
 	return state, nil
 }
 
-func (s patrolState) save(db *gorm.DB) error {
-	value, err := json.Marshal(s)
-	if err != nil {
-		return err
+func (s patrolState) validate(now time.Time) error {
+	invalid := errors.New("巡检进度异常，请核查系统时间和上次成功记录")
+	if s.LastCheck.After(now) || s.LastSuccess.After(now.Add(time.Second)) || s.Pending.After(now) || s.LegacyChecked.After(now) {
+		return invalid
 	}
-	row := models.SyncConfig{ConfigKey: patrolStateKey, ConfigValue: string(value)}
-	return db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "config_key"}}, DoUpdates: clause.AssignmentColumns([]string{"config_value", "updated_at"})}).Create(&row).Error
+	if !s.LastCheck.IsZero() && (s.LastSuccess.Before(s.LastCheck) || s.From.After(s.LastCheck)) {
+		return invalid
+	}
+	end := maxTime(s.LastCheck, s.Pending)
+	if s.Baseline.After(end) || s.Recheck.After(end) || (!s.From.IsZero() && s.From.Before(s.Baseline)) {
+		return invalid
+	}
+	if s.Pending.IsZero() {
+		if s.GraceOnly || !s.From.IsZero() || s.Cursor.Workflow != 0 || !s.Cursor.Through.IsZero() {
+			return invalid
+		}
+		return nil
+	}
+	if s.Pending.Before(s.LastCheck) || s.From.After(s.Pending) || (s.GraceOnly && !s.Pending.Equal(s.LastCheck)) {
+		return invalid
+	}
+	if s.Cursor.Workflow == 0 {
+		if !s.Cursor.Through.IsZero() {
+			return invalid
+		}
+	} else if s.From.IsZero() || s.Cursor.Through.After(s.Pending) || s.Cursor.Through.Before(s.From) {
+		return invalid
+	}
+	return nil
+}
+
+func (s patrolState) save(db *gorm.DB) error {
+	return saveConfig(db, patrolStateKey, s)
 }
 
 type patrolRun struct {
@@ -173,15 +244,25 @@ func PatrolReady() bool {
 
 func patrolDay(now time.Time) string { return now.In(time.Local).Format(time.DateOnly) }
 
+func nextMidnight(now time.Time) time.Duration {
+	local := now.In(time.Local)
+	return time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, time.Local).Sub(local)
+}
+
 // NextPatrolCheck 使用当地午夜，避免把夏令时切换日当作固定的 24 小时。
 func NextPatrolCheck(db *gorm.DB, now time.Time) time.Duration {
 	state, err := readPatrolState(db)
 	if err != nil {
 		return time.Minute
 	}
-	if state.Day == patrolDay(now) {
-		local := now.In(time.Local)
-		return time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, time.Local).Sub(local)
+	if !state.Pending.IsZero() && !now.Before(state.RetryAt) {
+		return time.Minute
+	}
+	if state.Day == patrolDay(now) && state.Pending.IsZero() && !now.Before(state.RetryAt) {
+		if !state.Recheck.IsZero() {
+			return min(nextMidnight(now), max(time.Second, state.Recheck.Add(slotGrace).Sub(now)))
+		}
+		return nextMidnight(now)
 	}
 	if now.Before(state.RetryAt) {
 		return min(state.RetryAt.Sub(now), 30*time.Minute)
@@ -232,7 +313,22 @@ func runPatrol(ctx context.Context, db *gorm.DB, now time.Time, automatic bool) 
 	if err != nil {
 		return summary, err
 	}
-	if automatic && (state.Day == patrolDay(now) || now.Before(state.RetryAt)) {
+	if err := state.validate(now); err != nil {
+		return summary, err
+	}
+
+	if state.Cursor.Workflow != 0 {
+		var exists int64
+		if e := db.Unscoped().Model(&models.Workflow{}).Where("id=?", state.Cursor.Workflow).Count(&exists).Error; e != nil {
+			return summary, e
+		}
+		if exists != 1 {
+			return summary, errors.New("巡检断点对应的工作流缺失，请核查")
+		}
+	}
+
+	done := state.Day == patrolDay(now) && state.Pending.IsZero() && (state.Recheck.IsZero() || now.Before(state.Recheck.Add(slotGrace)))
+	if automatic && (done || now.Before(state.RetryAt)) {
 		if state.Day == patrolDay(now) {
 			run.stage = "already_completed"
 		} else {
@@ -240,13 +336,52 @@ func runPatrol(ctx context.Context, db *gorm.DB, now time.Time, automatic bool) 
 		}
 		return summary, nil
 	}
-	if state.Pending.IsZero() || patrolDay(state.Pending) != patrolDay(now) {
+	if state.Pending.IsZero() {
 		state.Pending = now.UTC()
+		// A grace wake owns only the tail of the completed interval. Advancing
+		// to now here would create another wake for every high-frequency cron.
+		if automatic && state.Day == patrolDay(now) && !state.Recheck.IsZero() {
+			state.GraceOnly = true
+			state.Pending = state.LastCheck
+		}
+	}
+	run.check = state.Pending
+	if state.From.IsZero() {
+		state.UnknownSchedule = false
+		state.From = state.LastCheck
+		if state.From.IsZero() {
+			state.From = run.check.Add(-PatrolWindow)
+			if !state.LastSuccess.IsZero() {
+				state.From = state.LastSuccess.Add(-PatrolWindow)
+				state.Warning = "旧记录只有完成时间，已向前重叠核对 24 小时，更早范围待核实"
+			} else {
+				state.Warning = "首次核对仅覆盖最近 24 小时，更早范围待核实"
+			}
+		}
+		if state.Baseline.IsZero() {
+			state.Baseline = state.From
+		}
+		// 手动复核还可看到最近一天迟到的执行证据，但不会跨过首次基线。
+		if !automatic && state.LastCheck.After(run.check.Add(-PatrolWindow)) {
+			state.From = maxTime(state.Baseline, run.check.Add(-PatrolWindow))
+		}
+		if !state.Recheck.IsZero() {
+			state.From = maxTime(state.Baseline, minTime(state.From, state.Recheck.Add(-time.Nanosecond)))
+			state.Recheck = time.Time{}
+		}
 		if err = state.save(db); err != nil {
 			return summary, err
 		}
 	}
-	run.check = state.Pending
+	// Upgrading an already checkpointed but not yet completed interval
+	// may supply From without the optional preview baseline.
+	if state.Baseline.IsZero() {
+		state.Baseline = state.From
+	}
+	if state.Baseline.After(state.From) || state.From.After(run.check) {
+		return summary, errors.New("巡检断点异常，请核查")
+	}
+
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
@@ -269,7 +404,15 @@ func runPatrol(ctx context.Context, db *gorm.DB, now time.Time, automatic bool) 
 		if err != nil {
 			break
 		}
-		summary, err = run.inspect(ctx, db, state.Pending)
+		if state.GraceOnly {
+			summary = PatrolRunSummary{CheckedAt: run.check, ByKind: map[string]int{}}
+		} else {
+			summary, err = run.inspect(ctx, db, state.Pending)
+		}
+		if err == nil {
+			summary.WindowStart = state.From
+			err = run.checkCycles(db, &state, now, &summary)
+		}
 		if err == nil && !PatrolReady() {
 			err = context.Canceled
 		}
@@ -290,7 +433,14 @@ func runPatrol(ctx context.Context, db *gorm.DB, now time.Time, automatic bool) 
 					if !PatrolReady() {
 						return context.Canceled
 					}
-					success := patrolState{LastCheck: run.check, LastSuccess: now.Add(time.Since(run.started)).UTC(), Day: patrolDay(run.check)}
+					success := patrolState{UnknownSchedule: state.UnknownSchedule, Baseline: state.Baseline, Warning: state.Warning, Recheck: state.Recheck, LastCheck: run.check, LastSuccess: now.Add(time.Since(run.started)).UTC(), Day: patrolDay(run.check)}
+					if state.GraceOnly {
+						success.LastSuccess = state.LastSuccess
+						success.Day = state.Day
+					}
+					if e := saveConfig(tx, confirmedCycleKey, success); e != nil {
+						return e
+					}
 					return success.save(tx)
 				})
 			})
@@ -298,6 +448,10 @@ func runPatrol(ctx context.Context, db *gorm.DB, now time.Time, automatic bool) 
 		if !errors.Is(err, errPatrolChanged) {
 			break
 		}
+	}
+	if errors.Is(err, errContinuePatrol) {
+		state.RetryAt = now.Add(time.Since(run.started) + time.Minute).UTC()
+		return PatrolRunSummary{}, state.save(db)
 	}
 	if err != nil && !errors.Is(err, context.Canceled) && PatrolReady() {
 		state.Failures++

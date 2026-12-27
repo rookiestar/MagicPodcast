@@ -72,6 +72,7 @@ func TestWorkflowHomepagePublishConfigIsAutomaticAndCronDerived(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(
 		&models.Workflow{},
+		&models.SyncConfig{},
 		&models.Job{},
 		&models.Podcast{},
 	))

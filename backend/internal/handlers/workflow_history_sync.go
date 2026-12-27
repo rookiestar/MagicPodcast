@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"errors"
+
 	"magicpodcast/internal/models"
 	syncsvc "magicpodcast/internal/sync"
 	"magicpodcast/internal/workflow"
@@ -48,6 +50,17 @@ func saveWorkflowWithHistory(db *gorm.DB, oldWorkflow, newWorkflow *models.Workf
 	err := db.Transaction(func(tx *gorm.DB) error {
 		oldCoverage := map[uint]struct{}{}
 		if oldWorkflow != nil {
+			// A concurrent toggle or schedule edit changes the epoch to close.
+			// Never replace it with the handler's older snapshot.
+			var saved models.Workflow
+			if err := tx.Select("id,schedule,is_enabled,schedule_since").First(&saved, oldWorkflow.ID).Error; err != nil {
+				return err
+			}
+			if oldWorkflow.IsEnabled != saved.IsEnabled || oldWorkflow.Schedule != saved.Schedule ||
+				(saved.ScheduleSince == nil) != (oldWorkflow.ScheduleSince == nil) ||
+				(saved.ScheduleSince != nil && !saved.ScheduleSince.Equal(*oldWorkflow.ScheduleSince)) {
+				return errors.New("排期已变更，请重新读取工作流")
+			}
 			var err error
 			oldCoverage, err = resolveWorkflowCoverage(tx, oldWorkflow, oldWorkflow.IsEnabled)
 			if err != nil {
@@ -55,6 +68,9 @@ func saveWorkflowWithHistory(db *gorm.DB, oldWorkflow, newWorkflow *models.Workf
 			}
 		}
 		if err := save(tx); err != nil {
+			return err
+		}
+		if err := workflow.RecordScheduleChange(tx, oldWorkflow, newWorkflow); err != nil {
 			return err
 		}
 		newCoverage, err := resolveWorkflowCoverage(tx, newWorkflow, newWorkflow.IsEnabled)
