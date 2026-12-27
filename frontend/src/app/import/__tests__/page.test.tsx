@@ -45,7 +45,6 @@ vi.mock("@/lib/toast", () => ({
   },
 }));
 
-const memoryStorage = new Map<string, string>();
 const importOPMLSSE = vi.mocked(syncApi.importOPMLSSE);
 const toastWarning = vi.mocked(toast.warning);
 const previewImportOPML = vi.mocked(importTasksApi.previewImportOPML);
@@ -68,25 +67,6 @@ function successfulPreview(): ImportPreview {
   };
 }
 
-function installLocalStorageMock() {
-  memoryStorage.clear();
-
-  const localStorageMock = {
-    getItem: vi.fn((key: string) => memoryStorage.get(key) ?? null),
-    setItem: vi.fn((key: string, value: string) => {
-      memoryStorage.set(key, value);
-    }),
-    removeItem: vi.fn((key: string) => {
-      memoryStorage.delete(key);
-    }),
-    clear: vi.fn(() => {
-      memoryStorage.clear();
-    }),
-  };
-
-  vi.stubGlobal("localStorage", localStorageMock);
-}
-
 describe("ImportPage（导入订阅分区）", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -102,8 +82,6 @@ describe("ImportPage（导入订阅分区）", () => {
         message.includes("IMPORT OPML") ? "IMPORT OPML" : "SYNC ALL",
       ),
     );
-    installLocalStorageMock();
-    localStorage.clear();
     fetchLatestImportTask.mockResolvedValue({
       success: true,
       task: null,

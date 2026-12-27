@@ -31,6 +31,16 @@ const routerReplace = vi.fn();
 const routerPush = vi.fn();
 let currentSearchParams = new URLSearchParams();
 
+vi.mock("@/lib/api/consumption", () => ({
+  consumptionApi: {
+    getSummary: vi.fn().mockResolvedValue({
+      counts: { inbox: 0, focus: 0, someday: 0, done: 0 },
+      focus_limit: 7,
+      focus_over_limit: false,
+    }),
+  },
+}));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
     push: routerPush,

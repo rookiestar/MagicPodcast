@@ -1,43 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   addToSearchHistory,
   clearSearchHistory,
   getSearchHistory,
 } from "../searchHistoryState";
 
-const memoryStorage = new Map<string, string>();
-
-function installLocalStorageMock() {
-  memoryStorage.clear();
-
-  const localStorageMock = {
-    getItem: vi.fn((key: string) => memoryStorage.get(key) ?? null),
-    setItem: vi.fn((key: string, value: string) => {
-      memoryStorage.set(key, value);
-    }),
-    removeItem: vi.fn((key: string) => {
-      memoryStorage.delete(key);
-    }),
-    clear: vi.fn(() => {
-      memoryStorage.clear();
-    }),
-  };
-
-  Object.defineProperty(globalThis, "localStorage", {
-    value: localStorageMock,
-    configurable: true,
-  });
-  Object.defineProperty(window, "localStorage", {
-    value: localStorageMock,
-    configurable: true,
-  });
-}
-
 describe("searchHistoryState", () => {
-  beforeEach(() => {
-    installLocalStorageMock();
-  });
-
   it("deduplicates and caps search history", () => {
     ["a", "b", "c", "d", "e", "f"].forEach(addToSearchHistory);
 

@@ -1,7 +1,17 @@
 import { render } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SearchProvider } from "@/contexts/SearchContext";
 import PodcastsLoading from "../PodcastsLoading";
+
+vi.mock("@/lib/api/consumption", () => ({
+  consumptionApi: {
+    getSummary: vi.fn().mockResolvedValue({
+      counts: { inbox: 0, focus: 0, someday: 0, done: 0 },
+      focus_limit: 7,
+      focus_over_limit: false,
+    }),
+  },
+}));
 
 describe("podcasts route loading shell", () => {
   it("uses the editorial background from the first rendered frame", () => {

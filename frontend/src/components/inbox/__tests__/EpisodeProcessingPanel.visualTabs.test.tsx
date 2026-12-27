@@ -27,6 +27,18 @@ vi.mock("@/lib/api/processing", () => ({
   })),
 }));
 
+vi.mock("@/lib/api/episodeCopilot", () => ({
+  episodeCopilotApi: {
+    getPeople: vi.fn(async (episodeId: number) => ({
+      episode_id: episodeId,
+      source_version: "",
+      people: [],
+      attributions: [],
+      index_ready: false,
+    })),
+  },
+}));
+
 const item: ConsumptionItem = {
   episode_id: 263,
   podcast_id: 26,
