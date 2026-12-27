@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion = 54
+const CurrentSchemaVersion = 55
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -682,7 +682,7 @@ func migrationRegistry() []Migration {
 			Version:     52,
 			Name:        "workflow-feed-gaps",
 			Description: "Track successful coverage and outstanding episodes per workflow job and podcast (#788).",
-			Apply:       func(db *gorm.DB) error { return db.AutoMigrate(&models.FeedGap{}) },
+			Apply:       func(db *gorm.DB) error { return db.AutoMigrate(&feedGapV52{}) },
 			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
 				{Operation: SchemaChangeCreateTable, Table: "feed_gaps"},
 				{Operation: SchemaChangeCreateIndex, Table: "feed_gaps", Object: "idx_feed_gaps_due"},
@@ -715,8 +715,42 @@ func migrationRegistry() []Migration {
 				DataChanges: []DataChangeRule{{Operation: DataChangeNormalize, Table: "ai_grants", Columns: []string{"ceiling", "trial_key"}, MaxRows: 100000,
 					Condition: DataChangeCondition{Type: DataConditionAny}}},
 			}},
+		{
+			Version: 55, Name: "feed-gap-selection",
+			Description: "Keep original episode filters for scheduled gap reconciliation (#812, #816).",
+			Apply: func(db *gorm.DB) error {
+				if !db.Migrator().HasTable(&models.FeedGap{}) {
+					return nil
+				}
+				return addColumnIfMissing(db, &models.FeedGap{}, "selection", "TEXT")
+			},
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{{Operation: SchemaChangeAddColumn, Table: "feed_gaps", Object: "selection"}}},
+		},
 	}
 }
+
+// Keep v52 independent of later FeedGap fields. Upgrades from older
+// releases must add selection through the same v55 contract as v54.
+type feedGapV52 struct {
+	JobID            uint `gorm:"primaryKey;autoIncrement:false"`
+	PodcastID        uint `gorm:"primaryKey;autoIncrement:false"`
+	WorkflowID       uint `gorm:"not null"`
+	ReportID         uint
+	From, Until      time.Time
+	Identity         string
+	State            string
+	Evidence         string
+	ScheduledAt      time.Time
+	DueAt            *time.Time `gorm:"index:idx_feed_gaps_due"`
+	Attempts         int
+	LeaseUntil       *time.Time
+	RecoveredAt      *time.Time
+	CheckedAt        *time.Time
+	IncludedReportID uint
+	Pending          int
+}
+
+func (feedGapV52) TableName() string { return "feed_gaps" }
 
 var baselineRequiredTables = []string{
 	"tags",
@@ -1468,6 +1502,8 @@ func addColumnIfMissing(db *gorm.DB, model any, name, ddl string) error {
 	}
 	table := ""
 	switch model.(type) {
+	case *models.FeedGap:
+		table = "feed_gaps"
 	case *models.Workflow:
 		table = "workflows"
 	case *models.Job:

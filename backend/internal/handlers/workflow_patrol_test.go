@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"magicpodcast/internal/models"
+	syncsvc "magicpodcast/internal/sync"
 	patrol "magicpodcast/internal/workflow"
 
 	"github.com/gin-gonic/gin"
@@ -120,4 +121,109 @@ func TestReviewPagesAndTotals(t *testing.T) {
 	}
 	require.Len(t, seen, 55)
 	require.Equal(t, 2, pages)
+}
+
+func TestPatrolReviewKeepsOriginalSelectionThroughCatchup(t *testing.T) {
+	db, _ := setupReportAPI(t, nil)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	require.NoError(t, db.AutoMigrate(&models.SyncConfig{}, &models.WorkflowPatrolFinding{}, &models.FeedGap{}))
+	router := gin.New()
+	router.GET("/api/v1/workflows/patrol/findings", NewWorkflowHandler(nil, nil, nil).ListPatrolFindings)
+	now := time.Date(2024, 12, 20, 7, 45, 0, 0, time.Local)
+	cut := now.Add(-15 * time.Minute)
+	done := cut.Add(time.Minute)
+	workflow := models.Workflow{Name: "规则已改", ScopeType: models.ScopeTypeAllSubscribed, IsEnabled: true, Schedule: "0 30 7 * * *", RulesConfig: models.RulesConfig{Keywords: "后来新设的条件"}}
+	require.NoError(t, db.Create(&workflow).Error)
+	require.NoError(t, db.Model(&workflow).Update("created_at", now.Add(-240*time.Hour)).Error)
+	podcast := models.Podcast{Title: "核对", FeedURL: "https://fixture.invalid/check", XYZID: "example", IsSubscribed: true}
+	require.NoError(t, db.Create(&podcast).Error)
+	job := models.Job{WorkflowID: workflow.ID, TriggeredBy: "cron", StartTime: &cut, EndTime: &done, Status: models.JobStatusPartial}
+	require.NoError(t, db.Create(&job).Error)
+	require.NoError(t, db.Model(&job).Update("created_at", cut.UTC()).Error)
+	original := models.Report{JobID: job.ID, TimeRangeStart: cut.Add(-24 * time.Hour), TimeRangeEnd: cut, GeneratedAt: done}
+	require.NoError(t, db.Create(&original).Error)
+	failed := models.JobExecution{JobID: job.ID, PodcastID: &podcast.ID, PodcastFeedURL: podcast.FeedURL, Status: models.ExecutionStatusFailed, ErrorMessage: "设备等待超时"}
+	require.NoError(t, db.Create(&failed).Error)
+	require.NoError(t, syncsvc.RegisterReportGap(db, &job, &original, failed))
+	require.NoError(t, db.Model(&models.FeedGap{}).Where("job_id=?", job.ID).Updates(map[string]any{"selection": models.RulesConfig{Keywords: "筛选隐藏词", MaxResults: 1}, "due_at": nil}).Error)
+	// Only the newest match is eligible even though the shared library has all three.
+	var selectedID uint
+	for i, name := range []string{"排除集", "筛选隐藏词有效", "筛选隐藏词超限"} {
+		ep := models.Episode{PodcastID: podcast.ID, Title: name, GUID: fmt.Sprint(i), PublishedDate: cut.Add(-time.Duration(i+1) * time.Hour)}
+		require.NoError(t, db.Create(&ep).Error)
+		if i == 1 {
+			selectedID = ep.ID
+		}
+	}
+	read := func(phase string, preview bool, pending int, status string, claim uint) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		url := "/api/v1/workflows/patrol/findings?view=review"
+		if preview {
+			url += "&preview=1"
+		}
+		router.ServeHTTP(rec, httptest.NewRequest("GET", url, nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.NotContains(t, rec.Body.String(), "筛选隐藏词")
+		require.NotContains(t, rec.Body.String(), workflow.RulesConfig.Keywords)
+		type periodRow struct {
+			Job      uint                   `json:"job_id"`
+			Pending  int                    `json:"pending"`
+			Status   string                 `json:"status"`
+			Evidence string                 `json:"evidence"`
+			Included uint                   `json:"included_report_id"`
+			Preview  *patrol.ReviewEvidence `json:"preview"`
+		}
+		var response struct {
+			Data struct {
+				Items []struct {
+					Periods []periodRow `json:"periods"`
+				} `json:"items"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+		var matched []periodRow
+		for _, group := range response.Data.Items {
+			for _, item := range group.Periods {
+				if item.Job == job.ID {
+					matched = append(matched, item)
+				}
+			}
+		}
+		require.Len(t, matched, 1, phase)
+		period := matched[0]
+		require.Equal(t, pending, period.Pending, phase)
+		require.Equal(t, status, period.Status)
+		require.Equal(t, claim, period.Included)
+		if preview && status == models.PatrolStatusOpen {
+			require.NotNil(t, period.Preview)
+			require.Equal(t, period.Evidence, period.Preview.Evidence)
+			require.False(t, period.Preview.Releasable)
+		}
+		if phase != "partial" {
+			require.Contains(t, period.Evidence, "原规则排除 2 集")
+		}
+	}
+	run := func(minute int) {
+		t.Helper()
+		_, err := patrol.RunDailyPatrol(t.Context(), db, now.Add(time.Duration(minute)*time.Minute))
+		require.NoError(t, err)
+	}
+	// Source coverage and official inclusion must be established independently.
+	run(0)
+	read("partial", true, 1, models.PatrolStatusOpen, 0)
+	require.NoError(t, db.Model(&models.FeedGap{}).Where("job_id=?", job.ID).Update("recovered_at", now).Error)
+	run(1)
+	read("covered", true, 1, models.PatrolStatusOpen, 0)
+	second := models.Job{WorkflowID: workflow.ID, TriggeredBy: "cron-catchup", StartTime: &done, EndTime: &now, Status: models.JobStatusCompleted}
+	require.NoError(t, db.Create(&second).Error)
+	catchup := models.Report{JobID: second.ID, TimeRangeStart: cut, TimeRangeEnd: now, GeneratedAt: now}
+	require.NoError(t, db.Create(&catchup).Error)
+	require.NoError(t, db.Create(&models.ReportEpisodeInclusion{EpisodeID: selectedID, WorkflowID: workflow.ID, JobID: second.ID, ReportID: catchup.ID, Trigger: "cron-catchup"}).Error)
+	run(2)
+	read("included", false, 0, models.PatrolStatusArchived, catchup.ID)
+	run(3)
+	read("repeat", true, 0, models.PatrolStatusArchived, catchup.ID)
 }
