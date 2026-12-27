@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SearchSidebar from "../SearchSidebar";
 import { useSearchSidebar } from "@/hooks/useSearchSidebar";
@@ -44,13 +45,13 @@ function makeEpisode(id: number) {
   };
 }
 
+function resultsFor<T>(make: (id: number) => T, count: number) {
+  return Array.from({ length: count }, (_, i) => make(i + 1));
+}
+
 function mockSearchSidebarState(overrides = {}) {
-  const podcasts = Array.from({ length: 11 }, (_, index) =>
-    makePodcast(index + 1),
-  );
-  const episodes = Array.from({ length: 11 }, (_, index) =>
-    makeEpisode(index + 1),
-  );
+  const podcasts = resultsFor(makePodcast, 11);
+  const episodes = resultsFor(makeEpisode, 11);
 
   useSearchSidebarMock.mockReturnValue({
     query: "cast",
@@ -96,6 +97,77 @@ describe("SearchSidebar", () => {
     expect(screen.queryByText(/展开全部 .*个单集/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "加载更多单集" }));
     expect(loadMore).toHaveBeenCalledWith("episodes");
+  });
+
+  it.each([
+    ["episodes", "单集", makeEpisode, "{Enter}"],
+    ["podcasts", "节目", makePodcast, " "],
+  ] as const)("continues keyboard navigation at the first new %s result even on the last page", async (group, unit, make, key) => {
+    const user = userEvent.setup();
+    const loadMore = vi.fn();
+    const page = {
+      results: { episodes: [], podcasts: [], [group]: resultsFor((id) => make(id), 20) },
+      more: (key: string) => key === group,
+      loadMore,
+    };
+    mockSearchSidebarState(page);
+    const drawer = <SearchSidebar isOpen onClose={vi.fn()} />;
+    const { rerender } = render(drawer);
+    fireEvent.click(screen.getByRole("button", { name: `展开已加载的${unit}` }));
+    const next = screen.getByRole("button", { name: `加载更多${unit}` });
+    next.focus();
+    await user.keyboard(key);
+    mockSearchSidebarState({ ...page, paging: { group } });
+    rerender(<SearchSidebar isOpen onClose={vi.fn()} />);
+    expect(next).toHaveFocus();
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(next);
+    expect(loadMore).toHaveBeenCalledTimes(1);
+
+    const results = { episodes: [], podcasts: [], [group]: resultsFor((id) => make(id), 21) };
+    mockSearchSidebarState({ results });
+    rerender(<SearchSidebar isOpen onClose={vi.fn()} />);
+    expect(screen.getAllByRole("link").filter((link) => link.classList.contains(
+      group === "episodes" ? "search-episode-result" : "search-podcast-result",
+    ))[20]).toHaveFocus();
+  });
+
+  it("leaves focus with a reader who moves away before the next page arrives", () => {
+    const more = () => true;
+    mockSearchSidebarState({ more });
+    const { rerender } = render(<SearchSidebar isOpen standalone />);
+    fireEvent.click(screen.getByRole("button", { name: "展开已加载的单集" }));
+    const next = screen.getByRole("button", { name: "加载更多单集" });
+    next.focus();
+    fireEvent.click(next);
+    const input = screen.getByRole("textbox");
+    input.focus();
+    mockSearchSidebarState({
+      more,
+      results: { episodes: resultsFor(makeEpisode, 22), podcasts: [] },
+    });
+    rerender(<SearchSidebar isOpen standalone />);
+    expect(input).toHaveFocus();
+  });
+
+  it("leaves focus on the page when a reader clicks away before the final response", async () => {
+    const user = userEvent.setup();
+    const more = () => true;
+    mockSearchSidebarState({ more });
+    const { rerender } = render(<SearchSidebar isOpen standalone />);
+    await user.click(screen.getByRole("button", { name: "展开已加载的单集" }));
+    const next = screen.getByRole("button", { name: "加载更多单集" });
+    next.focus();
+    await user.keyboard("{Enter}");
+    mockSearchSidebarState({ more, paging: { group: "episodes" } });
+    rerender(<SearchSidebar isOpen standalone />);
+    await user.click(document.body);
+    expect(document.body).toHaveFocus();
+    mockSearchSidebarState({
+      results: { episodes: resultsFor(makeEpisode, 12), podcasts: [] },
+    });
+    rerender(<SearchSidebar isOpen standalone />);
+    expect(document.body).toHaveFocus();
   });
 
   it("restores a direct query and commits only on submit", () => {

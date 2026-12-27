@@ -1,6 +1,6 @@
 "use client";
 
-import type { RefObject } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import {
   IconAlertCircle,
   IconArrowUpLeft,
@@ -30,6 +30,11 @@ const MIXED_PODCAST_LIMIT = 3;
 const RESULTS_PER_GROUP = 10;
 
 type ResultGroup = "episodes" | "podcasts";
+
+const resultListIds = {
+  episodes: "search-episode-results",
+  podcasts: "search-podcast-results",
+};
 
 interface SearchSidebarContentProps {
   more?: (group: ResultGroup) => boolean;
@@ -70,6 +75,22 @@ export function SearchSidebarContent({
   onToggleEpisodes,
   more, paging, onLoadMore,
 }: SearchSidebarContentProps) {
+  const pendingFocus = useRef<{ button: HTMLButtonElement; group: ResultGroup; offset: number } | null>(null);
+  const loadingMore = Boolean(paging && !paging.error);
+
+  useLayoutEffect(() => {
+    const pending = pendingFocus.current;
+    if (!pending || loadingMore) return;
+    pendingFocus.current = null;
+    if (paging?.error || panelState !== "results") return;
+
+    // The last page removes its button. Leave readers who moved elsewhere alone.
+    const { button, group, offset } = pending;
+    if (document.activeElement !== button && (button.isConnected || document.activeElement !== document.body)) return;
+    const list = contentRef.current?.querySelector(`#${resultListIds[group]}`);
+    list?.children[offset]?.querySelector<HTMLAnchorElement>("a[href]")?.focus();
+  }, [contentRef, loadingMore, paging, panelState, results]);
+
   const nextButton = (group: ResultGroup, expanded: boolean, limit: number) => {
     if (!more?.(group) || (!expanded && results[group].length > limit)) return null;
     const unit = group === "episodes" ? "单集" : "节目";
@@ -82,10 +103,18 @@ export function SearchSidebarContent({
         <button
           type="button"
           className="search-expand-results editorial-quiet-action type-label"
-          disabled={Boolean(paging && !paging.error)}
-          onClick={() => {
-            if (refresh) onRetry();
-            else onLoadMore?.(group);
+          aria-disabled={loadingMore || undefined}
+          onBlur={(event) => {
+            if (pendingFocus.current?.button === event.currentTarget) pendingFocus.current = null;
+          }}
+          onClick={(event) => {
+            if (loadingMore) return;
+            if (refresh) return onRetry();
+            const button = event.currentTarget;
+            if (button === document.activeElement) {
+              pendingFocus.current = { button, group, offset: results[group].length };
+            }
+            onLoadMore?.(group);
           }}
         >
           {busy ? "正在读取…" : failed ? (refresh ? "重新搜索" : "重试加载") : "加载更多" + unit}
@@ -173,7 +202,7 @@ export function SearchSidebarContent({
                   节目
                 </EditorialTitle>
               )}
-              <ul className="search-result-list" id="search-podcast-results" role="list">
+              <ul className="search-result-list" id={resultListIds.podcasts} role="list">
                 {visiblePodcasts.map((podcast, index) => (
                   <li key={podcast.id}>
                     <SearchPodcastResultCard podcast={podcast} index={index} query={query} titleTag={resultTitleTag} />
@@ -186,7 +215,7 @@ export function SearchSidebarContent({
                   onClick={onTogglePodcasts}
                   className="search-expand-results editorial-quiet-action type-label"
                   aria-expanded={expandedPodcasts}
-                  aria-controls="search-podcast-results"
+                  aria-controls={resultListIds.podcasts}
                 >
                   {more?.("podcasts") && !expandedPodcasts ? "展开已加载的节目" : getSearchExpandButtonLabel(expandedPodcasts, results.podcasts.length, "节目")}
                   <IconChevronDown size={16} stroke={1.7} aria-hidden="true" />
@@ -203,7 +232,7 @@ export function SearchSidebarContent({
                   单集
                 </EditorialTitle>
               )}
-              <ul className="search-result-list" id="search-episode-results" role="list">
+              <ul className="search-result-list" id={resultListIds.episodes} role="list">
                 {visibleEpisodes.map((episode) => (
                   <li key={episode.id}>
                     <SearchEpisodeResultCard episode={episode} query={query} onOpen={onOpenEpisode} titleTag={resultTitleTag} />
@@ -216,7 +245,7 @@ export function SearchSidebarContent({
                   onClick={onToggleEpisodes}
                   className="search-expand-results editorial-quiet-action type-label"
                   aria-expanded={expandedEpisodes}
-                  aria-controls="search-episode-results"
+                  aria-controls={resultListIds.episodes}
                 >
                   {more?.("episodes") && !expandedEpisodes ? "展开已加载的单集" : getSearchExpandButtonLabel(expandedEpisodes, results.episodes.length, "单集")}
                   <IconChevronDown size={16} stroke={1.7} aria-hidden="true" />
