@@ -9,6 +9,8 @@ import (
 	"magicpodcast/internal/config"
 	"magicpodcast/internal/models"
 
+	"golang.org/x/text/unicode/norm"
+	"golang.org/x/text/unicode/rangetable"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -156,42 +158,133 @@ func searchCandidatePredicate(keyword string, episode bool) clause.Expr {
 	return clause.Expr{SQL: "(" + strings.Join(conditions, " OR ") + ")", Vars: values}
 }
 
-// SQL rejects unrelated text cheaply before examining token boundaries.
-// Terms can match different fields, in any order, as in a prefix MATCH.
+// The fallback sees the same ASCII prefix terms as MATCH. SQLite LIKE
+// cannot be used as a prefilter: unicode61 finds café for cafe, LIKE does not.
 func sourceTokenPredicate(keyword string, fields []string) clause.Expression {
 	var predicates []clause.Expression
 	for _, prefix := range strings.Fields(buildFTSMatchQuery(keyword)) {
 		term := strings.TrimSuffix(prefix, "*")
 		var alternatives []clause.Expression
 		for _, field := range fields {
-			alternatives = append(alternatives, clause.Expr{SQL: "(" + field + " LIKE ? AND search_prefix(" + field + ", ?))", Vars: []any{"%" + term + "%", term}})
+			expr := clause.Expr{SQL: "search_prefix(COALESCE(" + field + ", ''), ?)", Vars: []any{term}}
+			// Reject unrelated short titles before crossing from SQLite to
+			// Go. GLOB scans the entire field, so avoid it for long notes.
+			if field == "episodes.title" {
+				expr.SQL = "(" + field + " GLOB ? AND " + expr.SQL + ")"
+				expr.Vars = []any{prefixCandidateGlob(term), term}
+			}
+			alternatives = append(alternatives, expr)
 		}
 		predicates = append(predicates, clause.Or(alternatives...))
 	}
 	return clause.And(predicates...)
 }
 
+// Terms come from [A-Za-z0-9]+. Include both ASCII cases and the entire
+// range that can supply a non-ASCII initial (À through the Angstrom sign).
+// The token check remains authoritative for boundaries and diacritics.
+func prefixCandidateGlob(term string) string {
+	initial := term[:1]
+	return "*[" + initial + strings.ToUpper(initial) + "\u00c0-\u212b]*"
+}
+
 func searchPrefix(value, term string) bool {
-	// Fallback terms are lowercase ASCII. Read the preceding rune at a
-	// potential match instead of allocating a slice of all words in the notes.
 	if term == "" {
 		return false
 	}
+	// Defer decoding the preceding character until the prefix matches.
+	// Only Latin characters up through U+212B can fold to an ASCII letter.
 	for i := 0; i+len(term) <= len(value); i++ {
 		c := value[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
+		if c < utf8.RuneSelf {
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != term[0] {
+				continue
+			}
+		} else if c >= 0xe3 {
+			// Runes starting with E3 or higher cannot match this prefix.
+			// Skip two continuation bytes, never another potential start.
+			if i+2 < len(value) && !utf8.RuneStart(value[i+1]) && !utf8.RuneStart(value[i+2]) {
+				i += 2
+			}
+			continue
+		} else if c < 0xc3 {
+			continue
 		}
-		if c != term[0] || !strings.EqualFold(value[i:i+len(term)], term) {
+		if !matchesPrefix(value[i:], term) {
 			continue
 		}
 		if i == 0 {
 			return true
 		}
-		r, _ := utf8.DecodeLastRuneInString(value[:i])
-		if !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) && !unicode.Is(unicode.Co, r) {
+		prev, _ := utf8.DecodeLastRuneInString(value[:i])
+		if unicode61Separator(prev) {
 			return true
 		}
+	}
+	return false
+}
+
+// unicode61 treats code points unassigned in 6.1 (including newer emoji)
+// as token characters. A few Mongolian, Tai and Vedic marks also changed
+// category since 6.1. Keep the fallback consistent with the indexed path.
+var assignedUnicode61 = rangetable.Assigned("6.1.0")
+
+func unicode61Separator(r rune) bool {
+	switch {
+	case r == 0x1885 || r == 0x1886:
+		return false
+	case r == 0xfffe || r == 0xffff:
+		// SQLite decodes both noncharacters as the replacement character.
+		return true
+	case r >= 0x19b0 && r <= 0x19c0, r == 0x19c8, r == 0x19c9, r == 0x1cf2, r == 0x1cf3:
+		return true
+	case unicode.IsLetter(r), unicode.IsNumber(r), unicode61Mark(r), unicode.Is(unicode.Co, r):
+		return false
+	default:
+		return unicode.Is(assignedUnicode61, r)
+	}
+}
+
+func matchesPrefix(value, term string) bool {
+	for i := 0; i < len(term); {
+		if value == "" {
+			return false
+		}
+		r, n := utf8.DecodeRuneInString(value)
+		if r >= utf8.RuneSelf {
+			if unicode61Mark(r) {
+				value = value[n:]
+				continue
+			}
+			// FTS4 defaults to remove_diacritics=1. Fold one Latin accent
+			// only, preserving multiply accented characters like ộ.
+			d := norm.NFD.PropertiesString(value).Decomposition()
+			if len(d) == 3 && d[0] < utf8.RuneSelf {
+				r = rune(d[0])
+			} else if r == 'ẛ' || r == 'ſ' {
+				r = 's'
+			}
+		}
+		if unicode.ToLower(r) != rune(term[i]) {
+			return false
+		}
+		i++
+		value = value[n:]
+	}
+	return true
+}
+
+// unicode61 ignores this subset of combining marks inside a token.
+// Other marks separate words. Keep this aligned with the FTS4 reference test.
+func unicode61Mark(r rune) bool {
+	switch r {
+	case 0x300, 0x301, 0x302, 0x303, 0x304, 0x306, 0x307, 0x308, 0x309,
+		0x30a, 0x30b, 0x30c, 0x30f, 0x311, 0x31b, 0x323, 0x324, 0x325,
+		0x326, 0x327, 0x328, 0x32d, 0x32e, 0x330, 0x331:
+		return true
 	}
 	return false
 }

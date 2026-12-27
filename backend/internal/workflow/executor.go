@@ -169,12 +169,12 @@ func (e *Executor) ExecuteCompensation(ctx context.Context, sourceJobID uint) (*
 		return job, err
 	}
 	if len(podcasts) == 0 {
-		e.finalizeJob(ctx, job, []*models.JobExecution{})
+		e.finalizeJob(ctx, job, []*models.JobExecution{}, &workflow)
 		return job, nil
 	}
 
 	results := e.executeSync(ctx, &workflow, job, podcasts)
-	e.finalizeJob(ctx, job, results)
+	e.finalizeJob(ctx, job, results, &workflow)
 
 	// Reload links for the response.
 	_ = e.db.First(job, job.ID).Error
@@ -183,6 +183,9 @@ func (e *Executor) ExecuteCompensation(ctx context.Context, sourceJobID uint) (*
 
 // Execute 执行工作流
 func (e *Executor) Execute(ctx context.Context, workflow *models.Workflow, triggeredBy string) (*models.Job, error) {
+	// Use the same rules and schedule for feed selection and report delivery.
+	snapshot := *workflow
+	workflow = &snapshot
 	logger.Infof("🚀 开始执行工作流 [ID=%d, Name=%s]", workflow.ID, workflow.Name)
 
 	// 1. DB-level single-active-job claim (manual / cron / compensation share it).
@@ -214,7 +217,7 @@ func (e *Executor) Execute(ctx context.Context, workflow *models.Workflow, trigg
 
 	if len(podcasts) == 0 {
 		logger.Infof("⚠️  没有需要处理的播客")
-		e.finalizeJob(ctx, job, []*models.JobExecution{})
+		e.finalizeJob(ctx, job, []*models.JobExecution{}, workflow)
 		return job, nil
 	}
 
@@ -234,7 +237,7 @@ func (e *Executor) Execute(ctx context.Context, workflow *models.Workflow, trigg
 	results := e.executeSync(ctx, workflow, job, podcasts)
 
 	// 4. 汇总结果并更新Job（含 finalizing → 报告 → 终态，持锁到报告持久化）
-	e.finalizeJob(ctx, job, results)
+	e.finalizeJob(ctx, job, results, workflow)
 
 	logger.Infof("✅ 工作流执行完成 [JobID=%d, 处理=%d, 成功=%d, 失败=%d]",
 		job.ID, job.PodcastsProcessed,
@@ -786,66 +789,66 @@ func (e *Executor) syncPodcastWithAttempts(
 	syncConfig := syncsvc.DefaultEpisodeSyncConfig
 	syncConfig.WorkflowJobID = jobID
 	rules := workflow.RulesConfig
-	if rules.MinDuration > 0 || rules.MaxResults > 0 || rules.Keywords != "" || rules.ExcludeWords != "" {
-		syncConfig.WorkflowRules = &rules
-	}
 	syncConfig.UsePublicEpisodeList = true
 
 	var job models.Job
-	jobErr := e.db.First(&job, jobID).Error
+	if err := e.db.First(&job, jobID).Error; err != nil {
+		execution.Status = models.ExecutionStatusFailed
+		execution.ErrorMessage = "读取本轮任务时间失败"
+		_ = e.db.Save(&execution).Error
+		return &execution, collector.Observations()
+	}
+
+	_, windowStart, end, windowErr := jobEpisodeWindow(&job, workflow, rules.TimeRange)
+	if windowErr != nil {
+		execution.Status = models.ExecutionStatusFailed
+		execution.ErrorMessage = "计算本轮时间范围失败"
+		_ = e.db.Save(&execution).Error
+		return &execution, collector.Observations()
+	}
+	syncConfig.TimeRangeEnd = &end
+	syncConfig.WorkflowRules = &rules
+	if models.OfficialReportTrigger(job.TriggeredBy) {
+		syncConfig.OfficialWorkflowID = workflow.ID
+	}
 
 	// 应用规则配置 - 支持三种时间范围模式
 	if rules.SinceLastUpdate() {
-		if jobErr == nil {
-			start, err := deliveryStart(e.db, &job, podcast.ID, podcast.LastEpisodeSyncAt, execution.LogInfo)
-			if err == nil && execution.LogInfo == "" {
-				var from time.Time
-				if start != nil {
-					from = start.UTC()
-				}
-				execution.LogInfo = windowLogPrefix + from.Format(time.RFC3339Nano)
-				err = e.db.Model(&execution).Update("log_info", execution.LogInfo).Error
+		start, err := deliveryStart(e.db, &job, podcast.ID, podcast.LastEpisodeSyncAt, execution.LogInfo)
+		if err == nil && execution.LogInfo == "" {
+			var from time.Time
+			if start != nil {
+				from = start.UTC()
 			}
-			if err != nil {
-				execution.Status = models.ExecutionStatusFailed
-				execution.ErrorMessage = "读取或保存增量起点失败"
-				_ = e.db.Save(&execution).Error
-				return &execution, collector.Observations()
-			}
-			syncConfig.WorkflowAfter = start
+			execution.LogInfo = windowLogPrefix + from.Format(time.RFC3339Nano)
+			err = e.db.Model(&execution).Update("log_info", execution.LogInfo).Error
 		}
+		if err != nil {
+			execution.Status = models.ExecutionStatusFailed
+			execution.ErrorMessage = "读取或保存增量起点失败"
+			_ = e.db.Save(&execution).Error
+			return &execution, collector.Observations()
+		}
+		syncConfig.WorkflowAfter = start
 		syncConfig.Mode = syncsvc.SyncModeFull
-		if jobErr == nil {
-			_, _, end, _ := jobEpisodeWindow(&job, workflow, 0)
-			syncConfig.TimeRangeEnd = &end
-			syncConfig.WorkflowRules = &rules
-		}
-	} else if workflow.RulesConfig.TimeRange > 0 && rules.TimeRangeMode != "all_time" {
+	} else if rules.TimeRange > 0 && rules.TimeRangeMode != "all_time" {
 		// 模式2：最近N天 - 指定天数范围
 		syncConfig.Mode = syncsvc.SyncModeIncremental
 		// 定时轮次把抓取回看扩展到 N+2/N+3 天（日报 3 / 周报 10 / 14 天 17），
 		// 让晚到单集能入库；报告窗口仍按原 N 天合同（#756 §01）。
-		fetchLookbackDays := workflow.RulesConfig.TimeRange
+		fetchLookbackDays := rules.TimeRange
 		if scheduledFetchLookbackExtended(&job, workflow) {
 			fetchLookbackDays = ScheduledFetchLookbackDays(fetchLookbackDays)
 		}
+		start := windowStart.AddDate(0, 0, rules.TimeRange-fetchLookbackDays)
+		syncConfig.WorkflowStart = &start
 		syncConfig.TimeRangeDays = &fetchLookbackDays
-		if jobErr == nil {
-			_, _, end, windowErr := jobEpisodeWindow(&job, workflow, workflow.RulesConfig.TimeRange)
-			if windowErr == nil {
-				syncConfig.TimeRangeEnd = &end
-			}
-		}
 		logger.Infof("⏱️  时间范围: %d天 (增量模式, 抓取回看 %d 天)", workflow.RulesConfig.TimeRange, fetchLookbackDays)
 
 	} else {
 		// 模式3：全部历史数据
 		syncConfig.Mode = syncsvc.SyncModeFull
-		if jobErr == nil {
-			_, _, end, _ := jobEpisodeWindow(&job, workflow, 0)
-			syncConfig.TimeRangeEnd = &end
-			syncConfig.WorkflowRules = &rules
-		}
+
 		logger.Infof("⏱️  时间范围: 全部历史数据")
 	}
 
@@ -918,16 +921,14 @@ func (e *Executor) syncPodcastWithAttempts(
 		execution.EpisodesCreated = result.Created
 		execution.EpisodesMatched = result.Created + result.Updated // 先设置为同步结果
 
-		if jobErr == nil {
-			days := workflow.RulesConfig.TimeRange
+		days := workflow.RulesConfig.TimeRange
 
-			_, start, end, windowErr := jobEpisodeWindow(&job, workflow, days)
-			if windowErr == nil {
-				var matchedCount int64
-				if err := workflowEpisodesInWindow(e.db, start, end).
-					Where("podcast_id = ?", podcast.ID).Count(&matchedCount).Error; err == nil {
-					execution.EpisodesMatched = int(matchedCount)
-				}
+		_, start, end, windowErr := jobEpisodeWindow(&job, workflow, days)
+		if windowErr == nil {
+			var matchedCount int64
+			if err := workflowEpisodesInWindow(e.db, start, end).
+				Where("podcast_id = ?", podcast.ID).Count(&matchedCount).Error; err == nil {
+				execution.EpisodesMatched = int(matchedCount)
 			}
 		}
 
@@ -1111,17 +1112,15 @@ func applyFeedAccessOutcome(execution *models.JobExecution, outcome *feed.Access
 // finalizeJob aggregates execution outcomes, holds finalizing until one report
 // is persisted (or generation fails with an explicit terminal status), then
 // releases the active-job slot by writing a terminal status (#38).
-func (e *Executor) finalizeJob(ctx context.Context, job *models.Job, executions []*models.JobExecution) {
+func (e *Executor) finalizeJob(ctx context.Context, job *models.Job, executions []*models.JobExecution, workflow *models.Workflow) {
 	var successCount, failedCount, skippedCount int
 	var totalEpisodes int
-	var totalMatched int
 
 	for _, exec := range executions {
 		switch exec.Status {
 		case models.ExecutionStatusSuccess:
 			successCount++
 			totalEpisodes += exec.EpisodesCreated
-			totalMatched += exec.EpisodesMatched
 		case models.ExecutionStatusFailed:
 			failedCount++
 		case models.ExecutionStatusSkipped:
@@ -1134,15 +1133,12 @@ func (e *Executor) finalizeJob(ctx context.Context, job *models.Job, executions 
 	job.PodcastsProcessed = len(executions)
 	job.EpisodesFound = totalEpisodes
 	job.EpisodesCreated = totalEpisodes
-	job.EpisodesMatched = totalMatched
 	job.ErrorCount = failedCount
-	if err := e.db.Save(job).Error; err != nil {
-		logger.Infof("❌ 更新Job中间统计失败 [JobID=%d]: %v", job.ID, err)
-	}
-
-	// Hold the single-active-job slot through report persistence.
 	if err := MarkJobFinalizing(e.db, job); err != nil {
-		logger.Infof("❌ 标记 finalizing 失败 [JobID=%d]: %v", job.ID, err)
+		logger.Warnf("任务无法进入收尾，停止生成和通知 [JobID=%d]: %v", job.ID, err)
+		e.abortPublication(job, models.JobStatusRunning, err)
+		e.refreshFinalJob(job)
+		return
 	}
 
 	logger.Infof("📊 Job 进入 finalizing，生成报告 [ID=%d] - 成功:%d, 失败:%d, 跳过:%d",
@@ -1163,58 +1159,65 @@ func (e *Executor) finalizeJob(ctx context.Context, job *models.Job, executions 
 		}
 	}
 	reportGen := NewReportGenerator(e.db, e.summarizer)
-	// Idempotent: if a report already exists (retry after crash during terminal
-	// update), do not create a second one.
-	if exists, err := HasReportForJob(e.db, job.ID); err == nil && exists {
-		logger.Infof("ℹ️  报告已存在，跳过重复生成 [JobID=%d]", job.ID)
-	} else {
-		report, err := reportGen.GenerateForJob(ctx, job)
-		if err != nil {
-			logger.Infof("❌ 生成报告失败 [JobID=%d]: %v", job.ID, err)
-			terminal = models.JobStatusFailed
-		} else {
-			job.EpisodesMatched = report.MatchedCount
-			logger.Infof("✅ 报告已生成 [JobID=%d, ReportID=%d, Size=%d bytes]",
-				job.ID, report.ID, report.FileSize)
-			// completed/partial both get exactly one report; LLM failures keep
-			// the base report with LLMError warning (handled inside GenerateForJob).
-			if e.notifier != nil && terminal == models.JobStatusCompleted && job.TriggeredBy == "cron" {
-				started := time.Now()
-				err := e.notifier.SendReport(report.Title, report.Content)
-				elapsed := time.Since(started).Milliseconds()
-				job.Timing.Mail = &elapsed
-				if err != nil {
-					logger.Infof("❌ 发送邮件通知失败 [JobID=%d]: %v", job.ID, err)
-				} else {
-					logger.Infof("✅ 邮件通知已发送 [JobID=%d, TriggeredBy=%s]", job.ID, job.TriggeredBy)
-				}
-			}
-		}
+	report, err := reportGen.generateForJob(ctx, job, workflow, terminal)
+	if err != nil {
+		logger.Warnf("报告提交失败 [JobID=%d]: %v", job.ID, err)
+		e.abortPublication(job, models.JobStatusFinalizing, err)
+		e.refreshFinalJob(job)
+		return
 	}
 
-	endTime := time.Now()
-	job.EndTime = &endTime
 	job.Status = terminal
-	if err := e.db.Omit("EpisodesMatched").Save(job).Error; err != nil {
-		logger.Infof("❌ 更新Job终态失败 [JobID=%d]: %v", job.ID, err)
-	} else if job.StartTime != nil {
-		if models.OfficialReportTrigger(job.TriggeredBy) && e.db.Migrator().HasTable(&models.FeedGap{}) {
-			if err := e.db.Transaction(func(tx *gorm.DB) error {
-				var report models.Report
-				if err := tx.Where("job_id=?", job.ID).Limit(1).Find(&report).Error; err != nil {
-					return err
-				}
-				if err := registerReportGaps(tx, job, &report); err != nil {
-					return err
-				}
-				return tx.Model(&models.FeedGap{}).Where("job_id=? AND attempts=0 AND due_at IS NOT NULL AND lease_until IS NULL", job.ID).Updates(map[string]any{"scheduled_at": endTime.UTC(), "due_at": endTime.UTC().Add(15 * time.Minute)}).Error
-			}); err != nil {
-				logger.Warnf("登记报告缺口失败 job=%d: %v", job.ID, err)
-			}
+	job.EndTime = &report.GeneratedAt
+	job.EpisodesMatched = report.MatchedCount
+	// Notification is outside the publication transaction. A lost response
+	// cannot make the committed report unreadable or authorize another send.
+	if e.notifier != nil && terminal == models.JobStatusCompleted && job.TriggeredBy == "cron" {
+		started := time.Now()
+		err := e.notifier.SendReport(report.Title, report.Content)
+		elapsed := time.Since(started).Milliseconds()
+		job.Timing.Mail = &elapsed
+		if err != nil {
+			logger.Warnf("发送邮件通知失败 [JobID=%d]: %v", job.ID, err)
 		}
-		logger.Infof("✅ Job已完成 [JobID=%d, Status=%s, 总耗时=%dms]",
-			job.ID, job.Status, endTime.Sub(*job.StartTime).Milliseconds())
 	}
+	if err := e.db.Model(&models.Job{}).Where("id=? AND status=?", job.ID, terminal).Select("Timing").Updates(job).Error; err != nil {
+		logger.Warnf("记录任务耗时失败 [JobID=%d]: %v", job.ID, err)
+	}
+}
+
+func (e *Executor) abortPublication(job *models.Job, expected models.JobStatus, cause error) {
+	// A late worker must not override cancellation, another publisher
+	// or an ambiguous commit. Preserve the gap for inspection on failure.
+	status := models.JobStatusFailed
+	if errors.Is(cause, context.Canceled) {
+		status = models.JobStatusCancelled
+	}
+	err := e.db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&models.Job{}).
+			Where("id=? AND status=?", job.ID, expected).
+			Where("NOT EXISTS (SELECT 1 FROM reports WHERE job_id=?)", job.ID).
+			Updates(map[string]any{"status": status, "end_time": time.Now()})
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		if models.OfficialReportTrigger(job.TriggeredBy) && tx.Migrator().HasTable(&models.FeedGap{}) {
+			return registerReportGaps(tx, job, nil)
+		}
+		return nil
+	})
+	if err != nil {
+		logger.Warnf("记录报告失败状态异常 [JobID=%d]: %v", job.ID, err)
+	}
+}
+
+func (e *Executor) refreshFinalJob(job *models.Job) {
+	var saved models.Job
+	if err := e.db.First(&saved, job.ID).Error; err != nil {
+		logger.Warnf("核对任务状态失败 [JobID=%d]: %v", job.ID, err)
+		return
+	}
+	*job = saved
 }
 
 func finalJobStatus(successCount, failedCount, executionCount int) models.JobStatus {

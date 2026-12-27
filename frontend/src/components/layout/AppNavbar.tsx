@@ -1,7 +1,8 @@
 "use client";
 
-import { IconInbox, IconSearch } from "@tabler/icons-react";
+import { IconInbox } from "@tabler/icons-react";
 import Link from "next/link";
+import NavSearchButton from "./NavSearchButton";
 import { isManagementPath } from "./ManagementShell";
 import { usePathname } from "next/navigation";
 import type { MouseEventHandler } from "react";
@@ -78,14 +79,10 @@ export default function AppNavbar({
                   : "未同步"}
             </span>
           )}
-          <button
-            type="button"
+          <NavSearchButton
             className="app-navbar-search"
-            aria-label="搜索"
             onClick={onSearchClick}
-          >
-            <IconSearch aria-hidden="true" stroke={1.8} />
-          </button>
+          />
           <Link
             href="/inbox"
             prefetch={false}

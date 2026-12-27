@@ -3,6 +3,7 @@ package workflow
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"magicpodcast/internal/logger"
@@ -49,8 +50,76 @@ func claimScheduledJob(db *gorm.DB, workflowID uint, triggeredBy string, planned
 	return &job, nil
 }
 
-// SettleInterruptedJobs marks leftover running/finalizing Jobs and their
-// non-terminal Executions as cancelled / process_interrupted. It must run on
+// A legacy worker could commit the report before exposing it. Only make
+// that selection visible when its stored evidence agrees. Do not try to
+// rebuild the selection from today's feed or release disputed inclusions.
+func canRestoreReport(tx *gorm.DB, job *models.Job, report *models.Report) (bool, error) {
+	if report.GeneratedAt.IsZero() || strings.TrimSpace(report.Content) == "" ||
+		report.FileSize != len(report.Content) || strings.TrimSpace(report.Summary) == "" ||
+		report.MatchedCount != job.EpisodesMatched || report.MatchedCount != report.EpisodesCount ||
+		report.MatchedCount != len(report.StructuredEpisodes) {
+		return false, nil
+	}
+	ids := make(map[uint]bool, report.MatchedCount)
+	for _, entry := range report.StructuredEpisodes {
+		if entry.EpisodeID == 0 || ids[entry.EpisodeID] {
+			return false, nil
+		}
+		ids[entry.EpisodeID] = true
+	}
+	if !models.OfficialReportTrigger(job.TriggeredBy) {
+		return true, nil
+	}
+	if !tx.Migrator().HasTable(&models.ReportEpisodeInclusion{}) {
+		return false, nil
+	}
+	var claims []models.ReportEpisodeInclusion
+	if err := tx.Select("workflow_id", "job_id", "episode_id", "report_id").Where("job_id=? OR report_id=?", job.ID, report.ID).Find(&claims).Error; err != nil {
+		return false, err
+	}
+	for _, claim := range claims {
+		if claim.ReportID != report.ID || claim.JobID != job.ID || claim.WorkflowID != job.WorkflowID || !ids[claim.EpisodeID] {
+			return false, nil
+		}
+		delete(ids, claim.EpisodeID)
+	}
+	return len(ids) == 0, nil
+}
+
+// Restore visibility only for a fully committed legacy publication.
+// Startup recovery never calls remote summarization or notification.
+func interruptedJobStatus(tx *gorm.DB, job *models.Job) (models.JobStatus, error) {
+	if job.Status != models.JobStatusFinalizing || !tx.Migrator().HasTable(&models.Report{}) {
+		return models.JobStatusCancelled, nil
+	}
+	var report models.Report
+	found := tx.Where("job_id=?", job.ID).Limit(1).Find(&report)
+	if found.Error != nil || found.RowsAffected == 0 {
+		return models.JobStatusCancelled, found.Error
+	}
+	verified, err := canRestoreReport(tx, job, &report)
+	if err != nil {
+		return models.JobStatusCancelled, err
+	}
+	if !verified {
+		logger.Warnf("中断任务的报告与收录证据不完整，保留原记录待核对 [JobID=%d, ReportID=%d]", job.ID, report.ID)
+		return models.JobStatusCancelled, nil
+	}
+	var succeeded, failed int64
+	for status, count := range map[models.ExecutionStatus]*int64{models.ExecutionStatusSuccess: &succeeded, models.ExecutionStatusFailed: &failed} {
+		if err := tx.Model(&models.JobExecution{}).Where("job_id=? AND status=?", job.ID, status).Count(count).Error; err != nil {
+			return models.JobStatusCancelled, err
+		}
+	}
+	if succeeded == 0 {
+		return models.JobStatusCancelled, nil
+	}
+	job.ErrorCount = int(failed)
+	return finalJobStatus(int(succeeded), int(failed), int(succeeded+failed)), nil
+}
+
+// SettleInterruptedJobs reconciles leftover jobs and marks interrupted
+// executions failed before retry scheduling. It must run on
 // process start before any compensation scheduling (#38).
 func SettleInterruptedJobs(db *gorm.DB) (jobsSettled, executionsSettled int, err error) {
 	if db == nil {
@@ -80,28 +149,9 @@ func SettleInterruptedJobs(db *gorm.DB) (jobsSettled, executionsSettled int, err
 			}
 			executionsSettled += int(res.RowsAffected)
 
-			// A committed report already owns its formal inclusions. Restore its
-			// visibility without invoking the summarizer or delivery services.
-			terminal := models.JobStatusCancelled
-			if job.Status == models.JobStatusFinalizing && tx.Migrator().HasTable(&models.Report{}) {
-				var report models.Report
-				found := tx.Where("job_id=?", job.ID).Limit(1).Find(&report)
-				if found.Error != nil {
-					return found.Error
-				}
-				if found.RowsAffected == 1 && report.Content != "" && !report.GeneratedAt.IsZero() {
-					var succeeded, failed int64
-					for status, count := range map[models.ExecutionStatus]*int64{models.ExecutionStatusSuccess: &succeeded, models.ExecutionStatusFailed: &failed} {
-						if err := tx.Model(&models.JobExecution{}).Where("job_id=? AND status=?", job.ID, status).Count(count).Error; err != nil {
-							return err
-						}
-					}
-					if succeeded > 0 {
-						terminal = finalJobStatus(int(succeeded), int(failed), int(succeeded+failed))
-						job.ErrorCount = int(failed)
-						job.EpisodesMatched = report.MatchedCount
-					}
-				}
+			terminal, err := interruptedJobStatus(tx, job)
+			if err != nil {
+				return err
 			}
 			job.Status = terminal
 			job.EndTime = &now
@@ -126,21 +176,24 @@ func MarkJobFinalizing(db *gorm.DB, job *models.Job) error {
 	if db == nil || job == nil {
 		return fmt.Errorf("job or database is nil")
 	}
+	// Only the worker that claims the transition may summarize or notify.
+	// A replay must not save a stale copy over a cancellation or a delivery.
+	result := db.Model(&models.Job{}).
+		Where("id = ? AND status = ?", job.ID, models.JobStatusRunning).
+		Where("NOT EXISTS (SELECT 1 FROM reports WHERE job_id=?)", job.ID).
+		Updates(map[string]any{
+			"status": models.JobStatusFinalizing, "podcasts_processed": job.PodcastsProcessed,
+			"episodes_found": job.EpisodesFound, "episodes_created": job.EpisodesCreated,
+			"error_count": job.ErrorCount,
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return fmt.Errorf("任务 %d 已停止或正在收尾", job.ID)
+	}
 	job.Status = models.JobStatusFinalizing
-	return db.Model(job).Update("status", models.JobStatusFinalizing).Error
-}
-
-// HasReportForJob reports whether a report row already exists for the job
-// (unique JobID). Used for idempotent report generation.
-func HasReportForJob(db *gorm.DB, jobID uint) (bool, error) {
-	if db == nil {
-		return false, fmt.Errorf("database is nil")
-	}
-	var count int64
-	if err := db.Model(&models.Report{}).Where("job_id = ?", jobID).Count(&count).Error; err != nil {
-		return false, err
-	}
-	return count > 0, nil
+	return nil
 }
 
 // ErrCompensationNotAllowed is returned when a Job cannot start "retry failed only".

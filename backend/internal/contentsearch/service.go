@@ -2,12 +2,12 @@ package contentsearch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"magicpodcast/internal/database"
 	"magicpodcast/internal/models"
 
 	"gorm.io/gorm"
@@ -70,14 +70,8 @@ func NewService(db *gorm.DB) (*Service, error) {
 	return &Service{db: db, semanticSocket: defaultSemanticSocket()}, nil
 }
 
-// Large personal libraries exceed SQLite's bind-variable limit if one
-// placeholder is emitted per episode. json_each keeps the caller's exact scope.
 func inEpisodes(query *gorm.DB, ids []uint) *gorm.DB {
-	if len(ids) <= 800 {
-		return query.Where("episode_id IN ?", ids)
-	}
-	data, _ := json.Marshal(ids)
-	return query.Where("episode_id IN (SELECT value FROM json_each(?))", string(data))
+	return query.Where("episode_id IN ?", database.IDList(ids))
 }
 
 func (s *Service) currentFragments(ctx context.Context) *gorm.DB {

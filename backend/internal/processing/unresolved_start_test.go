@@ -4,6 +4,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+
 	"magicpodcast/internal/models"
 )
 
@@ -64,6 +67,39 @@ func TestManualStartReusesUnresolvedUpload(t *testing.T) {
 			count++
 		}
 	}
-	t.Logf("simulated uploads=%d", count)
 	require.Equal(t, 1, count)
+
+	// Close the writer and reopen the on-disk fixture. The late
+	// success can be reconciled only by a read, never by a new upload.
+	var file string
+	require.NoError(t, db.Raw("SELECT file FROM pragma_database_list WHERE name='main'").Row().Scan(&file))
+	require.NotEmpty(t, file)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, pool.Close())
+	durable, err := gorm.Open(sqlite.Open(file+"?_foreign_keys=on"), &gorm.Config{})
+	require.NoError(t, err)
+	reopened, err := durable.DB()
+	require.NoError(t, err)
+	defer reopened.Close()
+	probe := &scriptedLarkRunner{steps: []scriptedLarkStep{
+		{output: []byte(`{"ok":true,"data":{"has_more":false,"files":[{"type":"file","name":"episode.mp3","token":"one_write"}]}}`)},
+	}}
+	verifier, _ := newFeishuDriveTestAdapter(t, probe)
+	fresh, lookup := newProcessingServiceWithResolver(durable, WithFeishuRetryRecovery(verifier))
+	lookup.Set(ProcessingInput{AudioDigest: input.AudioDigest, PipelineVersion: NativeMinutesPipelineVersion})
+	again, err := fresh.StartEpisodeProcessing(ctx, scheduled)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, again.Run.ID)
+	require.True(t, again.ReusedTerminal)
+	require.Empty(t, probe.calls)
+	resumed, err := fresh.RetryProcessingRunWithResolution(ctx, first.ID, &FeishuRetryResolution{})
+	require.NoError(t, err)
+	var checkpoint models.ProcessingCheckpoint
+	require.NoError(t, durable.Where("run_id=?", resumed.Run.ID).First(&checkpoint).Error)
+	verified := mustDecodeFeishuCheckpoint(t, []byte(checkpoint.StateJSON))
+	require.Equal(t, feishuPhaseDriveUploaded, verified.Phase)
+	require.Equal(t, "one_write", verified.FileToken)
+	require.Len(t, probe.calls, 1)
+	assertNoFeishuWriteCommands(t, probe.calls)
 }

@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -94,4 +95,66 @@ func TestEpisodeSearchRepairPreflightLeavesSourceUntouched(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, after.Ready())
 	require.Error(t, MaintainEpisodeSearch(t.Context(), db, options, true), "old backup cannot overwrite subsequent changes")
+}
+
+func TestEpisodeSearchRepairPreservesMigratedLibrary(t *testing.T) {
+	db := openSchema24MigrationFixture(t)
+	_, err := newProductionMigrationRunner().run(db)
+	require.NoError(t, err)
+	installSearchFTSMigrationForTest(t, db)
+
+	// Preserve the podcast index and simulate both missing maintenance
+	// rules and stale content on an upgraded library with private state.
+	require.NoError(t, db.Exec("DROP TRIGGER episode_search_fts_ai").Error)
+	require.NoError(t, db.Exec("DROP TRIGGER episode_search_fts_au").Error)
+	require.NoError(t, db.Exec("INSERT INTO episodes(id,podcast_id,title,guid,show_notes,notes) SELECT 78454,min(id),'birdwatching','s-a','newly','personal' FROM podcasts").Error)
+	require.NoError(t, db.Exec("INSERT INTO episodes(id,podcast_id,title,guid,show_notes,notes) SELECT 78463,min(id),'Jeremy weekly Stern','s-b','second','private' FROM podcasts").Error)
+	require.NoError(t, db.Exec("UPDATE episodes SET title='resetword',show_notes='notesword' WHERE id=(SELECT min(id) FROM episodes WHERE deleted_at IS NULL)").Error)
+	require.NoError(t, db.Exec("INSERT INTO episode_search_fts(rowid,title) VALUES (90000,'ghostword')").Error)
+	require.NoError(t, db.Exec("PRAGMA wal_checkpoint(TRUNCATE)").Error)
+	read, closeDB, err := OpenMigrationPreflightSource(migrationFixtureDatabasePath(t, db))
+	require.NoError(t, err)
+	defer closeDB()
+	before, err := captureMigrationDatabaseSnapshot(read)
+	require.NoError(t, err)
+	const commit = "0000000000000000000000000000000000000804"
+	opts := MigrationPreflightOptions{BackupPath: createVerifiedMigrationBackup(t, db, commit), TargetCommit: commit}
+	run := func(apply bool) {
+		t.Helper()
+		target := read
+		if apply {
+			target = db
+		}
+		require.NoError(t, MaintainEpisodeSearch(t.Context(), target, opts, apply))
+	}
+	// A preflight must not modify even the derived search tables.
+	run(false)
+	prev, err := captureMigrationDatabaseSnapshot(read)
+	require.NoError(t, err)
+	require.Equal(t, migrationDatabaseFingerprint(before), migrationDatabaseFingerprint(prev))
+	run(true)
+	after, err := captureMigrationDatabaseSnapshot(read)
+	require.NoError(t, err)
+	for name, old := range before.Tables {
+		if strings.HasPrefix(name, "episode_search_fts") {
+			continue
+		}
+		require.Equal(t, old.Summary, after.Tables[name].Summary, name)
+		require.Equal(t, old.Rows, after.Tables[name].Rows, name)
+	}
+	for _, name := range []string{"episodes", "podcasts", "episode_triage_decisions", "episode_completions", "consumption_queue_orders", "episode_processing_runs", "episode_artifact_sets", "knowledge_deliveries", "podcast_search_fts"} {
+		require.NotEmpty(t, before.Tables[name].Rows, name)
+	}
+	for _, word := range []string{"birdwatching", "Jeremy Stern", "resetword", "notesword"} {
+		assertFTSMatchCount(t, db, "episode_search_fts", word, 1)
+	}
+	assertFTSMatchCount(t, db, "episode_search_fts", "ghostword", 0)
+	// Replay with a fresh backup. The repaired database must be a fixed point.
+	require.NoError(t, db.Exec("PRAGMA wal_checkpoint(TRUNCATE)").Error)
+	opts.BackupPath = createVerifiedMigrationBackup(t, db, commit)
+	run(false)
+	run(true)
+	next, err := captureMigrationDatabaseSnapshot(read)
+	require.NoError(t, err)
+	require.Equal(t, migrationDatabaseFingerprint(after), migrationDatabaseFingerprint(next))
 }

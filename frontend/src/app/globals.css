@@ -1971,7 +1971,13 @@
     stroke-width: 1.8;
   }
 
-  .app-navbar-search:hover {
+  .app-navbar-search:disabled,
+  .mobile-global-search:disabled {
+    cursor: wait;
+    opacity: 0.55;
+  }
+
+  .app-navbar-search:enabled:hover {
     color: #e96321;
   }
 

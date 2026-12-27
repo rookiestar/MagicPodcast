@@ -102,7 +102,7 @@ func TestFinalizeJobLLMFailureKeepsCompletedZeroErrorCount(t *testing.T) {
 	}
 	executor := NewExecutor(db, nil, nil, summarizer)
 	ctx := context.WithValue(context.Background(), ctxKey{}, "job-ctx")
-	executor.finalizeJob(ctx, &job, []*models.JobExecution{&exec})
+	executor.finalizeJob(ctx, &job, []*models.JobExecution{&exec}, nil)
 
 	require.Equal(t, models.JobStatusCompleted, job.Status)
 	require.Equal(t, 0, job.ErrorCount)
@@ -237,7 +237,7 @@ func TestGenerateForJobLLMOutcomes(t *testing.T) {
 				summarizer = tc.summarizer
 			}
 			executor := NewExecutor(db, nil, nil, summarizer)
-			executor.finalizeJob(context.Background(), job, []*models.JobExecution{exec})
+			executor.finalizeJob(context.Background(), job, []*models.JobExecution{exec}, nil)
 			require.Equal(t, models.JobStatusCompleted, job.Status)
 			require.Equal(t, 0, job.ErrorCount)
 

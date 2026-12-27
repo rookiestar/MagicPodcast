@@ -135,6 +135,36 @@ func TestChatEvidenceTimeScopeAndComparisons(t *testing.T) {
 	require.Empty(t, sources)
 }
 
+func TestChatDiscardsLateAnswerAfterStatementWithdrawal(t *testing.T) {
+	for _, scope := range []uint{0, 2} {
+		f := newChatFixture(t)
+		var row models.ExpertStatement
+		require.NoError(t, f.db.First(&row).Error)
+		calls := 0
+		f.svc.WithChatGenerator(chatGeneratorFunc(func(ctx context.Context, prompt string) (string, error) {
+			calls++
+			_, err := f.svc.WithdrawStatement(ctx, f.id, row.ID, "已撤回")
+			if err != nil {
+				return "", err
+			}
+			return "错误晚到的归纳 [1]。", nil
+		}))
+		answer, sources, err := f.svc.AnswerPersona(t.Context(), f.id, "扩招要注意什么？", scope)
+		require.ErrorIs(t, err, ErrSourcesChanged)
+		require.Empty(t, answer)
+		require.Empty(t, sources)
+		require.Equal(t, 1, calls)
+		after, err := f.svc.PersonaSources(t.Context(), f.id, "扩招", scope)
+		require.NoError(t, err)
+		for _, src := range after {
+			require.NotContains(t, src.Quote, row.Quote)
+		}
+		view, err := f.svc.Timeline(t.Context(), f.id)
+		require.NoError(t, err)
+		require.Empty(t, view.Topics)
+	}
+}
+
 func TestChatRevocationWhileGeneratingAndTimeout(t *testing.T) {
 	f := newChatFixture(t)
 	f.svc.WithChatGenerator(chatGeneratorFunc(func(ctx context.Context, _ string) (string, error) {

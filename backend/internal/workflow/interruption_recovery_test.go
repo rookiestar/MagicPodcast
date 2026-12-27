@@ -19,7 +19,7 @@ func TestCommittedReportRestart(t *testing.T) {
 	sq.SetMaxOpenConns(1)
 	f.createEpisode(t, "must-appear", "Must appear", lateArrivalBase.Add(-time.Hour), lateArrivalBase.Add(-30*time.Minute))
 	first := f.createOfficialRound(t, "cron", lateArrivalBase)
-	require.NoError(t, MarkJobFinalizing(f.db, &first))
+	require.NoError(t, f.db.Model(&first).Update("status", models.JobStatusFinalizing).Error)
 	initial := f.generate(t, &first)
 	require.Equal(t, 1, initial.MatchedCount)
 	settled, _, err := SettleInterruptedJobs(f.db)
@@ -57,7 +57,7 @@ func TestHistoryLockOverlap(t *testing.T) {
 	defer cancel()
 	executions := executor.executeSync(ctx, &f.workflow, first, []models.Podcast{f.podcast})
 	require.Len(t, executions, 1)
-	executor.finalizeJob(t.Context(), first, executions)
+	executor.finalizeJob(t.Context(), first, executions, nil)
 	var stored models.JobExecution
 	require.NoError(t, f.db.Where("job_id=?", first.ID).First(&stored).Error)
 	var gaps int64
@@ -65,6 +65,8 @@ func TestHistoryLockOverlap(t *testing.T) {
 	failed, err := FailedPodcastIDsFromJob(f.db, first.ID)
 	require.NoError(t, err)
 	t.Logf("job=%s memory=%s db=%s retryable podcast IDs=%v gap count=%d", first.Status, executions[0].Status, stored.Status, failed, gaps)
+	require.Equal(t, models.JobStatusFailed, first.Status)
+	require.Equal(t, models.ExecutionStatusFailed, executions[0].Status)
 	require.Equal(t, models.ExecutionStatusFailed, stored.Status)
 	require.Equal(t, []uint{f.podcast.ID}, failed)
 	require.Equal(t, int64(1), gaps)

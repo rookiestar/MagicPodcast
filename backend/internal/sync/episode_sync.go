@@ -321,9 +321,9 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 				continue
 			}
 			ep := s.convertGofeedItemToEpisode(podcast, item)
-			effective := ep.PublishedDate
-			if ep.UpdatedDate != nil {
-				effective = *ep.UpdatedDate
+			effective := feedSelectionTime(item)
+			if config.WorkflowStart != nil && effective.Before(*config.WorkflowStart) {
+				continue
 			}
 			if config.WorkflowAfter != nil && !effective.After(*config.WorkflowAfter) {
 				continue
@@ -336,19 +336,19 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 			}
 		}
 		items = eligible
-		if rules.MaxResults > 0 {
+		if rules.MaxResults > 0 && len(items) > 0 {
+			times, err := s.workflowSelectionTimes(ctx, podcast.ID, config)
+			if err != nil {
+				result.Incomplete = true
+				return result, fmt.Errorf("读取本轮已有单集失败: %w", err)
+			}
+			config.existingWorkflowTimes = times
 			sort.SliceStable(items, func(i, j int) bool {
-				a, b := items[i], items[j]
-				if a.PublishedParsed == nil {
-					return false
+				a, b := feedSelectionTime(items[i]), feedSelectionTime(items[j])
+				if a.Equal(b) {
+					return sourceEpisodeGUID(podcast.ID, items[i]) > sourceEpisodeGUID(podcast.ID, items[j])
 				}
-				if b.PublishedParsed == nil {
-					return true
-				}
-				if a.PublishedParsed.Equal(*b.PublishedParsed) {
-					return sourceEpisodeGUID(podcast.ID, a) > sourceEpisodeGUID(podcast.ID, b)
-				}
-				return a.PublishedParsed.After(*b.PublishedParsed)
+				return a.After(b)
 			})
 		}
 	}
@@ -460,6 +460,62 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 		return result, err
 	}
 	return result, firstWriteErr
+}
+
+// A retry may receive only the older tail of the feed. Rank it against
+// retained library rows, even when their GUIDs are absent from this response.
+func (s *Service) workflowSelectionTimes(ctx context.Context, podcastID uint, config EpisodeSyncConfig) ([]time.Time, error) {
+	const effective = "julianday(COALESCE(updated_date, published_date))"
+	q := s.db.WithContext(ctx).Model(&models.Episode{}).
+		Select("published_date,updated_date,title,show_notes,duration").
+		Where("podcast_id=? AND collection_only = ?", podcastID, false)
+	if config.WorkflowStart != nil {
+		q = q.Where(effective+" >= julianday(?)", *config.WorkflowStart)
+	}
+	if config.WorkflowAfter != nil {
+		q = q.Where(effective+" > julianday(?)", *config.WorkflowAfter)
+	}
+	if config.TimeRangeEnd != nil {
+		q = q.Where(effective+" <= julianday(?)", *config.TimeRangeEnd)
+	}
+	if config.OfficialWorkflowID != 0 {
+		claimed := s.db.Model(&models.ReportEpisodeInclusion{}).Select("episode_id").Where("workflow_id=?", config.OfficialWorkflowID)
+		q = q.Where("episodes.id NOT IN (?)", claimed)
+	}
+	rows, err := q.Order(effective + " DESC, id DESC").Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var times []time.Time
+	for rows.Next() {
+		var ep models.Episode
+		if err := q.ScanRows(rows, &ep); err != nil {
+			return nil, err
+		}
+		if !config.WorkflowRules.MatchesEpisode(ep.Title, ep.ShowNotes, ep.Duration) {
+			continue
+		}
+		at := ep.PublishedDate
+		if ep.UpdatedDate != nil {
+			at = *ep.UpdatedDate
+		}
+		times = append(times, at)
+		if len(times) == config.WorkflowRules.MaxResults {
+			break
+		}
+	}
+	return times, rows.Err()
+}
+
+func feedSelectionTime(item *gofeed.Item) time.Time {
+	if item.UpdatedParsed != nil {
+		return *item.UpdatedParsed
+	}
+	if item.PublishedParsed != nil {
+		return *item.PublishedParsed
+	}
+	return time.Time{}
 }
 
 // syncEpisodeWindow 处理一个上限窗口内的单集写入，返回首个写入错误。
@@ -641,11 +697,18 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			continue
 		}
 
+		if exists && item.GUID == "" && conflictingFallbackAudio(&existing, episode) {
+			logger.Infof("单集 %d 缺少稳定编号且音频归属有冲突，保留原记录待核实", existing.ID)
+			result.Conflicts++
+			continue
+		}
+
 		if exists && existing.CollectionOnly {
 			// 普通同步实际识别同一集后转换工作流候选资格；单纯身份核对
 			// 不转换。这里只清标识，不刷新同步时间（新增/实质更新规则不变）。
 			if err := s.promoteCollectionEpisode(ctx, &existing); err != nil {
-				logger.Infof("   ⚠️ 转换collection_only失败: %s - %v", item.Title, err)
+				result.Errors++
+				return fmt.Errorf("确认清单单集 %d 归属失败: %w", existing.ID, err)
 			} else {
 				logger.Infof("   🔁 清单收录单集经同步识别: %s", item.Title)
 			}
@@ -668,9 +731,15 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		}
 
 		if !exists {
-			if config.WorkflowRules != nil && config.WorkflowRules.MaxResults > 0 && result.Created >= config.WorkflowRules.MaxResults {
-				result.Skipped++
-				continue
+			if rules := config.WorkflowRules; rules != nil && rules.MaxResults > 0 {
+				// New rows arrive newest first. On ties keep the stored choice
+				// so reversed feeds and retries cannot rotate the selection.
+				slot := rules.MaxResults - result.Created
+				stored := config.existingWorkflowTimes
+				if slot <= 0 || (slot <= len(stored) && !feedSelectionTime(item).After(stored[slot-1])) {
+					result.Skipped++
+					continue
+				}
 			}
 			// 新增
 			episode.HistoryImport = config.historyImport
@@ -781,9 +850,22 @@ func (s *Service) promoteCollectionEpisode(ctx context.Context, episode *models.
 	if episode.DeletedAt.Valid || !episode.CollectionOnly {
 		return nil
 	}
-	if err := s.db.WithContext(ctx).Model(&models.Episode{}).
-		Where("id = ? AND collection_only = ?", episode.ID, true).Update("collection_only", false).Error; err != nil {
-		return err
+	// The collection entry can be moved or deleted after the feed read.
+	// A concurrent promotion of the same identity is already a success.
+	target := s.db.WithContext(ctx).Model(&models.Episode{}).
+		Where("id = ? AND podcast_id = ? AND guid = ?", episode.ID, episode.PodcastID, episode.GUID)
+	result := target.Session(&gorm.Session{}).Where("collection_only = ?", true).Update("collection_only", false)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		var active int64
+		if err := target.Where("collection_only = ?", false).Count(&active).Error; err != nil {
+			return err
+		}
+		if active != 1 {
+			return fmt.Errorf("单集 %d 已删除或归属发生变化，请重新同步", episode.ID)
+		}
 	}
 	episode.CollectionOnly = false
 	return nil

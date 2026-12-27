@@ -2,9 +2,11 @@ package workflow
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
+	"magicpodcast/internal/database"
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/utils"
 
@@ -403,27 +405,30 @@ func persistEpisodeInclusions(tx *gorm.DB, workflowID uint, report *models.Repor
 	if !tx.Migrator().HasTable(&models.ReportEpisodeInclusion{}) {
 		return nil
 	}
-	inclusions := make([]models.ReportEpisodeInclusion, 0, len(report.StructuredEpisodes))
-	for _, episode := range report.StructuredEpisodes.ValidEpisodes() {
-		inclusions = append(inclusions, models.ReportEpisodeInclusion{
-			WorkflowID: workflowID,
-			EpisodeID:  episode.EpisodeID,
-			ReportID:   report.ID,
-			JobID:      report.JobID,
-			Trigger:    trigger,
-		})
+	// Keep every write inside the report transaction. Eight bound fields per
+	// episode exceed SQLite's parameter budget on an unrestricted first run.
+	const batchSize = 100
+	ids := storedReportEpisodeIDs(report)
+	for batch := range slices.Chunk(ids, batchSize) {
+		rows := make([]models.ReportEpisodeInclusion, len(batch))
+		for i, id := range batch {
+			rows[i] = models.ReportEpisodeInclusion{
+				WorkflowID: workflowID, EpisodeID: id, ReportID: report.ID,
+				JobID: report.JobID, Trigger: trigger,
+			}
+		}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rows).Error; err != nil {
+			return err
+		}
 	}
-	if len(inclusions) == 0 {
+	if len(ids) == 0 {
 		return nil
 	}
-	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&inclusions).Error; err != nil {
-		return err
-	}
 	var count int64
-	if err := tx.Model(&models.ReportEpisodeInclusion{}).Where("workflow_id=? AND report_id=? AND episode_id IN ?", workflowID, report.ID, storedReportEpisodeIDs(report)).Count(&count).Error; err != nil {
+	if err := tx.Model(&models.ReportEpisodeInclusion{}).Where("workflow_id=? AND report_id=? AND episode_id IN ?", workflowID, report.ID, database.IDList(ids)).Count(&count).Error; err != nil {
 		return err
 	}
-	if count != int64(len(inclusions)) {
+	if count != int64(len(ids)) {
 		return fmt.Errorf("正式单集已被其他报告收录")
 	}
 	return nil

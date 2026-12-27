@@ -807,6 +807,40 @@ func TestPlannedCutoffSurvivesRescheduleAndHistoryImport(t *testing.T) {
 	require.Empty(t, report.StructuredEpisodes)
 }
 
+func TestOfficialReportLargeScopeRollbackAndRetry(t *testing.T) {
+	f := newLateArrivalFixture(t)
+	at := lateArrivalCutoff(0)
+	job := f.createOfficialRound(t, "cron", at)
+	// Fail after earlier batches were written. No partial claims may survive.
+	const total = 5000
+	result := models.Report{JobID: job.ID, Title: "不限时间"}
+	for i := 1; i <= total; i++ {
+		result.StructuredEpisodes = append(result.StructuredEpisodes, models.ReportEpisode{EpisodeID: uint(i), PodcastID: f.podcast.ID, EpisodeTitle: "隔离样本"})
+	}
+	save := func() error {
+		return f.db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(&result).Error; err != nil {
+				return err
+			}
+			return persistEpisodeInclusions(tx, f.workflow.ID, &result, "cron")
+		})
+	}
+	require.NoError(t, f.db.Exec("CREATE TRIGGER fail_last_claim BEFORE INSERT ON report_episode_inclusions WHEN NEW.episode_id=5000 BEGIN SELECT RAISE(ABORT,'late failure'); END").Error)
+	require.ErrorContains(t, save(), "late failure")
+	require.Empty(t, f.inclusionRows(t))
+	var reports int64
+	require.NoError(t, f.db.Model(&models.Report{}).Count(&reports).Error)
+	require.Zero(t, reports)
+	require.NoError(t, f.db.Exec("DROP TRIGGER fail_last_claim").Error)
+	result.ID = 0
+	require.NoError(t, save())
+	require.Len(t, f.inclusionRows(t), total)
+	require.NoError(t, f.db.Transaction(func(tx *gorm.DB) error {
+		return persistEpisodeInclusions(tx, f.workflow.ID, &result, "cron")
+	}))
+	require.Len(t, f.inclusionRows(t), total)
+}
+
 func TestOfficialClaimConflictRollsBack(t *testing.T) {
 	f := newLateArrivalFixture(t)
 	cutoff := lateArrivalCutoff(0)

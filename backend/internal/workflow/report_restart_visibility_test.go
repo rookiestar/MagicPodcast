@@ -25,7 +25,7 @@ func TestInterruptedReportRollsBackAndCatchesUp(t *testing.T) {
 			pool.SetMaxOpenConns(1)
 			f.createEpisode(t, "resume", "补跑样本", lateArrivalBase.Add(-time.Hour), lateArrivalBase.Add(-time.Minute))
 			job := f.createOfficialRound(t, "cron", lateArrivalBase)
-			require.NoError(t, MarkJobFinalizing(f.db, &job))
+			require.NoError(t, f.db.Model(&job).Update("status", models.JobStatusFinalizing).Error)
 			require.NoError(t, f.db.Exec("CREATE TRIGGER interrupt_round "+stage.at+" BEGIN SELECT RAISE(ABORT,'interrupted'); END;").Error)
 			_, err = NewReportGenerator(f.db, nil).GenerateForJob(t.Context(), &job)
 			require.ErrorContains(t, err, "interrupted")
@@ -75,7 +75,7 @@ func TestInterruptedReportRestoresOnlyReadableContent(t *testing.T) {
 				f.createEpisode(t, "resume", "复测样本", lateArrivalBase.Add(-time.Hour), lateArrivalBase.Add(-time.Minute))
 			}
 			job := f.createOfficialRound(t, "cron", lateArrivalBase)
-			require.NoError(t, MarkJobFinalizing(f.db, &job))
+			require.NoError(t, f.db.Model(&job).Update("status", models.JobStatusFinalizing).Error)
 			if tc.partial {
 				require.NoError(t, f.db.Create(&models.JobExecution{JobID: job.ID, PodcastTitle: "失败样本", Status: models.ExecutionStatusFailed}).Error)
 			}

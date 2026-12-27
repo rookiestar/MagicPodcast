@@ -90,7 +90,7 @@ func stanceVerbClauseAgrees(utterance, sentence []rune) bool {
 			if stanceNegatedAfter(utterance, pos+len(verbRunes)) {
 				negations++
 			}
-			if negations%2 == sentenceNegations%2 && (timeMarker == "" || sentenceTime != "") {
+			if negations%2 == sentenceNegations%2 && (timeMarker == "" || timeMarker == sentenceTime) {
 				return true
 			}
 			from = pos + 1
@@ -132,10 +132,10 @@ var stanceConditionalMarkers = []string{"如果", "假如", "要是", "只要", 
 var stanceConditionalKeep = []string{"如果", "假如", "要是", "只要", "只有", "除非", "一旦", "万一", "倘若", "才", "若"}
 
 var opinionReports = []string{"认为", "觉得"}
-var assertionReports = append(opinionReports, "表示", "说")
+var assertionReports = append(opinionReports, "表示", "说", "主张")
 var stanceSpeechVerbs = append(assertionReports, "讲", "问道", "问", "答道", "答", "喊", "称", "提到", "谈到", "写道", "转述", "念", "追问", "反问", "解释")
 
-var stanceOtherSpeaker = []string{"主持人", "嘉宾", "来宾", "对方", "大家", "他", "她", "它"}
+var stanceOtherSpeaker = []string{"同事", "主持人", "嘉宾", "来宾", "对方", "大家", "他", "她", "它"}
 
 // Phrases that contain a speech verb but do not attribute words to anyone:
 // spoken fillers that frame the speaker's own point ("就是说", "比如说",
@@ -148,7 +148,7 @@ var stanceNonReportingPhrases = []string{
 	"问题", "学问", "顾问",
 }
 
-var stanceTimeQualifiers = []string{"几年前", "几个月前", "年前", "去年", "前年", "上个月", "以前", "当初", "当时", "那时候", "那会儿", "现在", "如今", "目前", "而今", "当下"}
+var stanceTimeQualifiers = []string{"几年前", "几个月前", "年前", "去年", "前年", "上个月", "过去", "以前", "当初", "当时", "那时候", "那会儿", "现在", "如今", "目前", "而今", "当下"}
 
 var stanceStanceVerbs = []string{"赞成", "反对", "支持", "同意", "觉得", "认为", "喜欢"}
 
@@ -184,6 +184,15 @@ func longestSharedSpan(a, b []rune) stanceSpan {
 	return best
 }
 
+func isCalendarYear(digits []rune) bool {
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // scanBack collects negation markers and the nearest time qualifier
 // immediately before the span, back to the clause boundary. There is no
 // rune cap: a long modifier phrase between the stance verb and the span must
@@ -199,6 +208,10 @@ func scanBack(text []rune, start int) (negations int, timeMarker string) {
 			continue
 		}
 		if timeMarker == "" {
+			if r == '年' && pos >= 4 && isCalendarYear(text[pos-4:pos]) {
+				timeMarker = string(text[pos-4 : pos+1])
+				continue
+			}
 			for _, marker := range stanceTimeQualifiers {
 				markerRunes := []rune(marker)
 				from := pos + 1 - len(markerRunes)
@@ -276,7 +289,8 @@ func quoteReportsOthers(utterance []rune, quoteStart int, quote []rune) bool {
 	before := strings.TrimSpace(head[:verbAt])
 	// A first-person object ("我听小陈说") does not own the embedded claim.
 	// When a speaker answers a question in the next clause, use that clause.
-	if strings.HasPrefix(prefix, "我") && containsAny(prefix, stanceSpeechVerbs) && strings.ContainsAny(head[verbAt:], "，,；;") {
+	if strings.HasPrefix(prefix, "我") && strings.ContainsAny(head[verbAt:], "，,；;") &&
+		(containsAny(prefix, stanceSpeechVerbs) || strings.HasPrefix(prefix, "我只") && containsAny(prefix, stanceStanceVerbs)) {
 		return false
 	}
 	for _, subject := range []string{"我", "我们", "我自己", "本人", "我也", "我当时", "我当时在想", "我个人", "我就是", "我倒", "我想"} {
@@ -370,28 +384,6 @@ func utteranceQuestionAt(utterance []rune, quoteStart, quoteEnd int) bool {
 	return false
 }
 
-// firstPersonQualifiedTime reports whether the text up to the core carries a
-// time qualifier directly attached to a first-person stance statement whose
-// verb the shared core itself carries.
-func firstPersonQualifiedTime(text, core []rune, start int) bool {
-	to := start + 1
-	if to > len(text) {
-		to = len(text)
-	}
-	window := string(text[clauseStart(text, start):to])
-	for _, marker := range stanceTimeQualifiers {
-		at := strings.Index(window, marker)
-		if at < 0 {
-			continue
-		}
-		if strings.HasPrefix(window[at+len(marker):], "我") &&
-			containsAny(string(core), stanceStanceVerbs) {
-			return true
-		}
-	}
-	return false
-}
-
 // Treat a space before a Chinese scale as typography, not a boundary
 // between two amounts. Never join adjacent numbers or strip the scale.
 var spacedScale = regexp.MustCompile(`([0-9])[ 	　]+([万亿])`)
@@ -467,7 +459,7 @@ func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen 
 	if quoteReportsOthers(utterance, quoteStart, utterance[quoteStart:quoteEnd]) {
 		return false
 	}
-	if len(core) > 0 && containsAny(string(utterance[quoteStart:coreStart+len(core)]), opinionReports) && dropsAttribution(utterance, claim, core, coreStart) {
+	if losesContext(utterance, claim, core, coreStart) {
 		return false
 	}
 	sentence := string(utterance[sentenceStart(utterance, quoteStart):sentenceEnd(utterance, quoteEnd)])
@@ -509,8 +501,8 @@ func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen 
 	}
 	// A time-qualified first-person stance cannot back a claim that drops the
 	// qualifier.
-	if firstPersonQualifiedTime(utterance, core, coreStart) &&
-		!containsAny(string(claim), stanceTimeQualifiers) {
+	_, when := scanBack(utterance, coreStart)
+	if when != "" && containsAny(string(core), stanceStanceVerbs) && !strings.Contains(string(claim), when) {
 		return false
 	}
 	return true
@@ -856,12 +848,12 @@ func SentenceSupported(utterance, sentence string) bool {
 	utteranceRunes := []rune(utterance)
 	sentenceRunes := []rune(sentence)
 	shared := longestSharedSpan(sentenceRunes, utteranceRunes)
-	if shared.end-shared.start < stanceSentenceMinRunes {
-		// The sentence paraphrases without a verbatim anchor; the
-		// deterministic check cannot judge it and stays out of the way.
+	core := sentenceRunes[shared.start:shared.end]
+	// Short decisions such as 支持扩张 still carry a stance. Do not
+	// interpret a coincidental short overlap in an ordinary paraphrase.
+	if len(core) < stanceSentenceMinRunes && (len(core) < 4 || !containsAny(string(core), stanceStanceVerbs)) {
 		return true
 	}
-	core := sentenceRunes[shared.start:shared.end]
 	// A numeral in the sentence must match one of the utterance's numerals
 	// exactly; "100" inside "1000" is a different amount.
 	utteranceNumerals := numeralRuns(utterance)
@@ -873,7 +865,7 @@ func SentenceSupported(utterance, sentence string) bool {
 	sentenceNegations, sentenceTime := scanBack(sentenceRunes, shared.start)
 	boundToSpeaker := false
 	for at := indexRunes(utteranceRunes, core); at >= 0; at = nextAnchor(utteranceRunes, core, at) {
-		if dropsAttribution(utteranceRunes, sentenceRunes, core, at) {
+		if losesContext(utteranceRunes, sentenceRunes, core, at) && !repeatedQuestionModal(utteranceRunes, sentenceRunes, at, shared.start, len(core)) {
 			continue
 		}
 		boundToSpeaker = true
@@ -885,7 +877,7 @@ func SentenceSupported(utterance, sentence string) bool {
 		if !polarity && sentenceNegations == 1 && utteranceNegations == 0 {
 			polarity = repeatedQuestionModal(utteranceRunes, sentenceRunes, at, shared.start, len(core))
 		}
-		droppedTime := utteranceTime != "" && sentenceTime == "" &&
+		droppedTime := utteranceTime != "" && sentenceTime != utteranceTime &&
 			containsAny(string(core), stanceStanceVerbs)
 		if polarity && !droppedTime {
 			return true
@@ -937,6 +929,82 @@ func orderedAdvice(speech, quote, claim string) bool {
 		return true
 	}
 	return false
+}
+
+// Compare the subject at the shared predicate. When the speaker names
+// someone else's position and then switches to their own response, the
+// first position must keep its owner. An interviewer asking about a
+// decision is not evidence that the speaker made that decision.
+func dropsStanceSubject(source []rune, answer string, anchor []rune, at int) bool {
+	begin := clauseStart(source, at)
+	stop := clauseEnd(source, at)
+	clause := string(source[begin:stop])
+	for _, verb := range stanceStanceVerbs {
+		offset := strings.Index(clause, verb)
+		if offset < 0 || !strings.Contains(string(anchor), verb) {
+			continue
+		}
+		subject := strings.TrimSpace(clause[:offset])
+		if strings.Contains(string(maskNonReportingPhrases([]rune(subject))), "问") && !containsAny(answer, stanceQuestionReportMarkers) {
+			return true
+		}
+		if subject == "" || strings.Contains(subject, "我") || strings.Contains(answer, subject) {
+			return false
+		}
+		if stop < len(source) && !strings.ContainsRune(SentenceDelimiters, source[stop]) {
+			response := strings.TrimSpace(string(source[stop+1 : clauseEnd(source, stop+1)]))
+			return strings.HasPrefix(response, "我")
+		}
+	}
+	return false
+}
+
+func dropsCondition(sentence []rune, answer string, at int) bool {
+	first := clauseEnd(sentence, 0)
+	premise := strings.TrimSpace(string(sentence[:first]))
+	for _, marker := range stanceConditionalMarkers {
+		rest, ok := strings.CutPrefix(premise, marker)
+		if !ok {
+			continue
+		}
+		if at <= first {
+			// Without a comma the shared words may start at 才 or 就.
+			split := strings.IndexAny(rest, "才就")
+			if split <= 0 || at < utf8.RuneCountInString(marker+rest[:split]) {
+				return false
+			}
+			rest = rest[:split]
+		}
+		return !strings.Contains(answer, rest) || !containsAny(answer, stanceConditionalKeep)
+	}
+	return false
+}
+
+// The cited text can contain both a premise and a decision or an old
+// position and a revision. Check the clause that supplied the shared words,
+// even when the extractor quoted the entire sentence.
+func losesContext(source, claim, anchor []rune, at int) bool {
+	if len(anchor) == 0 {
+		return false
+	}
+	start := sentenceStart(source, at)
+	end := sentenceEnd(source, at+len(anchor)-1)
+	said, answer := string(source[start:end]), string(claim)
+	if strings.TrimRight(answer, "。！？!?") == strings.TrimRight(said, "。！？!?") {
+		return false
+	}
+	if utteranceQuestionAt(source, at, at+len(anchor)) && !containsAny(answer, stanceQuestionReportMarkers) {
+		return true
+	}
+	// Keep the actual prerequisite, not just a modal like 才. A claim may
+	// move the condition or restate 如果…就… as …才….
+	if dropsCondition(source[start:end], answer, at-start) {
+		return true
+	}
+	if dropsStanceSubject(source, answer, anchor, at) {
+		return true
+	}
+	return dropsAttribution(source, claim, anchor, at)
 }
 
 // AttributedClaim checks both the quote boundaries and the conclusion.
