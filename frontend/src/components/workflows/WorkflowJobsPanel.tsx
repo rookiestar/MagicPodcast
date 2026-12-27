@@ -9,7 +9,7 @@ import styles from "@/app/workflows/[id]/WorkflowDetail.module.css";
 import JobExecutionDetails from "./JobExecutionDetails";
 import { JobStatusBadge } from "@/components/ui/StatusBadge";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { workflowApi } from "@/lib/api/workflow";
 import { toast } from "@/lib/toast";
 import { useWorkflowJobs } from "@/hooks/useWorkflowSWR";
@@ -21,6 +21,21 @@ const ReportModal = dynamic(
   () => import("./ReportModal"),
   { ssr: false }
 );
+
+function mailReceipt(job: Job) {
+  switch (job.timing?.mail_status) {
+    case "accepted":
+      return { label: "邮件服务器已接收" };
+    case "rejected":
+      return { label: "邮件被拒收", className: styles.error };
+    case "not_sent":
+      return { label: "邮件未发出", className: styles.error };
+    case "unconfirmed":
+      return { label: "邮件待确认" };
+    default:
+      return job.timing?.mail != null ? { label: "邮件结果未记录" } : null;
+  }
+}
 
 interface WorkflowJobsPanelProps {
   workflowId: number;
@@ -51,6 +66,7 @@ export default function WorkflowJobsPanel({
   pageSize = 10,
 }: WorkflowJobsPanelProps) {
   const [compensationErrorJobId, setCompensationErrorJobId] = useState<number | null>(null);
+  const panelId = useId();
   const { selectedJobId, jobDetails, loadingJobId, fetchJobDetail, error: jobReadError, retryRead } = useJobExpansion(
     workflowId,
     requestedJobId,
@@ -72,14 +88,21 @@ export default function WorkflowJobsPanel({
     .filter((job) => job.workflow_id === workflowId);
   const expandedJobDetails = selectedJobId == null ? undefined : jobDetails[selectedJobId];
 
-  // 活动任务（含报告生成阶段）保持轮询，直到进入真实终态。
+  // 报告可读后邮件回执可能还在路上。中断后仍保留待确认，避免无限轮询。
   useEffect(() => {
-    const hasRunningJob = jobs.some((job) =>
-      ["pending", "running", "finalizing"].includes(job.status),
-    );
-    if (!hasRunningJob) return;
+    const needsRefresh = () => jobs.some((job) => {
+      if (["pending", "running", "finalizing"].includes(job.status)) return true;
+      return (
+        job.timing?.mail_status === "unconfirmed" &&
+        job.timing.mail == null &&
+        job.end_time != null &&
+        Math.abs(Date.now() - Date.parse(job.end_time)) < 60_000
+      );
+    });
+    if (!needsRefresh()) return;
     const interval = setInterval(() => {
-      mutateJobs();
+      if (needsRefresh()) mutateJobs();
+      else clearInterval(interval);
     }, 3000);
     return () => clearInterval(interval);
   }, [jobs, mutateJobs]);
@@ -144,8 +167,10 @@ export default function WorkflowJobsPanel({
         </div>
       ) : (
         <div className={styles.jobs}>
-          {visibleJobs.map((job) => (
-            <div
+          {visibleJobs.map((job) => {
+            const receipt = mailReceipt(job);
+            const receiptId = receipt ? `${panelId}-mail-${job.id}` : undefined;
+            return <div
               key={job.id}
               ref={node => {
                 if (node && requestedJobId === job.id && !node.dataset.located) {
@@ -162,11 +187,13 @@ export default function WorkflowJobsPanel({
                   aria-expanded={selectedJobId === job.id}
                   aria-controls={selectedJobId === job.id ? `job-details-${job.id}` : undefined}
                   aria-label="查看执行记录详情"
+                  aria-describedby={receiptId}
                   className={styles.summary}
                 >
                   <span className={styles.metadata}>
                     <time dateTime={job.created_at}>{new Date(job.created_at).toLocaleString("zh-CN")}</time>
                     <JobStatusBadge status={job.status} />
+                    {receipt && <span id={receiptId} data-mail-status className={receipt.className}>{receipt.label}</span>}
                     <span>{job.triggered_by === "cron" ? "定时" : "手动"}</span>
                     {job.duration != null && <span>耗时 {Math.floor(job.duration / 1000)}秒</span>}
                     {job.llm_error ? (
@@ -242,8 +269,8 @@ export default function WorkflowJobsPanel({
                   )}
                 </div>
               )}
-            </div>
-          ))}
+            </div>;
+          })}
         </div>
       )}
 

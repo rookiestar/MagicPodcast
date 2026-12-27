@@ -299,7 +299,9 @@ interface WorkflowStats {
 }
 
 export interface Job {
-  timing?: Partial<Record<"fetch" | "store" | "report" | "summary" | "mail", number>>;
+  timing?: Partial<Record<"fetch" | "store" | "report" | "summary" | "mail", number>> & {
+    mail_status?: "unconfirmed" | "accepted" | "rejected" | "not_sent";
+  };
   id: number;
   workflow_id: number;
   status: JobStatus;

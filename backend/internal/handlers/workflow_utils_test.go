@@ -244,3 +244,15 @@ func TestListJobsSummaryIncludesLLMErrorWithoutLongSummary(t *testing.T) {
 	_, hasSummary := got["llm_summary"]
 	require.False(t, hasSummary)
 }
+
+func TestJobMailReceiptInHistory(t *testing.T) {
+	h := &WorkflowHandler{}
+	job := &models.Job{Status: models.JobStatusCompleted, Timing: &models.JobTiming{MailStatus: models.MailUnconfirmed}}
+	response := h.toJobResponseWithReport(job, nil)
+	require.Equal(t, models.JobStatusCompleted, response.Status)
+	data, err := json.Marshal(response)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"mail_status":"unconfirmed"`)
+	require.NotContains(t, string(data), `"mail":`)
+	require.Nil(t, h.toJobResponseWithReport(&models.Job{}, nil).Timing)
+}

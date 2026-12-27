@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Job } from "@/types";
 
+const refreshJobs = vi.hoisted(() => vi.fn());
 let jobsValue: Job[] = [];
 let jobsPagination: { page: number; total: number; total_pages: number; page_size: number } | undefined = { page: 1, total: 2, total_pages: 1, page_size: 10 };
 let jobsErrorValue = false;
@@ -12,7 +13,7 @@ vi.mock("@/hooks/useWorkflowSWR", () => ({
     isLoading: false,
     isValidating: false,
     isError: jobsErrorValue,
-    mutate: vi.fn(),
+    mutate: refreshJobs,
   }),
 }));
 
@@ -145,4 +146,70 @@ describe("WorkflowJobsPanel (#698)", () => {
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
     expect(onPageChange).toHaveBeenCalledWith(2);
   });
+});
+
+it("报告可读时独立标识邮件回执，旧任务不推断发送成功", () => {
+  jobsValue = [
+    { ...job(31, 5), timing: { mail_status: "accepted", mail: 0 } },
+    { ...job(32, 5), timing: { mail_status: "rejected", mail: 20 } },
+    { ...job(33, 5), timing: { mail_status: "unconfirmed" } },
+    { ...job(34, 5), timing: { mail_status: "not_sent" } },
+    { ...job(35, 5), timing: { mail: 0 } },
+    job(36, 5),
+  ];
+  jobsPagination = { page: 1, total: 6, total_pages: 1, page_size: 10 };
+  render(
+    <WorkflowJobsPanel
+      workflowId={5}
+      requestedJobId={null}
+      selectJob={() => {}}
+      reportJobId={null}
+      setReportJobId={() => {}}
+    />,
+  );
+  for (const label of ["邮件服务器已接收", "邮件被拒收", "邮件待确认", "邮件未发出", "邮件结果未记录"]) {
+    const status = screen.getByText(label);
+    expect(status).toBeVisible();
+    expect(status.closest("button")).toHaveAccessibleDescription(label);
+  }
+  expect(screen.getAllByTestId("job-status")).toHaveLength(6);
+  for (const button of screen.getAllByTitle("查看报告")) {
+    expect(button).toBeEnabled();
+  }
+  expect(screen.getAllByTitle("查看报告")).toHaveLength(6);
+});
+
+it("报告生成后短时追踪邮件回执，收到结果或等待超时即停止", () => {
+  vi.useFakeTimers();
+  refreshJobs.mockClear();
+  try {
+    const entry = { ...job(37, 5), end_time: new Date().toISOString() };
+    const props = {
+      workflowId: 5, requestedJobId: null, selectJob: vi.fn(),
+      reportJobId: null, setReportJobId: vi.fn(),
+    };
+    jobsValue = [{ ...entry, timing: { mail_status: "unconfirmed" } }];
+    const { rerender } = render(<WorkflowJobsPanel {...props} />);
+    vi.advanceTimersByTime(6000);
+    expect(refreshJobs).toHaveBeenCalledTimes(2);
+    jobsValue = [{ ...entry, timing: { mail_status: "rejected", mail: 6000 } }];
+    rerender(<WorkflowJobsPanel {...props} />);
+    vi.advanceTimersByTime(6000);
+    expect(refreshJobs).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("邮件被拒收")).toBeVisible();
+    jobsValue = [{ ...entry, timing: { mail_status: "unconfirmed", mail: 3000 } }];
+    rerender(<WorkflowJobsPanel {...props} />);
+    vi.advanceTimersByTime(3000);
+    expect(refreshJobs).toHaveBeenCalledTimes(2);
+    jobsValue = [{ ...entry, timing: { mail_status: "unconfirmed" } }];
+    rerender(<WorkflowJobsPanel {...props} />);
+    vi.advanceTimersByTime(60000);
+    const seen = refreshJobs.mock.calls.length;
+    expect(seen).toBeGreaterThan(2);
+    vi.advanceTimersByTime(9000);
+    expect(refreshJobs).toHaveBeenCalledTimes(seen);
+    expect(screen.getByText("邮件待确认")).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
 });
