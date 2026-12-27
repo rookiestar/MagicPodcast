@@ -233,6 +233,27 @@ describe("useSearchSidebar", () => {
     expect(result.current.searchHistory).toEqual(["科技"]);
   });
 
+  it("appends only the selected group and preserves the first page during retry", async () => {
+    const data = makeSearchData();
+    data.pagination.episodes = { ...data.pagination.episodes, page: 1, total_pages: 2 };
+    const next = makeSearchData();
+    next.pagination.episodes = { ...next.pagination.episodes, page: 2, total_pages: 2 };
+    next.episodes[0].id = 21;
+    search.mockResolvedValueOnce({data}).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({data: next});
+    const { result } = renderHook(() => useSearchSidebar({isOpen:true, debounceMs:0}));
+    act(() => result.current.setQuery("科技"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(result.current.more("episodes")).toBe(true);
+    await act(async () => { await result.current.loadMore("episodes"); });
+    expect(result.current.paging?.error).toBeTruthy();
+    expect(result.current.results.episodes).toHaveLength(1);
+    await act(async () => { await result.current.loadMore("episodes"); });
+    expect(result.current.results.episodes.map(item => item.id)).toEqual([10,21]);
+    expect(result.current.results.podcasts).toHaveLength(1);
+    expect(result.current.more("episodes")).toBe(false);
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({type:"episodes",episode_page:2}),expect.anything());
+  });
+
   it("switches visible result type without searching again", async () => {
     search.mockResolvedValueOnce({ data: makeSearchData() });
 

@@ -2,6 +2,8 @@ package services
 
 import (
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"magicpodcast/internal/config"
 	"magicpodcast/internal/models"
@@ -100,7 +102,20 @@ func calculatePodcastRelevanceRaw(title, author, description, keyword string, cf
 
 // calculateEpisodeRelevance 计算单集相关性得分
 func calculateEpisodeRelevance(title, showNotes, keyword string, cfg config.SearchConfig) float64 {
+	if onlyHan(keyword) {
+		score := episodeFieldScore(normalizeSearchText(title), showNotes, keyword, cfg, -1)
+		return searchTitlePriority(title, keyword, score, strings.Contains(showNotes, keyword))
+	}
 	if hasSearchHan(keyword) {
+		term := normalizeSearchText(keyword)
+		// A Latin prefix and an all-Han suffix have one optional gap. Locate
+		// suffixes first, avoiding case conversion of the entire notes field.
+		i := strings.IndexFunc(term, func(r rune) bool { return !searchASCII(r) })
+		if i > 0 && onlyHan(term[i:]) && strings.EqualFold(keyword, term) {
+			matches, raw := countMixedMatches(showNotes, term[:i], term[i:])
+			score := episodeFieldScore(normalizeSearchText(title), "", term, cfg, matches)
+			return searchTitlePriority(title, keyword, score, raw)
+		}
 		score := calculateEpisodeRelevanceRaw(normalizeSearchText(title), normalizeSearchText(showNotes), normalizeSearchText(keyword), cfg)
 		return searchTitlePriority(title, keyword, score, strings.Contains(strings.ToLower(showNotes), strings.ToLower(keyword)))
 	}
@@ -111,12 +126,22 @@ func calculateEpisodeRelevanceRaw(title, showNotes, keyword string, cfg config.S
 	// 优化：缓存ToLower结果
 	keywordLower := strings.ToLower(keyword)
 	titleLower := strings.ToLower(title)
+	if keywordLower != "" && !isPureNumber(keywordLower) && strings.IndexFunc(keywordLower, func(r rune) bool { return r > unicode.MaxASCII }) < 0 {
+		// Preserve Go's non-ASCII case mappings for Latin I and K.
+		if !(strings.Contains(keywordLower, "i") && strings.Contains(showNotes, "İ")) && !(strings.Contains(keywordLower, "k") && strings.Contains(showNotes, "K")) {
+			return episodeFieldScore(titleLower, "", keywordLower, cfg, countASCIIHits(showNotes, keywordLower))
+		}
+	}
 	notesLower := strings.ToLower(showNotes)
+	return episodeFieldScore(titleLower, notesLower, keywordLower, cfg, -1)
+}
+
+func episodeFieldScore(titleLower, notesLower, keywordLower string, cfg config.SearchConfig, occurrences int) float64 {
 
 	var score float64
 
 	// 检查关键词是否为纯数字且较短（如"42"）
-	isShortNumber := isPureNumber(keyword) && len([]rune(keyword)) <= 3
+	isShortNumber := isPureNumber(keywordLower) && len([]rune(keywordLower)) <= 3
 
 	// 标题匹配（使用缓存的titleLower）
 	if titleLower == keywordLower {
@@ -135,30 +160,23 @@ func calculateEpisodeRelevanceRaw(title, showNotes, keyword string, cfg config.S
 	}
 
 	// 内容匹配（使用缓存的notesLower）
-	if strings.Contains(notesLower, keywordLower) {
-		// 如果是短数字关键词，大幅降低内容匹配的权重
+	if occurrences < 0 {
+		occurrences = strings.Count(notesLower, keywordLower)
+	}
+	if occurrences > 0 && (!isShortNumber || isStandaloneNumber(notesLower, keywordLower)) {
+		notesScore := cfg.Weights.EpisodeContent * cfg.MatchMultipliers.Contains
 		if isShortNumber {
-			if isStandaloneNumber(notesLower, keywordLower) {
-				occurrences := strings.Count(notesLower, keywordLower)
-				notesScore := cfg.Weights.EpisodeContent * cfg.MatchMultipliers.Contains * 0.3
-				if occurrences > 1 {
-					notesScore *= (1 + float64(occurrences-1)*cfg.MatchMultipliers.Occurrence)
-				}
-				score += notesScore
-			}
-		} else {
-			occurrences := strings.Count(notesLower, keywordLower)
-			notesScore := cfg.Weights.EpisodeContent * cfg.MatchMultipliers.Contains
-			if occurrences > 1 {
-				notesScore *= (1 + float64(occurrences-1)*cfg.MatchMultipliers.Occurrence)
-			}
-			score += notesScore
+			notesScore *= 0.3
 		}
+		if occurrences > 1 {
+			notesScore *= 1 + float64(occurrences-1)*cfg.MatchMultipliers.Occurrence
+		}
+		score += notesScore
 	}
 
 	// 改进：对完整关键词匹配给予额外加分
 	// 如果关键词是多字符且在内容中完整出现，给予额外权重
-	if len([]rune(keyword)) >= 2 {
+	if len([]rune(keywordLower)) >= 2 {
 		// 检查是否在标题中完整出现
 		if strings.Contains(titleLower, keywordLower) && titleLower != keywordLower {
 			score += 0.3 // 标题包含完整关键词的额外加分
@@ -220,4 +238,50 @@ func extractMatchedFieldsFromEpisode(title, showNotes, keyword string, cfg confi
 	}
 
 	return fields
+}
+
+// For a nonnumeric term only its non-overlapping occurrence count affects
+// the body weight. The priority tier also needs to know if a gap was used.
+func countMixedMatches(notes, prefix, suffix string) (int, bool) {
+	matched := 0
+	raw := false
+	for {
+		i := strings.Index(notes, suffix)
+		if i < 0 {
+			return matched, raw
+		}
+		before := strings.TrimRightFunc(notes[:i], unicode.IsSpace)
+		start := len(before)
+		for range prefix {
+			if start <= 0 {
+				break
+			}
+			_, size := utf8.DecodeLastRuneInString(before[:start])
+			start -= size
+		}
+		if strings.ToLower(before[start:]) == prefix {
+			matched++
+			raw = raw || len(before) == i
+		}
+		notes = notes[i+len(suffix):]
+	}
+}
+
+// SQLite already narrowed candidates. Count non-overlapping matches
+// without copying or case-folding the unrelated text.
+func countASCIIHits(body, term string) int {
+	hits := 0
+	for i := 0; i+len(term) <= len(body); {
+		c := body[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c == term[0] && strings.EqualFold(body[i:i+len(term)], term) {
+			hits++
+			i += len(term)
+		} else {
+			i++
+		}
+	}
+	return hits
 }

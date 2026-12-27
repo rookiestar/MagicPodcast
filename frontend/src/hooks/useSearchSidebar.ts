@@ -47,6 +47,13 @@ export function useSearchSidebar({
   const [retryAttempt, setRetryAttempt] = useState(0);
   const activeRequestIdRef = useRef(0);
   const activeAbortControllerRef = useRef<AbortController | null>(null);
+  const [paging, setPaging] = useState<{ group: "episodes" | "podcasts"; error?: "refresh" | "retry" } | null>(null);
+  const moreController = useRef<AbortController | null>(null);
+  const resetPaging = useCallback(() => {
+    moreController.current?.abort();
+    moreController.current = null;
+    setPaging(null);
+  }, []);
   const restoredResultsRef = useRef(initialReturn?.results);
   const queryRef = useRef(query);
   queryRef.current = query;
@@ -57,13 +64,14 @@ export function useSearchSidebar({
     activeRequestIdRef.current += 1;
     activeAbortControllerRef.current?.abort();
     activeAbortControllerRef.current = null;
+    resetPaging();
     queryRef.current = value;
     restoredResultsRef.current = restoredResults;
     setQueryState(value);
     setLoading(!restoredResults && value.trim().length >= minQueryLength);
     setAllResults(restoredResults ?? createEmptySearchData());
     setSearchError(null);
-  }, [minQueryLength]);
+  }, [minQueryLength, resetPaging]);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
 
   const results = useMemo(
@@ -86,6 +94,7 @@ export function useSearchSidebar({
       activeRequestIdRef.current += 1;
       activeAbortControllerRef.current?.abort();
       activeAbortControllerRef.current = null;
+      resetPaging();
       setQuery("");
       setSearchType("all");
       setAllResults(createEmptySearchData());
@@ -95,7 +104,7 @@ export function useSearchSidebar({
     }
 
     setSearchHistory(getSearchHistory());
-  }, [isOpen, setQuery]);
+  }, [isOpen, setQuery, resetPaging]);
 
   const performSearch = useCallback(
     async (
@@ -169,9 +178,54 @@ export function useSearchSidebar({
   useEffect(() => {
     return () => {
       activeAbortControllerRef.current?.abort();
+      moreController.current?.abort();
       activeAbortControllerRef.current = null;
     };
   }, []);
+
+  const more = (group: "episodes" | "podcasts") => {
+    const page = allResults.pagination?.[group];
+    return Boolean(page && page.page < page.total_pages);
+  };
+
+  const loadMore = async (group: "episodes" | "podcasts") => {
+    const previous = allResults.pagination?.[group];
+    if (moreController.current || !previous || !more(group) || loading) return;
+    const controller = new AbortController();
+    moreController.current = controller;
+    const page = previous.page + 1;
+    setPaging({ group });
+    try {
+      const { data } = await searchApi.search({
+        q: query.trim(),
+        type: group,
+        page: group === "podcasts" ? page : 1,
+        page_size: pageSize,
+        episode_page: group === "episodes" ? page : 1,
+        episode_page_size: pageSize,
+        include_totals: false,
+      }, { signal: controller.signal });
+      if (controller.signal.aborted || moreController.current !== controller) return;
+      const incoming = normalizeSearchData(data);
+      const next = incoming.pagination?.[group];
+      if (!next || next.page !== page) throw new Error("返回的页码已改变");
+      const seen = new Set(allResults[group].map((item) => item.id));
+      if (incoming[group].some((item) => seen.has(item.id))) {
+        setPaging({ group, error: "refresh" });
+        return;
+      }
+      setAllResults((current) => ({
+        ...current,
+        [group]: [...current[group], ...incoming[group]],
+        pagination: current.pagination && { ...current.pagination, [group]: next },
+      }));
+      setPaging(null);
+    } catch {
+      if (!controller.signal.aborted) setPaging({ group, error: "retry" });
+    } finally {
+      if (moreController.current === controller) moreController.current = null;
+    }
+  };
 
   const selectHistory = useCallback((historyQuery: string) => {
     setQuery(historyQuery);
@@ -184,6 +238,8 @@ export function useSearchSidebar({
 
   const retrySearch = () => {
     if (isQueryTooShort || loading) return;
+    restoredResultsRef.current = undefined;
+    resetPaging();
     setLoading(true);
     setRetryAttempt((attempt) => attempt + 1);
   };
@@ -204,5 +260,8 @@ export function useSearchSidebar({
     selectHistory,
     clearHistory,
     retrySearch,
+    loadMore,
+    paging,
+    more,
   };
 }

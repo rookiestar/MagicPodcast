@@ -2,6 +2,7 @@ package sync
 
 import (
 	"fmt"
+	"strings"
 
 	episodelabel "magicpodcast/internal/episode"
 	"magicpodcast/internal/models"
@@ -110,4 +111,41 @@ func safeLinkReuse(podcast *models.Podcast, incoming *models.Episode, incomingLi
 		return linkReuseVerdict{reason: mismatch}
 	}
 	return linkReuseVerdict{reuse: true, reason: "稳定链接、标题、发布时间与时长一致，复用原单集", existing: &candidates[0]}
+}
+
+// Earlier imports stored the enclosure URL verbatim or, without audio,
+// hashed the title alone. A shared show link is handled by safeLinkReuse.
+// Only use this key for lookup, never as a new episode identity.
+func legacyFallbackGUID(podcastID uint, item *gofeed.Item) string {
+	if item.GUID != "" || item.Link != "" || strings.TrimSpace(item.Title) == "" {
+		return ""
+	}
+	if len(item.Enclosures) > 0 && item.Enclosures[0] != nil && item.Enclosures[0].URL != "" {
+		return item.Enclosures[0].URL
+	}
+	return generateHashID(fmt.Sprintf("%d-%s", podcastID, item.Title))
+}
+
+func matchesLegacyFallback(previous, incoming *models.Episode) bool {
+	// A generic enclosure can be reused for different episodes, too.
+	return previous.PodcastID == incoming.PodcastID &&
+		previous.Title == incoming.Title &&
+		previous.PublishedDate.Equal(incoming.PublishedDate)
+}
+
+func sourceEpisodeGUID(podcastID uint, item *gofeed.Item) string {
+	if item.GUID != "" {
+		return item.GUID
+	}
+	var published int64
+	if item.PublishedParsed != nil {
+		published = item.PublishedParsed.UnixNano()
+	}
+	if published != 0 && strings.TrimSpace(item.Title) != "" {
+		return generateHashID(fmt.Sprintf("feed:%d:%d:%s", podcastID, published, strings.TrimSpace(item.Title)))
+	}
+	if len(item.Enclosures) > 0 && item.Enclosures[0] != nil && item.Enclosures[0].URL != "" {
+		return generateHashID(fmt.Sprintf("audio:%d:%s:%s", podcastID, item.Enclosures[0].URL, strings.TrimSpace(item.Title)))
+	}
+	return generateHashID(fmt.Sprintf("feed:%d:%d:%s:%s", podcastID, published, item.Link, item.Title))
 }

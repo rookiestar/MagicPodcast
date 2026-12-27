@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -271,4 +272,130 @@ func TestExtractionUnavailableWithoutExtractor(t *testing.T) {
 	require.ErrorIs(t, err, ErrExtractionUnavailable)
 	_, err = env.svc.RebuildStatements(context.Background(), detail.ID)
 	require.ErrorIs(t, err, ErrExtractionUnavailable)
+}
+
+func TestRebuildDoesNotRestoreResizedWithdrawal(t *testing.T) {
+	env, ext := extractTestEnv(t)
+	id := prepareExtractedExpert(t, env, ext)
+	before, err := env.svc.Timeline(t.Context(), id)
+	require.NoError(t, err)
+	old := before.Topics[0].Statements[0]
+	_, err = env.svc.WithdrawStatement(t.Context(), id, old.ID, "观点归纳有误")
+	require.NoError(t, err)
+	output := statementOutput("扩张节奏", "验证需求之前不要急着扩招，先小步验证。", "我认为验证需求之前不要急着扩招。", []int{4})
+	other := statementOutput("工程效率", "很多公司把工程效率误解为人数问题。", "很多公司把工程效率误解为人数问题。", []int{9})
+	output.Statements = append(output.Statements, other.Statements...)
+	ext.outputs = append(ext.outputs, output)
+	env.setSpeech(2, 3, fact(4, 40_000, "我认为验证需求之前不要急着扩招。尤其是在早期。"), fact(9, 95_000, "很多公司把工程效率误解为人数问题。"))
+	after, err := env.svc.RebuildStatements(t.Context(), id)
+	require.NoError(t, err)
+	require.Len(t, after.Topics, 1)
+	require.Equal(t, "工程效率", after.Topics[0].Statements[0].Topic)
+}
+
+func TestExpertRejectsReversedStanceAcrossEntrypoints(t *testing.T) {
+	ctx := t.Context()
+	env, ext := extractTestEnv(t)
+	env.setSpeech(2, 3, fact(4, 40_000, "我不赞成无限制加班。"))
+	bindChatSpeech(env, 2, 3)
+	expert, err := env.svc.Create(ctx, CreateRequest{DisplayName: "李四", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}}})
+	require.NoError(t, err)
+	ext.outputs = append(ext.outputs, statementOutput("工作时长", "他赞成无限制加班。", "赞成无限制加班。", []int{4}))
+	_, err = env.svc.ExtractStatements(ctx, expert.ID, 2)
+	require.ErrorIs(t, err, ErrStatementGrounding)
+	env.svc.WithChatGenerator(chatGeneratorFunc(func(context.Context, string) (string, error) { return "他赞成无限制加班 [1]。", nil }))
+	for _, scope := range []uint{0, 2} {
+		answer, refs, err := env.svc.AnswerPersona(ctx, expert.ID, "他赞成无限制加班吗？", scope)
+		require.NoError(t, err)
+		require.NotContains(t, answer, "他赞成无限制加班")
+		require.Contains(t, answer, "我不赞成无限制加班")
+		require.Len(t, refs, 1)
+	}
+}
+
+func TestExpertDoesNotAdoptAnotherSpeakersBudgetClaim(t *testing.T) {
+	ctx := t.Context()
+	env, ext := extractTestEnv(t)
+	env.setSpeech(2, 3, fact(4, 40_000, "小陈认为应该追加预算，我没有这个主张。"))
+	bindChatSpeech(env, 2, 3)
+	expert, err := env.svc.Create(ctx, CreateRequest{DisplayName: "李四", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}}})
+	require.NoError(t, err)
+	ext.outputs = append(ext.outputs, statementOutput("预算决策", "他认为应该追加预算。", "应该追加预算", []int{4}))
+	_, err = env.svc.ExtractStatements(ctx, expert.ID, 2)
+	require.ErrorIs(t, err, ErrStatementGrounding)
+	env.svc.WithChatGenerator(chatGeneratorFunc(func(context.Context, string) (string, error) { return "他认为应该追加预算 [1]。", nil }))
+	for _, scope := range []uint{0, 2} {
+		answer, refs, err := env.svc.AnswerPersona(ctx, expert.ID, "他认为应该追加预算吗？", scope)
+		require.NoError(t, err)
+		require.NotContains(t, answer, "他认为应该追加预算")
+		require.Contains(t, answer, "小陈认为应该追加预算，我没有这个主张。")
+		require.Len(t, refs, 1)
+	}
+}
+
+type withdrawDuringExtraction struct {
+	t   *testing.T
+	svc *Service
+	old models.ExpertStatement
+}
+
+func (w withdrawDuringExtraction) Extract(ctx context.Context, _ ExtractInput) (ExtractOutput, error) {
+	_, err := w.svc.WithdrawStatement(ctx, w.old.ExpertID, w.old.ID, "撤回错误归纳")
+	require.NoError(w.t, err)
+	out := statementOutput("招聘", "验证需求之前不要急着扩招。", "我认为验证需求之前不要急着扩招", []int{4})
+	other := statementOutput("扩张节奏", "先测试渠道。", "先测试渠道。", []int{4})
+	out.Statements = append(out.Statements, other.Statements...)
+	return out, nil
+}
+
+func TestWithdrawalDuringExtractionPreservesIndependentClaim(t *testing.T) {
+	env, ext := extractTestEnv(t)
+	id := prepareExtractedExpert(t, env, ext)
+	var old models.ExpertStatement
+	require.NoError(t, env.svc.db.First(&old).Error)
+	env.setSpeech(2, 3, fact(4, 40_000, "我认为验证需求之前不要急着扩招。先测试渠道。"))
+	bindChatSpeech(env, 2, 3)
+	env.svc.WithStatementExtractor(withdrawDuringExtraction{t, env.svc, old})
+	after, err := env.svc.RebuildStatements(t.Context(), id)
+	require.NoError(t, err)
+	require.Len(t, after.Topics, 1)
+	require.Len(t, after.Topics[0].Statements, 1)
+	require.Equal(t, "先测试渠道。", after.Topics[0].Statements[0].Quote)
+	sources, err := env.svc.ChatSources(t.Context(), id, "测试渠道", "", 2, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	require.Equal(t, "先测试渠道。", sources[0].Quote)
+	// A historical withdrawal that lost its orders is still recoverable
+	// from the literal quote after a transcript version change.
+	require.NoError(t, env.svc.db.Model(&old).Updates(map[string]any{"source_version": "v0", "fragment_orders": "[]"}).Error)
+	sources, err = env.svc.ChatSources(t.Context(), id, "测试渠道", "", 2, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	require.Equal(t, "先测试渠道。", sources[0].Quote)
+}
+
+func TestWithdrawalScopeAndLegacyLocation(t *testing.T) {
+	old := models.ExpertStatement{ExpertID: 1, EpisodeID: 2, PersonID: 3, SourceVersion: "v1", FragmentOrders: "[4]", Statement: "不宜扩招。", Quote: "验证需求之前不要急着扩招。"}
+	removed := []models.ExpertStatement{old}
+	for _, quote := range []string{old.Quote, "我认为验证需求之前不要急着扩招。", "验证需求之前不要急着扩招", "验证需求之前，不要急着扩招！"} {
+		next := old
+		next.Quote = quote
+		next.Statement = "别急于增加人手。"
+		require.True(t, withdrawnClaim(removed, next), quote)
+	}
+	next := old
+	next.FragmentOrders = "[5]"
+	require.False(t, withdrawnClaim(removed, next))
+	next = old
+	next.PersonID++
+	require.False(t, withdrawnClaim(removed, next))
+	next = old
+	next.Quote = "现在需要扩招。"
+	next.Statement = "现在需要扩招。"
+	require.False(t, withdrawnClaim(removed, next))
+	next = old
+	next.FragmentOrders = "[]"
+	next.SourceVersion = "v2"
+	next.Quote = "验证需求之前不要急着扩招"
+	require.True(t, withdrawnClaim(removed, next))
 }

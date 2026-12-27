@@ -134,22 +134,42 @@ func (s *Service) chatEvidence(ctx Ctx, id, onlyEpisode uint) (chatEvidence, err
 			}
 		}
 		matched := map[int]models.ExpertStatement{}
+		removed := map[int][]models.ExpertStatement{}
 		for _, row := range hints[chatPair{a.EpisodeID, a.PersonID}] {
 			var orders []int
 			if row.SourceVersion != pv.version || json.Unmarshal([]byte(row.FragmentOrders), &orders) != nil || len(orders) == 0 {
-				continue
+				if row.Status != models.ExpertStatementWithdrawn {
+					continue
+				}
+				// A changed version may have renumbered the fragments.
+				// Recheck the original words rather than trusting stale positions.
+				orders = nil
 			}
 			order, _, found := locateQuote(row.Quote, byOrder, orders)
-			if found && matched[order].Status != models.ExpertStatementWithdrawn {
+			if !found {
+				continue
+			}
+			if row.Status == models.ExpertStatementWithdrawn {
+				removed[order] = append(removed[order], row)
+			} else {
 				matched[order] = row
 			}
 		}
 		for _, f := range facts {
 			row := matched[f.FragmentOrder]
-			if current, ok := byOrder[f.FragmentOrder]; !ok || current != f || row.Status == models.ExpertStatementWithdrawn {
+			if current, ok := byOrder[f.FragmentOrder]; !ok || current != f {
 				continue
 			}
-			src := ChatSource{Kind: "podcast", EpisodeID: a.EpisodeID, PersonID: a.PersonID, SourceVersion: pv.version, FragmentOrder: f.FragmentOrder, StartMS: f.StartMS, Title: info.PodcastTitle + " · " + info.Title, Quote: strings.TrimSpace(f.Text), Topic: row.Topic, StatementKind: row.Kind,
+			quote := strings.TrimSpace(f.Text)
+			if len(removed[f.FragmentOrder]) != 0 {
+				// Never return the entire mixed passage after withdrawal.
+				// Only a separately anchored, still active excerpt may survive.
+				if row.Status != models.ExpertStatementActive || withdrawnClaim(removed[f.FragmentOrder], row) {
+					continue
+				}
+				quote = row.Quote
+			}
+			src := ChatSource{Kind: "podcast", EpisodeID: a.EpisodeID, PersonID: a.PersonID, SourceVersion: pv.version, FragmentOrder: f.FragmentOrder, StartMS: f.StartMS, Title: info.PodcastTitle + " · " + info.Title, Quote: quote, Topic: row.Topic, StatementKind: row.Kind,
 				URL: fmt.Sprintf("/episodes/%d?tab=transcript&artifact=transcript&source=%s&fragment=%d", a.EpisodeID, url.QueryEscape(pv.version), f.FragmentOrder)}
 			if !info.PublishedAt.IsZero() {
 				src.PublishedAt = info.PublishedAt.Format(time.RFC3339)

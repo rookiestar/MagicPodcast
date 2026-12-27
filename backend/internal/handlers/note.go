@@ -19,7 +19,8 @@ func NewNoteHandler() *NoteHandler {
 
 // UpdateNoteRequest 更新备注请求
 type UpdateNoteRequest struct {
-	Notes string `json:"notes" binding:"max=2000"`
+	OriginalNotes *string `json:"original_notes" binding:"omitempty,max=2000"`
+	Notes         string  `json:"notes" binding:"max=2000"`
 }
 
 // UpdatePodcastNotes 更新播客备注
@@ -55,9 +56,20 @@ func (h *NoteHandler) UpdatePodcastNotes(c *gin.Context) {
 		return
 	}
 
-	// 更新备注
-	if err := db.Model(&podcast).Update("notes", req.Notes).Error; err != nil {
-		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "更新备注失败: "+err.Error())
+	// Compare the user's original text in the write itself. Empty is a
+	// valid original value, while an absent baseline cannot authorize a write.
+	if req.OriginalNotes == nil {
+		middleware.ConflictResponse(c, "NOTES_NOT_LOADED", "请先读取节目备注，再保存修改。")
+		return
+	}
+	update := db.WithContext(c.Request.Context()).Model(&podcast).
+		Where("COALESCE(notes, '') = ?", *req.OriginalNotes).Update("notes", req.Notes)
+	if update.Error != nil {
+		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "保存节目备注失败，请重试。")
+		return
+	}
+	if update.RowsAffected == 0 {
+		middleware.ConflictResponse(c, "NOTES_CHANGED", "节目备注已在其他窗口修改。请复制草稿，取消编辑后核对最新备注。")
 		return
 	}
 

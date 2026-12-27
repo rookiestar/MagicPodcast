@@ -143,13 +143,15 @@ const (
 const WorkflowFeedBudget = 45 * time.Second
 
 type EpisodeSyncConfig struct {
-	WorkflowJobID         uint            `json:"-"`
-	Mode                  EpisodeSyncMode // 同步模式
-	MaxEpisodesPerPodcast int             // 单次同步最大episode数（防止单个podcast过大）
-	UpdateExisting        bool            // 是否更新已存在的episode
-	DeleteMissing         bool            // 是否删除feed中不存在的episode（谨慎使用）
-	TimeRangeDays         *int            // 时间范围（天数），仅在增量模式下使用
-	TimeRangeEnd          *time.Time      // 固定工作流的增量范围，等待期间不移动下界
+	WorkflowAfter         *time.Time
+	WorkflowRules         *models.RulesConfig `json:"-"`
+	WorkflowJobID         uint                `json:"-"`
+	Mode                  EpisodeSyncMode     // 同步模式
+	MaxEpisodesPerPodcast int                 // 单次同步最大episode数（防止单个podcast过大）
+	UpdateExisting        bool                // 是否更新已存在的episode
+	DeleteMissing         bool                // 是否删除feed中不存在的episode（谨慎使用）
+	TimeRangeDays         *int                // 时间范围（天数），仅在增量模式下使用
+	TimeRangeEnd          *time.Time          // 固定工作流的增量范围，等待期间不移动下界
 
 	UsePublicEpisodeList  bool // 周期同步可使用小宇宙公开页面的近期列表
 	historyImport         bool

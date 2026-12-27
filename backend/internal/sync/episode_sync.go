@@ -8,6 +8,7 @@ import (
 	"magicpodcast/internal/feed"
 	"magicpodcast/internal/logger"
 	"magicpodcast/internal/originallink"
+	"sort"
 	"sync"
 	"time"
 
@@ -312,6 +313,45 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 	// 全量解析结果，没有外层增量视图；这里统一执行 7 天有界过滤，保证
 	// 日常入口（批量任务/普通/SSE）的窗口外条目不会被写入。历史补录
 	// （HistorySyncManager，Full 模式）不经过此筛选。
+	if rules := config.WorkflowRules; rules != nil {
+		config.preservePrimaryCursor = true
+		eligible := make([]*gofeed.Item, 0, len(items))
+		for _, item := range items {
+			if item == nil {
+				continue
+			}
+			ep := s.convertGofeedItemToEpisode(podcast, item)
+			effective := ep.PublishedDate
+			if ep.UpdatedDate != nil {
+				effective = *ep.UpdatedDate
+			}
+			if config.WorkflowAfter != nil && !effective.After(*config.WorkflowAfter) {
+				continue
+			}
+			if config.TimeRangeEnd != nil && effective.After(*config.TimeRangeEnd) {
+				continue
+			}
+			if rules.MatchesEpisode(ep.Title, ep.ShowNotes, ep.Duration) {
+				eligible = append(eligible, item)
+			}
+		}
+		items = eligible
+		if rules.MaxResults > 0 {
+			sort.SliceStable(items, func(i, j int) bool {
+				a, b := items[i], items[j]
+				if a.PublishedParsed == nil {
+					return false
+				}
+				if b.PublishedParsed == nil {
+					return true
+				}
+				if a.PublishedParsed.Equal(*b.PublishedParsed) {
+					return sourceEpisodeGUID(podcast.ID, a) > sourceEpisodeGUID(podcast.ID, b)
+				}
+				return a.PublishedParsed.After(*b.PublishedParsed)
+			})
+		}
+	}
 	syncStartedAt := time.Now()
 	// 窗口未覆盖到上次游标时（游标缺失或早于窗口），窗口外仍可能有未处理
 	// 条目：本次成功也不能推进游标，否则「自上次更新」等依赖游标的范围
@@ -430,6 +470,11 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 	}
 
 	guidLookup := collectEpisodeGUIDs(episodes)
+	for _, item := range items {
+		if key := legacyFallbackGUID(podcast.ID, item); key != "" {
+			guidLookup = append(guidLookup, key)
+		}
+	}
 	// A recovered RSS may expose the original ID of a co-production already
 	// saved under this show's scoped GUID. Prefer the local record even when
 	// the original publisher also has its own copy.
@@ -510,6 +555,13 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			continue
 		}
 		existing, exists := existingByGUID[episode.GUID]
+		if key := legacyFallbackGUID(podcast.ID, item); !exists && key != "" {
+			if prior, ok := existingByGUID[key]; ok && matchesLegacyFallback(&prior, episode) {
+				// Retain both the ID and the persisted GUID during metadata refresh.
+				existing, exists = prior, true
+				episode.GUID = prior.GUID
+			}
+		}
 		matchedByIdentity := false
 		if !exists || existing.PodcastID != podcast.ID {
 			if scoped, ok := existingByGUID[coProductionGUIDs[episode.GUID]]; ok && scoped.PodcastID == podcast.ID {
@@ -616,6 +668,10 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		}
 
 		if !exists {
+			if config.WorkflowRules != nil && config.WorkflowRules.MaxResults > 0 && result.Created >= config.WorkflowRules.MaxResults {
+				result.Skipped++
+				continue
+			}
 			// 新增
 			episode.HistoryImport = config.historyImport
 			if err := s.db.Create(episode).Error; err != nil {
@@ -665,12 +721,20 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				// 内容变化后先回到 unknown；只有本批成功探测才恢复终态，
 				// 避免下架或链接变化后继续展示陈旧的「看视频」。
 				episode.ID = existing.ID
-				episode.Notes = existing.Notes
-				episode.MyRate = existing.MyRate
 				episode.VideoAvailability = ""
-				episode.CreatedAt = existing.CreatedAt
 
-				if err := s.db.Save(episode).Error; err != nil {
+				// Only update feed-owned columns. A note or rating saved after
+				// the batch read belongs to the user, even if it was cleared.
+				update := s.db.WithContext(ctx).Model(&models.Episode{}).
+					Where("id = ? AND podcast_id = ? AND guid = ?", existing.ID, podcast.ID, existing.GUID).
+					Select("EpisodeNo", "Title", "MediumURL", "ShowNotes", "PublishedDate",
+						"Duration", "Link", "Content", "ImageURL", "EnclosureType", "EnclosureLength",
+						"UpdatedDate", "GUID", "FetchedAt", "VideoAvailability").Updates(episode)
+				err := update.Error
+				if err == nil && update.RowsAffected != 1 {
+					err = fmt.Errorf("单集 %d 已删除或归属发生变化，请重新同步", existing.ID)
+				}
+				if err != nil {
 					logger.Infof("   ❌ 更新episode失败: %s - %v", item.Title, err)
 					result.Errors++
 					if firstWriteErr == nil {

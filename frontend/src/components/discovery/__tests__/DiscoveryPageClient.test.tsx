@@ -221,7 +221,7 @@ describe("DiscoveryPageClient", () => {
     ).toHaveAttribute("aria-busy", "true");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(useSWRMock).toHaveBeenCalledWith(
-      "/api/v1/discovery/candidates?limit=1000&view=summary",
+      "/api/v1/discovery/candidates?limit=8&view=summary&paged=1",
       expect.any(Function),
       expect.objectContaining({
         keepPreviousData: true,

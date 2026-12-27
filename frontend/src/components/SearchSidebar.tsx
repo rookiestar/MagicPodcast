@@ -69,6 +69,7 @@ export default function SearchSidebar({ isOpen, onClose, standalone = false }: S
     selectHistory,
     clearHistory,
     retrySearch,
+    more, paging, loadMore,
   } = useSearchSidebar({
     isOpen,
     type: searchType,
@@ -208,6 +209,9 @@ export default function SearchSidebar({ isOpen, onClose, standalone = false }: S
           query={query}
           searchType={searchType}
           results={results}
+          more={more}
+          paging={paging}
+          onLoadMore={loadMore}
           searchError={searchError}
           searchHistory={searchHistory}
           expandedPodcasts={expandedGroups.podcasts}

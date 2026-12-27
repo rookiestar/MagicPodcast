@@ -265,7 +265,7 @@ func TestTrackingMoveNeedsEpisodeReviewAndUndoRestoresScope(t *testing.T) {
 	overview, err := env.svc.Tracking(ctx, id)
 	require.NoError(t, err)
 	require.Empty(t, overview.Items)
-	_, err = env.svc.Undo(ctx, id)
+	_, err = undoCurrent(t, env.svc, ctx, id)
 	require.NoError(t, err)
 	overview, err = env.svc.Tracking(ctx, id)
 	require.NoError(t, err)

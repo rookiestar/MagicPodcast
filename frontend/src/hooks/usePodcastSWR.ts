@@ -360,7 +360,7 @@ export function usePodcastNotes(podcastId: number | null) {
   );
 
   return {
-    notes: data?.notes ?? "",
+    notes: data?.notes,
     isLoading,
     isError: !!error,
     error,

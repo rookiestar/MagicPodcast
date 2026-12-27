@@ -785,18 +785,42 @@ func (e *Executor) syncPodcastWithAttempts(
 	// 构建同步配置
 	syncConfig := syncsvc.DefaultEpisodeSyncConfig
 	syncConfig.WorkflowJobID = jobID
+	rules := workflow.RulesConfig
+	if rules.MinDuration > 0 || rules.MaxResults > 0 || rules.Keywords != "" || rules.ExcludeWords != "" {
+		syncConfig.WorkflowRules = &rules
+	}
 	syncConfig.UsePublicEpisodeList = true
 
 	var job models.Job
 	jobErr := e.db.First(&job, jobID).Error
 
 	// 应用规则配置 - 支持三种时间范围模式
-	if workflow.RulesConfig.TimeRangeMode == "since_last_update" || workflow.RulesConfig.TimeRange == -1 {
-		// 模式1：自上次更新后 - 使用podcast的last_fetched_at作为基准
-		syncConfig.Mode = syncsvc.SyncModeIncremental
-		logger.Infof("⏱️  时间范围: 自上次更新 (增量模式)")
-
-	} else if workflow.RulesConfig.TimeRange > 0 {
+	if rules.SinceLastUpdate() {
+		if jobErr == nil {
+			start, err := deliveryStart(e.db, &job, podcast.ID, podcast.LastEpisodeSyncAt, execution.LogInfo)
+			if err == nil && execution.LogInfo == "" {
+				var from time.Time
+				if start != nil {
+					from = start.UTC()
+				}
+				execution.LogInfo = windowLogPrefix + from.Format(time.RFC3339Nano)
+				err = e.db.Model(&execution).Update("log_info", execution.LogInfo).Error
+			}
+			if err != nil {
+				execution.Status = models.ExecutionStatusFailed
+				execution.ErrorMessage = "读取或保存增量起点失败"
+				_ = e.db.Save(&execution).Error
+				return &execution, collector.Observations()
+			}
+			syncConfig.WorkflowAfter = start
+		}
+		syncConfig.Mode = syncsvc.SyncModeFull
+		if jobErr == nil {
+			_, _, end, _ := jobEpisodeWindow(&job, workflow, 0)
+			syncConfig.TimeRangeEnd = &end
+			syncConfig.WorkflowRules = &rules
+		}
+	} else if workflow.RulesConfig.TimeRange > 0 && rules.TimeRangeMode != "all_time" {
 		// 模式2：最近N天 - 指定天数范围
 		syncConfig.Mode = syncsvc.SyncModeIncremental
 		// 定时轮次把抓取回看扩展到 N+2/N+3 天（日报 3 / 周报 10 / 14 天 17），
@@ -817,6 +841,11 @@ func (e *Executor) syncPodcastWithAttempts(
 	} else {
 		// 模式3：全部历史数据
 		syncConfig.Mode = syncsvc.SyncModeFull
+		if jobErr == nil {
+			_, _, end, _ := jobEpisodeWindow(&job, workflow, 0)
+			syncConfig.TimeRangeEnd = &end
+			syncConfig.WorkflowRules = &rules
+		}
 		logger.Infof("⏱️  时间范围: 全部历史数据")
 	}
 
@@ -832,7 +861,16 @@ func (e *Executor) syncPodcastWithAttempts(
 	if err != nil {
 		execution.Status = models.ExecutionStatusFailed
 		execution.ErrorMessage = fmt.Sprintf("等待节目同步槽失败: %v", err)
-		return &execution, nil
+		execution.ProcessingTime = int(time.Since(startTime).Milliseconds())
+		applyFeedAccessOutcome(&execution, &feed.AccessOutcome{
+			ErrorCategory: feed.ErrorCategoryUnattempted, FailurePhase: feed.FailurePhaseNotObserved, SourceType: feed.AccessSourceUnknown,
+		})
+		// The admission context already expired. Persist the terminal projection
+		// on the executor's independent DB handle so retries can find it.
+		if saveErr := e.db.Save(&execution).Error; saveErr != nil {
+			logger.Errorf("同步等待超时后无法写入分项终态 job=%d podcast=%d: %v", jobID, podcast.ID, saveErr)
+		}
+		return &execution, collector.Observations()
 	}
 	defer releaseEpisodeSync()
 
@@ -882,9 +920,7 @@ func (e *Executor) syncPodcastWithAttempts(
 
 		if jobErr == nil {
 			days := workflow.RulesConfig.TimeRange
-			if days <= 0 {
-				days = 1
-			}
+
 			_, start, end, windowErr := jobEpisodeWindow(&job, workflow, days)
 			if windowErr == nil {
 				var matchedCount int64

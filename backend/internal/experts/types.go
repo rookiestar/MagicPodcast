@@ -232,6 +232,7 @@ type OperationView struct {
 
 // UndoPreview 撤销预览：说明将撤销哪一步、影响什么。
 type UndoPreview struct {
+	Blocked bool `json:"blocked,omitempty"`
 	// Operation 将撤销的最近一条未撤销变更；nil 表示无可撤销。
 	Operation *OperationView `json:"operation,omitempty"`
 	// Effect 面向用户的撤销效果说明。

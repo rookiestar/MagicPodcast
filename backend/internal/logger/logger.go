@@ -108,10 +108,12 @@ func Init(logLevel string, logFile string, environment string) {
 }
 
 func ensureInitialized() {
-	if log != nil {
-		return
-	}
+	// The first background audits may log simultaneously. Keep the read
+	// inside Once so it synchronizes with publishing the default logger.
 	initOnce.Do(func() {
+		if log != nil {
+			return
+		}
 		l := logrus.New()
 		l.SetLevel(logrus.InfoLevel)
 		l.SetFormatter(&logrus.TextFormatter{

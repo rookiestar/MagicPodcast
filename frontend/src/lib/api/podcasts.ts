@@ -91,10 +91,11 @@ async function getPodcastNotes(id: number): Promise<string> {
 async function updatePodcastNotes(
   id: number,
   notes: string,
+  originalNotes: string,
 ): Promise<void> {
   const response = await api.put<ApiResponse<void>>(
     buildPodcastNotesPath(id),
-    { notes },
+    { notes, original_notes: originalNotes },
   );
   handleVoidResponse(response);
 }

@@ -404,3 +404,41 @@ func TestDiscoveryService_ListRecentCandidates_UsesAbsoluteTimeAcrossTimeZones(t
 	assert.Equal(t, olderShanghai.ID, candidates[1].EpisodeID)
 	assert.Equal(t, includedAtBoundary.ID, candidates[2].EpisodeID)
 }
+
+func TestRecentPagedWindow(t *testing.T) {
+	db := setupDiscoveryTestDB(t)
+	podcast := createDiscoveryPodcast(t, db, "分页")
+	service := NewDiscoveryService(db)
+	now := time.Now().UTC()
+	service.now = func() time.Time { return now }
+	until := service.RecentBoundary()
+	var count int
+	for _, size := range []int{0, 1000, 1001, 26340} {
+		if size > count {
+			require.NoError(t, db.Exec(`WITH RECURSIVE nums(n) AS (SELECT ? UNION ALL SELECT n+1 FROM nums WHERE n<?)
+ INSERT INTO episodes(id,podcast_id,title,guid,created_at,fetched_at) SELECT n,?,'title'||n,'guid'||n,?,? FROM nums`, count+1, size, podcast.ID, now, now).Error)
+			count = size
+		}
+		totals, err := service.RecentTotals(until)
+		require.NoError(t, err)
+		require.Equal(t, RecentCounts{int64(size), int64(size), int64(size)}, totals)
+		for offset := 0; offset <= size; offset += 100 {
+			items, err := service.RecentPage(RecentWindow{Until: until, Offset: offset}, 100)
+			require.NoError(t, err)
+			require.Len(t, items, min(100, size-offset))
+			for i, item := range items {
+				require.Equal(t, uint(size-offset-i), item.EpisodeID)
+			}
+		}
+	}
+	require.NoError(t, db.Exec("INSERT INTO episode_triage_decisions(episode_id,state,decided_at,read_at,dismissed_at) VALUES(26340,'pending',?,?,?)", now, now, now).Error)
+	now = now.Add(15 * 24 * time.Hour)
+	totals, err := service.RecentTotals(until)
+	require.NoError(t, err)
+	require.Equal(t, RecentCounts{26340, 26339, 26339}, totals)
+	for _, filter := range []string{"unread", "uncollected"} {
+		items, err := service.RecentPage(RecentWindow{Until: until, Filter: filter}, 1)
+		require.NoError(t, err)
+		require.Equal(t, uint(26339), items[0].EpisodeID)
+	}
+}

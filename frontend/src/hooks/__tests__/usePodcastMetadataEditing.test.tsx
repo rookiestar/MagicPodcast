@@ -166,7 +166,7 @@ describe("usePodcastMetadataEditing", () => {
       { id: 1, notes: "新备注" },
       false,
     );
-    expect(updateNotes).toHaveBeenCalledWith(1, "新备注");
+    expect(updateNotes).toHaveBeenCalledWith(1, "新备注", "旧备注");
     expect(result.current.isEditingNotes).toBe(false);
   });
 

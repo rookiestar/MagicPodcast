@@ -292,6 +292,29 @@ describe("DiscoveryDesk", () => {
     }
   });
 
+  it("keeps preview focus and the draft through a failed save and retry", async () => {
+    window.history.replaceState({}, "", "/discovery?episode=11");
+    apiMocks.episodeUpdateNotes.mockRejectedValueOnce(new Error("连接中断"));
+    render(<DiscoveryDesk candidates={candidates} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑标签与备注" }));
+    const editor = await screen.findByRole("complementary", { name: "标签与备注编辑" });
+    await waitFor(() => expect(within(editor).queryByText("正在加载标签与备注…")).not.toBeInTheDocument());
+    fireEvent.click(within(editor).queryByRole("button", { name: "编辑" }) ?? within(editor).getByRole("button", { name: "＋ 添加备注" }));
+    const input = within(editor).getByPlaceholderText("添加备注...");
+    input.focus();
+    for (const value of ["a", "ab", "abcd", "abcd 中文"]) {
+      fireEvent.change(input, { target: { value } });
+      expect(input).toHaveFocus();
+    }
+    fireEvent.click(within(editor).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(within(editor).getByRole("button", { name: "保存" })).toBeEnabled());
+    expect(input).toHaveValue("abcd 中文");
+    fireEvent.click(within(editor).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+    expect(within(editor).getByText("abcd 中文")).toBeVisible();
+    expect(apiMocks.episodeUpdateNotes).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps unsaved preview notes when closing the editor is rejected", async () => {
     window.history.replaceState({}, "", "/discovery?episode=11");
     vi.stubGlobal("confirm", vi.fn(() => false));
@@ -430,6 +453,81 @@ describe("DiscoveryDesk", () => {
       focusRail,
     );
     expect(screen.queryByRole("separator")).not.toBeInTheDocument();
+  });
+
+  it("keeps the last usable page through slow reads, failure and retry", async () => {
+    const rows = makePagedCandidates(12);
+    let rejectPage!: (error: Error) => void;
+    const slow = new Promise<Response>((_, reject) => { rejectPage = reject; });
+    let requests = 0;
+    const request = vi.fn(async (url: string) => {
+      if (url.includes("view=counts")) return Response.json({ success: true, counts: { all: 12, unread: 12, uncollected: 12 } });
+      const start = Number(new URL(url, "http://local").searchParams.get("offset"));
+      if (start === 8 && ++requests === 1) return slow;
+      return Response.json({ success: true, data: rows.slice(start, start + 4) });
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      render(<DiscoveryDesk candidates={rows.slice(0,8)} recentUntil={1711000100223} />);
+      const next = screen.getByRole("button", { name: "下一页" });
+      await waitFor(() => expect(next).toBeEnabled());
+      fireEvent.click(next);
+      expect(await screen.findByText("分页单集 5")).toBeInTheDocument();
+      fireEvent.click(next);
+      await waitFor(() => expect(requests).toBe(1));
+      expect(screen.getByText("分页单集 5")).toBeVisible();
+      expect(screen.getByText("2 / 3")).toBeVisible();
+      rejectPage(new Error("offline"));
+      expect(await screen.findByText(/本页读取失败/)).toBeInTheDocument();
+      expect(screen.getByText("分页单集 5")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "重试" }));
+      expect(await screen.findByText("分页单集 9")).toBeVisible();
+      expect(screen.getByText("3 / 3")).toBeVisible();
+      expect(screen.queryByText("分页单集 5")).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps a cached page visible when its background refresh fails", async () => {
+    const rows = makePagedCandidates(12);
+    const request = vi.fn(async (url: string) => url.includes("view=counts")
+      ? Response.json({ success: true, counts: { all: 12, unread: 12, uncollected: 12 } })
+      : new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", request);
+    const until = 1711000300333;
+    const key = `/api/v1/discovery/candidates?paged=1&until=${until}&v=0&view=summary&filter=all&offset=4&limit=4`;
+    try {
+      window.history.replaceState({}, "", "/discovery?page=2");
+      render(
+        <SWRConfig value={{ fallback: { [key]: rows.slice(4, 8) } }}>
+          <DiscoveryDesk candidates={rows.slice(0, 8)} recentUntil={until} />
+        </SWRConfig>,
+      );
+      expect(await screen.findByText(/本页读取失败/)).toBeVisible();
+      expect(screen.getByText("分页单集 5")).toBeVisible();
+      expect(screen.getByText("2 / 3")).toBeVisible();
+      expect(screen.queryByText("分页单集 1")).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("loads a page beyond episode 1000 inside the original window", async () => {
+    const request = vi.fn(async (url: string) => Response.json(url.includes("view=counts")
+      ? { success: true, counts: { all: 1001, unread: 999, uncollected: 997 } }
+      : { success: true, data: [{ ...candidates[0], episode_title: "末页单集" }] }));
+    vi.stubGlobal("fetch", request);
+    try {
+      window.history.replaceState({}, "", "/discovery?page=251");
+      render(<DiscoveryDesk candidates={makePagedCandidates(8)} recentUntil={1711000100222} initialHref="/discovery?page=251" />);
+      expect(await screen.findByText("末页单集")).toBeInTheDocument();
+      expect(await screen.findByText("251 / 251")).toBeInTheDocument();
+      expect(request.mock.calls.some(([path]) => path.includes("until=1711000100222") && path.includes("offset=1000&limit=4"))).toBe(true);
+      expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("paginates four at a time in a 1024 by 768 viewport", () => {

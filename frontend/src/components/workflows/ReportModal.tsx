@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useCallback, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { IconAlertTriangle, IconDownload, IconRefresh, IconX } from '@tabler/icons-react'
 import { api } from '@/lib/api/client'
 import { workflowApi } from '@/lib/api'
@@ -105,9 +106,9 @@ export default function ReportModal({ isOpen, onClose, jobId, jobStatus }: Repor
     }
   }
 
-  if (!isOpen) return null
+  if (!isOpen || typeof document === "undefined") return null
 
-  return (
+  return createPortal(
     <div className="report-modal wf-editorial fixed inset-0 z-[60] flex items-center justify-center p-0 sm:p-4 bg-black/50">
       <div
         className="bg-white dark:bg-slate-800 rounded-none sm:rounded-lg shadow-xl w-full sm:max-w-4xl self-stretch sm:self-auto max-h-[calc(100dvh-1rem)] sm:max-h-[90vh] overflow-hidden flex flex-col m-0 sm:m-2"
@@ -267,6 +268,7 @@ export default function ReportModal({ isOpen, onClose, jobId, jobStatus }: Repor
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

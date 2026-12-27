@@ -29,7 +29,12 @@ import type {
 const MIXED_PODCAST_LIMIT = 3;
 const RESULTS_PER_GROUP = 10;
 
+type ResultGroup = "episodes" | "podcasts";
+
 interface SearchSidebarContentProps {
+  more?: (group: ResultGroup) => boolean;
+  paging?: { group: ResultGroup; error?: "refresh" | "retry" } | null;
+  onLoadMore?: (group: ResultGroup) => void;
   contentRef: RefObject<HTMLDivElement>;
   panelState: SearchSidebarPanelState;
   query: string;
@@ -63,7 +68,32 @@ export function SearchSidebarContent({
   onOpenEpisode,
   onTogglePodcasts,
   onToggleEpisodes,
+  more, paging, onLoadMore,
 }: SearchSidebarContentProps) {
+  const nextButton = (group: ResultGroup, expanded: boolean, limit: number) => {
+    if (!more?.(group) || (!expanded && results[group].length > limit)) return null;
+    const unit = group === "episodes" ? "单集" : "节目";
+    const failed = paging?.group === group ? paging.error : undefined;
+    const refresh = failed === "refresh";
+    const busy = paging?.group === group && !failed;
+    return (
+      <div className="search-next-page">
+        {failed && <p role="alert">{refresh ? "结果已更新，请重新搜索。" : "后续结果加载失败。"}</p>}
+        <button
+          type="button"
+          className="search-expand-results editorial-quiet-action type-label"
+          disabled={Boolean(paging && !paging.error)}
+          onClick={() => {
+            if (refresh) onRetry();
+            else onLoadMore?.(group);
+          }}
+        >
+          {busy ? "正在读取…" : failed ? (refresh ? "重新搜索" : "重试加载") : "加载更多" + unit}
+        </button>
+        <span className="type-label">已加载 {results[group].length} 个{unit}</span>
+      </div>
+    );
+  };
   const showPodcasts = shouldShowPodcastSearchResults(searchType, results.podcasts.length);
   const showEpisodes = shouldShowEpisodeSearchResults(searchType, results.episodes.length);
   const showBoth = showEpisodes && shouldShowSearchSectionHeading(searchType, results.podcasts.length);
@@ -158,10 +188,11 @@ export function SearchSidebarContent({
                   aria-expanded={expandedPodcasts}
                   aria-controls="search-podcast-results"
                 >
-                  {getSearchExpandButtonLabel(expandedPodcasts, results.podcasts.length, "节目")}
+                  {more?.("podcasts") && !expandedPodcasts ? "展开已加载的节目" : getSearchExpandButtonLabel(expandedPodcasts, results.podcasts.length, "节目")}
                   <IconChevronDown size={16} stroke={1.7} aria-hidden="true" />
                 </button>
               )}
+            {nextButton("podcasts", expandedPodcasts, podcastLimit)}
             </section>
           )}
 
@@ -187,10 +218,11 @@ export function SearchSidebarContent({
                   aria-expanded={expandedEpisodes}
                   aria-controls="search-episode-results"
                 >
-                  {getSearchExpandButtonLabel(expandedEpisodes, results.episodes.length, "单集")}
+                  {more?.("episodes") && !expandedEpisodes ? "展开已加载的单集" : getSearchExpandButtonLabel(expandedEpisodes, results.episodes.length, "单集")}
                   <IconChevronDown size={16} stroke={1.7} aria-hidden="true" />
                 </button>
               )}
+            {nextButton("episodes", expandedEpisodes, RESULTS_PER_GROUP)}
             </section>
           )}
         </div>

@@ -7,7 +7,6 @@ import {
   getPodcastNotesOptimisticPayload,
   getPodcastTagChanges,
   getPodcastTagsOptimisticPayload,
-  shouldSyncPodcastNotes,
 } from "@/lib/podcastMetadataEditingState";
 import { toast } from "@/lib/toast";
 import type { Tag } from "@/types";
@@ -21,7 +20,7 @@ type MutateFn = (
 interface UsePodcastMetadataEditingOptions {
   podcastId: number;
   tags: Tag[];
-  swrNotes: string;
+  swrNotes: string | undefined;
   mutateTags: MutateFn;
   mutateNotes: MutateFn;
 }
@@ -36,16 +35,21 @@ export function usePodcastMetadataEditing({
   mutateNotes,
 }: UsePodcastMetadataEditingOptions) {
   const [notes, setNotes] = useState("");
-  const [isEditingNotes, setIsEditingNotes] = useState(false);
+  const [originalNotes, setOriginalNotes] = useState<string>();
+  const isEditingNotes = originalNotes !== undefined;
+  const setIsEditingNotes = (editing: boolean) => {
+    if (editing && swrNotes === undefined) return;
+    setOriginalNotes(editing ? swrNotes : undefined);
+  };
   const [isSavingNotes, setIsSavingNotes] = useState(false);
   const [isUpdatingTags, setIsUpdatingTags] = useState(false);
   const runTagsUpdate = useExclusiveAsyncAction({ isBlocked: false });
   const runNotesSave = useExclusiveAsyncAction({ isBlocked: false });
 
-  useUnsavedNavigation(isEditingNotes && notes !== swrNotes, (href) => new URL(href, "http://navigation.local").pathname === `/podcasts/${podcastId}`);
+  useUnsavedNavigation(isEditingNotes && notes !== originalNotes, (href) => new URL(href, "http://navigation.local").pathname === `/podcasts/${podcastId}`);
 
   useEffect(() => {
-    if (!isEditingNotes && shouldSyncPodcastNotes(swrNotes)) {
+    if (!isEditingNotes && swrNotes !== undefined) {
       setNotes(swrNotes);
     }
   }, [swrNotes, isEditingNotes]);
@@ -79,19 +83,16 @@ export function usePodcastMetadataEditing({
   };
 
   const handleNotesSave = async () => {
+    if (originalNotes === undefined) return;
     await runNotesSave(async () => {
       setIsSavingNotes(true);
-      mutateNotes(getPodcastNotesOptimisticPayload(podcastId, notes), false);
-      setIsEditingNotes(false);
-
       try {
-        await podcastApi.updateNotes(podcastId, notes);
-        mutateNotes();
+        await podcastApi.updateNotes(podcastId, notes, originalNotes);
+        await mutateNotes(getPodcastNotesOptimisticPayload(podcastId, notes), false);
+        setIsEditingNotes(false);
       } catch (err) {
-        toast.error(`保存失败: ${getErrorMessage(err)}`);
-        console.error("Failed to save notes:", err);
-        mutateNotes();
-        setIsEditingNotes(true);
+        toast.error(`保存失败，草稿已保留。${getErrorMessage(err)}`);
+        void mutateNotes();
       } finally {
         setIsSavingNotes(false);
       }

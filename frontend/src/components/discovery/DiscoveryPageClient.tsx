@@ -151,19 +151,21 @@ export default function DiscoveryPageClient({
     (positiveID(singleParam(params, "page")) ?? 0) > 1 ||
     positiveID(singleParam(params, "episode")) !== null;
 
+  const [recentUntil, setRecentUntil] = useState<number>();
   const candidatesRequest = useRef<AbortController | null>(null);
   const fetchCandidates = useCallback(async () => {
     candidatesRequest.current?.abort();
     const controller = new AbortController();
     candidatesRequest.current = controller;
     try {
-      return await fetchDiscoveryCandidatesWithRetry(fetch, undefined, controller.signal);
+      return await fetchDiscoveryCandidatesWithRetry(fetch, undefined, controller.signal, setRecentUntil);
     } finally {
       if (candidatesRequest.current === controller) candidatesRequest.current = null;
     }
   }, []);
 
-  useEffect(() => () => candidatesRequest.current?.abort(), []);
+  // SWR shares the in-flight request across mounts. Only a newer request
+  // cancels it. Aborting in Strict Mode cleanup strands the second subscriber.
 
   const { data, error, isLoading, isValidating, mutate } = useSWR<DiscoveryCandidate[]>(
     DISCOVERY_CANDIDATES_PATH,
@@ -389,7 +391,7 @@ export default function DiscoveryPageClient({
   const hasCandidates = displayCandidates !== undefined;
   const isUsingCachedCandidates =
     data === undefined && initialCandidates === undefined && cachedCandidates !== undefined;
-  const candidatesIncomplete = data === undefined && !isUsingCachedCandidates;
+  const candidatesIncomplete = data === undefined;
   const retry = () => {
     if (candidatesRequest.current) return;
     refreshScheduled.current = true;
@@ -450,6 +452,8 @@ export default function DiscoveryPageClient({
         />
       ) : (
         <DiscoveryDesk
+          recentUntil={recentUntil}
+          changes={consumptionOverrides}
           candidatesLoading={
             isLoading || candidatesIncomplete ||
             (initialCandidates !== undefined && isValidating) ||

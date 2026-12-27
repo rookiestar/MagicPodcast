@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -18,39 +18,35 @@ const (
 
 var searchFTSTokenPattern = regexp.MustCompile(`[A-Za-z0-9]+`)
 
-func canUseSearchFTS(db *gorm.DB, tableName string, keyword string) bool {
-	if hasSearchHan(keyword) {
-		return false
-	}
-	if utf8.RuneCountInString(strings.TrimSpace(keyword)) < minFTSSearchRunes {
-		return false
-	}
-	if buildFTSMatchQuery(keyword) == "" {
-		return false
-	}
+func tokenQuery(keyword string) bool {
+	return !hasSearchHan(keyword) && utf8.RuneCountInString(strings.TrimSpace(keyword)) >= minFTSSearchRunes && buildFTSMatchQuery(keyword) != ""
+}
 
-	return searchFTSTableExists(db, tableName)
+func canUseSearchFTS(db *gorm.DB, tableName string, keyword string) bool {
+	return tokenQuery(keyword) && searchFTSTableExists(db, tableName)
 }
 
 func (s *SearchService) canUseFTS(tableName string, keyword string) bool {
-	if hasSearchHan(keyword) {
+	if !tokenQuery(keyword) {
 		return false
 	}
-	if utf8.RuneCountInString(strings.TrimSpace(keyword)) < minFTSSearchRunes {
+	h := s.indexes[tableName]
+	h.mu.RLock()
+	valid := h.reason == "" && time.Since(h.checked) < indexAuditLifetime
+	h.mu.RUnlock()
+	if !valid {
 		return false
 	}
-	if buildFTSMatchQuery(keyword) == "" {
+	if err := indexStructure(s.db, tableName); err != nil {
+		if s.db.Statement.Context.Err() == nil {
+			h.mu.Lock()
+			h.reason = err.Error()
+			h.checked = time.Time{}
+			h.mu.Unlock()
+		}
 		return false
 	}
-
-	return s.ftsTables[tableName]
-}
-
-func discoverSearchFTSTables(db *gorm.DB) map[string]bool {
-	return map[string]bool{
-		podcastSearchFTSTable: searchFTSTableExists(db, podcastSearchFTSTable),
-		episodeSearchFTSTable: searchFTSTableExists(db, episodeSearchFTSTable),
-	}
+	return true
 }
 
 func searchFTSTableExists(db *gorm.DB, tableName string) bool {
@@ -95,36 +91,6 @@ func buildPodcastFTSQuery(db *gorm.DB, keyword string, tagIDs []uint) *gorm.DB {
 	return query
 }
 
-func buildPodcastFTSOptimizedQuery(db *gorm.DB, keyword string, tagIDs []uint, limit int) *gorm.DB {
-	normalizedKeyword := strings.ToLower(keyword)
-	query := buildPodcastFTSQuery(db, keyword, tagIDs).Select("podcasts.*")
-
-	query = query.Order(clause.Expr{
-		SQL: "CASE " +
-			"WHEN LOWER(podcasts.title) = ? THEN 1 " +
-			"WHEN LOWER(podcasts.title) LIKE ? THEN 2 " +
-			"WHEN LOWER(podcasts.author) = ? THEN 3 " +
-			"WHEN LOWER(podcasts.author) LIKE ? THEN 4 " +
-			"ELSE 5 END",
-		Vars: []interface{}{
-			normalizedKeyword,
-			normalizedKeyword + "%",
-			normalizedKeyword,
-			normalizedKeyword + "%",
-		},
-		WithoutParentheses: true,
-	}).Order(clause.Expr{
-		SQL:                "podcasts.id DESC",
-		WithoutParentheses: true,
-	})
-
-	if limit > 0 {
-		query = query.Limit(limit)
-	}
-
-	return query
-}
-
 func buildEpisodeFTSQuery(db *gorm.DB, keyword string, tagIDs []uint) *gorm.DB {
 	query := db.Unscoped().
 		Table("episode_search_fts").
@@ -142,33 +108,6 @@ func buildEpisodeFTSQuery(db *gorm.DB, keyword string, tagIDs []uint) *gorm.DB {
 			).Where(fmt.Sprintf("%s.tag_id = ?", alias), tagID)
 		}
 		query = query.Group("episodes.id")
-	}
-
-	return query
-}
-
-func buildEpisodeFTSOptimizedQuery(db *gorm.DB, keyword string, tagIDs []uint, limit int) *gorm.DB {
-	normalizedKeyword := strings.ToLower(keyword)
-	query := buildEpisodeFTSQuery(db, keyword, tagIDs).
-		Select("episodes.*, podcasts.title as podcast_title, podcasts.cover_url as podcast_cover_url")
-
-	query = query.Order(clause.Expr{
-		SQL: "CASE " +
-			"WHEN LOWER(episodes.title) = ? THEN 1 " +
-			"WHEN LOWER(episodes.title) LIKE ? THEN 2 " +
-			"ELSE 3 END",
-		Vars: []interface{}{
-			normalizedKeyword,
-			normalizedKeyword + "%",
-		},
-		WithoutParentheses: true,
-	}).Order(clause.Expr{
-		SQL:                "episodes.published_date DESC",
-		WithoutParentheses: true,
-	}).Order("episodes.id DESC")
-
-	if limit > 0 {
-		query = query.Limit(limit)
 	}
 
 	return query

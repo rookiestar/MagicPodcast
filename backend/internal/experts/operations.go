@@ -521,6 +521,54 @@ func (s *Service) latestUndoableOperation(expertID uint) (*models.ExpertOperatio
 	return nil, nil
 }
 
+// A single workspace may contain other sessions and saved conclusions.
+// Check every owner and any derived work that removing this archive would erase.
+func undoDeletionBlocked(db *gorm.DB, expertID uint, op *models.ExpertOperation) (bool, error) {
+	target := expertID
+	switch op.Kind {
+	case models.ExpertOperationSplitAppearances:
+		var payload opPayloadSplit
+		if err := json.Unmarshal([]byte(op.Payload), &payload); err != nil {
+			return true, err
+		}
+		if !payload.CreatedTarget {
+			return false, nil
+		}
+		target = payload.TargetID
+		var changed int64
+		if err := db.Model(&models.ExpertOperation{}).Where("expert_id = ? AND id <> ?", target, op.ID).Count(&changed).Error; err != nil {
+			return true, err
+		}
+		if changed > 0 {
+			return true, nil
+		}
+		ids := make([]uint, 0, len(payload.Moves))
+		for _, move := range payload.Moves {
+			ids = append(ids, move.ID)
+		}
+		var extra int64
+		if err := db.Model(&models.ExpertAppearance{}).Where("expert_id = ? AND id NOT IN ?", target, ids).Count(&extra).Error; err != nil {
+			return true, err
+		}
+		if extra > 0 {
+			return true, nil
+		}
+	case models.ExpertOperationCreate:
+	default:
+		return false, nil
+	}
+	for _, row := range expertDependentRecords() {
+		var count int64
+		if err := db.Unscoped().Model(row).Where("expert_id = ?", target).Limit(1).Count(&count).Error; err != nil {
+			return true, err
+		}
+		if count != 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // PreviewUndo 撤销预览。
 func (s *Service) PreviewUndo(ctx context.Context, expertID uint) (UndoPreview, error) {
 	_ = ctx
@@ -558,7 +606,7 @@ func (s *Service) PreviewUndo(ctx context.Context, expertID uint) (UndoPreview, 
 			}
 			preview.Effect = fmt.Sprintf("撤销拆分：%d 个出场移回本档案", len(payload.Moves))
 			if payload.CreatedTarget {
-				preview.Effect += "；若拆分目标未再新增内容，将一并移除该目标档案"
+				preview.Effect += "；一并移除拆分时新建的空白档案，原节目和单集保留"
 			}
 		}
 	case models.ExpertOperationRemoveAppearance:
@@ -566,11 +614,19 @@ func (s *Service) PreviewUndo(ctx context.Context, expertID uint) (UndoPreview, 
 	case models.ExpertOperationAddAppearances:
 		preview.Effect = "撤销新增：移除该批新关联的出场"
 	case models.ExpertOperationCreate:
-		preview.Effect = "撤销建档：删除该档案"
+		preview.Effect = "撤销建档：删除该档案及其关联出场，原节目和单集保留"
 	case models.ExpertOperationUpdateProfile:
 		preview.Effect = "撤销修改：恢复修改前的档案资料"
 	case models.ExpertOperationSetStatus:
 		preview.Effect = "撤销状态变更：恢复此前追踪状态"
+	}
+	blocked, err := undoDeletionBlocked(s.db.WithContext(ctx), expertID, op)
+	if err != nil {
+		return UndoPreview{}, err
+	}
+	if blocked {
+		preview.Blocked = true
+		preview.Effect = "档案已有新增资料或其他变更。为保留对话、结论和出场归属，已暂停整次撤销。请先核对相关档案。"
 	}
 	return preview, nil
 }
@@ -586,19 +642,31 @@ func (s *Service) ensureExpert(expertID uint) error {
 	return nil
 }
 
-// Undo 撤销最近一条可撤销变更。
-func (s *Service) Undo(ctx context.Context, expertID uint) (ExpertDetail, error) {
-	if err := s.ensureExpert(expertID); err != nil {
-		return ExpertDetail{}, err
+// Undo applies only the operation the user actually previewed.
+func (s *Service) Undo(ctx context.Context, expertID, operationID uint) (ExpertDetail, error) {
+	if operationID == 0 {
+		return ExpertDetail{}, ErrInvalidExpertRequest
 	}
-	op, err := s.latestUndoableOperation(expertID)
-	if err != nil {
-		return ExpertDetail{}, err
-	}
-	if op == nil {
-		return ExpertDetail{}, fmt.Errorf("%w: 没有可撤销的变更", ErrInvalidExpertRequest)
-	}
-	err = s.db.Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		scoped := *s
+		scoped.db = tx
+		if err := scoped.ensureExpert(expertID); err != nil {
+			return err
+		}
+		op, err := scoped.latestUndoableOperation(expertID)
+		if err != nil {
+			return err
+		}
+		if op == nil || op.ID != operationID {
+			return ErrSourcesChanged
+		}
+		blocked, err := undoDeletionBlocked(tx, expertID, op)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			return ErrSourcesChanged
+		}
 		switch op.Kind {
 		case models.ExpertOperationCreate:
 			if err := clearExpertData(tx, expertID); err != nil {
@@ -700,29 +768,15 @@ func (s *Service) Undo(ctx context.Context, expertID uint) (ExpertDetail, error)
 				}
 			}
 			if payload.CreatedTarget {
-				// 目标档案未再新增内容且无其他变更时，一并移除。
-				var activeCount int64
-				if err := tx.Model(&models.ExpertAppearance{}).
-					Where("expert_id = ? AND status = ?", payload.TargetID, models.ExpertAppearanceActive).
-					Count(&activeCount).Error; err != nil {
-					return fmt.Errorf("experts: undo split target count: %w", err)
+				// The target and all affected rows were checked in this transaction.
+				if err := clearExpertData(tx, payload.TargetID); err != nil {
+					return err
 				}
-				var otherOps int64
-				if err := tx.Model(&models.ExpertOperation{}).
-					Where("expert_id = ? AND id <> ? AND kind <> ?", payload.TargetID, op.ID, models.ExpertOperationUndo).
-					Count(&otherOps).Error; err != nil {
-					return fmt.Errorf("experts: undo split target ops: %w", err)
+				if err := tx.Where("id = ?", payload.TargetID).Delete(&models.Expert{}).Error; err != nil {
+					return fmt.Errorf("experts: undo split delete target: %w", err)
 				}
-				if activeCount == 0 && otherOps == 0 {
-					if err := clearExpertData(tx, payload.TargetID); err != nil {
-						return err
-					}
-					if err := tx.Where("id = ?", payload.TargetID).Delete(&models.Expert{}).Error; err != nil {
-						return fmt.Errorf("experts: undo split delete target: %w", err)
-					}
-					if err := tx.Where("expert_id = ?", payload.TargetID).Delete(&models.ExpertAppearance{}).Error; err != nil {
-						return fmt.Errorf("experts: undo split delete target rows: %w", err)
-					}
+				if err := tx.Where("expert_id = ?", payload.TargetID).Delete(&models.ExpertAppearance{}).Error; err != nil {
+					return fmt.Errorf("experts: undo split delete target rows: %w", err)
 				}
 			}
 		case models.ExpertOperationUpdateProfile:
@@ -795,8 +849,12 @@ func (s *Service) Undo(ctx context.Context, expertID uint) (ExpertDetail, error)
 			return fmt.Errorf("%w: 该变更不支持撤销", ErrInvalidExpertRequest)
 		}
 		// 标记原操作已撤销，并补一条撤销记录。
-		if err := tx.Model(&models.ExpertOperation{}).Where("id = ?", op.ID).Update("undone_at", s.now()).Error; err != nil {
-			return fmt.Errorf("experts: mark undone: %w", err)
+		marked := tx.Model(&models.ExpertOperation{}).Where("id = ? AND expert_id = ? AND undone_at IS NULL", op.ID, expertID).Update("undone_at", s.now())
+		if marked.Error != nil {
+			return fmt.Errorf("experts: mark undone: %w", marked.Error)
+		}
+		if marked.RowsAffected != 1 {
+			return ErrSourcesChanged
 		}
 		refID := op.ID
 		undoRow := models.ExpertOperation{

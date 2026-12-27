@@ -340,7 +340,7 @@ func TestRemoveAppearanceAndUndo(t *testing.T) {
 	require.Equal(t, models.ExpertOperationRemoveAppearance, preview.Operation.Kind)
 	require.Contains(t, preview.Effect, "恢复")
 
-	detail, err = env.svc.Undo(context.Background(), detail.ID)
+	detail, err = undoCurrent(t, env.svc, context.Background(), detail.ID)
 	require.NoError(t, err)
 	require.Len(t, detail.Appearances, 1)
 	require.Equal(t, appearanceID, detail.Appearances[0].ID)
@@ -395,7 +395,7 @@ func TestMergeAndUndoMerge(t *testing.T) {
 	require.NotNil(t, undoPreview.Operation)
 	require.Equal(t, models.ExpertOperationMergeExperts, undoPreview.Operation.Kind)
 
-	detail, err = env.svc.Undo(context.Background(), target.ID)
+	detail, err = undoCurrent(t, env.svc, context.Background(), target.ID)
 	require.NoError(t, err)
 	require.Len(t, detail.Appearances, 1)
 	require.NotContains(t, detail.Aliases, "老李")
@@ -517,7 +517,7 @@ func TestSplitToNewExpertAndUndo(t *testing.T) {
 	splitTargetID := list.Items[0].ID
 
 	// 撤销拆分：出场移回，未动过的目标档案一并移除。
-	_, err = env.svc.Undo(context.Background(), detail.ID)
+	_, err = undoCurrent(t, env.svc, context.Background(), detail.ID)
 	require.NoError(t, err)
 	detail, err = env.svc.Get(context.Background(), detail.ID)
 	require.NoError(t, err)
@@ -614,7 +614,7 @@ func TestUpdateProfileAndUndo(t *testing.T) {
 	require.Equal(t, "乙大学", updated.Affiliation)
 	require.Equal(t, []string{"Old Li"}, updated.Aliases)
 
-	restored, err := env.svc.Undo(context.Background(), detail.ID)
+	restored, err := undoCurrent(t, env.svc, context.Background(), detail.ID)
 	require.NoError(t, err)
 	require.Equal(t, "李四", restored.DisplayName)
 	require.Equal(t, "甲公司", restored.Affiliation)
@@ -637,7 +637,7 @@ func TestSetStatusPauseAndResume(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, models.ExpertStatusPaused, paused.Status)
 
-	resumed, err := env.svc.Undo(context.Background(), detail.ID)
+	resumed, err := undoCurrent(t, env.svc, context.Background(), detail.ID)
 	require.NoError(t, err)
 	require.Equal(t, models.ExpertStatusActive, resumed.Status)
 }
@@ -675,7 +675,7 @@ func TestUndoCreateDeletesProfile(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = env.svc.Undo(context.Background(), detail.ID)
+	_, err = undoCurrent(t, env.svc, context.Background(), detail.ID)
 	require.ErrorIs(t, err, ErrExpertNotFound)
 	list, err := env.svc.List(context.Background(), ListQuery{})
 	require.NoError(t, err)
@@ -803,7 +803,7 @@ func TestUndoRemoveConflictsWhenPairTakenByOther(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = env.svc.Undo(context.Background(), first.ID)
+	_, err = undoCurrent(t, env.svc, context.Background(), first.ID)
 	require.ErrorIs(t, err, ErrSourcesChanged)
 	// 原状保持：甲档案仍无出场，乙档案持有配对，操作未被标记撤销。
 	detail, err := env.svc.Get(context.Background(), first.ID)
@@ -845,7 +845,7 @@ func TestUndoSplitFailsWhenTargetAppearanceMoved(t *testing.T) {
 	// 拆分目标上的出场被移出 → 撤销拆分无法恢复原状。
 	_, err = env.svc.RemoveAppearance(context.Background(), targetID, target.Appearances[0].ID, "验收")
 	require.NoError(t, err)
-	_, err = env.svc.Undo(context.Background(), source.ID)
+	_, err = undoCurrent(t, env.svc, context.Background(), source.ID)
 	require.ErrorIs(t, err, ErrSourcesChanged)
 	// 原状保持：来源仍无该出场，撤销未标记完成。
 	preview, err := env.svc.PreviewUndo(context.Background(), source.ID)

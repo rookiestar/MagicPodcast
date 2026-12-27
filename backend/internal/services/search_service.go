@@ -2,8 +2,7 @@ package services
 
 import (
 	"fmt"
-	"sort"
-	"sync"
+
 	"time"
 
 	"magicpodcast/internal/config"
@@ -15,10 +14,10 @@ import (
 
 // SearchService 搜索服务
 type SearchService struct {
-	db        *gorm.DB
-	config    config.SearchConfig
-	ftsTables map[string]bool
-	timings   *searchTimings
+	db      *gorm.DB
+	config  config.SearchConfig
+	indexes map[string]*searchIndexHealth
+	timings *searchTimings
 }
 
 // NewSearchService 创建搜索服务
@@ -45,11 +44,16 @@ func NewConfiguredSearchService(db *gorm.DB) *SearchService {
 }
 
 func NewSearchServiceWithDB(db *gorm.DB, searchConfig config.SearchConfig) *SearchService {
-	return &SearchService{
-		db:        db,
-		config:    searchConfig,
-		ftsTables: discoverSearchFTSTables(db),
+	service := &SearchService{
+		db:      db,
+		config:  searchConfig,
+		indexes: map[string]*searchIndexHealth{},
 	}
+	for index := range indexSources {
+		service.indexes[index] = &searchIndexHealth{reason: "pending verification"}
+		service.checkIndex(index)
+	}
+	return service
 }
 
 func defaultSearchConfig() config.SearchConfig {
@@ -101,36 +105,10 @@ func (s *SearchService) search(req SearchRequest) (*SearchResponse, error) {
 		err      error
 	)
 
-	if req.Type == "all" {
-		var (
-			wg     sync.WaitGroup
-			podErr error
-			epiErr error
-		)
-
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			podcasts, podTotal, podErr = s.searchPodcasts(req)
-		}()
-		go func() {
-			defer wg.Done()
-			episodes, epiTotal, epiErr = s.searchEpisodes(req)
-		}()
-		wg.Wait()
-
-		if podErr != nil {
-			return nil, fmt.Errorf("search podcasts failed: %w", podErr)
-		}
-		if epiErr != nil {
-			return nil, fmt.Errorf("search episodes failed: %w", epiErr)
-		}
-
-		return buildSearchResponse(podcasts, episodes, podTotal, epiTotal, req), nil
-	}
-
-	// 搜索播客
-	if req.Type == "podcasts" {
+	// Both collections share one read-only SQLite transaction. The
+	// driver serializes that connection already. Building related schemas
+	// concurrently on its first request can corrupt the ORM relationship map.
+	if req.Type == "all" || req.Type == "podcasts" {
 		podcasts, podTotal, err = s.searchPodcasts(req)
 		if err != nil {
 			return nil, fmt.Errorf("search podcasts failed: %w", err)
@@ -138,7 +116,7 @@ func (s *SearchService) search(req SearchRequest) (*SearchResponse, error) {
 	}
 
 	// 搜索单集
-	if req.Type == "episodes" {
+	if req.Type == "all" || req.Type == "episodes" {
 		episodes, epiTotal, err = s.searchEpisodes(req)
 		if err != nil {
 			return nil, fmt.Errorf("search episodes failed: %w", err)
@@ -187,38 +165,20 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 	phases := &s.timings.podcasts
 	keyword := req.Query
 	useFTS := s.canUseFTS(podcastSearchFTSTable, keyword)
-	candidateLimit := buildSearchCandidateLimit(req.Page, req.PageSize)
-
+	query := buildPodcastQuery(s.db, keyword, req.TagIDs)
+	if useFTS {
+		query = buildPodcastFTSQuery(s.db, keyword, req.TagIDs)
+	}
 	var total int64
 	if !req.SkipTotals {
-		query := buildPodcastQuery(s.db, keyword, req.TagIDs)
-		if useFTS {
-			query = buildPodcastFTSQuery(s.db, keyword, req.TagIDs)
-		}
-
-		// 获取总数
 		started := time.Now()
-		err := query.Count(&total).Error
+		err := query.Session(&gorm.Session{}).Count(&total).Error
 		phases.count = time.Since(started)
 		if err != nil {
 			return nil, 0, err
 		}
 	}
-
-	optimizedQuery := buildPodcastOptimizedQuery(
-		s.db,
-		keyword,
-		req.TagIDs,
-		candidateLimit,
-	)
-	if useFTS {
-		optimizedQuery = buildPodcastFTSOptimizedQuery(
-			s.db,
-			keyword,
-			req.TagIDs,
-			candidateLimit,
-		)
-	}
+	optimizedQuery := orderedMatches(query, keyword, false, req.Page, req.PageSize)
 
 	allPodcasts, err := readSearchCandidates(
 		optimizedQuery, s.db.Model(&models.Podcast{}).
@@ -239,6 +199,11 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 			return nil, 0, err
 		}
 		score := calculatePodcastRelevance(p.Title, p.Author, p.Description, keyword, s.config)
+		// MATCH already proved all prefixes. A multi-term query can span
+		// separate fields and therefore have no literal phrase bonus.
+		if score == 0 && tokenQuery(keyword) {
+			score = s.config.MatchMultipliers.Contains
+		}
 		results[i] = podcastWithScore{
 			Podcast:        p,
 			RelevanceScore: score,
@@ -248,39 +213,19 @@ func (s *SearchService) searchPodcasts(req SearchRequest) ([]models.PodcastSearc
 	phases.scoring = time.Since(started)
 	started = time.Now()
 	// 按相关性得分排序
-	sort.SliceStable(results, func(i, j int) bool {
-		return results[i].RelevanceScore > results[j].RelevanceScore
-	})
-
-	phases.sort = time.Since(started)
+	// Keep the database order. A second, page-local sort would make
+	// the result order dependent on page size.
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	// 过滤低相关性结果
-	filteredResults := make([]podcastWithScore, 0)
-	for _, r := range results {
-		if r.RelevanceScore > 0 {
-			filteredResults = append(filteredResults, r)
-		}
-	}
+	filteredResults := results
 	if req.SkipTotals {
-		total = int64(len(filteredResults))
+		total = int64((req.Page-1)*req.PageSize + len(filteredResults))
 	}
-
-	// 手动分页
-	offset := (req.Page - 1) * req.PageSize
-	end := offset + req.PageSize
-	if end > len(filteredResults) {
-		end = len(filteredResults)
-	}
-	if offset > len(filteredResults) {
-		return []models.PodcastSearchResult{}, total, nil
-	}
-
-	// 转换为响应格式
-	podcasts := make([]models.PodcastSearchResult, 0, end-offset)
+	end := min(len(filteredResults), req.PageSize)
+	podcasts := make([]models.PodcastSearchResult, 0, end)
 	started = time.Now()
-	for i := offset; i < end; i++ {
+	for i := 0; i < end; i++ {
 		if err := ctx.Err(); err != nil {
 			phases.summaries = time.Since(started)
 			return nil, 0, err
@@ -316,38 +261,20 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 	phases := &s.timings.episodes
 	keyword := req.Query
 	useFTS := s.canUseFTS(episodeSearchFTSTable, keyword)
-	candidateLimit := buildSearchCandidateLimit(req.EpisodePage, req.EpisodePageSize)
-
+	query := buildEpisodeQuery(s.db, keyword, req.TagIDs)
+	if useFTS {
+		query = buildEpisodeFTSQuery(s.db, keyword, req.TagIDs)
+	}
 	var total int64
 	if !req.SkipTotals {
-		query := buildEpisodeQuery(s.db, keyword, req.TagIDs)
-		if useFTS {
-			query = buildEpisodeFTSQuery(s.db, keyword, req.TagIDs)
-		}
-
-		// 获取总数
 		started := time.Now()
-		err := query.Count(&total).Error
+		err := query.Session(&gorm.Session{}).Count(&total).Error
 		phases.count = time.Since(started)
 		if err != nil {
 			return nil, 0, err
 		}
 	}
-
-	optimizedQuery := buildEpisodeOptimizedQuery(
-		s.db,
-		keyword,
-		req.TagIDs,
-		candidateLimit,
-	)
-	if useFTS {
-		optimizedQuery = buildEpisodeFTSOptimizedQuery(
-			s.db,
-			keyword,
-			req.TagIDs,
-			candidateLimit,
-		)
-	}
+	optimizedQuery := orderedMatches(query, keyword, true, req.EpisodePage, req.EpisodePageSize)
 
 	allEpisodes, err := readSearchCandidates(
 		optimizedQuery, s.db.Model(&models.Episode{}).
@@ -369,6 +296,11 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 			return nil, 0, err
 		}
 		score := calculateEpisodeRelevance(allEpisodes[i].Title, allEpisodes[i].ShowNotes, keyword, s.config)
+		// MATCH already proved all prefixes. A multi-term query can span
+		// separate fields and therefore have no literal phrase bonus.
+		if score == 0 && tokenQuery(keyword) {
+			score = s.config.MatchMultipliers.Contains
+		}
 		results[i] = episodeWithScore{
 			Episode:        allEpisodes[i],
 			RelevanceScore: score,
@@ -378,39 +310,19 @@ func (s *SearchService) searchEpisodes(req SearchRequest) ([]models.EpisodeSearc
 	phases.scoring = time.Since(started)
 	started = time.Now()
 	// 按相关性得分排序
-	sort.SliceStable(results, func(i, j int) bool {
-		return results[i].RelevanceScore > results[j].RelevanceScore
-	})
-
-	phases.sort = time.Since(started)
+	// Keep the database order. A second, page-local sort would make
+	// the result order dependent on page size.
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	// 过滤低相关性结果
-	filteredResults := make([]episodeWithScore, 0)
-	for _, r := range results {
-		if r.RelevanceScore > 0 {
-			filteredResults = append(filteredResults, r)
-		}
-	}
+	filteredResults := results
 	if req.SkipTotals {
-		total = int64(len(filteredResults))
+		total = int64((req.EpisodePage-1)*req.EpisodePageSize + len(filteredResults))
 	}
-
-	// 手动分页
-	offset := (req.EpisodePage - 1) * req.EpisodePageSize
-	end := offset + req.EpisodePageSize
-	if end > len(filteredResults) {
-		end = len(filteredResults)
-	}
-	if offset > len(filteredResults) {
-		return []models.EpisodeSearchResult{}, total, nil
-	}
-
-	// 转换为响应格式
-	episodes := make([]models.EpisodeSearchResult, 0, end-offset)
+	end := min(len(filteredResults), req.EpisodePageSize)
+	episodes := make([]models.EpisodeSearchResult, 0, end)
 	started = time.Now()
-	for i := offset; i < end; i++ {
+	for i := 0; i < end; i++ {
 		if err := ctx.Err(); err != nil {
 			phases.summaries = time.Since(started)
 			return nil, 0, err

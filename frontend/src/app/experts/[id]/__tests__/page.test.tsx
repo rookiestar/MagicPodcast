@@ -230,8 +230,49 @@ describe("expert detail page (#768)", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "确认撤销" }));
     await waitFor(() => {
-      expect(undoMock).toHaveBeenCalledWith(1);
+      expect(undoMock).toHaveBeenCalledWith(1, 5);
     });
+  });
+
+  it("ignores an older undo preview after closing and reopening", async () => {
+    const stale = Promise.withResolvers<unknown>();
+    undoPreviewMock.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({
+      operation: { id: 12, summary: "拆分" },
+      blocked: true,
+      effect: "档案已有新增资料",
+    });
+    render(<ExpertDetailPage />);
+    await settle();
+    const open = screen.getByRole("button", { name: "撤销变更" });
+    fireEvent.click(open);
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(open);
+    await screen.findByText("档案已有新增资料");
+    await act(async () => {
+      stale.resolve({ operation: { id: 13, summary: "修改姓名" } });
+    });
+    expect(screen.getByText("档案已有新增资料")).toBeVisible();
+    expect(screen.getByRole("button", { name: "确认撤销" })).toBeDisabled();
+    expect(undoMock).not.toHaveBeenCalled();
+  });
+
+  it("leaves the loading dialog on preview failure and only sends a newly reviewed operation", async () => {
+    undoPreviewMock.mockRejectedValueOnce(new Error("预览读取失败")).mockResolvedValueOnce({
+      operation: { id: 13, summary: "修改姓名" },
+    });
+    undoMock.mockRejectedValueOnce(new Error("资料已变化，请重新预览"));
+    render(<ExpertDetailPage />);
+    await settle();
+    const open = screen.getByRole("button", { name: "撤销变更" });
+    fireEvent.click(open);
+    await screen.findByText("预览读取失败");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(open);
+    await screen.findByText("将撤销：修改姓名");
+    fireEvent.click(screen.getByRole("button", { name: "确认撤销" }));
+    await screen.findByText("资料已变化，请重新预览");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(undoMock).toHaveBeenCalledExactlyOnceWith(1, 13);
   });
 
   it("explains delete scope and deletes the profile", async () => {
