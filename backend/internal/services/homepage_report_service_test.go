@@ -191,6 +191,8 @@ func TestHomepageReportService_HistoryKeepsPublishSnapshotAndMetadataOnly(t *tes
 	}
 
 	live := seedLiveEpisode(t, db, "hist-ep")
+	const page = "https://podcasts.apple.com/cn/podcast/id1612014744?i=1000809469237"
+	require.NoError(t, db.Model(&live).UpdateColumn("link", page).Error)
 	yesterday := time.Date(2026, 8, 9, 12, 0, 0, 0, loc).UTC()
 
 	// Snapshot published even if workflow later disables publish.
@@ -209,6 +211,7 @@ func TestHomepageReportService_HistoryKeepsPublishSnapshotAndMetadataOnly(t *tes
 	assert.True(t, history[0].MetadataOnly)
 	assert.Empty(t, history[0].Content, "history list must not ship full markdown bodies")
 	assert.NotEmpty(t, history[0].Episodes)
+	assert.Equal(t, page, history[0].Episodes[0].Link)
 
 	full, err := svc.GetPublishedReport(report.ID)
 	require.NoError(t, err)
@@ -418,4 +421,37 @@ func TestHomepageReportService_InitialIncludesOnlyOneFullReport(t *testing.T) {
 		assert.Empty(t, report.Content)
 		assert.Empty(t, report.Episodes)
 	}
+}
+
+func TestHomepageReportRefreshUsesOneEpisodeQuery(t *testing.T) {
+	db := openHomepageReportTestDB(t)
+	svc := NewHomepageReportServiceWithLocation(db, time.UTC)
+	first := seedLiveEpisode(t, db, "new-link")
+	second := seedLiveEpisode(t, db, "keep-link")
+	original := "https://example.org/original"
+	report := seedPublishedReport(t, db, "历史正文", "daily", true, models.JobStatusCompleted, time.Now().UTC().Add(-48*time.Hour), models.ReportEpisodeList{
+		{EpisodeID: first.ID, Order: 1, EpisodeTitle: first.Title, PodcastTitle: "P", Link: "  "},
+		{EpisodeID: second.ID, Order: 2, EpisodeTitle: second.Title, PodcastTitle: "P", Link: original},
+	})
+	before, err := svc.GetPublishedReport(report.ID)
+	require.NoError(t, err)
+	require.Len(t, before.Episodes, 2)
+	require.Empty(t, before.Episodes[0].Link)
+	current := "https://example.org/current"
+	require.NoError(t, db.Model(&models.Episode{}).Where("id IN ?", []uint{first.ID, second.ID}).UpdateColumn("link", current).Error)
+	queries := 0
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:count_live_episodes", func(tx *gorm.DB) {
+		if tx.Statement.Table == "episodes" {
+			queries++
+		}
+	}))
+	after, err := svc.GetPublishedReport(report.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, queries)
+	require.Equal(t, before.Content, after.Content)
+	require.Len(t, after.Episodes, 2)
+	require.Equal(t, first.ID, after.Episodes[0].EpisodeID)
+	require.Equal(t, current, after.Episodes[0].Link)
+	require.Equal(t, second.ID, after.Episodes[1].EpisodeID)
+	require.Equal(t, original, after.Episodes[1].Link)
 }

@@ -68,9 +68,10 @@ type Input struct {
 // Decision reports the chosen URL (empty means 暂缺), where it came from,
 // and a human-readable reason for audits and troubleshooting.
 type Decision struct {
-	URL    string
-	Source Source
-	Reason string
+	URL       string
+	Source    Source
+	Reason    string
+	Permanent bool `json:",omitempty"`
 }
 
 // Resolve picks the original link for one RSS item. Priority: usable standard

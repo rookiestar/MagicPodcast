@@ -196,7 +196,7 @@ describe("CollectionDetailContent", () => {
     expect(await screen.findByText("时间轴：00:00 开场")).toBeInTheDocument();
 
     const firstItem = within2(screen.getAllByTestId("collection-item")[0]);
-    const web = firstItem.getByRole("link", { name: "原节目网页" });
+    const web = firstItem.getByRole("link", { name: "在小宇宙打开" });
     const app = firstItem.getByRole("link", { name: "在小宇宙 App 中打开" });
     expect(web).toHaveAttribute("href", "https://www.xiaoyuzhoufm.com/episode/e1");
     expect(web).toHaveAttribute("target", "_blank");

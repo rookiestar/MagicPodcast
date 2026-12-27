@@ -53,6 +53,14 @@ func TestFetchXiaoyuzhouPublicList(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, AccessSourceAlternative, result.Access.SourceType)
 	require.Len(t, result.Feed.Items, 2)
+	external := strings.Replace(body, "https://media.xyzcdn.net/public.m4a", "https://tk.wavpub.com/audio.m4a?token=public", 1)
+	var refs []PublicReference
+	parsed, err := parsePublicReferences([]byte(external), publicListTestID, &refs)
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	require.Equal(t, "https://tk.wavpub.com/audio.m4a?token=public", refs[0].Audio)
+	require.Len(t, parsed.Items, 1)
+	require.NotEqual(t, refs[0].Audio, parsed.Items[0].Enclosures[0].URL)
 	require.Equal(t, "6b02d28377e5b18a33310446", result.Feed.Items[0].GUID)
 	require.Equal(t, "3457", result.Feed.Items[0].ITunesExt.Duration)
 	require.Equal(t, XiaoyuzhouCoProductionGUID(publicListTestID, "6b0747fad234c4df10071d7a"), result.Feed.Items[1].GUID)
@@ -60,9 +68,9 @@ func TestFetchXiaoyuzhouPublicList(t *testing.T) {
 	require.Len(t, recorder.Outcomes(), 1)
 	require.Equal(t, result.Access, recorder.Outcomes()[0])
 
-	_, err = parseXiaoyuzhouPublicList([]byte(body), "6543750424e7ad2107e8b0b5")
-	require.Error(t, err)
-	_, err = parseXiaoyuzhouPublicList([]byte("<html>Login required</html>"), publicListTestID)
+	_, err = parsePublicReferences([]byte(body), "6543750424e7ad2107e8b0b5", nil)
+	require.ErrorIs(t, err, ErrPublicShowMismatch)
+	_, err = parsePublicReferences([]byte("<html>Login required</html>"), publicListTestID, nil)
 	require.Error(t, err)
 
 	blocked = true

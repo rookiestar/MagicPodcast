@@ -256,13 +256,13 @@ describe("ConsumptionDetailPanel", () => {
           const back = screen.getByRole("button", { name: "返回列表" });
           const tools = screen.getByRole("group", { name: "单集操作" });
           expect(back.parentElement).toContainElement(tools);
-          expect(within(tools).getByRole("link", { name: "原节目网页" })).toBeVisible();
+          expect(within(tools).getByRole("link", { name: "在小宇宙打开" })).toBeVisible();
           expect(within(tools).getByRole("link", { name: "在小宇宙 App 中打开" })).toBeVisible();
           expect(within(tools).getByRole("button", { name: /当前队列/ })).toBeVisible();
           expect(within(tools).getByRole("button", { name: "单集助手" })).toBeVisible();
         }
         expect(
-          screen.getAllByRole("link", { name: "原节目网页" }),
+          screen.getAllByRole("link", { name: "在小宇宙打开" }),
         ).toHaveLength(1);
         expect(
           screen.getAllByRole("link", { name: "在小宇宙 App 中打开" }),
@@ -303,6 +303,18 @@ describe("ConsumptionDetailPanel", () => {
     expect(onMove).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["https://podcasts.apple.com/cn/podcast/id1612014744?i=1000809469237", "在 Apple 播客打开"],
+    ["https://podcasts.apple.com.example.org/cn/podcast/id1612014744?i=123", "原节目网页"],
+    ["https://podcasts.apple.com/cn/podcast/id1612014744", "原节目网页"],
+  ])("labels the web destination for %s", (original_url, label) => {
+    renderDetail({ item: { ...item, original_url } });
+    const web = screen.getByRole("link", { name: label });
+    expect(web).toHaveAttribute("title", label);
+    expect(web).toHaveAttribute("href", original_url);
+    expect(screen.queryByRole("link", { name: "在小宇宙 App 中打开" })).toBeNull();
+  });
+
   it("offers the web link only for ordinary hosts", () => {
     renderDetail();
 
@@ -339,14 +351,14 @@ describe("ConsumptionDetailPanel", () => {
     ).not.toBeInTheDocument();
   });
 
-  it.each(["原节目网页", "在小宇宙 App 中打开"])(
+  it.each(["在小宇宙打开", "在小宇宙 App 中打开"])(
     "offers both Xiaoyuzhou destinations and records use of %s without opening a notice",
     async (label) => {
       const onMove = vi.fn();
       const onItemChange = vi.fn();
       renderDetail({ item: xyzItem, onMove, onItemChange });
 
-      const web = screen.getByRole("link", { name: "原节目网页" });
+      const web = screen.getByRole("link", { name: "在小宇宙打开" });
       const app = screen.getByRole("link", { name: "在小宇宙 App 中打开" });
       expect(web).toHaveAttribute("href", xyzItem.original_url);
       expect(app).toHaveAttribute(
@@ -555,7 +567,7 @@ describe("ConsumptionDetailPanel", () => {
     fireEvent.click(screen.getByRole("tab", { name: "笔记" }));
 
     expect(
-      await screen.findByRole("region", { name: "单集笔记与标签" }),
+      await screen.findByRole("region", { name: "单集笔记与标签", busy: false }),
     ).toBeVisible();
     expect(screen.queryByText("备注与标签")).not.toBeInTheDocument();
     expect(

@@ -55,11 +55,19 @@ func createCollectionAdoptedEpisode(t *testing.T, db *gorm.DB, podcastID uint) m
 	return episode
 }
 
-func TestSyncReusesCollectionAdoptedEpisodeViaExternalRef(t *testing.T) {
-	db := setupTestDB(t)
+func newExternalRefTestService(t *testing.T, db *gorm.DB) *Service {
+	t.Helper()
 	service, err := NewService(db, "")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = service.Close() })
+	// 视频状态补查可能单独更新单集时间。外部身份测试只核对 RSS 写入。
+	service.videoProber = nil
+	return service
+}
+
+func TestSyncReusesCollectionAdoptedEpisodeViaExternalRef(t *testing.T) {
+	db := setupTestDB(t)
+	service := newExternalRefTestService(t, db)
 
 	podcast := models.Podcast{
 		Title:        "投资实战派",
@@ -90,10 +98,9 @@ func TestSyncReusesCollectionAdoptedEpisodeViaExternalRef(t *testing.T) {
 }
 
 func TestSyncRefMatchDoesNotRefreshTimeWithoutContentChange(t *testing.T) {
-	db := setupTestDB(t)
-	service, err := NewService(db, "")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = service.Close() })
+	now := time.Date(2026, 6, 2, 9, 0, 0, 0, time.UTC)
+	db := setupTestDB(t).Session(&gorm.Session{NowFunc: func() time.Time { return now }})
+	service := newExternalRefTestService(t, db)
 
 	podcast := models.Podcast{
 		Title: "投资实战派", XYZID: "643cdf1ad3d94ec2ad39ae94",
@@ -104,14 +111,14 @@ func TestSyncRefMatchDoesNotRefreshTimeWithoutContentChange(t *testing.T) {
 	item := refTestItem(adopted.Link)
 
 	config := EpisodeSyncConfig{Mode: SyncModeFull, UpdateExisting: true}
-	_, err = service.syncPodcastEpisodeItems(&podcast, []*gofeed.Item{item}, config)
+	_, err := service.syncPodcastEpisodeItems(&podcast, []*gofeed.Item{item}, config)
 	require.NoError(t, err)
 
 	var first models.Episode
 	require.NoError(t, db.First(&first, adopted.ID).Error)
 
 	// 无变化轮询：再次同步不刷新时间字段。
-	time.Sleep(10 * time.Millisecond)
+	now = now.Add(time.Hour)
 	_, err = service.syncPodcastEpisodeItems(&podcast, []*gofeed.Item{item}, config)
 	require.NoError(t, err)
 	var second models.Episode
@@ -122,9 +129,7 @@ func TestSyncRefMatchDoesNotRefreshTimeWithoutContentChange(t *testing.T) {
 
 func TestSyncExternalRefBelongingToAnotherPodcastIsRejected(t *testing.T) {
 	db := setupTestDB(t)
-	service, err := NewService(db, "")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = service.Close() })
+	service := newExternalRefTestService(t, db)
 
 	owner := models.Podcast{Title: "归属节目", XYZID: "pid-owner", FeedURL: "https://example.com/owner.xml", IsSubscribed: true}
 	require.NoError(t, db.Create(&owner).Error)
@@ -146,9 +151,7 @@ func TestSyncExternalRefBelongingToAnotherPodcastIsRejected(t *testing.T) {
 
 func TestSyncUnrecognizedRSSItemCreatesNormalEpisode(t *testing.T) {
 	db := setupTestDB(t)
-	service, err := NewService(db, "")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = service.Close() })
+	service := newExternalRefTestService(t, db)
 
 	podcast := models.Podcast{
 		Title: "投资实战派", XYZID: "643cdf1ad3d94ec2ad39ae94",
@@ -177,9 +180,7 @@ func TestSyncUnrecognizedRSSItemCreatesNormalEpisode(t *testing.T) {
 
 func TestReviewSyncRawExternalGUIDReusesAdoptedEpisode(t *testing.T) {
 	db := setupTestDB(t)
-	s, err := NewService(db, "")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
+	s := newExternalRefTestService(t, db)
 	p := models.Podcast{Title: "known", XYZID: "643cdf1ad3d94ec2ad39ae94", FeedURL: "https://example.com/feed"}
 	require.NoError(t, db.Create(&p).Error)
 	adopted := createCollectionAdoptedEpisode(t, db, p.ID)

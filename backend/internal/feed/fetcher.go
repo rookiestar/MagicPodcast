@@ -104,12 +104,14 @@ type Fetcher struct {
 
 // FetchResult 抓取结果
 type FetchResult struct {
-	Feed          *gofeed.Feed
-	RawContent    []byte
-	NewItems      []*gofeed.Item
-	Error         error
-	IsIncremental bool // 是否为增量抓取
-	Access        AccessOutcome
+	// PublicReferences holds public metadata for identity checks only.
+	PublicReferences []PublicReference `json:"-"`
+	Feed             *gofeed.Feed
+	RawContent       []byte
+	NewItems         []*gofeed.Item
+	Error            error
+	IsIncremental    bool // 是否为增量抓取
+	Access           AccessOutcome
 	// RefreshHints carries the upstream-advised refresh signals learned from this
 	// fetch (RSS ttl/skipHours/skipDays, HTTP Cache-Control/Expires). It is zero
 	// for non-200 paths. The Coordinator merges it conservatively into the

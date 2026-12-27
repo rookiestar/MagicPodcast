@@ -2,6 +2,7 @@ import { sanitizeContentUrl } from "@/lib/imageSourcePolicy";
 
 const XIAOYUZHOU_EPISODE_HOSTS = new Set([
   "www.xiaoyuzhoufm.com",
+  "xiaoyuzhoufm.com",
   "web.xiaoyuzhoufm.com",
 ]);
 
@@ -18,7 +19,7 @@ export function getSafeOriginalUrl(value: string | undefined | null) {
 
 function getXiaoyuzhouAppUrl(parsed: URL) {
   const host = parsed.hostname.replace(/\.$/, "").toLowerCase();
-  if (!XIAOYUZHOU_EPISODE_HOSTS.has(host)) {
+  if (parsed.port || !XIAOYUZHOU_EPISODE_HOSTS.has(host)) {
     return undefined;
   }
 
@@ -36,6 +37,23 @@ export type OriginalEpisodeAccess =
   | { state: "openable"; openUrl: string; appUrl?: string }
   | { state: "missing" }
   | { state: "rejected" };
+
+export function originalEpisodeWebLabel(
+  access: Extract<OriginalEpisodeAccess, { state: "openable" }>,
+) {
+  if (access.appUrl) return "在小宇宙打开";
+  const url = new URL(access.openUrl);
+  const episodeIds = url.searchParams.getAll("i");
+  if (
+    url.host === "podcasts.apple.com" &&
+    /^\/(?:[a-z]{2}\/)?podcast\/(?:[^/]+\/)?id\d+\/?$/.test(url.pathname) &&
+    episodeIds.length === 1 &&
+    /^\d+$/.test(episodeIds[0])
+  ) {
+    return "在 Apple 播客打开";
+  }
+  return "原节目网页";
+}
 
 export function originalEpisodeAccessText(access: OriginalEpisodeAccess) {
   if (access.state === "missing") {
@@ -74,6 +92,9 @@ export function planOriginalEpisodeAccess(
 
 function parseAbsoluteHttpUrl(value: string) {
   try {
+    if (!/^https?:\/\/[^/\\\s]/i.test(value) || /[\\\r\n\t]/.test(value)) {
+      return null;
+    }
     const parsed = new URL(value);
     if (
       (parsed.protocol === "http:" || parsed.protocol === "https:") &&
