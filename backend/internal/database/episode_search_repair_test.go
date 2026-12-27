@@ -158,3 +158,33 @@ func TestEpisodeSearchRepairPreservesMigratedLibrary(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, migrationDatabaseFingerprint(after), migrationDatabaseFingerprint(next))
 }
+func TestEpisodeSearchPreflightRejectsBrokenPostings(t *testing.T) {
+	db := openSchema24MigrationFixture(t)
+	_, err := newProductionMigrationRunner().run(db)
+	require.NoError(t, err)
+	installSearchFTSMigrationForTest(t, db)
+
+	require.NoError(t, db.Exec("INSERT INTO podcasts(id,title,feed_url) VALUES(96315,'ShouldRemainIndexed','fixture-guard')").Error)
+	require.NoError(t, db.Exec("INSERT INTO episodes(id,podcast_id,title,guid,show_notes) VALUES (96316,96315,'UniquePostingSample','safe-probe','Synthetic text')").Error)
+	assertFTSMatchCount(t, db, "episode_search_fts", "UniquePostingSample", 1)
+	require.NoError(t, db.Exec("DELETE FROM episode_search_fts_segdir").Error)
+	assertFTSMatchCount(t, db, "episode_search_fts", "UniquePostingSample", 0)
+	state, err := inspectEpisodeSearch(db)
+	require.NoError(t, err)
+	require.True(t, state.Ready(), "the stored text still agrees, so row comparison alone cannot authorize repair")
+	require.NoError(t, db.Exec("PRAGMA wal_checkpoint(TRUNCATE)").Error)
+	const commit = "0000000000000000000000000000000000000804"
+	opt := MigrationPreflightOptions{BackupPath: createVerifiedMigrationBackup(t, db, commit), TargetCommit: commit}
+	read, closeDB, err := OpenMigrationPreflightSource(migrationFixtureDatabasePath(t, db))
+	require.NoError(t, err)
+	defer closeDB()
+	before, err := captureMigrationDatabaseSnapshot(read)
+	require.NoError(t, err)
+	// Both paths must reject the damaged backup before touching the source.
+	require.ErrorContains(t, MaintainEpisodeSearch(t.Context(), read, opt, false), "integrity")
+	require.ErrorContains(t, MaintainEpisodeSearch(t.Context(), db, opt, true), "integrity")
+	after, err := captureMigrationDatabaseSnapshot(read)
+	require.NoError(t, err)
+	require.Equal(t, migrationDatabaseFingerprint(before), migrationDatabaseFingerprint(after))
+	assertFTSMatchCount(t, db, "podcast_search_fts", "ShouldRemainIndexed", 1)
+}

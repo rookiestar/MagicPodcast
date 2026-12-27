@@ -4,14 +4,18 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"magicpodcast/internal/database"
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/testdb"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"path/filepath"
 )
 
 func TestSearchMissingMaintenance(t *testing.T) {
@@ -230,4 +234,194 @@ func TestSearchMaintenanceRechecksBeforeAndDuringUse(t *testing.T) {
 			})
 		}
 	}
+}
+
+// FTS4 can still return the right rowids and original text while MATCH
+// silently loses the corresponding posting lists.
+func TestSearchMissingPostings(t *testing.T) {
+	for _, index := range []string{episodeSearchFTSTable, podcastSearchFTSTable} {
+		t.Run(index, func(t *testing.T) {
+			db := testdb.Open(t)
+			require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.Episode{}))
+			ddl, err := os.ReadFile("../../scripts/migrations/add_search_fts.sql")
+			require.NoError(t, err)
+			require.NoError(t, db.Exec(string(ddl)).Error)
+			require.NoError(t, db.Exec("INSERT INTO podcasts(id,title,feed_url,description) VALUES (1,'birdwatching','test','Jeremy Stern')").Error)
+			require.NoError(t, db.Exec("INSERT INTO episodes(id,podcast_id,title,guid,show_notes) VALUES (78454,1,'birdwatching','a',''), (78463,1,'原始内容','b','Jeremy Stern')").Error)
+			other := podcastSearchFTSTable
+			if index == other {
+				other = episodeSearchFTSTable
+			}
+			warm := NewSearchServiceWithDB(db, defaultSearchConfig())
+			ready := func(s *SearchService) bool {
+				return s.canUseFTS(index, "birdwatching") && s.canUseFTS(other, "birdwatching")
+			}
+			require.Eventually(t, func() bool { return ready(warm) }, time.Second, 5*time.Millisecond)
+
+			require.NoError(t, db.Exec("DELETE FROM "+index+"_segdir").Error)
+			// A warm reader must reject total loss before its next periodic audit.
+			require.False(t, warm.canUseFTS(index, "birdwatching"))
+			// A fresh segment exists, so checking that the directory is nonempty
+			// would now incorrectly re-enable the affected collection.
+			if index == episodeSearchFTSTable {
+				require.NoError(t, db.Exec("INSERT INTO episodes(id,podcast_id,title,guid) VALUES (78465,1,'Freshterm','clean')").Error)
+			} else {
+				require.NoError(t, db.Exec("INSERT INTO podcasts(id,title,feed_url) VALUES (2,'Freshterm','test2')").Error)
+			}
+			require.NoError(t, indexStructure(db, index))
+			var present, matched int
+			require.NoError(t, db.Raw("SELECT count(*) FROM "+index+" WHERE title='birdwatching'").Row().Scan(&present))
+			require.NoError(t, db.Raw("SELECT count(*) FROM "+index+" WHERE "+index+" MATCH 'birdwatching'").Row().Scan(&matched))
+			require.Equal(t, 1, present)
+			require.Zero(t, matched)
+			require.NoError(t, db.Raw("SELECT count(*) FROM "+index+" WHERE "+index+" MATCH 'freshterm'").Row().Scan(&matched))
+			require.EqualValues(t, 1, matched)
+
+			h := warm.indexes[index]
+			h.mu.Lock()
+			h.checked = time.Now().Add(-indexAuditLifetime)
+			h.mu.Unlock()
+			warm.checkIndex(index)
+			cold := NewSearchServiceWithDB(db, defaultSearchConfig())
+			for _, reader := range []*SearchService{warm, cold} {
+				state := reader.indexes[index]
+				require.Eventually(t, func() bool {
+					state.mu.RLock()
+					defer state.mu.RUnlock()
+					return !state.running && !state.checked.IsZero()
+				}, time.Second, 5*time.Millisecond)
+				require.False(t, reader.canUseFTS(index, "birdwatching"))
+				require.Eventually(t, func() bool { return reader.canUseFTS(other, "birdwatching") }, time.Second, 5*time.Millisecond)
+				for word, id := range map[string]uint{"birdwatching": 78454, "Jeremy Stern": 78463} {
+					result, e := reader.Search(SearchRequest{Query: word, Type: "all", Page: 1, PageSize: 20, EpisodePage: 1, EpisodePageSize: 20})
+					require.NoError(t, e)
+					require.Equal(t, 1, result.Pagination.Episodes.Total)
+					require.Equal(t, 1, result.Pagination.Podcasts.Total)
+					require.Len(t, result.Episodes, 1)
+					require.Equal(t, id, result.Episodes[0].ID)
+					require.Len(t, result.Podcasts, 1)
+					require.EqualValues(t, 1, result.Podcasts[0].ID)
+				}
+			}
+			require.NoError(t, db.Exec(string(ddl)).Error)
+			h.mu.Lock()
+			h.checked = time.Now().Add(-indexAuditLifetime)
+			h.mu.Unlock()
+			warm.checkIndex(index)
+			require.Eventually(t, func() bool { return ready(warm) }, time.Second, 5*time.Millisecond)
+		})
+	}
+}
+
+func TestSearchPostingsHealthyText(t *testing.T) {
+	db := testdb.Open(t)
+	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.Episode{}))
+	require.NoError(t, db.Exec("INSERT INTO podcasts(id,title,feed_url) VALUES(1,'AND','test')").Error)
+	ddl, err := os.ReadFile("../../scripts/migrations/add_search_fts.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(ddl)).Error)
+	for i, title := range []string{"", "，。！？", "AND", "OR NEAR NOT", "a'b", "*", "😀ok", "e\u0301cole", "Été", "«2026»", strings.Repeat("科学", 60), strings.Repeat("document", 90), "01-20消息"} {
+		id := int64(i + 1)
+		require.NoError(t, db.Exec("INSERT INTO episodes(id,podcast_id,title,guid,show_notes) VALUES(?,1,?,?,?)", id, title, fmt.Sprint(i), title).Error)
+	}
+	require.NoError(t, auditIndex(db, episodeSearchFTSTable))
+	require.NoError(t, auditIndex(db, podcastSearchFTSTable))
+}
+
+func TestSearchInteriorPostingLoss(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "inner-fault.sqlite")
+	writer, err := gorm.Open(sqlite.Open(p), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := writer.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	require.NoError(t, writer.AutoMigrate(&models.Podcast{}, &models.Episode{}))
+	require.NoError(t, writer.Exec("INSERT INTO podcasts(id,title,feed_url)VALUES(1,'healthy','test')").Error)
+	ddl, err := os.ReadFile("../../scripts/migrations/add_search_fts.sql")
+	require.NoError(t, err)
+	require.NoError(t, writer.Exec(string(ddl)).Error)
+	reader, err := database.OpenSearchReader(p)
+	require.NoError(t, err)
+	readPool, err := reader.DB()
+	require.NoError(t, err)
+	defer readPool.Close()
+	for i, title := range []string{"Start", "Center Needle", "End"} {
+		require.NoError(t, writer.Exec("INSERT INTO episodes(id,podcast_id,title,guid,show_notes) VALUES(?,1,?,?,?)", i+1, title, fmt.Sprint(i), "record").Error)
+	}
+
+	require.NoError(t, auditIndex(reader, episodeSearchFTSTable))
+	// Three committed inserts make separate FTS4 segments. Leave the two
+	// boundary rows searchable and remove only the middle segment.
+	require.NoError(t, writer.Exec("DELETE FROM episode_search_fts_segdir WHERE level=0 AND idx=1").Error)
+
+	var n int
+	require.NoError(t, reader.Raw("SELECT count(*) FROM episode_search_fts WHERE episode_search_fts MATCH 'needle'").Row().Scan(&n))
+	require.Zero(t, n)
+	require.NoError(t, reader.Raw("SELECT count(*) FROM episode_search_fts WHERE rowid=2 AND title LIKE '%Needle%'").Row().Scan(&n))
+	require.Equal(t, 1, n)
+	require.NoError(t, reader.Raw("SELECT count(*) FROM episode_search_fts WHERE episode_search_fts MATCH 'start OR end'").Row().Scan(&n))
+	require.Equal(t, 2, n)
+	svc := NewSearchServiceWithDB(reader, defaultSearchConfig())
+	h := svc.indexes[episodeSearchFTSTable]
+	require.Eventually(t, func() bool {
+		h.mu.RLock()
+		defer h.mu.RUnlock()
+		return !h.running && !h.checked.IsZero()
+	}, 3*time.Second, 5*time.Millisecond)
+	res, err := svc.Search(SearchRequest{Query: "needle", Type: "episodes", EpisodePage: 1, EpisodePageSize: 20, Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.False(t, svc.canUseFTS(episodeSearchFTSTable, "needle"))
+	require.Eventually(t, func() bool { return svc.canUseFTS(podcastSearchFTSTable, "healthy") }, time.Second, 5*time.Millisecond)
+	require.Equal(t, 1, res.Pagination.Episodes.Total)
+	require.Len(t, res.Episodes, 1)
+	require.EqualValues(t, 2, res.Episodes[0].ID)
+}
+
+// A lookup after a long idle period can race the first audit. A formerly
+// successful check must not keep serving the stale path while it is repeated.
+func TestSearchAuditCannotServeExpiredProof(t *testing.T) {
+	db := testdb.Open(t)
+	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.Episode{}))
+	ddl, err := os.ReadFile("../../scripts/migrations/add_search_fts.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(ddl)).Error)
+	require.NoError(t, db.Exec("INSERT INTO podcasts(id,title,feed_url) VALUES (1,'Visible','probe')").Error)
+	for i, title := range []string{"first", "unseen needle", "final"} {
+		require.NoError(t, db.Exec("INSERT INTO episodes(id,podcast_id,title,guid) VALUES(?,1,?,?)", i+1, title, fmt.Sprint(i)).Error)
+	}
+	s := NewSearchServiceWithDB(db, defaultSearchConfig())
+	ready := func() bool {
+		return s.canUseFTS(episodeSearchFTSTable, "needle") && s.canUseFTS(podcastSearchFTSTable, "visible")
+	}
+	require.Eventually(t, ready, 2*time.Second, 5*time.Millisecond)
+	require.NoError(t, db.Exec("DELETE FROM episode_search_fts_segdir WHERE level=0 AND idx=1").Error)
+	h := s.indexes[episodeSearchFTSTable]
+	h.mu.Lock()
+	h.checked = time.Now().Add(-6 * time.Minute)
+	h.mu.Unlock()
+	require.False(t, s.canUseFTS(episodeSearchFTSTable, "needle"), "expired proof allowed an empty indexed answer")
+	verify := func() {
+		t.Helper()
+		r, e := s.Search(SearchRequest{Query: "needle", Type: "episodes", Page: 1, PageSize: 20, EpisodePage: 1, EpisodePageSize: 20})
+		require.NoError(t, e)
+		require.Equal(t, 1, r.Pagination.Episodes.Total)
+		require.Len(t, r.Episodes, 1)
+		require.EqualValues(t, 2, r.Episodes[0].ID)
+		require.True(t, s.canUseFTS(podcastSearchFTSTable, "visible"))
+	}
+	verify()
+	require.Eventually(t, func() bool {
+		h.mu.RLock()
+		defer h.mu.RUnlock()
+		return !h.running && h.reason != "" && !h.checked.IsZero()
+	}, 2*time.Second, time.Millisecond*5)
+	verify()
+	require.NoError(t, db.Exec(string(ddl)).Error)
+	require.False(t, s.canUseFTS(episodeSearchFTSTable, "needle"))
+	h.mu.Lock()
+	h.checked = time.Now().Add(-6 * time.Minute)
+	h.mu.Unlock()
+	verify()
+	require.Eventually(t, ready, 2*time.Second, time.Millisecond*5)
+	verify()
 }
