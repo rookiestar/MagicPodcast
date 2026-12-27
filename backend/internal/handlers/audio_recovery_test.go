@@ -72,6 +72,10 @@ func (recoveryHTTPArtifactReader) ReadText(
 }
 
 func TestArtifactAudioRecoveryHTTPContractPreservesMediaContract(t *testing.T) {
+	testAudioContract(t, nil)
+}
+
+func testAudioContract(t *testing.T, fixture []byte) {
 	path := filepath.Join(t.TempDir(), "audio-recovery-handler.db")
 	db, err := gorm.Open(sqlite.Open(path+"?_foreign_keys=on&_busy_timeout=5000"), &gorm.Config{})
 	require.NoError(t, err)
@@ -95,6 +99,9 @@ func TestArtifactAudioRecoveryHTTPContractPreservesMediaContract(t *testing.T) {
 	require.NoError(t, db.Create(&episode).Error)
 
 	payload := []byte("ID3 HTTP recovery contract audio")
+	if fixture != nil {
+		payload = fixture
+	}
 	digestBytes := sha256.Sum256(payload)
 	digest := hex.EncodeToString(digestBytes[:])
 	audioRoot := t.TempDir()
@@ -159,6 +166,11 @@ func TestArtifactAudioRecoveryHTTPContractPreservesMediaContract(t *testing.T) {
 	router.GET("/api/v1/artifact-sets/:id/audio", handler.GetArtifactAudio)
 	router.HEAD("/api/v1/artifact-sets/:id/audio", handler.GetArtifactAudio)
 
+	if fixture != nil {
+		require.NoError(t, os.WriteFile(audioPath, payload, 0600))
+		exercisePlayback(t, db, service, router, artifact, audioPath, payload)
+		return
+	}
 	transcriptPath := fmt.Sprintf("/api/v1/artifact-sets/%d/transcript", artifact.ID)
 	response := processingRequest(router, http.MethodGet, transcriptPath, "")
 	require.Equal(t, http.StatusOK, response.Code)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,25 +16,54 @@ import (
 )
 
 func TestSegmentedRunResumesSecondUploadAndPublishesOnce(t *testing.T) {
-	testSegmentedPublish(t, false)
+	testSegmentedPublish(t, false, false)
 }
 
 func TestSegmentedRunWithoutEitherChannelDoesNotPublish(t *testing.T) {
-	testSegmentedPublish(t, true)
+	testSegmentedPublish(t, true, false)
 }
 
-func testSegmentedPublish(t *testing.T, paused bool) {
+func TestSegmentedCompressedUploadAndRetry(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	testSegmentedPublish(t, false, true)
+}
+
+func testSegmentedPublish(t *testing.T, paused, compress bool) {
 	ctx := context.Background()
 	db := openProcessingTestDB(t)
 	service, resolver := newProcessingServiceWithResolver(db)
 	digest := strings.Repeat("a", 64)
 	resolver.Set(ProcessingInput{AudioDigest: digest, PipelineVersion: NativeMinutesPipelineVersion})
 	episode := createProcessingEpisode(t, db, true, "long")
-	run := startProcessingRun(t, service, episode.ID)
+
 	store, err := NewDiskArtifactStore(t.TempDir())
 	require.NoError(t, err)
 	audio := filepath.Join(mustCanonicalPath(t, t.TempDir()), "source.mp3")
-	require.NoError(t, os.WriteFile(audio, []byte("fixture"), 0600))
+	var disk *DiskAudioStore
+	if compress {
+		disk, err = NewDiskAudioStore(db, t.TempDir())
+		require.NoError(t, err)
+		_, source, err := disk.loadAndValidateEpisode(ctx, episode.ID)
+		require.NoError(t, err)
+		relative := fmt.Sprintf("episodes/%d/source.mp3", episode.ID)
+		audio = filepath.Join(disk.root, relative)
+		require.NoError(t, os.MkdirAll(filepath.Dir(audio), 0700))
+		require.NoError(t, exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=410:duration=30", "-b:a", "160k", audio).Run())
+		require.NoError(t, os.Chmod(audio, 0600))
+		data, err := os.ReadFile(audio)
+		require.NoError(t, err)
+		require.NoError(t, db.Create(&models.EpisodeAudioAsset{EpisodeID: episode.ID, SourceDigest: source, SHA256: digestBytes(data), SizeBytes: int64(len(data)), Status: models.EpisodeAudioAssetStatusReady, RelativePath: relative, MediaType: "audio/mpeg", Extension: "mp3", DurationSeconds: 30}).Error)
+		managed, err := NewManagedAudioInputResolver(disk, NativeMinutesPipelineVersion)
+		require.NoError(t, err)
+		service = NewService(db, WithAudioPreparer(disk), WithProcessingInputResolver(managed))
+		require.NoError(t, service.SetAutoCompression(true))
+	} else {
+		require.NoError(t, os.WriteFile(audio, []byte("fixture"), 0600))
+	}
+	run := startProcessingRun(t, service, episode.ID)
+	var uploaded os.FileInfo
 	runner := &scriptedLarkRunner{}
 	for i := 1; i <= 2; i++ {
 		section := i
@@ -55,17 +85,43 @@ func testSegmentedPublish(t *testing.T, paused bool) {
 	planned := 0
 	failSecond := true
 	newEngine := func() *Engine {
-		adapter, err := newFeishuMinutesAdapterWithRunner(runner, root, func(context.Context, uint) (string, string, error) { return audio, digest, nil })
+		adapter, err := newFeishuMinutesAdapterWithRunner(runner, root, func(ctx context.Context, id uint) (string, string, error) {
+			if !compress {
+				return audio, digest, nil
+			}
+			source, err := disk.ResolveReadyAudio(ctx, id)
+			require.NoError(t, err)
+			info, err := os.Stat(source.Path)
+			require.NoError(t, err)
+			require.True(t, isMonoPath(source.Path))
+			if uploaded != nil {
+				require.True(t, os.SameFile(uploaded, info))
+			} else {
+				uploaded = info
+			}
+			return source.Path, source.SHA256, nil
+		})
 		require.NoError(t, err)
 		adapter.SetSynthesis(runtime)
 		adapter.SetAudioPlanner(func(context.Context, string) ([]audioPart, error) {
 			planned++
+			if compress {
+				return []audioPart{{0, 16000}, {15000, 30000}}, nil
+			}
 			return []audioPart{{0, 12158000}, {12143000, 24300000}}, nil
 		})
 		adapter.renderPart = func(_ context.Context, src, dst string, p audioPart) error {
 			if p.StartMS > 0 && failSecond {
 				failSecond = false
 				return NewAdapterError("audio_render_failed", "磁盘空间不足", false)
+			}
+			if compress {
+				require.FileExists(t, audio)
+				require.NoError(t, renderAudioPart(ctx, src, dst, p))
+				probe, err := runMedia(ctx, "ffprobe", "-select_streams", "a:0", "-show_entries", "stream=codec_name,profile,sample_rate,channels", "-of", "csv=p=0", dst)
+				require.NoError(t, err)
+				require.Equal(t, "aac,LC,32000,1", strings.TrimSpace(probe))
+				return nil
 			}
 			return os.WriteFile(dst, []byte("part"), 0600)
 		}
@@ -143,6 +199,15 @@ func testSegmentedPublish(t *testing.T, paused bool) {
 	}
 	completed := advance(retry.Run.ID)
 	require.Equal(t, models.ProcessingRunStatusCompleted, completed.Status, completed.ErrorCode+" "+completed.ErrorMessage)
+	if compress {
+		require.NoFileExists(t, audio)
+		source, err := disk.ResolveReadyAudio(ctx, episode.ID)
+		require.NoError(t, err)
+		require.Equal(t, completed.AudioDigest, source.SHA256)
+		info, err := os.Stat(source.Path)
+		require.NoError(t, err)
+		require.True(t, os.SameFile(uploaded, info))
+	}
 	require.Equal(t, 1, planned)
 	require.Len(t, runner.calls, 18)
 	assertNoFeishuWriteCommands(t, runner.calls[12:])

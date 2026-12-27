@@ -465,16 +465,8 @@ func (s *AudioRecoveryStore) Summary(
 	// if the historical recovery source is no longer readable. Recovery is a
 	// repair capability; it must not turn an already playable artifact into an
 	// apparent failure.
-	if artifact.EpisodeID != 0 && sha256Pattern.MatchString(artifact.AudioSHA256) {
-		if _, err := s.audio.ResolveReadyAudioByDigest(
-			ctx,
-			artifact.EpisodeID,
-			artifact.AudioSHA256,
-		); err == nil {
-			return AudioRecoverySummary{
-				Status: models.EpisodeArtifactAudioRecoveryStatusCompleted,
-			}, nil
-		}
+	if _, _, err := s.audio.matchingRecording(s.db.WithContext(ctx), artifact.EpisodeID, artifact.AudioSHA256); err == nil {
+		return AudioRecoverySummary{Status: models.EpisodeArtifactAudioRecoveryStatusCompleted}, nil
 	}
 	source, err := s.resolveSource(ctx, artifact)
 	if err != nil {
@@ -523,20 +515,8 @@ func (s *AudioRecoveryStore) Enqueue(
 			true,
 		)
 	}
-	if artifact.EpisodeID != 0 && sha256Pattern.MatchString(artifact.AudioSHA256) {
-		if _, err := s.audio.ResolveReadyAudioByDigest(
-			ctx,
-			artifact.EpisodeID,
-			artifact.AudioSHA256,
-		); err == nil {
-			return AudioRecoveryEnqueueResult{
-				ArtifactSetID: artifactSetID,
-				AudioRecovery: AudioRecoverySummary{
-					Status: models.EpisodeArtifactAudioRecoveryStatusCompleted,
-				},
-				AlreadyAvailable: true,
-			}, nil
-		}
+	if _, _, err := s.audio.matchingRecording(s.db.WithContext(ctx), artifact.EpisodeID, artifact.AudioSHA256); err == nil {
+		return AudioRecoveryEnqueueResult{ArtifactSetID: artifactSetID, AudioRecovery: AudioRecoverySummary{Status: models.EpisodeArtifactAudioRecoveryStatusCompleted}, AlreadyAvailable: true}, nil
 	}
 	source, err := s.resolveSource(ctx, artifact)
 	if err != nil {
@@ -986,6 +966,9 @@ func (s *AudioRecoveryStore) resolveSource(
 			"当前转写产物不具备安全的音频恢复条件",
 			false,
 		)
+	}
+	if _, err := monoLink(s.db.WithContext(ctx), artifact.EpisodeID, artifact.AudioSHA256); err == nil {
+		return audioRecoverySource{}, newAudioRecoveryError("compressed_audio_unavailable", "压缩音频不可用。可从节目源重新下载，逐字稿仍可阅读。", false)
 	}
 	var run models.EpisodeProcessingRun
 	if err := s.db.WithContext(ctx).First(&run, artifact.RunID).Error; err != nil {

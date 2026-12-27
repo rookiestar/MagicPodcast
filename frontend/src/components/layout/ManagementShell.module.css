@@ -153,8 +153,8 @@
   }
 
   .zoneLink {
-    /* 两行三项：三项占满一行需扣除两个行内 gap（2px×2）。 */
-    flex: 1 1 calc((100% - 4px) / 3);
+    /* 两行四列，扣除三个间距。 */
+    flex: 1 1 calc((100% - 6px) / 4);
     display: flex;
     justify-content: center;
     gap: 6px;
@@ -202,13 +202,15 @@
   }
 }
 
-/* 手机单栏：隐藏图标保两行三项的可读布局。 */
+/* 手机单栏：隐藏图标保两行四项的可读布局。 */
 @media (max-width: 767px) {
   .zoneIcon {
     display: none;
   }
 
   .zoneLink {
+    white-space: normal;
+    text-align: center;
     gap: 4px;
     padding: 0 3px;
     min-height: 46px;

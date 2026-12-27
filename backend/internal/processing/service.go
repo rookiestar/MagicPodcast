@@ -21,6 +21,7 @@ var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 const scheduledRunCancelledOutsideFocusCode = "scheduled_not_in_focus"
 
 type Service struct {
+	history        historyBatch
 	db             *gorm.DB
 	inputResolver  ProcessingInputResolver
 	artifactReader ArtifactReader
@@ -263,6 +264,18 @@ func (s *Service) startAudioPreparationRun(
 	return result, err
 }
 
+func (s *Service) reusableRun(tx *gorm.DB, episodeID uint, input ProcessingInput) (models.EpisodeProcessingRun, error) {
+	var completed models.EpisodeProcessingRun
+	keys, err := s.reusableKeys(tx, episodeID, input)
+	if err != nil {
+		return completed, err
+	}
+	err = tx.Joins("JOIN episode_artifact_sets ON episode_artifact_sets.run_id = episode_processing_runs.id").
+		Where("episode_processing_runs.episode_id = ? AND processing_key IN ? AND status = ?", episodeID, keys, models.ProcessingRunStatusCompleted).
+		Order("finished_at DESC, episode_processing_runs.id DESC").First(&completed).Error
+	return completed, err
+}
+
 func (s *Service) completeAudioPreparation(
 	ctx context.Context,
 	episodeID uint,
@@ -297,17 +310,7 @@ func (s *Service) completeAudioPreparation(
 		// 不再发起第二次转写/上传（同 processing_key 的复用检查此前只覆盖
 		// 「音频已就绪」的启动路径，音频准备运行绕过了它）。预检查运行以
 		// 取消收尾，页面提示复用现有成果；旧成果与妙记身份原样保留。
-		var completed models.EpisodeProcessingRun
-		completedErr := tx.
-			Joins("JOIN episode_artifact_sets ON episode_artifact_sets.run_id = episode_processing_runs.id").
-			Where(
-				"episode_processing_runs.episode_id = ? AND processing_key = ? AND status = ?",
-				episodeID,
-				processingKey(episodeID, input.AudioDigest, input.PipelineVersion),
-				models.ProcessingRunStatusCompleted,
-			).
-			Order("finished_at DESC, episode_processing_runs.id DESC").
-			First(&completed).Error
+		_, completedErr := s.reusableRun(tx, episodeID, input)
 		if completedErr == nil {
 			update := tx.Model(&models.EpisodeProcessingRun{}).
 				Where("id = ? AND status = ?", run.ID, models.ProcessingRunStatusQueued).
@@ -481,17 +484,7 @@ func (s *Service) startResolvedEpisodeProcessing(
 		}
 
 		if !request.Force {
-			var completed models.EpisodeProcessingRun
-			completedErr := tx.
-				Joins("JOIN episode_artifact_sets ON episode_artifact_sets.run_id = episode_processing_runs.id").
-				Where(
-					"episode_processing_runs.episode_id = ? AND processing_key = ? AND status = ?",
-					request.EpisodeID,
-					key,
-					models.ProcessingRunStatusCompleted,
-				).
-				Order("finished_at DESC, episode_processing_runs.id DESC").
-				First(&completed).Error
+			completed, completedErr := s.reusableRun(tx, request.EpisodeID, input)
 			switch {
 			case completedErr == nil:
 				result = StartResult{Run: completed, ReusedSuccessful: true}
@@ -817,6 +810,12 @@ func (s *Service) GetArtifactContent(
 			durationSeconds := matchingAudio.DurationSeconds
 			content.AudioDurationSeconds = &durationSeconds
 		}
+		if !hasAudio && artifact.IsCurrent && s.audioPreparer != nil {
+			if _, err := monoLink(s.db.WithContext(ctx), artifact.EpisodeID, artifact.AudioSHA256); err == nil {
+				content.AudioRecovery = s.sourceDownloadStatus(ctx, artifact)
+				return content, nil
+			}
+		}
 		if s.audioRecovery != nil {
 			recovery, recoveryErr := s.audioRecovery.Summary(ctx, artifact)
 			if recoveryErr != nil {
@@ -897,11 +896,7 @@ func (s *Service) GetArtifactAudio(
 	if s.audioPreparer == nil {
 		return ReadyAudio{}, ErrArtifactAudioUnavailable
 	}
-	audio, err := s.audioPreparer.ResolveReadyAudioByDigest(
-		ctx,
-		artifact.EpisodeID,
-		artifact.AudioSHA256,
-	)
+	audio, err := s.artifactRecording(ctx, artifact)
 	if err != nil {
 		var audioErr *AudioStoreError
 		if errors.As(err, &audioErr) &&
@@ -955,11 +950,7 @@ func (s *Service) matchingManagedAudio(
 		!sha256Pattern.MatchString(artifact.AudioSHA256) {
 		return ReadyAudio{}, false
 	}
-	audio, err := s.audioPreparer.ResolveReadyAudioByDigest(
-		ctx,
-		artifact.EpisodeID,
-		artifact.AudioSHA256,
-	)
+	audio, err := s.artifactRecording(ctx, artifact)
 	if err != nil || !isBrowserPlayableMediaType(audio.MediaType) {
 		return ReadyAudio{}, false
 	}

@@ -46,6 +46,25 @@ describe("InboxPageClient", () => {
     );
   });
 
+  it("only downloads a missing compressed recording on request and never offers Drive recovery", async () => {
+    const artifact = mockNativeMinutesProcessing();
+    const original = apiMocks.getArtifactContent.getMockImplementation()!;
+    apiMocks.getArtifactContent.mockImplementation(async (id: number, kind: string) => {
+      const content = await original(id, kind);
+      if (kind !== "transcript" || apiMocks.downloadAudio.mock.calls.length) return content;
+      return {...content, media_available: false, audio_recovery: {
+        recoverable: false, error_code: "compressed_audio_unavailable", error_message: "可从节目源重新下载。",
+      }};
+    });
+    const dialog = await openNativeTranscript();
+    expect(apiMocks.downloadAudio).not.toHaveBeenCalled();
+    expect(within(dialog).queryByRole("button", {name: "恢复音频"})).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", {name: "从节目源重新下载"}));
+    await waitFor(() => expect(apiMocks.downloadAudio).toHaveBeenCalledWith(artifact.id));
+    expect(await within(dialog).findByRole("button", {name: "播放音频"})).toBeVisible();
+    expect(apiMocks.recoverAudio).not.toHaveBeenCalled();
+  });
+
   it("synchronizes managed audio with the structured transcript", async () => {
     mockNativeMinutesProcessing();
     const dialog = await openNativeTranscript();

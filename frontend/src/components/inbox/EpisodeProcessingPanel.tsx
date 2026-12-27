@@ -185,6 +185,9 @@ function audioRecoveryState(
 }
 
 function audioRecoveryLabel(recovery: AudioRecoverySummary) {
+  if (recovery.error_code === "compressed_audio_unavailable" || recovery.error_code === "source_audio_mismatch") {
+    return recovery.status ? "正在下载音频" : "本机音频不可用";
+  }
   if (!recovery.recoverable) return "音频暂不可恢复";
   switch (recovery.status) {
     case "queued":
@@ -584,11 +587,16 @@ function EpisodeProcessingPanel({
     announcedArtifactState.current = "";
   }, [currentArtifact?.id]);
 
-  const requestAudioRecovery = useCallback(async () => {
+  const requestAudioRecovery = useCallback(async (download = false) => {
     if (isRecoveringAudio || !currentArtifact) return;
     setIsRecoveringAudio(true);
     setError(null);
     try {
+      if (download) {
+        await processingApi.downloadAudio(currentArtifact.id);
+        await readArtifact(currentArtifact.id, "transcript");
+        return;
+      }
       const result = await processingApi.recoverAudio(currentArtifact.id);
       setArtifactContents((current) => {
         const transcript = current.transcript;
@@ -1349,6 +1357,12 @@ function EpisodeProcessingPanel({
                       </small>
                     )}
                 </div>
+                {transcriptRecovery.error_code === "compressed_audio_unavailable" && !audioRecoveryInFlight && (
+                  <button type="button" className={styles.secondaryCommand}
+                    disabled={isRecoveringAudio} onClick={() => void requestAudioRecovery(true)}>
+                    从节目源重新下载
+                  </button>
+                )}
                 {transcriptRecovery.recoverable &&
                   transcriptRecovery.status !== "completed" &&
                   (transcriptRecovery.status !== "failed" ||

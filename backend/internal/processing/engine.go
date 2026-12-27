@@ -208,6 +208,15 @@ func (e *Engine) Advance(
 				)
 			}
 		case errors.Is(err, gorm.ErrRecordNotFound):
+			// Only a fresh upload may change the audio identity. Checkpoint
+			// resumes and later polling must keep the file already submitted.
+			if err = e.service.prepareUploadAudio(runCtx, &run); err != nil {
+				return e.handleStepError(runCtx, runID, err, nil, "")
+			}
+			if models.IsProcessingRunTerminal(run.Status) {
+				return run, nil
+			}
+			request.AudioDigest = run.AudioDigest
 			progress, err = e.transcriber.Begin(runCtx, request)
 		default:
 			return run, err
@@ -549,6 +558,11 @@ func (e *Engine) Advance(
 		if err != nil || !recorded {
 			return run, err
 		}
+	}
+	// The artifact transaction is durable. A later delivery error must
+	// neither roll it back nor cause a second upload.
+	if run.AudioDigest == artifact.AudioSHA256 {
+		e.service.releasePublishedSource(context.WithoutCancel(runCtx), run)
 	}
 	e.syncLibraryIndex(
 		context.WithoutCancel(runCtx),

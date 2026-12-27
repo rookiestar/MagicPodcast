@@ -117,6 +117,13 @@ export const processingApi = {
     return handleResponse(response);
   },
 
+  downloadAudio: async (artifactSetId: number) => {
+    const response = await api.post<ApiResponse<{queued: boolean}>>(
+      `/api/v1/artifact-sets/${artifactSetId}/audio/download`,
+    );
+    return handleResponse(response);
+  },
+
   recoverAudio: async (
     artifactSetId: number,
   ): Promise<AudioRecoveryEnqueueResult> => {
