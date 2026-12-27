@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,6 +105,7 @@ func TestHistoryBatchSelectedOnly(t *testing.T) {
 
 func TestHistoryBatchStopAndRestart(t *testing.T) {
 	f, s := monoFixture(t)
+	s.history.allowSecond = func(string) bool { return false }
 	first := s.PlaybackPreview(context.Background(), f.artifact.ID).Selection()
 	second, path := historyEpisode(t, f, "pending")
 	selected := []HistorySelection{first, second}
@@ -159,6 +161,7 @@ func TestHistoryBatchStopAndRestart(t *testing.T) {
 
 func TestHistoryBatchPausesForDiskSpace(t *testing.T) {
 	f, s := monoFixture(t)
+	s.history.allowSecond = func(string) bool { return false }
 	ctx := context.Background()
 	first := s.PlaybackPreview(ctx, f.artifact.ID).Selection()
 	second, untouched := historyEpisode(t, f, "pending")
@@ -226,5 +229,91 @@ func TestHistoryBatchCleanupRestart(t *testing.T) {
 			require.Equal(t, historyDone, recovered.Items[0].Status)
 			require.Equal(t, done.Saved, recovered.Items[0].Saved)
 		})
+	}
+}
+
+func TestHistoryBatchParallelStop(t *testing.T) {
+	f, s := monoFixture(t)
+	ctx := context.Background()
+	first := s.PlaybackPreview(ctx, f.artifact.ID).Selection()
+	second, _ := historyEpisode(t, f, "second")
+	third, _ := historyEpisode(t, f, "third")
+	fourth, _ := historyEpisode(t, f, "fourth")
+	fifth, untouched := historyEpisode(t, f, "fifth")
+	tool, err := exec.LookPath("ffmpeg")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	// Gate each encoder independently to force out-of-order completion.
+	gate := filepath.Join(dir, "release")
+	script := `#!/bin/sh
+for arg do
+ case "$arg" in
+ */.encoding-*.m4a)
+    episode=$(basename "$(dirname "$arg")")
+    touch "` + dir + `/started-$episode"
+    n=0
+    while [ ! -f "` + gate + `-$episode" ] && [ "$n" -lt 200 ]; do
+      sleep 0.05
+      n=$((n+1))
+    done;;
+ esac
+done
+exec "` + tool + `" "$@"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte(script), 0700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var enough atomic.Bool
+	enough.Store(true)
+	s.history.allowSecond = func(string) bool { return enough.Load() }
+	_, err = s.StartHistoryBatch(ctx, []HistorySelection{first, second, third, fourth, fifth})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		files, _ := filepath.Glob(filepath.Join(dir, "started-*"))
+		return len(files) >= 2
+	}, 5*time.Second, 10*time.Millisecond)
+	release := func(episode uint) {
+		require.NoError(t, os.WriteFile(fmt.Sprintf("%s-%d", gate, episode), nil, 0600))
+	}
+	enough.Store(false)
+	release(s.PlaybackPreview(ctx, second.ID).EpisodeID)
+	// While the first encoder is still running, a drop below 2 GiB
+	// prevents the scheduler from filling the vacant slot.
+	require.Eventually(t, func() bool {
+		r, err := s.HistoryBatch()
+		return err == nil && r.Items[1].Status == historyDone
+	}, 5*time.Second, 10*time.Millisecond)
+	low, err := s.HistoryBatch()
+	require.NoError(t, err)
+	require.Equal(t, historyRunning, low.Items[0].Status)
+	require.Equal(t, historyPending, low.Items[2].Status)
+	enough.Store(true)
+	release(f.asset.EpisodeID)
+	require.Eventually(t, func() bool {
+		files, _ := filepath.Glob(filepath.Join(dir, "started-*"))
+		return len(files) == 4
+	}, 5*time.Second, 10*time.Millisecond)
+	stopping, err := s.StopHistoryBatch()
+	require.NoError(t, err)
+	require.True(t, stopping.Stopping)
+	require.Equal(t, historyRunning, stopping.Items[2].Status)
+	require.Equal(t, historyRunning, stopping.Items[3].Status)
+	release(s.PlaybackPreview(ctx, third.ID).EpisodeID)
+	release(s.PlaybackPreview(ctx, fourth.ID).EpisodeID)
+	done := waitHistoryBatch(t, s)
+	require.Equal(t, historyDone, done.Items[0].Status, "%+v", done.Items[0])
+	require.Equal(t, historyDone, done.Items[1].Status, "%+v", done.Items[1])
+	require.Equal(t, historyDone, done.Items[2].Status)
+	require.Equal(t, historyDone, done.Items[3].Status)
+	require.Equal(t, historyPending, done.Items[4].Status)
+	require.FileExists(t, untouched)
+	require.NoError(t, saveHistoryReport(f.audio.root, stopping))
+	fresh := NewService(f.db, WithAudioPreparer(f.audio))
+	recovered, err := fresh.HistoryBatch()
+	require.NoError(t, err)
+	require.False(t, recovered.Running)
+	for i := range 4 {
+		require.Equal(t, historyDone, recovered.Items[i].Status)
+		require.Positive(t, recovered.Items[i].Saved)
+		require.Equal(t, done.Items[i].Saved, recovered.Items[i].Saved)
 	}
 }

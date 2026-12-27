@@ -41,11 +41,12 @@ type HistoryReport struct {
 	Message  string             `json:"message,omitempty"`
 }
 
-// Both administration listeners share one worker. Only the latest report
+// Both administration listeners share one batch. Only the latest report
 // persists. It is never consumed as a queue after a restart.
 type historyBatch struct {
-	mu     sync.Mutex
-	report HistoryReport
+	mu          sync.Mutex
+	report      HistoryReport
+	allowSecond func(string) bool
 }
 
 var (
@@ -126,7 +127,6 @@ func (s *Service) StopHistoryBatch() (HistoryReport, error) {
 	defer b.mu.Unlock()
 	if b.report.Running {
 		b.report.Stopping = true
-		b.report.Message = "当前单集完成后停止"
 	}
 	return s.historyReportLocked()
 }
@@ -216,44 +216,84 @@ func (s *Service) StartHistoryBatch(ctx context.Context, selection []HistorySele
 	return b.snapshot(), nil
 }
 
+const historyParallelThreshold = 2 << 30
+
+func historyParallelFits(root string) bool {
+	var stat syscall.Statfs_t
+	return syscall.Statfs(root, &stat) == nil && uint64(stat.Bavail)*uint64(stat.Bsize) >= historyParallelThreshold
+}
+
 func (s *Service) runHistoryBatch(lock *os.File) {
 	b := &s.history
+	report := &b.report
+	root := lock.Name()
+	fits := b.allowSecond
+	if fits == nil {
+		fits = historyParallelFits
+	}
+	// Only the scheduler admits work. A completion may arrive during preview,
+	// so check for a stop or space failure again before committing the next item.
+	available := sync.NewCond(&b.mu)
+	active := 0
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	defer lock.Close()
-	report := &b.report
 	for i := range report.Items {
+		for !report.Stopping && (active == 2 || (active == 1 && !fits(root))) {
+			available.Wait()
+		}
 		if report.Stopping {
-			report.Message = "已停止，未处理项需重新确认"
 			break
 		}
 		item := &report.Items[i]
 		selection := item.Selection()
 		b.mu.Unlock()
-		// Capture the original's verified size, including cleanup-only retries,
-		// before any irreversible operation. Never trust bytes sent by the browser.
-		preview, asset := s.compressionInput(context.Background(), item.ID)
+		preview, asset := s.compressionInput(context.Background(), selection.ID)
 		b.mu.Lock()
+		for !report.Stopping && active == 1 && !fits(root) {
+			available.Wait()
+		}
 		if report.Stopping {
-			report.Message = "已停止，未处理项需重新确认"
 			break
 		}
 		item.Bytes, item.Cleanup = preview.Bytes, preview.Cleanup
 		item.Status = historyRunning
-		if err := saveHistoryReport(lock.Name(), *report); err != nil {
+		if err := saveHistoryReport(root, *report); err != nil {
 			item.Status = historyPending
+			report.Stopping = true
 			report.Message = err.Error()
 			break
 		}
-		b.mu.Unlock()
-		result := s.applyHistory(context.Background(), selection, preview, asset)
-		b.mu.Lock()
-		if report.record(i, result) {
-			break
+		active++
+		go func() {
+			result := s.applyHistory(context.Background(), selection, preview, asset)
+			b.mu.Lock()
+			if report.record(i, result) {
+				report.Stopping = true
+			}
+			// Persist out-of-order completions even while a longer episode is active.
+			if err := saveHistoryReport(root, *report); err != nil {
+				report.Stopping = true
+				report.Message = err.Error()
+			}
+			active--
+			available.Signal()
+			b.mu.Unlock()
+		}()
+	}
+	for active > 0 {
+		available.Wait()
+	}
+	if report.Stopping && report.Message == "" {
+		for _, item := range report.Items {
+			if item.Status == historyPending {
+				report.Message = "已停止，未处理项需重新确认"
+				break
+			}
 		}
 	}
 	report.Running, report.Stopping = false, false
-	if err := saveHistoryReport(lock.Name(), *report); err != nil {
+	if err := saveHistoryReport(root, *report); err != nil {
 		report.Message = err.Error()
 	}
 }
@@ -275,9 +315,6 @@ func (report *HistoryReport) record(index int, result CompressionItem) bool {
 	if result.outOfSpace {
 		report.Message = "临时空间不足，已暂停后续处理"
 		return true
-	}
-	if report.Stopping && index == len(report.Items)-1 {
-		report.Message = ""
 	}
 	return false
 }
