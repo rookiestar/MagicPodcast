@@ -29,18 +29,18 @@ function BatchReport({ batch, onStop, busy }: { batch: Batch; onStop: () => void
   if (!batch.items?.length) return null;
   const count = (status: Result["status"]) => batch.items.filter(row => row.status === status).length;
   const saved = batch.items.reduce((sum, row) => sum + (row.saved || 0), 0);
-  const current = batch.items.find(item => item.status === "running");
+  const current = batch.items.filter(item => item.status === "running");
   const labels = {done: "已压缩", pending: "未处理", running: "压缩中", failed: "失败", skipped: "跳过"};
   return (
     <section className={styles.report}>
       <div className={styles.bar}>
         <h2 className="type-card-title">{batch.running ? "正在压缩" : "上次处理"} · 实际节省 {size(saved)}</h2>
         {batch.running && <button className="editorial-btn" disabled={busy || batch.stopping} onClick={onStop}>
-          {batch.stopping ? "当前单集完成后停止" : "停止后续处理"}
+          {batch.stopping ? "正在压缩的音频完成后停止" : "停止后续处理"}
         </button>}
       </div>
       <p role="status">成功 {count("done")} · 跳过 {count("skipped")} · 失败 {count("failed")} · 未处理 {count("pending")}</p>
-      {current && <p>{current.title}</p>}
+      {current.map(item => <p key={item.id}>{item.title}</p>)}
       {batch.message && <p>{batch.message}</p>}
       <details>
         <summary>查看 {batch.items.length} 集明细</summary>
