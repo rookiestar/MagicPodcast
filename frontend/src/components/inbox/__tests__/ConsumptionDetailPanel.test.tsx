@@ -553,7 +553,7 @@ describe("ConsumptionDetailPanel", () => {
     fireEvent.click(screen.getByRole("tab", { name: "笔记" }));
 
     expect(
-      await screen.findByRole("region", { name: "单集笔记与标签" }),
+      await screen.findByRole("region", { name: "单集笔记与标签", busy: false }),
     ).toBeVisible();
     expect(screen.queryByText("备注与标签")).not.toBeInTheDocument();
     expect(
