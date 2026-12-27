@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import BackfillPanel from "../BackfillPanel";
 import {
   backfillApi,
@@ -45,10 +45,14 @@ const sampleEntries: BackfillPreviewEntry[] = [
   entry({ id: 8, title: "_DELTA 展开开讲", feed_url_valid: false }),
 ];
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   previewMock.mockResolvedValue(sampleEntries);
-  Object.defineProperty(window, "confirm", { configurable: true, writable: true, value: vi.fn(() => true) });
+  vi.stubGlobal("confirm", vi.fn(() => true));
 });
 
 async function renderPanel() {

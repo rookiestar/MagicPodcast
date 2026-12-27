@@ -201,6 +201,7 @@ describe("DiscoveryPageClient", () => {
     apiPutMock.mockReset();
     apiDeleteMock.mockReset();
     apiPostMock.mockReset();
+    revalidateConsumptionSummaryMock.mockReset();
     window.sessionStorage.clear();
   });
 

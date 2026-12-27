@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SearchSidebar from "../SearchSidebar";
 import { useSearchSidebar } from "@/hooks/useSearchSidebar";
 
@@ -76,6 +76,10 @@ function mockSearchSidebarState(overrides = {}) {
 }
 
 describe("SearchSidebar", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     window.history.replaceState({}, "", "/search");

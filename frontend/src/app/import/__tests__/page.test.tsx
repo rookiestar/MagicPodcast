@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ImportPageClient from "../ImportPageClient";
 import { syncApi } from "@/lib/api";
 import { importTasksApi, type ImportPreview } from "@/lib/api/importTasks";
@@ -84,32 +84,24 @@ function installLocalStorageMock() {
     }),
   };
 
-  Object.defineProperty(globalThis, "localStorage", {
-    value: localStorageMock,
-    configurable: true,
-  });
-  Object.defineProperty(window, "localStorage", {
-    value: localStorageMock,
-    configurable: true,
-  });
+  vi.stubGlobal("localStorage", localStorageMock);
 }
 
 describe("ImportPage（导入订阅分区）", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     window.history.replaceState({}, "", "/import");
-    Object.defineProperty(window, "confirm", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(() => true),
-    });
-    Object.defineProperty(window, "prompt", {
-      configurable: true,
-      writable: true,
-      value: vi.fn((message: string) =>
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    vi.stubGlobal(
+      "prompt",
+      vi.fn((message: string) =>
         message.includes("IMPORT OPML") ? "IMPORT OPML" : "SYNC ALL",
       ),
-    });
+    );
     installLocalStorageMock();
     localStorage.clear();
     fetchLatestImportTask.mockResolvedValue({

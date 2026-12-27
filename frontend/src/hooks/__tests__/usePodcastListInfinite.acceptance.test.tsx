@@ -577,6 +577,8 @@ describe("播客无限滚动加载性能验收 (#65)", () => {
   });
 
   it("自动重试与首请求共用 15 秒总等待上限", async () => {
+    // 精确验证超时前 1 毫秒的状态，避免运行器调度时间推进虚拟时钟。
+    vi.setTimerTickMode("manual");
     const fetchMock = vi.fn(
       (_url: string | URL, init?: { signal?: AbortSignal }) => {
         if (fetchMock.mock.calls.length === 1) {
@@ -612,7 +614,7 @@ describe("播客无限滚动加载性能验收 (#65)", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1);
     });
-    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.isError).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(result.current.error).toMatchObject({
       message: "播客列表请求超时，请重试",

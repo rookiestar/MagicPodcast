@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SyncBatchTaskPanel from "../SyncBatchTaskPanel";
 import { syncBatchApi, type SyncBatchTask } from "@/lib/api/syncBatch";
 
@@ -36,9 +36,13 @@ function task(overrides: Partial<SyncBatchTask> & { id: number }): SyncBatchTask
   };
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.defineProperty(window, "confirm", { configurable: true, writable: true, value: vi.fn(() => true) });
+  vi.stubGlobal("confirm", vi.fn(() => true));
 });
 
 describe("SyncBatchTaskPanel（最近同步任务）", () => {

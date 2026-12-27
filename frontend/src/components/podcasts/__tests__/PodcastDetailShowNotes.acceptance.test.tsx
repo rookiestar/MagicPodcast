@@ -6,7 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Episode, Podcast } from "@/types";
 import type { EpisodeShowNotesPayload } from "@/types/showNotes";
 import PodcastDetailContent from "../PodcastDetailContent";
@@ -97,9 +97,9 @@ const baseProps = {
 };
 
 function setDesktopViewport(desktop: boolean) {
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    value: vi.fn((query: string) => ({
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
       matches: desktop && query === "(min-width: 768px)",
       media: query,
       onchange: null,
@@ -109,7 +109,7 @@ function setDesktopViewport(desktop: boolean) {
       removeEventListener: vi.fn(),
       dispatchEvent: vi.fn(),
     })),
-  });
+  );
 }
 
 function cardFor(title: string) {
@@ -124,7 +124,7 @@ function expandButton(title: string) {
 
 describe("podcast detail Show Notes user flow", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    apiMocks.getShowNotes.mockReset();
     setDesktopViewport(true);
     apiMocks.getShowNotes.mockImplementation((episodeId: number) =>
       Promise.resolve({
@@ -135,6 +135,10 @@ describe("podcast detail Show Notes user flow", () => {
         },
       }),
     );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it("starts from the real title region and summaries without prefetching", () => {
@@ -221,7 +225,7 @@ describe("podcast detail Show Notes user flow", () => {
     const reader = await screen.findByRole("region", {
       name: "完整 Show Notes",
     });
-    expect(within(reader).getByText(/长文段落 80/)).toBeVisible();
+    expect(await within(reader).findByText(/长文段落 80/)).toBeVisible();
     expect(reader).toHaveClass("podcast-notes-dialog-content");
     expect(cardFor("单集 A")).toContainElement(reader);
   });

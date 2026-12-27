@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "1" }),
@@ -36,7 +36,7 @@ vi.mock("@/components/layout/PageLayout", () => ({
 }));
 
 // Mutable hook state so a single suite can exercise the ready + error branches.
-const state = {
+const createState = () => ({
   workflow: {
     id: 1,
     name: "编辑工作流",
@@ -47,10 +47,12 @@ const state = {
     rules_config: {},
     is_enabled: true,
     stats: { total_jobs: 1, total_episodes: 2 },
-  } as any,
+  },
   isLoading: false,
   isError: false,
-};
+});
+
+let state: ReturnType<typeof createState>;
 
 vi.mock("@/hooks/useWorkflowSWR", () => ({
   useWorkflow: () => ({
@@ -108,21 +110,11 @@ vi.mock("@/components/ui/StatusBadge", () => ({
 import WorkflowDetailPage from "../page";
 
 describe("workflow detail editorial chrome (#53)", () => {
-  it("adopts the editorial shell and toolbar with accessible content tabs", () => {
-    state.workflow = {
-      id: 1,
-      name: "编辑工作流",
-      description: "详情编辑感验收",
-      schedule: "0 8 * * *",
-      scope_type: "all_subscribed",
-      scope_config: {},
-      rules_config: {},
-      is_enabled: true,
-      stats: { total_jobs: 1, total_episodes: 2 },
-    };
-    state.isLoading = false;
-    state.isError = false;
+  beforeEach(() => {
+    state = createState();
+  });
 
+  it("adopts the editorial shell and toolbar with accessible content tabs", () => {
     const { container } = render(<WorkflowDetailPage />);
 
     expect(container.querySelector(".editorial-page-shell")).toBeTruthy();
