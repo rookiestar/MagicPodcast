@@ -77,8 +77,8 @@ function submitBalance() {
   fireEvent.submit(dialog.querySelector("form")!);
 }
 
-function futureExpiry() {
-  const d = new Date(Date.now() + 86400000);
+function expiryInput(daysFromNow: number) {
+  const d = new Date(Date.now() + daysFromNow * 86_400_000);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T23:59`;
 }
@@ -210,7 +210,7 @@ describe("更新余额弹窗（#710 T1）", () => {
     updated.snapshot = {
       ...updated.snapshot,
       Remaining: 22000000,
-      Observed: 1797671000000,
+      Observed: updated.snapshot!.Observed + 1,
     };
     const mock = fetchMock([
       getRoute(grantPayload()),
@@ -281,14 +281,14 @@ describe("更新余额弹窗（#710 T1）", () => {
     const expiry = balanceDialog().getByLabelText(/到期时间/) as HTMLInputElement;
     expect(expiry.disabled).toBe(false);
     // 过去时间 → 本地拒绝，不请求
-    fireEvent.change(expiry, { target: { value: "2020-01-01T00:00" } });
+    fireEvent.change(expiry, { target: { value: expiryInput(-2) } });
     fireEvent.change(screen.getByLabelText(/剩余额度/), {
       target: { value: "18.00" },
     });
     submitBalance();
     expect(mock.calls.filter((c) => c.url.includes("calibrate"))).toHaveLength(0);
     // 改为未来时间 → 放行
-    fireEvent.change(expiry, { target: { value: futureExpiry() } });
+    fireEvent.change(expiry, { target: { value: expiryInput(1) } });
     submitBalance();
     await waitFor(() => {
       expect(mock.calls.filter((c) => c.url.includes("calibrate"))).toHaveLength(1);
@@ -318,7 +318,7 @@ describe("更新余额弹窗（#710 T1）", () => {
     fireEvent.change(screen.getByLabelText(/剩余额度/), {
       target: { value: "29.00" },
     });
-    fireEvent.change(expiry, { target: { value: futureExpiry() } });
+    fireEvent.change(expiry, { target: { value: expiryInput(1) } });
     submitBalance();
     await waitFor(() => {
       expect(screen.getByText("$24.50")).toBeTruthy();
