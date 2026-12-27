@@ -443,10 +443,23 @@ func (h *ProcessingHandler) GetArtifactAudio(c *gin.Context) {
 	defer file.Close()
 
 	c.Header("Cache-Control", "private, no-store")
+	c.Header("ETag", audio.MediaETag(artifactSetID))
 	c.Header("Content-Type", audio.MediaType)
 	c.Header("Cross-Origin-Resource-Policy", "same-origin")
 	c.Header("X-Content-Type-Options", "nosniff")
 	http.ServeContent(c.Writer, c.Request, "", time.Time{}, file)
+}
+
+func (h *ProcessingHandler) DownloadArtifactAudio(c *gin.Context) {
+	id, ok := ParseUintParam(c, "id")
+	if !ok {
+		return
+	}
+	if err := h.service.RequestSourceDownload(c.Request.Context(), id); err != nil {
+		c.JSON(http.StatusConflict, gin.H{"success": false, "error": gin.H{"code": "SOURCE_DOWNLOAD_UNAVAILABLE", "message": "暂时无法重新下载，请确认节目源可用且单集没有正在进行的转写。"}})
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"success": true, "data": gin.H{"queued": true}})
 }
 
 func (h *ProcessingHandler) RecoverArtifactAudio(c *gin.Context) {
@@ -526,6 +539,9 @@ func openVerifiedManagedAudio(audio processing.ReadyAudio) (*os.File, error) {
 		pathInfo.Size() != audio.SizeBytes ||
 		!os.SameFile(fileInfo, pathInfo) {
 		return nil, errors.New("managed audio changed before it could be opened")
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return nil, err
 	}
 	valid = true
 	return file, nil

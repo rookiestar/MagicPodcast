@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"magicpodcast/internal/airouting"
+	"magicpodcast/internal/processing"
 	"net/http"
 	"os"
 	"regexp"
@@ -89,6 +90,14 @@ func LocalPortHandler(port int) gin.HandlerFunc {
 // 调用方必须把它绑定在 127.0.0.1 上（main 侧硬校验）；该入口不进入
 // 任何隧道或反向代理配置，远程链路永远走带口令的注册路由。
 func RegisterGrantAdminLocal(db *gorm.DB, live ...*airouting.Live) http.Handler {
+	return localAdminRoutes(db, nil, live...)
+}
+
+func LocalAdminWithPlayback(db *gorm.DB, live *airouting.Live, service *processing.Service) http.Handler {
+	return localAdminRoutes(db, service, live)
+}
+
+func localAdminRoutes(db *gorm.DB, service *processing.Service, live ...*airouting.Live) http.Handler {
 	org := os.Getenv("MAGICPODCAST_GRANT_ORG")
 	project := os.Getenv("MAGICPODCAST_GRANT_PROJECT")
 	a := &grantAdmin{ledger: aibudget.Ledger{DB: db, Org: org, Project: project}, secret: os.Getenv("MAGICPODCAST_GRANT_ADMIN_TOKEN"), local: true}
@@ -99,6 +108,7 @@ func RegisterGrantAdminLocal(db *gorm.DB, live ...*airouting.Live) http.Handler 
 	g.Use(gin.Recovery())
 	g.Use(a.localAccessGuard)
 	a.register(g.Group("/api/v1"))
+	RegisterPlaybackAdmin(g.Group("/api/v1"), service, true)
 	return g
 }
 
@@ -164,26 +174,33 @@ func (a *grantAdmin) register(g *gin.RouterGroup) {
 	g.POST("/admin/grant/stop", a.handle)
 	g.POST("/admin/grant/subscription/:entry", a.handle)
 }
+
+func adminSecretConfigured(secret string) bool {
+	return len(secret) >= 24 && !strings.HasPrefix(secret, "sk-")
+}
+
+func adminTokenMatches(c *gin.Context, secret string) bool {
+	token := sha256.Sum256([]byte(c.GetHeader("X-MagicPodcast-Admin")))
+	expected := sha256.Sum256([]byte(secret))
+	return subtle.ConstantTimeCompare(token[:], expected[:]) == 1
+}
+
 func (a *grantAdmin) handle(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	fail := func(status int, code string) { c.JSON(status, gin.H{"error": code}) }
 	entry := c.Param("entry")
 	stop := strings.HasSuffix(c.FullPath(), "/grant/stop") || entry != ""
 	unconfigured := a.ledger.DB == nil || !strings.HasPrefix(a.ledger.Org, "org-") || !strings.HasPrefix(a.ledger.Project, "proj_")
-	if !a.local && (len(a.secret) < 24 || strings.HasPrefix(a.secret, "sk-")) {
+	if !a.local && !adminSecretConfigured(a.secret) {
 		unconfigured = true
 	}
 	if unconfigured {
 		fail(503, "unconfigured")
 		return
 	}
-	if !a.local {
-		token := sha256.Sum256([]byte(c.GetHeader("X-MagicPodcast-Admin")))
-		expected := sha256.Sum256([]byte(a.secret))
-		if subtle.ConstantTimeCompare(token[:], expected[:]) != 1 {
-			fail(403, "forbidden")
-			return
-		}
+	if !a.local && !adminTokenMatches(c, a.secret) {
+		fail(403, "forbidden")
+		return
 	}
 	ctx := c.Request.Context()
 	if c.Request.Method == "POST" {

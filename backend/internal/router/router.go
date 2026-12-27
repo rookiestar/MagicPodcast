@@ -300,6 +300,7 @@ func SetupRouter(options ...Option) *gin.Engine {
 		v1.GET("/artifact-sets/:id/media/:mediaId", processingHandler.GetArtifactMedia)
 		v1.GET("/artifact-sets/:id/:kind", processingHandler.GetArtifactContent)
 		v1.GET("/episodes/:id/artifact-sets/:artifactID", processingHandler.GetEpisodeArtifact)
+		v1.POST("/artifact-sets/:id/audio/download", processingHandler.DownloadArtifactAudio)
 		v1.POST("/artifact-sets/:id/audio/recovery", processingHandler.RecoverArtifactAudio)
 		v1.HEAD("/artifact-sets/:id/audio", processingHandler.GetArtifactAudio)
 
@@ -455,6 +456,7 @@ func SetupRouter(options ...Option) *gin.Engine {
 		// 创建workflow执行器
 		db := database.GetDB()
 		handlers.RegisterGrantAdmin(v1, db, dependencies.trial)
+		handlers.RegisterPlaybackAdmin(v1, processingService, false)
 		v1.GET("/admin/grant/local-port", handlers.LocalPortHandler(dependencies.localAdminPort))
 		syncService, err := syncsvc.NewService(db, workflowPodcastIndexPath(cfg))
 		if err != nil {

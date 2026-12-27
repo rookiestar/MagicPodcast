@@ -39,6 +39,10 @@ func (s *DiskAudioStore) PlanAudioParts(ctx context.Context, path string) ([]aud
 	}
 	parts, ms, err := inspectAudio(ctx, path)
 	if err != nil {
+		if isMonoPath(path) && isDecodeFailureClass(err) {
+			// A compressed asset must never enter automatic download recovery.
+			return nil, s.rejectCompressedAudio(ctx, relative, "压缩音频无法解码，请从节目源重新下载。")
+		}
 		// #669：坏缓存自动重取——解码失败的托管文件退出本次复用（保留内容
 		// 校验值供「同内容停止」判定），允许既有 reconcile 重新下载并验证
 		// 替代文件；关闭开关即保持旧行为（缓存原样保留）。
@@ -94,6 +98,9 @@ func (s *DiskAudioStore) enforceMeasuredDuration(ctx context.Context, relativePa
 		logger.Warnf("audio duration suspicious (log-only) episode=%d measured=%d declared=%d",
 			asset.EpisodeID, measuredSeconds, declared)
 		return nil
+	}
+	if isMonoPath(relativePath) {
+		return NewAdapterError(AudioDurationUnresolvedCode, message+" 请核对节目源。", false)
 	}
 	// block 模式：两次均可疑即终止；首次可疑退出缓存并复核一次。
 	if asset.DurationFlaggedAt != nil {
@@ -205,6 +212,9 @@ func runMedia(ctx context.Context, tool string, args ...string) (string, error) 
 	}
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 		return "", NewAdapterError("audio_tool_unavailable", "缺少 "+tool+"，请在转写设备安装 FFmpeg 后重试。", true)
+	}
+	if mediaStorageFull(err) {
+		return "", errCompressionSpace
 	}
 	// #669：解码失败可重试（引擎在转写起步阶段会交还音频准备重取一次；
 	// 同内容再次出现即停止），预算受 attempt 上限约束。
@@ -322,6 +332,10 @@ func renderAudioPart(ctx context.Context, src, dst string, part audioPart) error
 		encoder = "libmp3lame"
 	}
 	for _, copyAudio := range []bool{true, false} {
+		// Never re-encode compressed segments as stereo.
+		if !copyAudio && isMonoPath(src) {
+			break
+		}
 		if copyAudio && !compatible {
 			continue
 		}
@@ -337,7 +351,7 @@ func renderAudioPart(ctx context.Context, src, dst string, part audioPart) error
 		}
 		_, err = runMedia(ctx, "ffmpeg", append(args, path)...)
 		if err != nil {
-			if copyAudio && ctx.Err() == nil {
+			if copyAudio && ctx.Err() == nil && !isMonoPath(src) && !errors.Is(err, errCompressionSpace) {
 				continue
 			}
 			return err

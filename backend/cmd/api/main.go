@@ -165,6 +165,7 @@ func main() {
 	if activation != "" {
 		routerOptions = append(routerOptions, router.WithBackgroundReadiness(backgroundReady.Load))
 	}
+	var processingService *processing.Service
 	if cfg.Processing.Enabled {
 		var audioStore *processing.DiskAudioStore
 		var err error
@@ -264,7 +265,7 @@ func main() {
 		if err != nil {
 			logger.Fatalf("Failed to initialize audio recovery: %v", err)
 		}
-		processingService := processing.NewService(
+		processingService = processing.NewService(
 			db,
 			processing.WithProcessingInputResolver(inputResolver),
 			processing.WithAudioPreparer(audioStore),
@@ -409,7 +410,9 @@ func main() {
 				backgroundReady.Store(true)
 				if activation != "" {
 					// 新版本握手。若接管进程在签发许可前退出，守护进程能识别未完成状态。
-					if err:=os.WriteFile(activation+".patrol-waiting",[]byte(strconv.Itoa(os.Getpid())),0600);err!=nil{return err}
+					if err := os.WriteFile(activation+".patrol-waiting", []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+						return err
+					}
 					return os.WriteFile(activation+".owner", []byte(strconv.Itoa(os.Getpid())), 0600)
 				}
 				return nil
@@ -446,7 +449,7 @@ func main() {
 	if localAdminPortNum > 0 {
 		localAdmin = &http.Server{
 			Addr:         net.JoinHostPort("127.0.0.1", strconv.Itoa(localAdminPortNum)),
-			Handler:      handlers.RegisterGrantAdminLocal(db, trialLive),
+			Handler:      handlers.LocalAdminWithPlayback(db, trialLive, processingService),
 			ReadTimeout:  time.Duration(cfg.Server.ReadTimeout) * time.Second,
 			WriteTimeout: time.Duration(cfg.Server.WriteTimeout) * time.Second,
 		}

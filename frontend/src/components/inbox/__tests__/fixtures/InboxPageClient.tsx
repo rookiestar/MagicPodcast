@@ -38,6 +38,7 @@ const apiMocks = vi.hoisted(() => ({
   startProcessing: vi.fn(),
   cancelProcessing: vi.fn(),
   retryProcessing: vi.fn(),
+  downloadAudio: vi.fn(),
   recoverAudio: vi.fn(),
   getShowNotes: vi.fn(),
   getCopilotContext: vi.fn(),
@@ -166,6 +167,7 @@ vi.mock("@/lib/api/processing", () => ({
     start: apiMocks.startProcessing,
     cancel: apiMocks.cancelProcessing,
     retry: apiMocks.retryProcessing,
+    downloadAudio: apiMocks.downloadAudio,
     recoverAudio: apiMocks.recoverAudio,
   },
   getProcessingErrorDetails: vi.fn((error: unknown) => ({

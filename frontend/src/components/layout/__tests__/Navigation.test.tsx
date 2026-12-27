@@ -113,6 +113,7 @@ describe("global navigation", () => {
       ["同步节目", "/sync"],
       ["历史补录", "/backfill"],
       ["标签管理", "/tags"],
+      ["转写音频", "/audio"],
       ["AI 用量与额度", "/admin"],
     ] as const) {
       expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", href);
@@ -130,6 +131,7 @@ describe("global navigation", () => {
     expect(isManagementPath("/import")).toBe(true);
     expect(isManagementPath("/sync")).toBe(true);
     expect(isManagementPath("/backfill")).toBe(true);
+    expect(isManagementPath("/audio")).toBe(true);
     expect(isManagementPath("/tags")).toBe(true);
     expect(isManagementPath("/admin")).toBe(true);
     expect(isManagementPath("/imported")).toBe(false);

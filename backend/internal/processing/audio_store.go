@@ -209,8 +209,8 @@ type DiskAudioStore struct {
 	autoRecovery bool
 	// durationCheckMode：#670 偏短分级处置（off/log/block）。
 	durationCheckMode string
-	client       *http.Client
-	verified     sync.Map
+	client            *http.Client
+	verified          sync.Map
 }
 
 type verifiedAudioDigest struct {
@@ -405,7 +405,7 @@ func (s *DiskAudioStore) Enqueue(
 		if _, resolveErr := s.resolveReadyAsset(ready); resolveErr == nil {
 			return AudioEnqueueResult{Asset: ready, ReusedReady: true}, nil
 		}
-		if err := s.invalidateReadyAsset(ctx, ready.ID); err != nil {
+		if err := s.invalidateReadyAsset(ctx, ready); err != nil {
 			return AudioEnqueueResult{}, err
 		}
 	}
@@ -901,7 +901,7 @@ func (s *DiskAudioStore) Prepare(
 			"extension":        extension,
 			// 内容校验值已换成当前成功内容：旧的解码失败标记不再对应，
 			// 清除以免后续重取同内容被误判为「同内容重复失败」。
-			"decode_failed_at":  nil,
+			"decode_failed_at": nil,
 			"error_code":       "",
 			"error_message":    "",
 			"claim_token":      "",
@@ -1573,15 +1573,19 @@ func (s *DiskAudioStore) verifyReadyAssetDigest(
 
 func (s *DiskAudioStore) invalidateReadyAsset(
 	ctx context.Context,
-	assetID uint,
+	asset models.EpisodeAudioAsset,
 ) error {
 	now := s.now().UTC()
+	relative := ""
+	if _, _, ok := monoOrigin(asset); ok {
+		relative = asset.RelativePath
+	}
 	update := s.db.WithContext(ctx).
 		Model(&models.EpisodeAudioAsset{}).
-		Where("id = ? AND status = ?", assetID, models.EpisodeAudioAssetStatusReady).
+		Where("id = ? AND status = ? AND sha256 = ? AND relative_path = ?", asset.ID, models.EpisodeAudioAssetStatusReady, asset.SHA256, asset.RelativePath).
 		Updates(map[string]any{
 			"status":        models.EpisodeAudioAssetStatusFailed,
-			"relative_path": "",
+			"relative_path": relative,
 			"error_code":    AudioErrorReadyFileInvalid,
 			"error_message": "managed episode audio file is unavailable",
 			"failed_at":     now,
