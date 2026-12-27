@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"magicpodcast/internal/database"
 	"magicpodcast/internal/logger"
 	"magicpodcast/scripts/migrations"
 
@@ -22,7 +23,8 @@ type searchIndexHealth struct {
 	running bool
 }
 
-const indexAuditLifetime = 30 * time.Minute
+// After an idle period, use the source until the next audit completes.
+const indexAuditLifetime = 5 * time.Minute
 
 type indexSource struct {
 	table     string
@@ -70,13 +72,25 @@ func indexStructure(db *gorm.DB, index string) error {
 			return fmt.Errorf("unexpected maintenance rule %s", name)
 		}
 	}
+	// FTS4 keeps its searchable term directory separate from row content.
+	// With no segments, only an empty or entirely tokenless library is healthy.
+	// SQLite short-circuits the size check once it sees the first segment.
+	var lost bool
+	query := "SELECT CASE WHEN EXISTS(SELECT 1 FROM " + index + "_segdir) THEN 0 " +
+		"ELSE EXISTS(SELECT 1 FROM " + index + "_docsize WHERE size <> zeroblob(length(size))) END"
+	if err := db.Raw(query).Row().Scan(&lost); err != nil {
+		return err
+	}
+	if lost {
+		return fmt.Errorf("no searchable segments for indexed documents")
+	}
 	return nil
 }
 
 func (s *SearchService) checkIndex(index string) {
 	h := s.indexes[index]
 	h.mu.Lock()
-	if h.running || time.Since(h.checked) < 5*time.Minute {
+	if h.running || time.Since(h.checked) < indexAuditLifetime {
 		h.mu.Unlock()
 		return
 	}
@@ -100,6 +114,41 @@ func (s *SearchService) checkIndex(index string) {
 		}
 		logger.Infof("search index=%s checked=%s mode=%s reason=%q", index, h.checked.UTC().Format(time.RFC3339), mode, h.reason)
 	}()
+}
+
+// FTS4 content can agree byte for byte with the source while MATCH silently
+// skips documents. SQLite's table-scoped integrity check verifies the full
+// inverted index without issuing the write-only FTS integrity-check command.
+func checkSearchPostings(db *gorm.DB, index string) error {
+	if _, ok := indexSources[index]; !ok {
+		return fmt.Errorf("unknown search index")
+	}
+	// An on-disk check can take seconds. Keep the single interactive reader
+	// available. An in-memory database is only visible on its original handle.
+	var path string
+	if err := db.Raw("SELECT file FROM pragma_database_list WHERE name='main'").Row().Scan(&path); err != nil {
+		return err
+	}
+	if path != "" {
+		reader, err := database.OpenSearchReader(path)
+		if err != nil {
+			return err
+		}
+		pool, err := reader.DB()
+		if err != nil {
+			return err
+		}
+		defer pool.Close()
+		db = reader.WithContext(db.Statement.Context)
+	}
+	var status string
+	if err := db.Raw("PRAGMA integrity_check('" + index + "')").Row().Scan(&status); err != nil {
+		return err
+	}
+	if status != "ok" {
+		return fmt.Errorf("posting integrity check failed for %s", index)
+	}
+	return nil
 }
 
 // Compare both directions in bounded ID windows. Release the connection
@@ -129,6 +178,9 @@ func auditIndex(db *gorm.DB, index string) error {
 			}
 			last = next
 		}
+	}
+	if err := checkSearchPostings(db, index); err != nil {
+		return err
 	}
 	return indexStructure(db, index)
 }
