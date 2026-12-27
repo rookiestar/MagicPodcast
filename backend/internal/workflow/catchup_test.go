@@ -248,6 +248,11 @@ func TestRecoveryPatrolOrdering(t *testing.T) {
 			res := <-done
 			require.NoError(t, res.err)
 			require.Equal(t, models.JobStatusCompleted, res.job.Status)
+			var refreshed models.Workflow
+			require.NoError(t, db.First(&refreshed, wf.ID).Error)
+			require.NotNil(t, refreshed.LastExecutionAt)
+			require.True(t, refreshed.LastExecutionAt.Equal(*res.job.EndTime))
+			require.True(t, refreshed.NextRunAt.After(now))
 			if order == "recovery-first" {
 				patrol()
 			}

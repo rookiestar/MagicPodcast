@@ -217,6 +217,12 @@ func (e *Executor) Execute(ctx context.Context, workflow *models.Workflow, trigg
 				if err := tx.First(&final, job.ID).Error; err != nil {
 					return err
 				}
+				if final.EndTime != nil && !models.IsActiveJobStatus(final.Status) {
+					finished := final.EndTime.UTC()
+					if err := tx.Model(&models.Workflow{}).Where("id=? AND (last_execution_at IS NULL OR julianday(last_execution_at)<julianday(?))", final.WorkflowID, finished).Update("last_execution_at", finished).Error; err != nil {
+						return err
+					}
+				}
 				return reconcileRecovery(tx, &final)
 			}); err != nil {
 				logger.Warnf("补跑记录待巡检复核 job=%d: %v", job.ID, err)
