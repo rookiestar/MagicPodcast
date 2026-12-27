@@ -67,6 +67,7 @@ export const episodeApi = {
     const response = await api.put<ApiResponse<void>>(
       `/api/v1/episodes/${id}/notes`,
       { notes },
+      inlineApiErrorConfig,
     );
     handleVoidResponse(response);
   },

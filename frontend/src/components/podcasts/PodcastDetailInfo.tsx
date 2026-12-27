@@ -25,6 +25,7 @@ interface PodcastDetailInfoProps {
   onReloadNotes?: () => void;
   isEditingNotes: boolean;
   isSavingNotes?: boolean;
+  notesSaveError?: string;
   isUpdatingTags?: boolean;
   onNotesChange: (notes: string) => void;
   onEditNotes: () => void;
@@ -41,6 +42,7 @@ export default function PodcastDetailInfo({
   onReloadNotes,
   isEditingNotes,
   isSavingNotes,
+  notesSaveError,
   isUpdatingTags,
   onNotesChange,
   onEditNotes,
@@ -129,6 +131,7 @@ export default function PodcastDetailInfo({
           notes={notes}
           isEditingNotes={isEditingNotes}
           isSavingNotes={isSavingNotes}
+          notesSaveError={notesSaveError}
           textareaRows={3}
           editButtonClassName="editorial-quiet-action type-label"
           saveButtonClassName="editorial-btn editorial-btn--primary"

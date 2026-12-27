@@ -306,9 +306,13 @@ describe("DiscoveryDesk", () => {
       fireEvent.change(input, { target: { value } });
       expect(input).toHaveFocus();
     }
+    input.blur();
     fireEvent.click(within(editor).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(within(editor).getByRole("button", { name: "保存" })).toBeEnabled());
     expect(input).toHaveValue("abcd 中文");
+    expect(input).toHaveFocus();
+    expect(within(editor).getByRole("alert")).toHaveTextContent("连接中断");
+    expect(within(editor).getByRole("alert")).toHaveTextContent("草稿已保留");
     fireEvent.click(within(editor).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(input).not.toBeInTheDocument());
     expect(within(editor).getByText("abcd 中文")).toBeVisible();
@@ -353,7 +357,16 @@ describe("DiscoveryDesk", () => {
     fireEvent.click(edit);
     const textarea = editor.querySelector("textarea")!;
     fireEvent.change(textarea, { target: { value: "未保存预读备注" } });
-    fireEvent.click(within(editor).getByRole("button", { name: "收起编辑" }));
+    const close = within(editor).getByRole("button", { name: "收起编辑" });
+    textarea.focus();
+    textarea.setSelectionRange(2, 4);
+    for (const control of [close, within(editor).getByRole("tab", { name: "Podcast" })]) {
+      control.focus();
+      fireEvent.click(control);
+      expect(textarea).toHaveFocus();
+      expect(textarea.selectionStart).toBe(2);
+      expect(textarea.selectionEnd).toBe(4);
+    }
     expect(textarea).toHaveValue("未保存预读备注");
     expect(editor).toBeInTheDocument();
     expect(window.location.search).toBe("?episode=11");

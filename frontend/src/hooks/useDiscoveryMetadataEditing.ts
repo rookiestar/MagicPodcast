@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import useSWR from "swr";
 import { episodeApi, podcastApi } from "@/lib/api";
-import { getErrorMessage } from "@/lib/errorMessage";
+import { getErrorMessage, getNoteSaveError } from "@/lib/errorMessage";
 import { getPodcastTagChanges } from "@/lib/podcastMetadataEditingState";
 import { cacheStrategies, swrConfig } from "@/lib/swrConfig";
 import { toast } from "@/lib/toast";
@@ -46,11 +46,16 @@ export function useDiscoveryMetadataEditing({
   const [notes, setNotes] = useState("");
   const [originalNotes, setOriginalNotes] = useState<string>();
   const isEditingNotes = originalNotes !== undefined;
-  const setIsEditingNotes = (editing: boolean) => setOriginalNotes(editing ? data?.notes : undefined);
+  const [saveError, setSaveError] = useState("");
+  const setIsEditingNotes = (editing: boolean) => {
+    setSaveError("");
+    setOriginalNotes(editing ? data?.notes : undefined);
+  };
   const [isSavingNotes, setIsSavingNotes] = useState(false);
   const [isUpdatingTags, setIsUpdatingTags] = useState(false);
 
   useEffect(() => {
+    setSaveError("");
     setOriginalNotes(undefined);
     setNotes("");
   }, [cacheKey]);
@@ -86,6 +91,7 @@ export function useDiscoveryMetadataEditing({
   const handleNotesSave = async () => {
     if (!data || isSavingNotes || isUpdatingTags) return;
 
+    setSaveError("");
     setIsSavingNotes(true);
 
     try {
@@ -99,7 +105,7 @@ export function useDiscoveryMetadataEditing({
       setIsEditingNotes(false);
     } catch (err) {
       if (target === "podcast") void mutate();
-      toast.error(`保存失败: ${getErrorMessage(err)}`);
+      setSaveError(`保存失败，草稿已保留。${getNoteSaveError(err)}`);
     } finally {
       setIsSavingNotes(false);
     }
@@ -122,6 +128,7 @@ export function useDiscoveryMetadataEditing({
     notesDirty: isEditingNotes && notes !== originalNotes,
     setIsEditingNotes,
     isSavingNotes,
+    saveError,
     isUpdatingTags,
     handleTagsChange,
     handleNotesSave,

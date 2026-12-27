@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useUnsavedNavigation } from "@/lib/navigation";
 import { podcastApi } from "@/lib/api";
-import { getErrorMessage } from "@/lib/errorMessage";
+import { getErrorMessage, getNoteSaveError } from "@/lib/errorMessage";
 import {
   getPodcastNotesAfterCancel,
   getPodcastNotesOptimisticPayload,
@@ -36,9 +36,11 @@ export function usePodcastMetadataEditing({
 }: UsePodcastMetadataEditingOptions) {
   const [notes, setNotes] = useState("");
   const [originalNotes, setOriginalNotes] = useState<string>();
+  const [notesSaveError, setNotesSaveError] = useState("");
   const isEditingNotes = originalNotes !== undefined;
   const setIsEditingNotes = (editing: boolean) => {
     if (editing && swrNotes === undefined) return;
+    setNotesSaveError("");
     setOriginalNotes(editing ? swrNotes : undefined);
   };
   const [isSavingNotes, setIsSavingNotes] = useState(false);
@@ -85,13 +87,14 @@ export function usePodcastMetadataEditing({
   const handleNotesSave = async () => {
     if (originalNotes === undefined) return;
     await runNotesSave(async () => {
+      setNotesSaveError("");
       setIsSavingNotes(true);
       try {
         await podcastApi.updateNotes(podcastId, notes, originalNotes);
         await mutateNotes(getPodcastNotesOptimisticPayload(podcastId, notes), false);
         setIsEditingNotes(false);
       } catch (err) {
-        toast.error(`保存失败，草稿已保留。${getErrorMessage(err)}`);
+        setNotesSaveError(`保存失败，草稿已保留。${getNoteSaveError(err)}`);
         void mutateNotes();
       } finally {
         setIsSavingNotes(false);
@@ -112,6 +115,7 @@ export function usePodcastMetadataEditing({
     isEditingNotes,
     setIsEditingNotes,
     isSavingNotes,
+    notesSaveError,
     isUpdatingTags,
     handleTagsChange,
     handleNotesSave,

@@ -1,5 +1,5 @@
 import { api } from "./client";
-import { handleResponse, handleVoidResponse } from "./client";
+import { handleResponse, handleVoidResponse, inlineApiErrorConfig } from "./client";
 import {
   buildPodcastBatchPath,
   buildPodcastCustomCoverPath,
@@ -96,6 +96,7 @@ async function updatePodcastNotes(
   const response = await api.put<ApiResponse<void>>(
     buildPodcastNotesPath(id),
     { notes, original_notes: originalNotes },
+    inlineApiErrorConfig,
   );
   handleVoidResponse(response);
 }

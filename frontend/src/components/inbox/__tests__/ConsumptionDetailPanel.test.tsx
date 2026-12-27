@@ -537,9 +537,11 @@ describe("ConsumptionDetailPanel", () => {
     const draft = screen.getByRole("textbox", { name: "单集备注" });
     expect(draft).toHaveFocus();
     fireEvent.change(draft, { target: { value: "未保存的新备注" } });
+    draft.blur();
     fireEvent.click(screen.getByRole("button", { name: "保存单集备注" }));
     expect(await screen.findByText("备注保存失败：暂时离线")).toBeVisible();
     expect(draft).toHaveValue("未保存的新备注");
+    expect(draft).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "取消编辑单集备注" }));
     expect(screen.getByText("旧备注")).toBeVisible();
     expect(screen.getByRole("button", { name: "编辑单集备注" })).toHaveFocus();
