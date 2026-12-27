@@ -539,15 +539,11 @@ func TestCommandTransferCleansOwnedStagingOnSuccessAndFailure(t *testing.T) {
 				require.NoError(t, file.Close())
 				require.NoError(t, os.Chmod(exported.DatabasePath, 0o400))
 			}
-			adapter := filepath.Join(t.TempDir(), "adapter")
 			recordPath := filepath.Join(t.TempDir(), "staging-path")
-			require.NoError(t, os.WriteFile(adapter, []byte(
-				"#!/bin/sh\nprintf '%s\\n' \"$4\" > \"$1\"\n"+
-					"cp \"$2\" \"$4/magicpodcast.db\"\n"+
-					"cp \"$3\" \"$4/manifest.json\"\n",
-			), 0o700))
-			adapter, err = filepath.EvalSymlinks(adapter)
-			require.NoError(t, err)
+			adapter := testScript(t, `printf '%s\n' "$4" > "$1"
+cp "$2" "$4/magicpodcast.db"
+cp "$3" "$4/manifest.json"
+`)
 			controller := Controller{
 				ProjectDir:  t.TempDir(),
 				ProfileHome: home,
@@ -1562,15 +1558,13 @@ func TestCommandTransferRequiresAbsoluteRegularExecutable(t *testing.T) {
 }
 
 func TestCommandTransferDoesNotExposeAdapterOutputAndCleansFailedStaging(t *testing.T) {
-	adapter := filepath.Join(t.TempDir(), "adapter")
 	recordPath := filepath.Join(t.TempDir(), "staging-path")
-	require.NoError(t, os.WriteFile(adapter, []byte(
-		"#!/bin/sh\nprintf '%s\\n' \"$2\" > \"$1\"\nprintf 'TOP-SECRET\\n'\nprintf 'TOP-SECRET\\n' >&2\nexit 1\n",
-	), 0o700))
-	adapter, err := filepath.EvalSymlinks(adapter)
-	require.NoError(t, err)
-
-	_, err = (CommandTransfer{Command: []string{adapter, recordPath}}).Fetch(context.Background(), "")
+	adapter := testScript(t, `printf '%s\n' "$2" > "$1"
+printf 'TOP-SECRET\n'
+printf 'TOP-SECRET\n' >&2
+exit 1
+`)
+	_, err := (CommandTransfer{Command: []string{adapter, recordPath}}).Fetch(context.Background(), "")
 	require.ErrorContains(t, err, "transfer adapter failed")
 	require.NotContains(t, err.Error(), "TOP-SECRET")
 	recorded, readErr := os.ReadFile(recordPath)

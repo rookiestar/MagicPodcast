@@ -21,11 +21,22 @@ import (
 	"magicpodcast/internal/database"
 )
 
+func testScript(t *testing.T, body string) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	// Only the copy subprocess may hold a writer for the executable.
+	source := filepath.Join(dir, "source.sh")
+	require.NoError(t, os.WriteFile(source, []byte("#!/bin/sh\n"+body), 0o600))
+	path := filepath.Join(dir, "command")
+	require.NoError(t, exec.Command("cp", source, path).Run())
+	require.NoError(t, os.Chmod(path, 0o700))
+	return path
+}
+
 func failingTestCommand(t *testing.T) []string {
 	t.Helper()
-	path, err := exec.LookPath("false")
-	require.NoError(t, err)
-	return []string{path}
+	return []string{testScript(t, "exit 1\n")}
 }
 
 func TestProfileStopHelperProcess(t *testing.T) {
