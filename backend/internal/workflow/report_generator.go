@@ -3,12 +3,14 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"magicpodcast/internal/logger"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"magicpodcast/internal/database"
 	"magicpodcast/internal/llm"
+	"magicpodcast/internal/logger"
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/utils"
 
@@ -103,6 +105,10 @@ func ConvertToLLMReportData(data []EpisodeReportData) []llm.EpisodeReportData {
 
 // GenerateForJob 为Job生成报告
 func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) (*models.Report, error) {
+	return rg.generateForJob(ctx, job, nil, "")
+}
+
+func (rg *ReportGenerator) generateForJob(ctx context.Context, job *models.Job, run *models.Workflow, terminal models.JobStatus) (*models.Report, error) {
 	reportStarted := time.Now()
 	timing := job.Timing
 	if timing != nil {
@@ -127,12 +133,23 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 		return nil, fmt.Errorf("查询Job失败: %w", err)
 	}
 	job = &freshJob
+	if terminal != "" {
+		if ctx.Err() == context.Canceled {
+			return nil, ctx.Err()
+		}
+		if job.Status != models.JobStatusFinalizing {
+			return nil, fmt.Errorf("任务 %d 已停止，跳过生成", job.ID)
+		}
+	}
 	var existing models.Report
 	found := rg.db.Where("job_id=?", job.ID).Limit(1).Find(&existing)
 	if found.Error != nil {
 		return nil, found.Error
 	}
 	if found.RowsAffected > 0 {
+		if terminal != "" {
+			return nil, fmt.Errorf("任务 %d 已生成报告，需核对交付状态", job.ID)
+		}
 		return &existing, nil
 	}
 
@@ -142,7 +159,12 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 		return nil, fmt.Errorf("获取工作流配置失败: %w", err)
 	}
 
-	timeRangeMode, timeRangeStart, timeRangeEnd, err := jobEpisodeWindow(job, &workflow, workflow.RulesConfig.TimeRange)
+	// A concurrent edit should only affect selection in the next run.
+	// Keep model and delivery settings current, even when rules are frozen.
+	if run == nil {
+		run = &workflow
+	}
+	timeRangeMode, timeRangeStart, timeRangeEnd, err := jobEpisodeWindow(job, run, run.RulesConfig.TimeRange)
 	if err != nil {
 		return nil, fmt.Errorf("计算时间范围失败: %w", err)
 	}
@@ -151,7 +173,7 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 	// SelectionAt 是选集查询时刻：生成期间新入库的候选不属于本轮，留待下一轮
 	// 按晚到规则补收（#756 §01）。
 	selectedAt := time.Now()
-	reportData, err := rg.collectMatchedEpisodes(job, &workflow, timeRangeMode, timeRangeStart, timeRangeEnd)
+	reportData, err := rg.collectMatchedEpisodes(job, run, timeRangeMode, timeRangeStart, timeRangeEnd)
 	if err != nil {
 		return nil, fmt.Errorf("收集报告数据失败: %w", err)
 	}
@@ -244,6 +266,9 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 			return prior.Error
 		}
 		if prior.RowsAffected == 1 {
+			if terminal != "" {
+				return fmt.Errorf("任务 %d 已生成报告，需核对交付状态", job.ID)
+			}
 			*report = existing
 			return nil
 		}
@@ -256,11 +281,6 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 			if err := registerReportGaps(tx, job, report); err != nil {
 				return err
 			}
-		}
-
-		// 更新Job的episodes_matched为实际匹配的单集数
-		if err := tx.Model(job).Update("episodes_matched", matchedCount).Error; err != nil {
-			return fmt.Errorf("更新Job的episodes_matched失败: %w", err)
 		}
 
 		// 正式轮次：登记跨期收录去重；手动运行不抢占正式收录。
@@ -282,6 +302,25 @@ func (rg *ReportGenerator) GenerateForJob(ctx context.Context, job *models.Job) 
 			}
 		}
 
+		// Publish the body, claims, counters and readable status together.
+		// Standalone generation leaves the caller's lifecycle unchanged.
+		update := tx.Model(&models.Job{}).Where("id=?", job.ID)
+		fields := map[string]any{"episodes_matched": matchedCount}
+		if terminal != "" {
+			if ctx.Err() == context.Canceled {
+				return ctx.Err()
+			}
+			update = update.Where("status=?", models.JobStatusFinalizing)
+			fields["status"] = terminal
+			fields["end_time"] = report.GeneratedAt
+		}
+		result := update.Updates(fields)
+		if result.Error != nil {
+			return fmt.Errorf("报告提交失败: %w", result.Error)
+		}
+		if result.RowsAffected != 1 {
+			return fmt.Errorf("任务 %d 已失效，撤销本次报告写入", job.ID)
+		}
 		return nil
 	})
 
@@ -403,7 +442,7 @@ func (rg *ReportGenerator) collectMatchedEpisodes(job *models.Job, workflow *mod
 		// 显式括号把窗口条件与晚到 ID 并成同组，外层再统一排除清单专属。
 		query = rg.db.Model(&models.Episode{}).
 			Where("episodes.collection_only = ?", false).
-			Where("("+workflowEpisodeTime+" BETWEEN julianday(?) AND julianday(?) OR episodes.id IN ?)", start, end, lateIDs)
+			Where("("+workflowEpisodeTime+" BETWEEN julianday(?) AND julianday(?) OR episodes.id IN ?)", start, end, database.IDList(lateIDs))
 	} else {
 		query = workflowEpisodesInWindow(rg.db, start, end)
 	}
@@ -450,7 +489,9 @@ func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *
 	executionMap := make(map[uint]models.JobExecution)
 	for _, exec := range executions {
 		if exec.PodcastID != nil {
-			podcastIDs = append(podcastIDs, *exec.PodcastID)
+			if _, seen := executionMap[*exec.PodcastID]; !seen {
+				podcastIDs = append(podcastIDs, *exec.PodcastID)
+			}
 			executionMap[*exec.PodcastID] = exec
 		}
 	}
@@ -464,43 +505,40 @@ func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *
 	if len(selection) > 0 {
 		rules = selection[0]
 	}
-	if rules.SinceLastUpdate() {
-		// Reuse the boundary recorded before the first attempt, even after a
-		// concurrent workflow advances the podcast's own sync cursor.
-		selectionDB := rg.db.Session(&gorm.Session{NewDB: true})
-		bounds := selectionDB.Where("1=0")
-		for _, execution := range executions {
-			if execution.PodcastID == nil {
+	// Keep each show's selection in one batch. A single OR over the entire
+	// subscription list can exceed SQLite's expression depth (1000).
+	episodesByPodcast := make(map[uint][]models.Episode)
+	for batch := range slices.Chunk(podcastIDs, 128) {
+		query := episodeQuery.Session(&gorm.Session{}).Where("episodes.podcast_id IN ?", batch)
+		if rules.SinceLastUpdate() {
+			bounds := rg.db.Session(&gorm.Session{NewDB: true}).Where("1=0")
+			for _, id := range batch {
+				from, err := deliveryStart(rg.db, job, id, nil, executionMap[id].LogInfo)
+				if err != nil {
+					return nil, err
+				}
+				if from == nil {
+					bounds = bounds.Or("episodes.podcast_id=?", id)
+				} else {
+					bounds = bounds.Or("(episodes.podcast_id=? AND "+workflowEpisodeTime+">julianday(?))", id, *from)
+				}
+			}
+			query = query.Where(bounds)
+		}
+		var episodes []models.Episode
+		err := query.Select("id,podcast_id,title,show_notes,published_date,updated_date,episode_no,duration,image_url,link").
+			Order("podcast_id, " + workflowEpisodeTime + " DESC, id DESC").Find(&episodes).Error
+		if err != nil {
+			return nil, err
+		}
+		for _, ep := range episodes {
+			if rules.MaxResults > 0 && len(episodesByPodcast[ep.PodcastID]) >= rules.MaxResults {
 				continue
 			}
-			id := *execution.PodcastID
-			from, err := deliveryStart(rg.db, job, id, nil, execution.LogInfo)
-			if err != nil {
-				return nil, err
-			}
-			if from == nil {
-				bounds = bounds.Or("episodes.podcast_id=?", id)
-			} else {
-				bounds = bounds.Or("(episodes.podcast_id=? AND "+workflowEpisodeTime+">julianday(?))", id, *from)
+			if rules.MatchesEpisode(ep.Title, ep.ShowNotes, ep.Duration) {
+				episodesByPodcast[ep.PodcastID] = append(episodesByPodcast[ep.PodcastID], ep)
 			}
 		}
-		episodeQuery = episodeQuery.Where(bounds)
-	}
-	var allEpisodes []models.Episode
-	query := episodeQuery.Where("podcast_id IN ?", podcastIDs).
-		Order("podcast_id, " + workflowEpisodeTime + " DESC, id DESC")
-
-	if err := query.Find(&allEpisodes).Error; err != nil {
-		return nil, err
-	}
-
-	// 按 podcast_id 分组
-	episodesByPodcast := make(map[uint][]models.Episode)
-	for _, ep := range allEpisodes {
-		if !rules.MatchesEpisode(ep.Title, ep.ShowNotes, ep.Duration) || (rules.MaxResults > 0 && len(episodesByPodcast[ep.PodcastID]) >= rules.MaxResults) {
-			continue
-		}
-		episodesByPodcast[ep.PodcastID] = append(episodesByPodcast[ep.PodcastID], ep)
 	}
 
 	// Stable podcast order: by newest matched episode, then podcast id.
@@ -532,7 +570,7 @@ func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *
 	if len(sortedPodcastIDs) > 0 {
 		var podcasts []models.Podcast
 		if err := rg.db.Select("id", "cover_url", "custom_cover_url").
-			Where("id IN ?", sortedPodcastIDs).
+			Where("id IN ?", database.IDList(sortedPodcastIDs)).
 			Find(&podcasts).Error; err == nil {
 			for _, podcast := range podcasts {
 				cover := podcast.CustomCoverURL

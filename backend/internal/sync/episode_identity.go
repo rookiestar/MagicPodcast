@@ -2,6 +2,7 @@ package sync
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	episodelabel "magicpodcast/internal/episode"
@@ -131,6 +132,24 @@ func matchesLegacyFallback(previous, incoming *models.Episode) bool {
 	return previous.PodcastID == incoming.PodcastID &&
 		previous.Title == incoming.Title &&
 		previous.PublishedDate.Equal(incoming.PublishedDate)
+}
+
+// Without a source GUID the title and timestamp can collide, even
+// within one show. A new signature on the same media path is a refresh;
+// a different recording needs review before taking over the existing ID.
+func conflictingFallbackAudio(previous, incoming *models.Episode) bool {
+	if previous.MediumURL == "" || incoming.MediumURL == "" || previous.MediumURL == incoming.MediumURL {
+		return false
+	}
+	left, err := url.Parse(previous.MediumURL)
+	if err != nil {
+		return true
+	}
+	right, err := url.Parse(incoming.MediumURL)
+	if err != nil {
+		return true
+	}
+	return !strings.EqualFold(left.Host, right.Host) || left.EscapedPath() != right.EscapedPath()
 }
 
 func sourceEpisodeGUID(podcastID uint, item *gofeed.Item) string {

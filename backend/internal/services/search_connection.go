@@ -27,10 +27,8 @@ func (s *SearchService) SearchContext(ctx context.Context, req SearchRequest) (*
 	var phases searchTimings
 	err := s.db.WithContext(ctx).Connection(func(db *gorm.DB) error {
 		phases.connectionWait = time.Since(started)
-		{
-			if err := registerSearchNormalization(ctx, db); err != nil {
-				return err
-			}
+		if err := registerSearchNormalization(ctx, db); err != nil {
+			return err
 		}
 
 		return db.Transaction(func(tx *gorm.DB) error {
@@ -75,6 +73,20 @@ func registerSearchNormalization(ctx context.Context, db *gorm.DB) error {
 		return err
 	}
 	if registered == 0 {
+		// The pool can replace its reader. Configure each fresh connection once,
+		// keeping SQLite's normal read path if mapping is unavailable.
+		var queryOnly int
+		if err := conn.QueryRowContext(ctx, "PRAGMA query_only").Scan(&queryOnly); err != nil {
+			return err
+		}
+		if queryOnly == 1 {
+			if _, err := conn.ExecContext(ctx, "PRAGMA main.mmap_size = 536870912"); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				logger.Warnf("search reader mapping unavailable: %v", err)
+			}
+		}
 		if err := conn.Raw(func(raw interface{}) error {
 			sqlite, ok := raw.(*sqlite3.SQLiteConn)
 			if !ok {

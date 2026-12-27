@@ -313,6 +313,39 @@ func TestExpertRejectsReversedStanceAcrossEntrypoints(t *testing.T) {
 	}
 }
 
+func TestFullSourceCannotJustifyUnqualifiedStance(t *testing.T) {
+	for _, sample := range []struct{ source, claim string }{
+		{"只有全体同意，我才支持增加预算。", "他才支持增加预算"},
+		{"如果成本减半，我就支持新工厂扩产。", "如果成本翻倍，他就支持新工厂扩产"},
+		{"小李支持减少试用期，我没有表态。", "他支持减少试用期"},
+		{"2023年我支持缩短交付时间，今天我反对。", "他现在支持缩短交付时间"},
+		{"主持人问我是否支持提前开业，我还没想好。", "他支持提前开业"},
+		{"假如预算翻倍，我才赞成建设新工厂。", "他赞成建设新工厂"},
+		{"过去我支持直接扩大招生名额，现在我反对。", "他现在支持直接扩大招生名额"},
+		{"对方主张无限增加采购额度，我只支持分期付款。", "他主张无限增加采购额度"},
+	} {
+		t.Run(sample.source, func(t *testing.T) {
+			ctx := t.Context()
+			env, ext := extractTestEnv(t)
+			env.setSpeech(2, 3, fact(4, 40_000, sample.source))
+			bindChatSpeech(env, 2, 3)
+			expert, err := env.svc.Create(ctx, CreateRequest{DisplayName: "李四", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}}})
+			require.NoError(t, err)
+			ext.outputs = append(ext.outputs, statementOutput("决策", sample.claim+"。", sample.source, []int{4}))
+			_, err = env.svc.ExtractStatements(ctx, expert.ID, 2)
+			require.ErrorIs(t, err, ErrStatementGrounding)
+			env.svc.WithChatGenerator(chatGeneratorFunc(func(context.Context, string) (string, error) { return sample.claim + " [1]。", nil }))
+			for _, scope := range []uint{0, 2} {
+				answer, refs, err := env.svc.AnswerPersona(ctx, expert.ID, sample.claim+"吗？", scope)
+				require.NoError(t, err)
+				require.NotContains(t, answer, sample.claim)
+				require.Contains(t, answer, sample.source)
+				require.Len(t, refs, 1)
+			}
+		})
+	}
+}
+
 func TestExpertDoesNotAdoptAnotherSpeakersBudgetClaim(t *testing.T) {
 	ctx := t.Context()
 	env, ext := extractTestEnv(t)

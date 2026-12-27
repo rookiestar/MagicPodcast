@@ -1,7 +1,7 @@
 "use client";
 
-import { IconSearch } from "@tabler/icons-react";
 import Link from "next/link";
+import NavSearchButton from "./NavSearchButton";
 import { isManagementPath } from "./ManagementShell";
 import { usePathname } from "next/navigation";
 import type { MouseEventHandler } from "react";
@@ -46,15 +46,11 @@ export default function MobileBottomNav({
             </Link>
           );
         })}
-        <button
-          type="button"
+        <NavSearchButton
           className="mobile-global-search"
-          aria-label="搜索"
           title="搜索"
           onClick={onSearchClick}
-        >
-          <IconSearch aria-hidden="true" stroke={1.8} />
-        </button>
+        />
         <Link
           href="/inbox"
           prefetch={false}

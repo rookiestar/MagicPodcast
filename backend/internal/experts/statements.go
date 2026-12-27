@@ -459,10 +459,11 @@ func (s *Service) publishExtraction(ctx Ctx, expertID uint, target *models.Exper
 			return fmt.Errorf("experts: clear old career: %w", err)
 		}
 		for i := range validated {
-			if withdrawnClaim(removed, validated[i]) {
+			row, visible := statementAfterWithdrawals(removed, validated[i])
+			if !visible {
 				continue
 			}
-			if err := tx.Create(&validated[i]).Error; err != nil {
+			if err := tx.Create(&row).Error; err != nil {
 				return fmt.Errorf("experts: create statement: %w", err)
 			}
 		}
@@ -515,30 +516,96 @@ func parseOrderList(raw json.RawMessage) []int {
 	return result
 }
 
-// A generated quote may gain or lose a lead-in. Keep withdrawals scoped
-// to the same speaker and appearance, without suppressing a different claim.
+// A new extraction can move both ends of a quotation. Require a long
+// verbatim overlap at opposite ends; a shared topic or prefix is insufficient.
+func sameExcerpt(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if strings.Contains(a, b) || strings.Contains(b, a) {
+		return true
+	}
+	left, right := []rune(a), []rune(b)
+	minimum := max(8, (2*min(len(left), len(right))+2)/3)
+	for length := min(len(left), len(right)) - 1; length >= minimum; length-- {
+		if slices.Equal(left[len(left)-length:], right[:length]) || slices.Equal(right[len(right)-length:], left[:length]) {
+			return true
+		}
+	}
+	return false
+}
+
+// Return only an independently supported sentence. Preserve punctuation,
+// negation and qualifiers. A paraphrase without a unique anchor is ambiguous.
+func claimSentence(row models.ExpertStatement) string {
+	claim := originalText(row.Statement)
+	if len([]rune(claim)) < 4 {
+		return ""
+	}
+	var matched string
+	start := 0
+	for i, r := range row.Quote + "。" {
+		if !strings.ContainsRune(stance.SentenceDelimiters, r) {
+			continue
+		}
+		end := min(len(row.Quote), i+len(string(r)))
+		sentence := strings.TrimSpace(row.Quote[start:end])
+		start = end
+		if strings.Contains(originalText(sentence), claim) {
+			if matched != "" {
+				return ""
+			}
+			matched = sentence
+		}
+	}
+	return matched
+}
+
+// One withdrawal can overlap a multi-sentence passage used by another
+// statement. Apply the same decision at publication and on every read.
+func statementAfterWithdrawals(removed []models.ExpertStatement, incoming models.ExpertStatement) (models.ExpertStatement, bool) {
+	if !withdrawnClaim(removed, incoming) {
+		return incoming, true
+	}
+	cite := claimSentence(incoming)
+	if cite == "" || cite == incoming.Quote || !stance.AttributedClaim(incoming.Quote, cite, incoming.Statement) {
+		return incoming, false
+	}
+	incoming.Quote = cite
+	return incoming, !withdrawnClaim(removed, incoming)
+}
+
 func withdrawnClaim(removed []models.ExpertStatement, incoming models.ExpertStatement) bool {
+	if len(removed) == 0 {
+		return false
+	}
+	right := originalText(incoming.Quote)
+	claim := originalText(incoming.Statement)
+	var nextOrders []int
+	hasPosition := json.Unmarshal([]byte(incoming.FragmentOrders), &nextOrders) == nil && len(nextOrders) > 0
 	for _, old := range removed {
 		if old.ExpertID != incoming.ExpertID || old.EpisodeID != incoming.EpisodeID || old.PersonID != incoming.PersonID {
 			continue
 		}
-		left, right := originalText(old.Quote), originalText(incoming.Quote)
-		if left == "" || right == "" {
-			continue
-		}
-		var oldOrders, nextOrders []int
-		if old.SourceVersion != "" && old.SourceVersion == incoming.SourceVersion &&
+		var oldOrders []int
+		if hasPosition && old.SourceVersion != "" && old.SourceVersion == incoming.SourceVersion &&
 			json.Unmarshal([]byte(old.FragmentOrders), &oldOrders) == nil && len(oldOrders) > 0 &&
-			json.Unmarshal([]byte(incoming.FragmentOrders), &nextOrders) == nil && len(nextOrders) > 0 &&
-			!slices.ContainsFunc(oldOrders, func(id int) bool { return slices.Contains(nextOrders, id) }) {
+			!slices.ContainsFunc(oldOrders, func(n int) bool { return slices.Contains(nextOrders, n) }) {
 			continue
 		}
-		// Topic labels can change between runs. Compare the anchored
-		// excerpts, including historical rows without a reliable position.
-		claim := originalText(old.Statement)
-		if strings.Contains(left, right) || strings.Contains(right, left) || (claim != "" && claim == originalText(incoming.Statement)) {
+		if claim != "" && claim == originalText(old.Statement) {
 			return true
 		}
+		if !sameExcerpt(originalText(old.Quote), right) {
+			continue
+		}
+		// A historic quote may also include another standalone claim.
+		// A uniquely supported original sentence bounds that withdrawal.
+		if source := claimSentence(old); source != "" && source != old.Quote &&
+			!sameExcerpt(originalText(source), right) && stance.AttributedClaim(old.Quote, source, old.Statement) {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -706,7 +773,8 @@ func (s *Service) Timeline(ctx Ctx, expertID uint) (TimelineDetail, error) {
 	needsReview := 0
 	validStatements := make([]models.ExpertStatement, 0, len(rows))
 	for _, row := range rows {
-		if withdrawnClaim(removed, row) {
+		row, visible := statementAfterWithdrawals(removed, row)
+		if !visible {
 			continue
 		}
 		var orders []int
@@ -887,51 +955,65 @@ func (s *Service) extractionViews(ctx Ctx, expertID uint) ([]ExtractionView, int
 
 // —— 用户操作 ——
 
-// WithdrawStatement 用户撤销一条观点（重建不复活）。
-func (s *Service) WithdrawStatement(ctx Ctx, expertID, statementID uint, reason string) (TimelineDetail, error) {
-	var row models.ExpertStatement
-	if err := s.db.Where("id = ? AND expert_id = ?", statementID, expertID).First(&row).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return TimelineDetail{}, ErrStatementNotFound
+// changeStatementStatus keeps a user's decision and its undo history
+// atomic. The old ID may have disappeared during a concurrent rebuild.
+func (s *Service) changeStatementStatus(ctx Ctx, expertID, statementID uint, expected, next, reason string) (TimelineDetail, error) {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row models.ExpertStatement
+		if err := tx.Where("id=? AND expert_id=?", statementID, expertID).First(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrStatementNotFound
+			}
+			return fmt.Errorf("experts: load statement: %w", err)
 		}
-		return TimelineDetail{}, fmt.Errorf("experts: load statement: %w", err)
-	}
-	if err := s.db.Model(&models.ExpertStatement{}).Where("id = ?", row.ID).Updates(map[string]any{
-		"status": models.ExpertStatementWithdrawn, "withdrawn_reason": strings.TrimSpace(reason),
-	}).Error; err != nil {
-		return TimelineDetail{}, fmt.Errorf("experts: withdraw statement: %w", err)
-	}
-	payload, _ := json.Marshal(map[string]any{"statement_id": row.ID})
-	summary := "撤销一条观点（" + truncateRunes(row.Topic, 30) + "）"
-	if reason != "" {
-		summary = "撤销一条观点（" + truncateRunes(row.Topic, 24) + "；" + truncateRunes(reason, 60) + "）"
-	}
-	if err := recordOperation(s.db, expertID, models.ExpertOperationWithdrawStatement, summary, string(payload)); err != nil {
+		if row.Status != expected {
+			return ErrSourcesChanged
+		}
+		if err := transitionStatement(tx, expertID, row.ID, expected, next, reason); err != nil {
+			return err
+		}
+		payload, err := json.Marshal(map[string]uint{"statement_id": row.ID})
+		if err != nil {
+			return err
+		}
+		kind := models.ExpertOperationRestoreStatement
+		summary := "恢复一条观点（" + truncateRunes(row.Topic, 30) + "）"
+		if next == models.ExpertStatementWithdrawn {
+			kind = models.ExpertOperationWithdrawStatement
+			summary = "撤销一条观点（" + truncateRunes(row.Topic, 30) + "）"
+			if reason != "" {
+				summary = "撤销一条观点（" + truncateRunes(row.Topic, 24) + "；" + truncateRunes(reason, 60) + "）"
+			}
+		}
+		return recordOperation(tx, expertID, kind, summary, string(payload))
+	})
+	if err != nil {
 		return TimelineDetail{}, err
 	}
 	return s.Timeline(ctx, expertID)
 }
 
+func transitionStatement(tx *gorm.DB, expertID, statementID uint, expected, next, reason string) error {
+	res := tx.Model(&models.ExpertStatement{}).Where("id=? AND expert_id=? AND status=?", statementID, expertID, expected).Updates(map[string]any{
+		"status": next, "withdrawn_reason": reason,
+	})
+	if res.Error != nil {
+		return fmt.Errorf("experts: change statement status: %w", res.Error)
+	}
+	if res.RowsAffected != 1 {
+		return ErrSourcesChanged
+	}
+	return nil
+}
+
+// WithdrawStatement 用户撤销一条观点（重建不复活）。
+func (s *Service) WithdrawStatement(ctx Ctx, expertID, statementID uint, reason string) (TimelineDetail, error) {
+	return s.changeStatementStatus(ctx, expertID, statementID, models.ExpertStatementActive, models.ExpertStatementWithdrawn, strings.TrimSpace(reason))
+}
+
 // RestoreStatement 恢复一条用户撤销的观点（重新参与展示与问答证据）。
 func (s *Service) RestoreStatement(ctx Ctx, expertID, statementID uint) (TimelineDetail, error) {
-	var row models.ExpertStatement
-	if err := s.db.Where("id = ? AND expert_id = ?", statementID, expertID).First(&row).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return TimelineDetail{}, ErrStatementNotFound
-		}
-		return TimelineDetail{}, fmt.Errorf("experts: load statement: %w", err)
-	}
-	if err := s.db.Model(&models.ExpertStatement{}).Where("id = ?", row.ID).Updates(map[string]any{
-		"status": models.ExpertStatementActive, "withdrawn_reason": "",
-	}).Error; err != nil {
-		return TimelineDetail{}, fmt.Errorf("experts: restore statement: %w", err)
-	}
-	payload, _ := json.Marshal(map[string]any{"statement_id": row.ID})
-	if err := recordOperation(s.db, expertID, models.ExpertOperationRestoreStatement,
-		"恢复一条观点（"+truncateRunes(row.Topic, 30)+"）", string(payload)); err != nil {
-		return TimelineDetail{}, err
-	}
-	return s.Timeline(ctx, expertID)
+	return s.changeStatementStatus(ctx, expertID, statementID, models.ExpertStatementWithdrawn, models.ExpertStatementActive, "")
 }
 
 // RebuildStatements 从有效来源重建：只重算 stale/failed/pending 出场；

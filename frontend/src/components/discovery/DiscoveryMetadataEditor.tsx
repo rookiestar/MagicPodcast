@@ -43,6 +43,7 @@ export default function DiscoveryMetadataEditor({
     onDirtyChange?.(metadata.notesDirty);
     return () => onDirtyChange?.(false);
   }, [metadata.notesDirty, onDirtyChange]);
+  const showDraft = metadata.isLoaded && metadata.isEditingNotes;
   const isBusy = metadata.isSavingNotes || metadata.isUpdatingTags;
 
   return (
@@ -89,9 +90,9 @@ export default function DiscoveryMetadataEditor({
         role="tabpanel"
         aria-label={`${targetLabels[target]} 标签与备注`}
       >
-        {metadata.isLoading ? (
+        {metadata.isLoading && !showDraft ? (
           <p className="discovery-metadata-state">正在加载标签与备注…</p>
-        ) : metadata.isError ? (
+        ) : metadata.isError && !showDraft ? (
           <div className="discovery-metadata-state is-error" role="alert">
             <p>标签与备注加载失败。</p>
             <button type="button" onClick={metadata.reload}>
@@ -120,6 +121,11 @@ export default function DiscoveryMetadataEditor({
               onSaveNotes={() => void metadata.handleNotesSave()}
               onCancelNotesEdit={metadata.cancelNotesEdit}
             />
+            {metadata.isError && (
+              <p className="discovery-metadata-state is-error" role="alert">
+                无法刷新备注，草稿已保留。恢复连接后可再次保存。
+              </p>
+            )}
           </>
         ) : null}
       </div>

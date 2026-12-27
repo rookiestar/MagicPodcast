@@ -315,6 +315,33 @@ describe("DiscoveryDesk", () => {
     expect(apiMocks.episodeUpdateNotes).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the podcast draft available when both saving and refreshing fail offline", async () => {
+    window.history.replaceState({}, "", "/discovery?episode=11");
+    render(<DiscoveryDesk candidates={candidates} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑标签与备注" }));
+    const editor = within(screen.getByLabelText("标签与备注编辑"));
+    await editor.findByText("单集旧备注");
+    fireEvent.click(editor.getByRole("tab", { name: "Podcast" }));
+    await editor.findByText("节目旧备注");
+    fireEvent.click(editor.getByRole("button", { name: "编辑" }));
+    const input = editor.getByPlaceholderText("添加备注...");
+    fireEvent.change(input, { target: { value: "节目离线草稿" } });
+
+    apiMocks.podcastUpdateNotes.mockRejectedValueOnce(new Error("offline"));
+    apiMocks.podcastGetNotes.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(editor.getByRole("button", { name: "保存" }));
+    await editor.findByRole("alert");
+    expect(input).toBeVisible();
+    expect(input).toHaveValue("节目离线草稿");
+    fireEvent.click(editor.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+    expect(editor.getByText("节目离线草稿")).toBeVisible();
+    expect(apiMocks.podcastUpdateNotes).toHaveBeenCalledTimes(2);
+    expect(apiMocks.podcastUpdateNotes).toHaveBeenLastCalledWith(
+      candidates[0].podcast_id, "节目离线草稿", "节目旧备注",
+    );
+  });
+
   it("keeps unsaved preview notes when closing the editor is rejected", async () => {
     window.history.replaceState({}, "", "/discovery?episode=11");
     vi.stubGlobal("confirm", vi.fn(() => false));

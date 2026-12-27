@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"magicpodcast/internal/database"
 	"magicpodcast/internal/models"
 
 	"gorm.io/gorm"
@@ -337,7 +338,7 @@ func (s *HomepageReportService) liveEpisodeIDSet(ids []uint) (map[uint]struct{},
 	// GORM soft-delete scope excludes deleted_at IS NOT NULL automatically.
 	var existing []uint
 	if err := s.db.Model(&models.Episode{}).
-		Where("id IN ?", unique).
+		Where("id IN ?", database.IDList(unique)).
 		Pluck("id", &existing).Error; err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"magicpodcast/internal/models"
 	"magicpodcast/internal/personidentity"
+	"magicpodcast/internal/stance"
 )
 
 // ChatSource is deliberately independent of conversations. The episode
@@ -133,47 +135,66 @@ func (s *Service) chatEvidence(ctx Ctx, id, onlyEpisode uint) (chatEvidence, err
 				byOrder[f.FragmentOrder] = f
 			}
 		}
-		matched := map[int]models.ExpertStatement{}
+		matched := map[int][]models.ExpertStatement{}
 		removed := map[int][]models.ExpertStatement{}
 		for _, row := range hints[chatPair{a.EpisodeID, a.PersonID}] {
 			var orders []int
-			if row.SourceVersion != pv.version || json.Unmarshal([]byte(row.FragmentOrders), &orders) != nil || len(orders) == 0 {
-				if row.Status != models.ExpertStatementWithdrawn {
-					continue
+			anchored := row.SourceVersion == pv.version && json.Unmarshal([]byte(row.FragmentOrders), &orders) == nil && len(orders) > 0
+			if row.Status == models.ExpertStatementWithdrawn {
+				// A corrected transcript may change punctuation or renumber
+				// fragments. Do not fall back to the original passage as a whole.
+				needle := originalText(row.Quote)
+				for n, part := range byOrder {
+					if anchored && !slices.Contains(orders, n) {
+						continue
+					}
+					if sameExcerpt(needle, originalText(part.Text)) {
+						removed[n] = append(removed[n], row)
+					}
 				}
-				// A changed version may have renumbered the fragments.
-				// Recheck the original words rather than trusting stale positions.
-				orders = nil
-			}
-			order, _, found := locateQuote(row.Quote, byOrder, orders)
-			if !found {
 				continue
 			}
-			if row.Status == models.ExpertStatementWithdrawn {
-				removed[order] = append(removed[order], row)
-			} else {
-				matched[order] = row
+			if anchored {
+				if order, _, found := locateQuote(row.Quote, byOrder, orders); found {
+					matched[order] = append(matched[order], row)
+				}
 			}
 		}
 		for _, f := range facts {
-			row := matched[f.FragmentOrder]
 			if current, ok := byOrder[f.FragmentOrder]; !ok || current != f {
 				continue
 			}
-			quote := strings.TrimSpace(f.Text)
-			if len(removed[f.FragmentOrder]) != 0 {
-				// Never return the entire mixed passage after withdrawal.
-				// Only a separately anchored, still active excerpt may survive.
-				if row.Status != models.ExpertStatementActive || withdrawnClaim(removed[f.FragmentOrder], row) {
-					continue
-				}
-				quote = row.Quote
-			}
-			src := ChatSource{Kind: "podcast", EpisodeID: a.EpisodeID, PersonID: a.PersonID, SourceVersion: pv.version, FragmentOrder: f.FragmentOrder, StartMS: f.StartMS, Title: info.PodcastTitle + " · " + info.Title, Quote: quote, Topic: row.Topic, StatementKind: row.Kind,
+			src := ChatSource{Kind: "podcast", EpisodeID: a.EpisodeID, PersonID: a.PersonID, SourceVersion: pv.version, FragmentOrder: f.FragmentOrder, StartMS: f.StartMS, Title: info.PodcastTitle + " · " + info.Title,
 				URL: fmt.Sprintf("/episodes/%d?tab=transcript&artifact=transcript&source=%s&fragment=%d", a.EpisodeID, url.QueryEscape(pv.version), f.FragmentOrder)}
 			if !info.PublishedAt.IsZero() {
 				src.PublishedAt = info.PublishedAt.Format(time.RFC3339)
 			}
+			active := matched[f.FragmentOrder]
+			if revoked := removed[f.FragmentOrder]; len(revoked) > 0 {
+				if len(active) == 0 {
+					for _, sentence := range independentSentences(src, f.Text, revoked) {
+						src.Quote = sentence
+						e.add(src)
+					}
+				}
+				for _, hint := range active {
+					if hint.Status != models.ExpertStatementActive {
+						continue
+					}
+					row, visible := statementAfterWithdrawals(revoked, hint)
+					if !visible || !stance.AttributedClaim(f.Text, row.Quote, row.Statement) {
+						continue
+					}
+					src.Quote, src.Topic, src.StatementKind = row.Quote, row.Topic, row.Kind
+					e.add(src)
+				}
+				continue
+			}
+			if len(active) > 0 {
+				last := active[len(active)-1]
+				src.Topic, src.StatementKind = last.Topic, last.Kind
+			}
+			src.Quote = strings.TrimSpace(f.Text)
 			e.add(src)
 		}
 	}
@@ -190,6 +211,43 @@ func (s *Service) chatEvidence(ctx Ctx, id, onlyEpisode uint) (chatEvidence, err
 		}
 	}
 	return e, ctx.Err()
+}
+
+// A withdrawal can precede extraction of other claims in the same fragment.
+// Only reuse complete sentences outside an unambiguous original quotation.
+// Never guess the boundaries after renumbering or an ambiguous transcription.
+func independentSentences(src ChatSource, speech string, revoked []models.ExpertStatement) []string {
+	if len(revoked) == 0 || strings.ContainsAny(speech, "“”「」『』\"") {
+		return nil
+	}
+	for _, row := range revoked {
+		var orders []int
+		if row.SourceVersion != src.SourceVersion || json.Unmarshal([]byte(row.FragmentOrders), &orders) != nil ||
+			!slices.Contains(orders, src.FragmentOrder) || strings.Count(speech, row.Quote) != 1 {
+			return nil
+		}
+	}
+	var result []string
+	start := 0
+	for i, r := range speech {
+		if !strings.ContainsRune("。！？", r) {
+			continue
+		}
+		end := i + len(string(r))
+		sentence := strings.TrimSpace(speech[start:end])
+		start = end
+		if !stance.AttributedClaim(speech, sentence, sentence) {
+			continue
+		}
+		row := models.ExpertStatement{
+			ExpertID: revoked[0].ExpertID, EpisodeID: src.EpisodeID, PersonID: src.PersonID,
+			Quote: sentence, Statement: sentence,
+		}
+		if !withdrawnClaim(revoked, row) {
+			result = append(result, sentence)
+		}
+	}
+	return result
 }
 
 func (s *Service) ChatSourcesCurrent(ctx Ctx, id uint, sources []ChatSource) bool {

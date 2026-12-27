@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"magicpodcast/internal/database"
 	"magicpodcast/internal/models"
 
 	"gorm.io/gorm"
@@ -15,7 +16,7 @@ import (
 func (rg *ReportGenerator) StoredReportSummaryEpisodes(job *models.Job, report *models.Report) ([]EpisodeReportData, error) {
 	reportedIDs := storedReportEpisodeIDs(report)
 	if len(reportedIDs) > 0 {
-		query := rg.db.Model(&models.Episode{}).Where("episodes.id IN ?", reportedIDs)
+		query := rg.db.Model(&models.Episode{}).Where("episodes.id IN ?", database.IDList(reportedIDs))
 		return rg.collectReportEpisodes(job, query)
 	}
 	start, end := report.TimeRangeStart, report.TimeRangeEnd
@@ -36,13 +37,13 @@ func (rg *ReportGenerator) rebuildSelectionEpisodes(job *models.Job, report *mod
 	reportedIDs := storedReportEpisodeIDs(report)
 	window := rg.db.Where(workflowEpisodeTime+" BETWEEN julianday(?) AND julianday(?)", report.TimeRangeStart, report.TimeRangeEnd)
 	if len(recoveredEpisodes) > 0 {
-		window = window.Where("(julianday(episodes.created_at) <= julianday(?) OR episodes.id IN ?)", report.GeneratedAt, recoveredEpisodes)
+		window = window.Where("(julianday(episodes.created_at) <= julianday(?) OR episodes.id IN ?)", report.GeneratedAt, database.IDList(recoveredEpisodes))
 	} else {
 		window = window.Where("julianday(episodes.created_at) <= julianday(?)", report.GeneratedAt)
 	}
 	selection := rg.db.Where(window)
 	if len(reportedIDs) > 0 {
-		selection = selection.Or("episodes.id IN ?", reportedIDs)
+		selection = selection.Or("episodes.id IN ?", database.IDList(reportedIDs))
 	}
 	query := rg.db.Model(&models.Episode{}).Where("episodes.collection_only = ?", false).Where(selection)
 	return rg.collectReportEpisodes(job, rg.excludeClaimed(query, job, report.ID))

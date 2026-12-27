@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +13,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 	"magicpodcast/internal/database"
 	"magicpodcast/internal/models"
 )
@@ -124,4 +128,54 @@ func TestSearchCancelReleasesConnection(t *testing.T) {
 	defer stop()
 	_, err = service.SearchContext(ctx, req)
 	require.NoError(t, err)
+}
+
+func TestSearchReaderReopensAndSeesWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reader #802.sqlite")
+	writer, err := gorm.Open(sqlite.Open(path+"?_journal_mode=WAL"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlWriter, err := writer.DB()
+	require.NoError(t, err)
+	defer sqlWriter.Close()
+	require.NoError(t, writer.AutoMigrate(&models.Podcast{}, &models.Episode{}))
+	require.NoError(t, writer.Exec("INSERT INTO podcasts(id,title,feed_url)VALUES(1,'Sample','https://fixture.invalid/rss')").Error)
+	require.NoError(t, writer.Exec("INSERT INTO episodes(id,podcast_id,title,guid,show_notes)VALUES(1,1,'First','persisted','hidden')").Error)
+	reader, err := database.OpenSearchReader(path)
+	require.NoError(t, err)
+	pool, err := reader.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	svc := NewSearchServiceWithDB(reader, defaultSearchConfig())
+	req := SearchRequest{Query: "AI", Type: "episodes", Page: 1, PageSize: 20, EpisodePage: 1, EpisodePageSize: 20}
+	for _, total := range []int{0, 1, 0} {
+		resp, err := svc.SearchContext(t.Context(), req)
+		require.NoError(t, err)
+		require.Len(t, resp.Episodes, total)
+		var readOnly int
+		require.NoError(t, pool.QueryRow("PRAGMA query_only").Scan(&readOnly))
+		require.Equal(t, 1, readOnly)
+		var n int64
+		err = pool.QueryRow("PRAGMA mmap_size").Scan(&n)
+		if !errors.Is(err, sql.ErrNoRows) {
+			require.NoError(t, err)
+			var disabled int
+			require.NoError(t, pool.QueryRow("SELECT count(*) FROM pragma_compile_options WHERE compile_options='MAX_MMAP_SIZE=0'").Scan(&disabled))
+			if disabled == 0 {
+				require.Positive(t, n)
+				require.LessOrEqual(t, n, int64(512<<20))
+			}
+		}
+		_, err = pool.Exec("UPDATE episodes SET title='wrong'")
+		require.Error(t, err)
+		if total == 0 {
+			require.NoError(t, writer.Exec("UPDATE episodes SET show_notes='MAINTAIN' WHERE id=1").Error)
+		} else {
+			require.NoError(t, writer.Exec("UPDATE episodes SET show_notes='hidden' WHERE id=1").Error)
+		}
+		pool.SetMaxIdleConns(0)
+		pool.SetMaxIdleConns(1)
+	}
+	var title string
+	require.NoError(t, sqlWriter.QueryRow("SELECT title FROM episodes WHERE id=1").Scan(&title))
+	require.Equal(t, "First", title)
 }

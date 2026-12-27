@@ -143,7 +143,10 @@ const (
 const WorkflowFeedBudget = 45 * time.Second
 
 type EpisodeSyncConfig struct {
-	WorkflowAfter         *time.Time
+	WorkflowAfter         *time.Time `json:"-"`
+	WorkflowStart         *time.Time `json:"-"`
+	OfficialWorkflowID    uint       `json:"-"`
+	existingWorkflowTimes []time.Time
 	WorkflowRules         *models.RulesConfig `json:"-"`
 	WorkflowJobID         uint                `json:"-"`
 	Mode                  EpisodeSyncMode     // 同步模式

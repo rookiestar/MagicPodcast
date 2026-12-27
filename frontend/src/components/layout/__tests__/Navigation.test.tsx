@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import AppNavbar from "../AppNavbar";
 import MobileBottomNav from "../MobileBottomNav";
@@ -30,6 +31,27 @@ vi.mock("@/lib/api/consumption", () => ({
 const forbiddenEmoji = ["🏠", "🎙️", "🏷️", "⚡", "📥", "🔍", "🔄"];
 
 describe("global navigation", () => {
+  it("enables both search buttons only once clicks can open the drawer", () => {
+    const open = vi.fn();
+    const nav = (
+      <>
+        <AppNavbar onSearchClick={open} />
+        <MobileBottomNav onSearchClick={open} />
+      </>
+    );
+    const root = document.createElement("div");
+    root.innerHTML = renderToString(nav);
+    const buttons = root.querySelectorAll('button[aria-label="搜索"]');
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) expect(button).toBeDisabled();
+    render(nav, { container: root, hydrate: true });
+    for (const button of buttons) {
+      expect(button).toBeEnabled();
+      fireEvent.click(button);
+    }
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps core features reachable with one desktop Inbox and six mobile destinations", async () => {
     const { container } = render(
       <>

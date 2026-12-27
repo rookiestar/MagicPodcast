@@ -245,7 +245,7 @@ func (s *Service) previousXiaoyuzhouBackfills(ctx context.Context, podcastID uin
 
 func (s *Service) nearbyXiaoyuzhouEpisodes(ctx context.Context, podcastID uint, oldest, newest time.Time) ([]models.Episode, error) {
 	var existing []models.Episode
-	err := s.db.WithContext(ctx).Unscoped().Select("id", "guid", "link", "title", "medium_url", "duration", "published_date", "collection_only", "deleted_at").
+	err := s.db.WithContext(ctx).Unscoped().Select("id", "podcast_id", "guid", "link", "title", "medium_url", "duration", "published_date", "collection_only", "deleted_at").
 		Where("podcast_id = ? AND julianday(published_date) BETWEEN julianday(?) AND julianday(?)",
 			podcastID, oldest.Add(-48*time.Hour).UTC().Format(time.RFC3339), newest.Add(48*time.Hour).UTC().Format(time.RFC3339)).
 		Find(&existing).Error

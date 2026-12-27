@@ -168,3 +168,93 @@ func TestLegacyFallbackIdentitySurvivesUpgrade(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkflowLimitIncludesExistingSelection(t *testing.T) {
+	for _, seed := range []bool{true, false} {
+		t.Run(fmt.Sprint("existing=", seed), func(t *testing.T) {
+			db := setupTestDB(t)
+			service := &Service{db: db}
+			p := models.Podcast{Title: "Show", XYZID: "test", FeedURL: "https://example.invalid/rss", IsSubscribed: true}
+			require.NoError(t, db.Create(&p).Error)
+			at := time.Now().UTC().Truncate(time.Second)
+			latest, older := at.Add(-time.Hour), at.Add(-2*time.Hour)
+			first := &gofeed.Item{Title: "newer", GUID: "latest", PublishedParsed: &latest}
+			second := &gofeed.Item{Title: "older", GUID: "older", PublishedParsed: &older}
+			if seed {
+				prior := service.convertGofeedItemToEpisode(&p, first)
+				prior.Notes = "personal"
+				require.NoError(t, db.Create(prior).Error)
+			}
+			cfg := EpisodeSyncConfig{Mode: SyncModeFull, WorkflowRules: &models.RulesConfig{MaxResults: 1}, TimeRangeEnd: &at, UpdateExisting: true}
+			for _, order := range [][]*gofeed.Item{{second, first}, {first, second}, {second}} {
+				_, err := service.syncPodcastEpisodeItems(&p, order, cfg)
+				require.NoError(t, err)
+				var rows []models.Episode
+				require.NoError(t, db.Where("podcast_id=?", p.ID).Find(&rows).Error)
+				require.Len(t, rows, 1)
+				require.Equal(t, "newer", rows[0].Title)
+				if seed {
+					require.Equal(t, "personal", rows[0].Notes)
+				}
+			}
+		})
+	}
+
+	t.Run("claimed rows only occupy slots in other workflows", func(t *testing.T) {
+		db := setupTestDB(t)
+		require.NoError(t, db.AutoMigrate(&models.ReportEpisodeInclusion{}))
+		service := &Service{db: db}
+		p := models.Podcast{Title: "Show", XYZID: "show", FeedURL: "https://example.invalid/rss", IsSubscribed: true}
+		require.NoError(t, db.Create(&p).Error)
+		at := time.Now().UTC().Truncate(time.Second)
+		latest, older := at.Add(-time.Hour), at.Add(-2*time.Hour)
+		prior := service.convertGofeedItemToEpisode(&p, &gofeed.Item{Title: "latest", GUID: "latest", PublishedParsed: &latest})
+		require.NoError(t, db.Create(prior).Error)
+		require.NoError(t, db.Create(&models.ReportEpisodeInclusion{WorkflowID: 8, ReportID: 1, EpisodeID: prior.ID}).Error)
+		items := []*gofeed.Item{{Title: "older", GUID: "older", PublishedParsed: &older}}
+		cfg := EpisodeSyncConfig{Mode: SyncModeFull, WorkflowRules: &models.RulesConfig{MaxResults: 1}, TimeRangeEnd: &at}
+		for _, tc := range []struct {
+			workflow uint
+			created  int
+		}{{9, 0}, {8, 1}, {8, 0}} {
+			cfg.OfficialWorkflowID = tc.workflow
+			result, err := service.syncPodcastEpisodeItems(&p, items, cfg)
+			require.NoError(t, err)
+			require.Equal(t, tc.created, result.Created)
+		}
+	})
+}
+
+func TestFallbackIdentityDoesNotTransferConflictingAudio(t *testing.T) {
+	db := setupTestDB(t)
+	s := &Service{db: db}
+	p := models.Podcast{Title: "Show", XYZID: "same-audit", FeedURL: "https://example.invalid/rss", Link: "https://example.invalid/home", IsSubscribed: true}
+	require.NoError(t, db.Create(&p).Error)
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	source := func(url string) *gofeed.Item {
+		return &gofeed.Item{Title: "Weekly edition", Link: p.Link, PublishedParsed: &at, Enclosures: []*gofeed.Enclosure{{URL: url}}}
+	}
+	old := s.convertGofeedItemToEpisode(&p, source("https://cdn.example.invalid/first.mp3?s=old"))
+	old.Notes = "personal"
+	require.NoError(t, db.Create(old).Error)
+	cfg := EpisodeSyncConfig{Mode: SyncModeFull, UpdateExisting: true}
+	first := source("https://cdn.example.invalid/first.mp3?s=new")
+	result, err := s.syncPodcastEpisodeItems(&p, []*gofeed.Item{first}, cfg)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Updated)
+	other := source("https://cdn.example.invalid/unrelated.mp3?s=one")
+	for _, items := range [][]*gofeed.Item{{other}, {other, first}, {first, other}} {
+		got, err := s.syncPodcastEpisodeItems(&p, items, cfg)
+		require.NoError(t, err)
+		require.Equal(t, 1, got.Conflicts)
+		require.Zero(t, got.Updated)
+		require.Zero(t, got.Created)
+		var rows []models.Episode
+		require.NoError(t, db.Find(&rows).Error)
+		require.Len(t, rows, 1)
+		require.Equal(t, old.ID, rows[0].ID)
+		require.Equal(t, old.GUID, rows[0].GUID)
+		require.Equal(t, "personal", rows[0].Notes)
+		require.Equal(t, first.Enclosures[0].URL, rows[0].MediumURL)
+	}
+}
