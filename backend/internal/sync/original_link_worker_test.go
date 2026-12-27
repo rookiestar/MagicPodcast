@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"magicpodcast/internal/cache"
 	"magicpodcast/internal/models"
 	ol "magicpodcast/internal/originallink"
 
@@ -139,6 +140,9 @@ func TestLinkWorkerSharesSyncSlotAndNeverUpgrades(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	svc.ReleasePodcastEpisodeSync(p.ID)
 
+	key := cache.NewKeyBuilder().EpisodeList(p.ID, 1, 20)
+	cache.GetCache().Set(key, "empty link")
+	defer cache.GetCache().Delete(key)
 	var requests []ol.Source
 	w.lookup = func(ol.Show) ol.Lookup {
 		return func(ctx context.Context, src ol.Source, targets []ol.Target) ol.Candidates {
@@ -163,6 +167,8 @@ func TestLinkWorkerSharesSyncSlotAndNeverUpgrades(t *testing.T) {
 		}
 	}
 	require.NoError(t, w.drain())
+	_, cached := cache.GetCache().Get(key)
+	require.False(t, cached, "补链入库后应刷新节目列表")
 	var before []models.Episode
 	require.NoError(t, db.Order("guid").Find(&before).Error)
 	require.Contains(t, before[0].Link, "podcasts.apple.com")

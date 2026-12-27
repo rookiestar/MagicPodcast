@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"magicpodcast/internal/cache"
 	"magicpodcast/internal/logger"
 	"magicpodcast/internal/models"
 	ol "magicpodcast/internal/originallink"
@@ -231,7 +232,13 @@ func (w *linkWorker) finish(db *sql.DB, j models.SyncConfig, r ol.Record) error 
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if state == "" {
+		cache.InvalidateEpisodeList(r.PodcastID)
+	}
+	return nil
 }
 
 func (s *Service) finishLinkBatch(p *models.Podcast) {
