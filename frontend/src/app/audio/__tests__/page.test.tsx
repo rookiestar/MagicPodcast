@@ -30,7 +30,7 @@ async function open(failures = new Set<string>()) {
       const body = JSON.parse(String(options.body));
       post(path, body, options.headers);
       if (path === "/auto") enabled = body.enabled;
-      if (path === "/batch") batch = {running: true, items: [{...rows[0], status: "running"}]};
+      if (path === "/batch") batch = {running: true, items: [{...rows[0], status: "running"}, {...rows[2], status: "running"}]};
       if (path === "/batch/stop") batch = {running: false, items: [
         {...rows[0], saved: 42000000, status: "done"}, {...rows[2], status: "pending"},
       ]};
@@ -69,7 +69,10 @@ it("stops future work and distinguishes the measured amount from the estimate", 
   fireEvent.click(screen.getByText("压缩所选"));
   expect(screen.getByText(/已选 2 集/)).toBeVisible();
   fireEvent.click(screen.getByText("确认压缩并替换"));
-  fireEvent.click(await screen.findByText("停止后续处理"));
+  const stop = await screen.findByText("停止后续处理");
+  expect(screen.getByText("访谈", {selector: "p"})).toBeVisible();
+  expect(screen.getByText("播客", {selector: "p"})).toBeVisible();
+  fireEvent.click(stop);
   expect(await screen.findByText(/实际节省 42.0 MB/)).toBeVisible();
   expect(screen.getByText(/成功 1 .*未处理 1/)).toBeVisible();
   expect(post).toHaveBeenCalledTimes(2);
