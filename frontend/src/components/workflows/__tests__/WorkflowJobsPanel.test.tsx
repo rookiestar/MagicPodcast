@@ -73,7 +73,8 @@ describe("WorkflowJobsPanel (#698)", () => {
       />,
     );
 
-    const times = screen.getAllByText(/2026\/12\/19/);
+    const localTime = new Date(jobsValue[0].created_at).toLocaleString("zh-CN");
+    const times = screen.getAllByText(localTime);
     expect(times.length).toBe(2);
     expect(screen.queryByText("99")).toBeNull();
   });

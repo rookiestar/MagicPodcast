@@ -3,6 +3,9 @@ import { BaseSequencer, type TestSpecification } from 'vitest/node'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
+// Vite 在启动测试进程前就会根据 NODE_ENV 决定模块加载方式。
+Object.assign(process.env, { NODE_ENV: 'test' })
+
 // Spread the slow inbox and transcript suites across the three CI runners.
 const heavyGroups = [
   ['InboxPageTranscription.test.tsx', 'TranscriptPeopleRange.test.tsx', 'EpisodeCopilotPanel.test.tsx'],
@@ -39,6 +42,11 @@ class ReleaseSequencer extends BaseSequencer {
 export default defineConfig({
   plugins: [react()],
   test: {
+    // 测试默认走本地后端和 Next 默认图片路径。配置专项用例可单独覆盖。
+    env: {
+      BACKEND_URL: '',
+      NEXT_PUBLIC_IMAGE_OPTIMIZER_PATH: '',
+    },
     globals: true,
     sequence: { sequencer: ReleaseSequencer },
     environment: 'happy-dom', // 使用 happy-dom 替代 jsdom

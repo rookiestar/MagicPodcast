@@ -6,9 +6,11 @@ import type { Speed, EntryRow, Snapshot, UsageRow } from "./model";
 
 export const TOKEN = "test-admin-token-0123456789abcdef";
 
+// 同一轮读取和提交共用核对时间，默认账本始终在有效期内。
+const observedAt = Date.now() - 60_000;
 export const snapshot: Snapshot = {
-  Observed: 1797670620505,
-  Expires: 1798732740000,
+  Observed: observedAt,
+  Expires: observedAt + 12 * 86_400_000,
   Remaining: 24500000,
   Initial: 25000000,
   BudgetPercent: 90,
