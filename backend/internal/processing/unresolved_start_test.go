@@ -1,9 +1,10 @@
 package processing
 
 import (
+	"testing"
+
 	"github.com/stretchr/testify/require"
 	"magicpodcast/internal/models"
-	"testing"
 )
 
 func TestManualStartReusesUnresolvedUpload(t *testing.T) {
@@ -22,13 +23,29 @@ func TestManualStartReusesUnresolvedUpload(t *testing.T) {
 	engine, err := NewEngine(service, adapter, &fakeRuntime{}, store, nil)
 	require.NoError(t, err)
 	first := startProcessingRun(t, service, episode.ID)
+	// Pause the simulated write after the request goes out. A second
+	// service has only the persisted state, as after a worker restart.
+	restarted, secondResolver := newProcessingServiceWithResolver(db, WithFeishuRetryRecovery(adapter))
+	secondResolver.Set(ProcessingInput{AudioDigest: input.AudioDigest, PipelineVersion: NativeMinutesPipelineVersion})
+	scheduled := processingStartRequest(episode.ID)
+	scheduled.TriggerSource = models.ProcessingTriggerScheduled
+	runner.steps[1].beforeReturn = func(string) {
+		active, err := restarted.StartEpisodeProcessing(ctx, scheduled)
+		require.NoError(t, err)
+		require.Equal(t, first.ID, active.Run.ID)
+		require.True(t, active.ReusedActive)
+	}
 	failed, err := engine.Advance(ctx, first.ID)
 	require.NoError(t, err)
 	require.Equal(t, models.ProcessingRunStatusFailed, failed.Status)
 	require.Equal(t, "lark_drive_result_unknown", failed.ErrorCode)
-	detail, err := service.GetProcessingRun(ctx, first.ID)
+	detail, err := restarted.GetProcessingRun(ctx, first.ID)
 	require.NoError(t, err)
 	require.True(t, detail.ExternalResultUnresolved)
+	recovered, err := restarted.StartEpisodeProcessing(ctx, scheduled)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, recovered.Run.ID)
+	require.True(t, recovered.ReusedTerminal)
 	_, err = service.RetryProcessingRun(ctx, first.ID)
 	require.ErrorIs(t, err, ErrRetryUnsafe)
 	second, err := service.StartEpisodeProcessing(ctx, processingStartRequest(episode.ID))
