@@ -152,6 +152,18 @@ func TestGapEvidenceAndConcurrentCorrection(t *testing.T) {
 	require.Equal(t, models.GapCovered, g.State)
 	ep := models.Episode{PodcastID: p.ID, Title: "same boundary", GUID: "episode", PublishedDate: g.Until}
 	require.NoError(t, db.Create(&ep).Error)
+
+	// Legacy registration has no recorded filter. The date alone is not a claim.
+	require.Nil(t, g.Selection)
+	require.NoError(t, EvaluateGap(db, &g, now))
+	require.Equal(t, models.GapManual, g.State)
+	require.Equal(t, 1, g.Pending)
+	require.False(t, GapComplete(g))
+
+	// Report creation records even an unrestricted selection in the same transaction.
+	require.NoError(t, db.Model(&g).Update("selection", models.RulesConfig{}).Error)
+	require.NoError(t, db.First(&g).Error)
+	require.Equal(t, &models.RulesConfig{}, g.Selection)
 	require.NoError(t, EvaluateGap(db, &g, now))
 	require.Equal(t, models.GapAwaitReport, g.State)
 	require.Equal(t, 1, g.Pending)
