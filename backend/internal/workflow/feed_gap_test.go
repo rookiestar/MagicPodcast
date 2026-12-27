@@ -235,6 +235,16 @@ func TestGapAppliesOriginalSelectionBeforePerShowLimit(t *testing.T) {
 	require.NoError(t, EvaluateGap(db, &saved, now))
 	require.Equal(t, 3, saved.Pending)
 	require.False(t, GapComplete(saved))
+	require.Equal(t, models.GapManual, saved.State)
+	require.Contains(t, saved.Evidence, "缺少原筛选条件")
+	require.Contains(t, saved.Evidence, "3 集")
+	require.NotContains(t, saved.Evidence, "等待正式收录")
+
+	// An explicitly empty snapshot is proof that the original run had no filter.
+	saved.Selection = &models.RulesConfig{}
+	require.NoError(t, EvaluateGap(db, &saved, now))
+	require.Equal(t, models.GapAwaitReport, saved.State)
+	require.Equal(t, 3, saved.Pending)
 }
 
 func TestPerformanceHistoryAndRecovery(t *testing.T) {
