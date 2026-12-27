@@ -292,7 +292,10 @@ describe("ConsumptionDetailPanel", () => {
           { order: 1, speaker: "主持人", start_ms: 0, text: "新版逐字稿正文" },
         ],
       };
-      apiMocks.listEpisodeRuns.mockResolvedValue([updatingRun]);
+      const previousTranscript = Promise.withResolvers<ArtifactContent>();
+      apiMocks.listEpisodeRuns
+        .mockResolvedValueOnce([updatingRun])
+        .mockResolvedValue([nextRun]);
       apiMocks.getRun
         .mockResolvedValueOnce({
           run: updatingRun,
@@ -307,25 +310,26 @@ describe("ConsumptionDetailPanel", () => {
       apiMocks.getArtifactContent.mockImplementation(
         (_artifactSetId: number, kind: string) => {
           const isNew = _artifactSetId === nextArtifact.id;
-          return Promise.resolve(
-            kind === "transcript"
-              ? isNew
-                ? nextTranscript
-                : transcriptContent
-              : isNew
-                ? nextMinutes
-                : visualMinutesContent,
-          );
+          if (kind === "transcript") {
+            return isNew ? Promise.resolve(nextTranscript) : previousTranscript.promise;
+          }
+          return Promise.resolve(isNew ? nextMinutes : visualMinutesContent);
         },
       );
-      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-      try {
-        renderDetail();
-        const dialog = await openTranscriptArea();
 
-        fireEvent.click(await within(dialog).findByRole("tab", { name: "纪要" }));
+      // findBy / waitFor 也用 setInterval 重查。手动推进轮询时，用 act 完成读取和渲染。
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          renderDetail();
+        });
+        const dialog = screen.getByRole("main", { name: item.episode_title });
+        await act(async () => {
+          fireEvent.click(within(dialog).getByRole("tab", { name: "转写，等待妙记" }));
+        });
         const minutesTab = within(dialog).getByRole("tab", { name: "纪要" });
-        expect(await within(dialog).findByText("正文锚点")).toBeVisible();
+        fireEvent.click(minutesTab);
+        expect(within(dialog).getByText("正文锚点")).toBeVisible();
         expect(
           within(dialog).getByText("正在更新"),
         ).toBeVisible();
@@ -335,11 +339,20 @@ describe("ConsumptionDetailPanel", () => {
         ).toBeVisible();
 
         fireEvent.click(within(dialog).getByRole("tab", { name: "逐字稿" }));
-        expect(await within(dialog).findByText("逐字稿正文")).toBeVisible();
+        expect(apiMocks.getArtifactContent).toHaveBeenCalledWith(
+          nativeArtifact.id,
+          "transcript",
+        );
+        await act(async () => {
+          previousTranscript.resolve(transcriptContent);
+        });
+        expect(within(dialog).getByText("逐字稿正文")).toBeVisible();
+        expect(apiMocks.getRun).toHaveBeenCalledTimes(1);
 
         await act(async () => {
           await vi.advanceTimersByTimeAsync(4000);
         });
+        expect(apiMocks.getRun).toHaveBeenNthCalledWith(2, nextRun.id);
         expect(within(dialog).getByText("新版逐字稿正文")).toBeVisible();
         expect(
           within(dialog).getByRole("tab", { name: "逐字稿" }),
@@ -348,11 +361,9 @@ describe("ConsumptionDetailPanel", () => {
           within(dialog).queryByText("正在更新"),
         ).not.toBeInTheDocument();
         expect(within(dialog).getByText("纪要，已可用")).toBeVisible();
-        await waitFor(() =>
-          expect(
-            within(dialog).getByRole("status", { name: "转写产物状态" }),
-          ).toHaveTextContent("逐字稿，已可用"),
-        );
+        expect(
+          within(dialog).getByRole("status", { name: "转写产物状态" }),
+        ).toHaveTextContent("逐字稿，已可用");
       } finally {
         vi.useRealTimers();
       }
