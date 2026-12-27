@@ -107,13 +107,15 @@ func calculateEpisodeRelevance(title, showNotes, keyword string, cfg config.Sear
 		return searchTitlePriority(title, keyword, score, strings.Contains(showNotes, keyword))
 	}
 	if hasSearchHan(keyword) {
-		term := normalizeSearchText(keyword)
+		term := strings.TrimSpace(keyword)
 		// A Latin prefix and an all-Han suffix have one optional gap. Locate
 		// suffixes first, avoiding case conversion of the entire notes field.
 		i := strings.IndexFunc(term, func(r rune) bool { return !searchASCII(r) })
-		if i > 0 && onlyHan(term[i:]) && strings.EqualFold(keyword, term) {
-			matches, raw := countMixedMatches(showNotes, term[:i], term[i:])
-			score := episodeFieldScore(normalizeSearchText(title), "", term, cfg, matches)
+		suffix := strings.TrimLeftFunc(term[i:], unicode.IsSpace)
+		if i > 0 && onlyHan(suffix) {
+			prefix, gap := strings.ToLower(term[:i]), term[i:len(term)-len(suffix)]
+			matches, raw := countMixedMatches(showNotes, prefix, suffix, gap)
+			score := episodeFieldScore(normalizeSearchText(title), "", prefix+suffix, cfg, matches)
 			return searchTitlePriority(title, keyword, score, raw)
 		}
 		score := calculateEpisodeRelevanceRaw(normalizeSearchText(title), normalizeSearchText(showNotes), normalizeSearchText(keyword), cfg)
@@ -242,7 +244,7 @@ func extractMatchedFieldsFromEpisode(title, showNotes, keyword string, cfg confi
 
 // For a nonnumeric term only its non-overlapping occurrence count affects
 // the body weight. The priority tier also needs to know if a gap was used.
-func countMixedMatches(notes, prefix, suffix string) (int, bool) {
+func countMixedMatches(notes, prefix, suffix, gap string) (int, bool) {
 	matched := 0
 	raw := false
 	for {
@@ -260,8 +262,12 @@ func countMixedMatches(notes, prefix, suffix string) (int, bool) {
 			start -= size
 		}
 		if strings.ToLower(before[start:]) == prefix {
-			matched++
-			raw = raw || len(before) == i
+			// Only ASCII next to Han can lose its gap. A non-ASCII letter
+			// such as İ may fold to i, but its original gap must survive.
+			if len(before) == i || before[len(before)-1] < utf8.RuneSelf {
+				matched++
+			}
+			raw = raw || notes[len(before):i] == gap
 		}
 		notes = notes[i+len(suffix):]
 	}
