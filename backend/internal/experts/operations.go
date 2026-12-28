@@ -643,10 +643,12 @@ func (s *Service) ensureExpert(expertID uint) error {
 }
 
 // Undo applies only the operation the user actually previewed.
-func (s *Service) Undo(ctx context.Context, expertID, operationID uint) (ExpertDetail, error) {
+// A successful undo of creation removes the profile and returns no detail.
+func (s *Service) Undo(ctx context.Context, expertID, operationID uint) (*ExpertDetail, error) {
 	if operationID == 0 {
-		return ExpertDetail{}, ErrInvalidExpertRequest
+		return nil, ErrInvalidExpertRequest
 	}
+	removed := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		scoped := *s
 		scoped.db = tx
@@ -669,6 +671,7 @@ func (s *Service) Undo(ctx context.Context, expertID, operationID uint) (ExpertD
 		}
 		switch op.Kind {
 		case models.ExpertOperationCreate:
+			removed = true
 			if err := clearExpertData(tx, expertID); err != nil {
 				return err
 			}
@@ -862,15 +865,14 @@ func (s *Service) Undo(ctx context.Context, expertID, operationID uint) (ExpertD
 		return nil
 	})
 	if err != nil {
-		return ExpertDetail{}, err
+		return nil, err
 	}
-	// 撤销建档会删除档案本身。
-	var count int64
-	if err := s.db.Model(&models.Expert{}).Where("id = ?", expertID).Count(&count).Error; err != nil {
-		return ExpertDetail{}, err
+	if removed {
+		return nil, nil
 	}
-	if count == 0 {
-		return ExpertDetail{}, ErrExpertNotFound
+	detail, err := s.Get(ctx, expertID)
+	if err != nil {
+		return nil, err
 	}
-	return s.Get(ctx, expertID)
+	return &detail, nil
 }

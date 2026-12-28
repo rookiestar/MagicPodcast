@@ -1,3 +1,4 @@
+import { notifyDiscoveryChange } from "@/lib/discoveryUpdates";
 import {
   api,
   handleResponse,
@@ -144,6 +145,7 @@ export const consumptionApi = {
       requestConfig,
     );
     const item = handleResponse(response);
+    notifyDiscoveryChange();
     void revalidateConsumptionSummary();
     return item;
   },
@@ -158,6 +160,7 @@ export const consumptionApi = {
       inlineApiErrorConfig,
     );
     const result = handleResponse(response);
+    notifyDiscoveryChange();
     void revalidateConsumptionSummary();
     return result;
   },
@@ -172,6 +175,7 @@ export const consumptionApi = {
       inlineApiErrorConfig,
     );
     const result = handleResponse(response);
+    notifyDiscoveryChange();
     void revalidateConsumptionSummary();
     return result;
   },
@@ -181,6 +185,7 @@ export const consumptionApi = {
       `/api/v1/consumption/episodes/${episodeId}/queue`,
     );
     const item = handleResponse(response);
+    notifyDiscoveryChange();
     void revalidateConsumptionSummary();
     return item;
   },
@@ -189,13 +194,17 @@ export const consumptionApi = {
     const response = await api.post<ApiResponse<ConsumptionItem>>(
       `/api/v1/consumption/episodes/${episodeId}/read`,
     );
-    return handleResponse(response);
+    const item = handleResponse(response);
+    notifyDiscoveryChange();
+    return item;
   },
 
   markInProgress: async (episodeId: number): Promise<ConsumptionItem> => {
     const response = await api.post<ApiResponse<ConsumptionItem>>(
       `/api/v1/consumption/episodes/${episodeId}/in-progress`,
     );
-    return handleResponse(response);
+    const item = handleResponse(response);
+    notifyDiscoveryChange();
+    return item;
   },
 };

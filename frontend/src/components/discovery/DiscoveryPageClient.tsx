@@ -29,6 +29,7 @@ import {
   INITIAL_DISCOVERY_REPORTS_PATH,
   fetchHomepageReports,
 } from "@/lib/discoveryReports";
+import { notifyDiscoveryChange, subscribeDiscoveryChanges } from "@/lib/discoveryUpdates";
 import { revalidateConsumptionSummary } from "@/lib/api/consumption";
 import { apiClient } from "@/lib/fetcher";
 import type {
@@ -151,14 +152,47 @@ export default function DiscoveryPageClient({
     (positiveID(singleParam(params, "page")) ?? 0) > 1 ||
     positiveID(singleParam(params, "episode")) !== null;
 
-  const [recentUntil, setRecentUntil] = useState<number>();
+
+  // Keep the boundary on this history entry. Returning to a list should not
+  // include a batch which was inserted while the reader was inspecting it.
+  const [recentWindow, setRecentWindow] = useState<{ until: number; throughID?: string } | null>();
+  const windowUntil = recentWindow?.until;
+  useEffect(() => {
+    if (!windowUntil) return;
+    // Drop local overrides before requesting fresh rows. A new object also
+    // refreshes the desk when the other tab changed a different page.
+    return subscribeDiscoveryChanges(() => setConsumptionOverrides({}));
+  }, [windowUntil]);
+  useEffect(() => {
+    if (!recentWindow?.throughID) return;
+    window.history.replaceState({ ...window.history.state, discoveryWindow: {
+      ...recentWindow,
+      startedAt: window.performance.timeOrigin,
+    } }, "", window.location.href);
+  }, [href, recentWindow]);
   const candidatesRequest = useRef<AbortController | null>(null);
   const fetchCandidates = useCallback(async () => {
     candidatesRequest.current?.abort();
     const controller = new AbortController();
     candidatesRequest.current = controller;
     try {
-      return await fetchDiscoveryCandidatesWithRetry(fetch, undefined, controller.signal, setRecentUntil);
+      const entry = window.history.state?.discoveryWindow;
+      // A full reload starts a fresh browsing window even when history.state survives.
+      const resume = entry?.startedAt === window.performance.timeOrigin
+        && Number.isSafeInteger(entry.until) && entry.until > 0
+        && typeof entry.throughID === "string" && /^(0|[1-9]\d{0,18})$/.test(entry.throughID);
+      const path = resume
+        ? `${DISCOVERY_CANDIDATES_PATH}&until=${entry.until}&through_id=${entry.throughID}`
+        : DISCOVERY_CANDIDATES_PATH;
+      let boundary: { until: number; throughID?: string } | null = null;
+      const rows = await fetchDiscoveryCandidatesWithRetry(
+        fetch, undefined, controller.signal,
+        (until, throughID) => { boundary = { until, throughID }; },
+        path,
+      );
+      controller.signal.throwIfAborted();
+      setRecentWindow(boundary);
+      return rows;
     } finally {
       if (candidatesRequest.current === controller) candidatesRequest.current = null;
     }
@@ -277,6 +311,7 @@ export default function DiscoveryPageClient({
               }>(`/api/v1/consumption/episodes/${episodeID}/queue`);
         }
         const consumption = response.data.data;
+        notifyDiscoveryChange();
         void revalidateConsumptionSummary();
         setConsumptionOverrides((current) => ({
           ...current,
@@ -452,14 +487,15 @@ export default function DiscoveryPageClient({
         />
       ) : (
         <DiscoveryDesk
-          recentUntil={recentUntil}
+          recentUntil={recentWindow?.until}
+          recentThroughID={recentWindow?.throughID}
           changes={consumptionOverrides}
           candidatesLoading={
-            isLoading || candidatesIncomplete ||
+            isLoading || candidatesIncomplete || recentWindow === undefined ||
             (initialCandidates !== undefined && isValidating) ||
             Boolean(error)
           }
-          candidatesIncomplete={candidatesIncomplete}
+          candidatesIncomplete={candidatesIncomplete || recentWindow === undefined}
           onRequestFullCandidates={error ? retry : requestFullCandidates}
           initialHref={initialHref}
           candidates={displayCandidates}

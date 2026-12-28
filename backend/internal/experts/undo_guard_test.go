@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func undoCurrent(t *testing.T, s *Service, ctx context.Context, id uint) (ExpertDetail, error) {
+func undoCurrent(t *testing.T, s *Service, ctx context.Context, id uint) (*ExpertDetail, error) {
 	t.Helper()
 	preview, err := s.PreviewUndo(ctx, id)
 	require.NoError(t, err)

@@ -121,7 +121,9 @@ func (s *Service) recoverBoundWindow(ctx context.Context, id uint, from, until t
 			if err := s.syncEpisodeWindow(ctx, &podcast, []*gofeed.Item{item}, config, &written); err != nil {
 				return err
 			}
-			if binding != "" && written.Created == before {
+			// A conflicting or otherwise skipped write provides no new
+			// evidence of coverage, even during a manual replay.
+			if written.Created == before {
 				result.VerifiedFrom = nil
 			}
 			existing = append(existing, *episode)
@@ -164,10 +166,17 @@ func publicRecoveryCandidate(item *gofeed.Item) bool {
 }
 
 func existingRecoveryEpisode(item *gofeed.Item, episode *models.Episode, candidates []models.Episode) bool {
-	for _, prior := range candidates {
-		if (episode.GUID != "" && prior.GUID == episode.GUID) ||
-			(episode.MediumURL != "" && episode.MediumURL == prior.MediumURL) ||
-			(episode.Link != "" && episode.Link == prior.Link) {
+	// Reused media (for instance a trailer) does not by itself prove that
+	// a different release was saved. Use the same title/date guard as import.
+	for i := range candidates {
+		prior := &candidates[i]
+		if prior.PodcastID != episode.PodcastID {
+			continue
+		}
+		if episode.GUID != "" && episode.GUID == prior.GUID {
+			return true
+		}
+		if episode.MediumURL != "" && episode.MediumURL == prior.MediumURL && matchesLegacyFallback(prior, episode) {
 			return true
 		}
 	}

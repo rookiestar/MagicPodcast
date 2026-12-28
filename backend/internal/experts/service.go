@@ -40,7 +40,7 @@ type Module interface {
 	Split(ctx Ctx, expertID uint, request SplitRequest) (ExpertDetail, error)
 	Operations(ctx Ctx, expertID uint) ([]OperationView, error)
 	PreviewUndo(ctx Ctx, expertID uint) (UndoPreview, error)
-	Undo(ctx Ctx, expertID, operationID uint) (ExpertDetail, error)
+	Undo(ctx Ctx, expertID, operationID uint) (*ExpertDetail, error)
 	Delete(ctx Ctx, expertID uint) error
 	// ExpertForPerson 按（单集, 人物）精确配对查询持有档案；episodeID=0 时退化为
 	// 仅按人物查询（兼容旧调用方，面板必须传单集以避免跨集误判）。

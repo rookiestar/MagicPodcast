@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"magicpodcast/internal/middleware"
 	"magicpodcast/internal/services"
@@ -58,7 +59,22 @@ func (h *DiscoveryHandler) ListCandidates(c *gin.Context) {
 	view := c.Query("view")
 	var window services.RecentWindow
 	if c.Query("paged") == "1" {
-		window.Until = service.RecentBoundary()
+		if capText, exists := c.GetQuery("through_id"); exists {
+			high, parseErr := strconv.ParseInt(capText, 10, 64)
+			if parseErr != nil || high < 0 || c.Query("until") == "" {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			window.ThroughID = &high
+			window.Until = service.RecentBoundary()
+		} else {
+			first, err := service.RecentReadWindow()
+			if err != nil {
+				middleware.InternalErrorResponseWithCode(c, "DATABASE_ERROR", "Failed to start recent window")
+				return
+			}
+			window = first
+		}
 		if c.Query("until") != "" {
 			until, parseErr := strconv.ParseInt(c.Query("until"), 10, 64)
 			if parseErr != nil || until <= 0 || until > window.Until {
@@ -74,13 +90,51 @@ func (h *DiscoveryHandler) ListCandidates(c *gin.Context) {
 			return
 		}
 		window.Offset = offset
+		bound, after := c.GetQuery("after")
+		start, before := c.GetQuery("before")
+		if before && after {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		if before {
+			bound = start
+		}
+		if before || after {
+			beforeMS, tail, cut := strings.Cut(bound, ":")
+			stamp, stampErr := strconv.ParseInt(beforeMS, 10, 64)
+			num, idErr := strconv.ParseInt(tail, 10, 64)
+			if !cut || stampErr != nil || stamp <= 0 || stamp > window.Until || idErr != nil || num <= 0 || num > *window.ThroughID || view != "summary" || c.Query("through_id") == "" || (after && offset == 0) {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			edge := &services.RecentCursor{Millis: stamp, EpisodeID: num}
+			if before {
+				window.Before = edge
+			} else {
+				window.After = edge
+			}
+		}
+
 		if view == "counts" {
-			counts, err := service.RecentTotals(window.Until)
+			var focus int64
+			if txt, found := c.GetQuery("focus_id"); found {
+				n, parseErr := strconv.ParseInt(txt, 10, 64)
+				if parseErr != nil || n <= 0 {
+					c.AbortWithStatus(http.StatusBadRequest)
+					return
+				}
+				focus = n
+			}
+			counts, pos, err := service.RecentCountsWithFocus(window, focus)
 			if err != nil {
 				middleware.InternalErrorResponseWithCode(c, "DATABASE_ERROR", "Failed to count recent episodes")
 				return
 			}
-			c.JSON(http.StatusOK, gin.H{"success": true, "counts": counts, "until": window.Until})
+			out := gin.H{"success": true, "counts": counts, "until": window.Until, "through_id": strconv.FormatInt(*window.ThroughID, 10)}
+			if focus > 0 {
+				out["position"] = pos
+			}
+			c.JSON(http.StatusOK, out)
 			return
 		}
 		if view != "summary" || limit < 1 || limit > 100 {
@@ -134,6 +188,7 @@ func (h *DiscoveryHandler) ListCandidates(c *gin.Context) {
 	response := gin.H{"success": true, "data": candidates}
 	if window.Until > 0 {
 		response["until"] = window.Until
+		response["through_id"] = strconv.FormatInt(*window.ThroughID, 10)
 	}
 	c.JSON(http.StatusOK, response)
 }

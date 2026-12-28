@@ -20,6 +20,7 @@ const discoveryCandidateDetailRequests = new Map<
 
 interface DiscoveryCandidatesResponse {
   until?: number;
+  through_id?: string;
   success: boolean;
   data?: DiscoveryCandidate[];
 }
@@ -209,7 +210,7 @@ export async function fetchDiscoveryCandidatesWithRetry(
   request: typeof fetch = fetch,
   retryDelaysMs: readonly number[] = DISCOVERY_RETRY_DELAYS_MS,
   signal?: AbortSignal,
-  onWindow?: (until: number) => void,
+  onWindow?: (until: number, throughID?: string) => void,
   path = DISCOVERY_CANDIDATES_PATH,
 ): Promise<DiscoveryCandidate[]> {
   let lastError: unknown;
@@ -240,7 +241,15 @@ export async function fetchDiscoveryCandidatesWithRetry(
       }
 
       signal?.throwIfAborted();
-      if (payload.until) onWindow?.(payload.until);
+      if (payload.until) {
+        if (payload.through_id === undefined) {
+          onWindow?.(payload.until);
+        } else if (typeof payload.through_id === "string" && /^(0|[1-9]\d{0,18})$/.test(payload.through_id)) {
+          onWindow?.(payload.until, payload.through_id);
+        } else {
+          throw new DiscoveryCandidatesRequestError("Invalid discovery window boundary", true);
+        }
+      }
       return payload.data;
     } catch (error) {
       signal?.throwIfAborted();

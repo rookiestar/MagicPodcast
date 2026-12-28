@@ -231,3 +231,21 @@ describe("discovery candidates session cache", () => {
     expect(readDiscoveryCandidatesCache(storage, 2001)).toBeUndefined();
   });
 });
+
+describe("recent write fence", () => {
+  it.each(["0", "41", "9007199254740993"])("keeps the exact high water mark %s", async (through_id) => {
+    const apply = vi.fn();
+    const req = vi.fn(async () => Response.json({success:true,data:[],until:73,through_id}));
+    await fetchDiscoveryCandidatesWithRetry(req, [], undefined, apply);
+    expect(apply).toHaveBeenCalledWith(73,through_id);
+  });
+  it("supports older servers and rejects an invalid new boundary", async () => {
+    const set = vi.fn();
+    const req = vi.fn(async () => Response.json({success:true,data:[],until:555}));
+    await fetchDiscoveryCandidatesWithRetry(req, [], undefined, set);
+    expect(set).toHaveBeenCalledWith(555);
+    const broken = vi.fn(async () => Response.json({success:true,data:[],until:556,through_id:"41&filter=all"}));
+    await expect(fetchDiscoveryCandidatesWithRetry(broken, [], undefined, set)).rejects.toThrow();
+    expect(set).toHaveBeenCalledTimes(1);
+  });
+});

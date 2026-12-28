@@ -26,7 +26,10 @@ func TestSearchMissingMaintenance(t *testing.T) {
 	require.NoError(t, db.Exec(string(ddl)).Error)
 	require.NoError(t, db.Exec("INSERT INTO podcasts(id,title,feed_url) VALUES(1,'Jeremy Stern','test')").Error)
 	service := NewSearchServiceWithDB(db, defaultSearchConfig())
-	require.Eventually(t, func() bool { return service.canUseFTS(episodeSearchFTSTable, "Jeremy") }, time.Second, 5*time.Millisecond)
+	// Each index finishes its own background check before the trigger is dropped.
+	require.Eventually(t, func() bool {
+		return service.canUseFTS(episodeSearchFTSTable, "Jeremy") && service.canUseFTS(podcastSearchFTSTable, "Jeremy")
+	}, time.Second, 5*time.Millisecond)
 	require.True(t, service.canUseFTS(podcastSearchFTSTable, "Jeremy"))
 
 	require.NoError(t, db.Exec("DROP TRIGGER episode_search_fts_ai").Error)

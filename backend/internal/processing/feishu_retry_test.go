@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"magicpodcast/internal/models"
 
@@ -127,6 +128,79 @@ func TestFeishuRetryReconcilesUncertainWrites(t *testing.T) {
 			require.False(t, scheduled.ReusedTerminal)
 			require.Equal(t, models.ProcessingRunStatusQueued, scheduled.Run.Status)
 			require.Equal(t, "pipeline-v2", scheduled.Run.PipelineVersion)
+		})
+	}
+}
+
+func TestRestartPreservesUploadIntent(t *testing.T) {
+	for _, tc := range []struct {
+		phase, code string
+		legacy      bool
+	}{
+		{feishuPhaseDriveIntent, "lark_drive_result_unknown", false},
+		{feishuPhaseMinutesIntent, "lark_minutes_result_unknown", false},
+		{feishuPhaseDriveIntent, "lark_drive_result_unknown", true},
+		{feishuPhaseMinutesIntent, "lark_minutes_result_unknown", true},
+		{feishuPhaseDriveReady, "interrupted_by_restart", false},
+	} {
+		name := tc.phase
+		if tc.legacy {
+			name += "/legacy"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			db := openProcessingTestDB(t)
+			episode := createProcessingEpisode(t, db, true, "restart")
+			runner := &scriptedLarkRunner{}
+			adapter, input := newFeishuDriveTestAdapter(t, runner)
+			service, resolver := newProcessingServiceWithResolver(db, WithFeishuRetryRecovery(adapter))
+			resolver.Set(ProcessingInput{AudioDigest: input.AudioDigest, PipelineVersion: NativeMinutesPipelineVersion})
+			source := startProcessingRun(t, service, episode.ID)
+			digest := input.AudioDigest
+			state := feishuCheckpoint{Version: feishuCheckpointVersion, Phase: tc.phase, AudioDigest: digest}
+			if tc.phase == feishuPhaseMinutesIntent {
+				state.FileToken = "file_existing"
+			}
+			encoded, err := encodeFeishuCheckpoint(state)
+			require.NoError(t, err)
+			hash := sha256.Sum256(encoded)
+			require.NoError(t, db.Create(&models.ProcessingCheckpoint{
+				RunID: source.ID, Step: StepTranscription, Adapter: adapter.Name(),
+				AdapterVersion: adapter.Version(), Status: ExternalProgressWaiting,
+				StateJSON: string(encoded), StateHash: hex.EncodeToString(hash[:]),
+			}).Error)
+
+			require.NoError(t, db.Model(&source).Updates(map[string]any{
+				"status": models.ProcessingRunStatusRunning, "current_step": StepTranscription,
+			}).Error)
+			if tc.legacy {
+				require.NoError(t, db.Model(&source).Updates(map[string]any{
+					"status": models.ProcessingRunStatusFailed, "error_code": "interrupted_by_restart", "error_retryable": true,
+				}).Error)
+			}
+			_, err = service.RecoverNonTerminalRuns(ctx, time.Now().UTC())
+			require.NoError(t, err)
+			detail, err := service.GetProcessingRun(ctx, source.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.code, detail.Run.ErrorCode)
+			forced := processingStartRequest(episode.ID)
+			forced.Force = true
+			result, err := service.StartEpisodeProcessing(ctx, forced)
+			require.NoError(t, err)
+			require.Empty(t, runner.calls)
+			if tc.phase == feishuPhaseDriveReady {
+				require.False(t, detail.ExternalResultUnresolved)
+				require.NotEqual(t, source.ID, result.Run.ID)
+				return
+			}
+			require.True(t, detail.ExternalResultUnresolved)
+			require.Equal(t, tc.phase, detail.FeishuRetryStep)
+			require.False(t, detail.Run.ErrorRetryable)
+			require.True(t, result.ReusedTerminal)
+			require.Equal(t, source.ID, result.Run.ID)
+			_, err = service.RetryProcessingRun(ctx, source.ID)
+			require.ErrorIs(t, err, ErrRetryUnsafe)
+			require.Empty(t, runner.calls)
 		})
 	}
 }

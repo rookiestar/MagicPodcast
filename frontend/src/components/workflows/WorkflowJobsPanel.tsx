@@ -76,6 +76,10 @@ export default function WorkflowJobsPanel({
   pageSize = 10,
 }: WorkflowJobsPanelProps) {
   const reportButtonRef = useRef<HTMLButtonElement>(null);
+  const openedFromRow = useRef<number | null>(null);
+  useEffect(() => {
+    if (openedFromRow.current !== reportJobId) openedFromRow.current = null;
+  }, [reportJobId]);
   const [compensationErrorJobId, setCompensationErrorJobId] = useState<number | null>(null);
   const panelId = useId();
   const { selectedJobId, jobDetails, loadingJobId, fetchJobDetail, error: jobReadError, retryRead } = useJobExpansion(
@@ -186,7 +190,11 @@ export default function WorkflowJobsPanel({
               ref={node => {
                 if (node && requestedJobId === job.id && !node.dataset.located) {
                   node.dataset.located = "true";
-                  node.scrollIntoView?.({block: "nearest"});
+                  // A tapped report button is already visible. Aligning the whole
+                  // row would move the drawer behind the modal on small screens.
+                  if (openedFromRow.current !== job.id) {
+                    node.scrollIntoView?.({ block: "nearest" });
+                  }
                 } else if (node && requestedJobId !== job.id) delete node.dataset.located;
               }}
               className={styles.job}
@@ -228,7 +236,10 @@ export default function WorkflowJobsPanel({
                   <button
                     type="button"
                     ref={reportJobId === job.id ? reportButtonRef : undefined}
-                    onClick={() => setReportJobId(job.id)}
+                    onClick={() => {
+                      openedFromRow.current = job.id;
+                      setReportJobId(job.id);
+                    }}
                     title={job.status === "completed" || job.status === "partial" ? "查看报告" : "暂无可查看的报告"}
                     disabled={job.status !== "completed" && job.status !== "partial"}
                     className="editorial-quiet-action"

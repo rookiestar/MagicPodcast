@@ -1352,6 +1352,76 @@ describe("EpisodeProcessingPanel", () => {
     }
   });
 
+  it("clears a failed focus refresh after confirmation without enabling an upload", async () => {
+    const pending: ProcessingRun = {
+      ...failedRun,
+      error_code: "lark_drive_result_unknown",
+      error_retryable: false,
+    };
+    apiMocks.listEpisodeRuns.mockResolvedValue([pending]);
+    apiMocks.getRun.mockResolvedValue({
+      ...detail(pending),
+      external_result_unresolved: true,
+      feishu_retry_step: "drive_upload_intent",
+    });
+    render(<EpisodeProcessingPanel item={item} />);
+    expect(await screen.findByText("# 旧版纪要")).toBeVisible();
+    apiMocks.listEpisodeRuns.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.focus(window);
+    const warning = await screen.findByText("转写状态读取失败，请重试。");
+    expect(screen.getByText("核对飞书并继续")).toBeVisible();
+    expect(screen.getByText("# 旧版纪要")).toBeVisible();
+    fireEvent.focus(window);
+    await waitFor(() => expect(apiMocks.getRun).toHaveBeenCalledTimes(2));
+    expect(warning).not.toBeInTheDocument();
+    expect(screen.getByText("核对飞书并继续")).toBeVisible();
+    expect(apiMocks.start).not.toHaveBeenCalled();
+    expect(apiMocks.retry).not.toHaveBeenCalled();
+  });
+
+  it("keeps the verified run when a pre-click focus refresh finishes late", async () => {
+    const pending: ProcessingRun = {
+      ...failedRun,
+      error_code: "lark_drive_result_unknown",
+      error_message: "飞书音频上传结果待核实",
+      error_retryable: false,
+    };
+    apiMocks.getRun.mockResolvedValue({
+      ...detail(pending),
+      external_result_unresolved: true,
+      feishu_retry_step: "drive_upload_intent",
+    });
+    apiMocks.start.mockResolvedValue({
+      run: pending,
+      reused_active: false,
+      reused_successful: false,
+      preparing_audio: false,
+    });
+    render(<EpisodeProcessingPanel item={item} />);
+    const start = await screen.findByRole("button", { name: "转写" });
+    let reply: (runs: ProcessingRun[]) => void = () => undefined;
+    const previous = new Promise<ProcessingRun[]>((resolve) => {
+      reply = resolve;
+    });
+    apiMocks.listEpisodeRuns.mockReturnValueOnce(previous);
+    const reads = apiMocks.listEpisodeRuns.mock.calls.length;
+    fireEvent.focus(window);
+    expect(apiMocks.listEpisodeRuns).toHaveBeenCalledTimes(reads + 1);
+    fireEvent.click(start);
+    expect(await screen.findByText("# 旧版纪要")).toBeVisible();
+    await act(async () => {
+      reply([]);
+      await previous;
+    });
+    expect(screen.getByText("# 旧版纪要")).toBeVisible();
+    expect(screen.getByText("核对飞书并继续")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /^(转写|重新转写|重试)$/ }),
+    ).not.toBeInTheDocument();
+    expect(apiMocks.start).toHaveBeenCalledTimes(1);
+    expect(apiMocks.retry).not.toHaveBeenCalled();
+  });
+
   it("does not offer an unsafe retry when an external write result is unknown", async () => {
     const unknownRun: ProcessingRun = {
       ...failedRun,

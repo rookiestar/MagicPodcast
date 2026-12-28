@@ -535,6 +535,22 @@ func sameExcerpt(a, b string) bool {
 	return false
 }
 
+// Corrections to emphasis can break both literal containment and the
+// suffix/prefix overlap. Keep the negative instruction and its object intact.
+// This comparison is for withdrawal checks only, never for verifying citations.
+var withdrawalWording = strings.NewReplacer(
+	"不要过于", "别", "不要太", "别", "不要", "别",
+	"别过于", "别", "别太", "别",
+)
+
+func sameWithdrawnExcerpt(a, b string) bool {
+	if sameExcerpt(a, b) {
+		return true
+	}
+	left, right := withdrawalWording.Replace(a), withdrawalWording.Replace(b)
+	return len([]rune(left)) >= 8 && len([]rune(right)) >= 8 && sameExcerpt(left, right)
+}
+
 // Return only an independently supported sentence. Preserve punctuation,
 // negation and qualifiers. A paraphrase without a unique anchor is ambiguous.
 func claimSentence(row models.ExpertStatement) string {
@@ -596,13 +612,13 @@ func withdrawnClaim(removed []models.ExpertStatement, incoming models.ExpertStat
 		if claim != "" && claim == originalText(old.Statement) {
 			return true
 		}
-		if !sameExcerpt(originalText(old.Quote), right) {
+		if !sameWithdrawnExcerpt(originalText(old.Quote), right) {
 			continue
 		}
 		// A historic quote may also include another standalone claim.
 		// A uniquely supported original sentence bounds that withdrawal.
 		if source := claimSentence(old); source != "" && source != old.Quote &&
-			!sameExcerpt(originalText(source), right) && stance.AttributedClaim(old.Quote, source, old.Statement) {
+			!sameWithdrawnExcerpt(originalText(source), right) && stance.AttributedClaim(old.Quote, source, old.Statement) {
 			continue
 		}
 		return true

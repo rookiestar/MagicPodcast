@@ -1275,13 +1275,16 @@ func shouldResetFeishuEnrichmentOnRetry(
 // The checked recovery path can reconcile its own source in the same transaction.
 func unresolvedUpload(db *gorm.DB, episodeID uint) (*models.EpisodeProcessingRun, error) {
 	var candidates []models.EpisodeProcessingRun
-	err := db.Where("episode_id = ? AND status IN ? AND error_code IN ?", episodeID,
-		[]string{models.ProcessingRunStatusFailed, models.ProcessingRunStatusCancelled}, unresolvedExternalResultCodes()).
+	err := db.Where("episode_id = ? AND status IN ? AND (error_code IN ? OR error_code = ?)", episodeID,
+		[]string{models.ProcessingRunStatusFailed, models.ProcessingRunStatusCancelled}, unresolvedExternalResultCodes(), "interrupted_by_restart").
 		Order("finished_at DESC, id DESC").Find(&candidates).Error
 	if err != nil {
 		return nil, fmt.Errorf("read unresolved processing result: %w", err)
 	}
 	for _, candidate := range candidates {
+		if err := classifyInterruptedUpload(db, &candidate); err != nil {
+			return nil, err
+		}
 		unknown, err := externalResultUnresolved(db, candidate)
 		if err != nil {
 			return nil, fmt.Errorf("check unresolved processing result: %w", err)
@@ -1653,6 +1656,9 @@ func (s *Service) RecoverNonTerminalRuns(
 			}
 			result.FailedRunIDs = append(result.FailedRunIDs, run.ID)
 		case models.ProcessingRunStatusRunning:
+			code := "interrupted_by_restart"
+			message := "local processing step was interrupted by service restart"
+			retryable := true
 			// A part may have finished uploading or entered synthesis when
 			// the worker exited. Resume its durable phase; write intents still
 			// require reconciliation and must never repeat a remote write.
@@ -1673,15 +1679,11 @@ func (s *Service) RecoverNonTerminalRuns(
 						continue
 					}
 				}
+				if intent := interruptedUploadCode(cp); intent != "" {
+					code, message, retryable = intent, interruptedUploadMessage, false
+				}
 			}
-			if err := s.failRun(
-				ctx,
-				run.ID,
-				"interrupted_by_restart",
-				"local processing step was interrupted by service restart",
-				true,
-				recoveredAt.UTC(),
-			); err != nil {
+			if err := s.failRun(ctx, run.ID, code, message, retryable, recoveredAt.UTC()); err != nil {
 				return RecoveryResult{}, err
 			}
 			result.FailedRunIDs = append(result.FailedRunIDs, run.ID)
@@ -1736,7 +1738,51 @@ func loadProcessingRun(
 	run *models.EpisodeProcessingRun,
 ) error {
 	*run = models.EpisodeProcessingRun{}
-	return db.First(run, runID).Error
+	if err := db.First(run, runID).Error; err != nil {
+		return err
+	}
+	return classifyInterruptedUpload(db, run)
+}
+
+// Older versions marked an interrupted upload as a retryable local failure.
+// Interpret its durable intent on read, without rewriting historical records.
+func classifyInterruptedUpload(db *gorm.DB, run *models.EpisodeProcessingRun) error {
+	if run.Status != models.ProcessingRunStatusFailed || run.ErrorCode != "interrupted_by_restart" {
+		return nil
+	}
+	var cp models.ProcessingCheckpoint
+	if err := db.Where("run_id = ? AND step = ?", run.ID, StepTranscription).Limit(1).Find(&cp).Error; err != nil {
+		return fmt.Errorf("check interrupted upload: %w", err)
+	}
+	if code := interruptedUploadCode(cp); code != "" {
+		run.ErrorCode = code
+		run.ErrorRetryable = false
+		run.ErrorMessage = interruptedUploadMessage
+	}
+	return nil
+}
+
+const interruptedUploadMessage = "service restarted before the upload result was recorded"
+
+func interruptedUploadCode(cp models.ProcessingCheckpoint) string {
+	if cp.Adapter != feishuMinutesAdapterName {
+		return ""
+	}
+	// Only identify the write here. Reconciliation still validates the entire
+	// checkpoint, including its hash, version and audio digest.
+	var state struct {
+		Phase string `json:"phase"`
+	}
+	if err := json.Unmarshal([]byte(cp.StateJSON), &state); err != nil {
+		return ""
+	}
+	switch state.Phase {
+	case feishuPhaseDriveIntent:
+		return "lark_drive_result_unknown"
+	case feishuPhaseMinutesIntent:
+		return "lark_minutes_result_unknown"
+	}
+	return ""
 }
 
 func (s *Service) failRun(

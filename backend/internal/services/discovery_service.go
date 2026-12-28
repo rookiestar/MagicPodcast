@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"slices"
+	"strconv"
 	"time"
 
 	episodelabel "magicpodcast/internal/episode"
@@ -19,6 +21,8 @@ const (
 )
 
 type DiscoveryCandidate struct {
+	RecentAfter string `json:"recent_after,omitempty"`
+
 	EpisodeID         uint               `json:"episode_id"`
 	PodcastID         uint               `json:"podcast_id"`
 	PodcastTitle      string             `json:"podcast_title"`
@@ -84,17 +88,35 @@ func (s *DiscoveryService) ListRecentCandidateSummaries(limit int) ([]DiscoveryC
 }
 
 type RecentWindow struct {
-	Until  int64
-	Offset int
-	Filter string
+	After  *RecentCursor
+	Before *RecentCursor
+
+	// Include zero when the first request observed an empty library.
+	ThroughID *int64
+	Until     int64
+	Offset    int
+	Filter    string
 }
 
+type RecentCursor struct {
+	Millis    int64
+	EpisodeID int64
+}
 type RecentCounts struct {
 	All         int64 `json:"all"`
 	Unread      int64 `json:"unread"`
 	Uncollected int64 `json:"uncollected"`
 }
 
+// Pin the high-water mark before loading the first page. A sync may
+// insert a whole batch in the same millisecond, or supply older dates.
+func (s *DiscoveryService) RecentReadWindow() (RecentWindow, error) {
+	var maxID int64
+	if err := s.db.Raw("SELECT COALESCE(MAX(id),0) FROM episodes").Row().Scan(&maxID); err != nil {
+		return RecentWindow{}, err
+	}
+	return RecentWindow{Until: s.RecentBoundary(), ThroughID: &maxID}, nil
+}
 func (s *DiscoveryService) RecentBoundary() int64 {
 	return s.now().UTC().Round(time.Millisecond).UnixMilli()
 }
@@ -110,7 +132,13 @@ func (s *DiscoveryService) RecentPage(window RecentWindow, limit int) ([]Discove
 		if ctx := s.db.Statement.Context; ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		candidates = append(candidates, buildDiscoveryCandidateSummary(episode))
+		row := buildDiscoveryCandidateSummary(episode)
+		if window.ThroughID != nil {
+			// Match the rounding of discovery_recent_ms, including carry to the next second.
+			stamp := row.CandidateTime.Round(time.Millisecond).UnixMilli()
+			row.RecentAfter = strconv.FormatInt(stamp, 10) + ":" + strconv.FormatUint(uint64(episode.ID), 10)
+		}
+		candidates = append(candidates, row)
 	}
 
 	return candidates, nil
@@ -167,13 +195,27 @@ func (s *DiscoveryService) listRecentCandidateEpisodes(
 	if window.Filter != "" && window.Filter != "all" {
 		query = query.Joins(recentDecisionJoin)
 	}
-	err := s.recentScope(query, window).Offset(window.Offset).
-		Order("episodes.discovery_recent_ms DESC").
-		Order("episodes.id DESC").
-		Limit(limit).
-		Find(&episodes).Error
-	if err != nil {
+	query = s.recentScope(query, window)
+	// The row previously shown at the boundary can itself be edited or deleted.
+	// Keep its original sort key instead of loading the row again or counting
+	// preceding records, either of which may have changed since the last page.
+	switch {
+	case window.Before != nil:
+		// Take the nearest newer records from the visible head, then restore
+		// the same descending order used by the rest of the list.
+		query = query.Where("(episodes.discovery_recent_ms, episodes.id) > (?,?)", window.Before.Millis, window.Before.EpisodeID).
+			Order("episodes.discovery_recent_ms ASC").Order("episodes.id ASC")
+	case window.After != nil:
+		query = query.Where("(episodes.discovery_recent_ms, episodes.id) < (?,?)", window.After.Millis, window.After.EpisodeID).
+			Order("episodes.discovery_recent_ms DESC").Order("episodes.id DESC")
+	default:
+		query = query.Offset(window.Offset).Order("episodes.discovery_recent_ms DESC").Order("episodes.id DESC")
+	}
+	if err := query.Limit(limit).Find(&episodes).Error; err != nil {
 		return nil, err
+	}
+	if window.Before != nil {
+		slices.Reverse(episodes)
 	}
 	return episodes, nil
 }
@@ -258,6 +300,9 @@ func (s *DiscoveryService) recentScope(query *gorm.DB, w RecentWindow) *gorm.DB 
 	if w.Until > 0 {
 		query = query.Where("episodes.discovery_recent_ms <= ?", until)
 	}
+	if w.ThroughID != nil {
+		query = query.Where("episodes.id <= ?", *w.ThroughID)
+	}
 	switch w.Filter {
 	case "unread":
 		query = query.Where("d.read_at IS NULL")
@@ -270,8 +315,39 @@ func (s *DiscoveryService) recentScope(query *gorm.DB, w RecentWindow) *gorm.DB 
 const recentDecisionJoin = "LEFT JOIN episode_triage_decisions d ON d.episode_id=episodes.id AND d.deleted_at IS NULL"
 
 func (s *DiscoveryService) RecentTotals(until int64) (RecentCounts, error) {
-	var counts RecentCounts
-	query := s.db.Model(&models.Episode{}).Joins("CROSS JOIN podcasts ON podcasts.id=episodes.podcast_id").Joins(recentDecisionJoin)
-	err := s.recentScope(query, RecentWindow{Until: until}).Select("COUNT(*) AS 'all', COUNT(*) FILTER(WHERE d.read_at IS NULL) AS unread, COUNT(*) FILTER(WHERE d.queue_state IS NULL AND d.dismissed_at IS NULL) AS uncollected").Scan(&counts).Error
+	return s.RecentWindowTotals(RecentWindow{Until: until})
+}
+func (s *DiscoveryService) RecentWindowTotals(window RecentWindow) (RecentCounts, error) {
+	counts, _, err := s.RecentCountsWithFocus(window, 0)
 	return counts, err
+
+}
+
+// RecentCountsWithFocus reads the selected item's one-based rank and the
+// three totals in the same statement, without fetching the intervening rows.
+// A filtered-out, missing, or out-of-window episode has no position.
+func (s *DiscoveryService) RecentCountsWithFocus(window RecentWindow, focus int64) (RecentCounts, int64, error) {
+	var result struct {
+		RecentCounts `gorm:"embedded"`
+		Position     int64
+	}
+	totals := s.db.Model(&models.Episode{}).Joins("CROSS JOIN podcasts ON podcasts.id=episodes.podcast_id").Joins(recentDecisionJoin)
+	totals = s.recentScope(totals, RecentWindow{Until: window.Until, ThroughID: window.ThroughID})
+	columns := "COUNT(*) AS 'all', COUNT(*) FILTER(WHERE d.read_at IS NULL) AS unread, COUNT(*) FILTER(WHERE d.queue_state IS NULL AND d.dismissed_at IS NULL) AS uncollected"
+	if focus > 0 {
+		eligible := func() *gorm.DB {
+			rows := s.db.Model(&models.Episode{}).Joins("CROSS JOIN podcasts ON podcasts.id=episodes.podcast_id")
+			if window.Filter != "" && window.Filter != "all" {
+				rows = rows.Joins(recentDecisionJoin)
+			}
+			return s.recentScope(rows, window)
+		}
+		selected := eligible().Where("episodes.id=?", focus).Select("episodes.discovery_recent_ms,episodes.id")
+		rank := eligible().Where("(episodes.discovery_recent_ms,episodes.id) >= (?)", selected).Select("COUNT(*)")
+		totals = totals.Select(columns+", (?) AS position", rank)
+	} else {
+		totals = totals.Select(columns)
+	}
+	err := totals.Scan(&result).Error
+	return result.RecentCounts, result.Position, err
 }

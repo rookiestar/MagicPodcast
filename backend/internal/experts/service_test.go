@@ -340,10 +340,10 @@ func TestRemoveAppearanceAndUndo(t *testing.T) {
 	require.Equal(t, models.ExpertOperationRemoveAppearance, preview.Operation.Kind)
 	require.Contains(t, preview.Effect, "恢复")
 
-	detail, err = undoCurrent(t, env.svc, context.Background(), detail.ID)
+	afterUndo, err := undoCurrent(t, env.svc, context.Background(), detail.ID)
 	require.NoError(t, err)
-	require.Len(t, detail.Appearances, 1)
-	require.Equal(t, appearanceID, detail.Appearances[0].ID)
+	require.Len(t, afterUndo.Appearances, 1)
+	require.Equal(t, appearanceID, afterUndo.Appearances[0].ID)
 
 	operations, err := env.svc.Operations(context.Background(), detail.ID)
 	require.NoError(t, err)
@@ -395,11 +395,11 @@ func TestMergeAndUndoMerge(t *testing.T) {
 	require.NotNil(t, undoPreview.Operation)
 	require.Equal(t, models.ExpertOperationMergeExperts, undoPreview.Operation.Kind)
 
-	detail, err = undoCurrent(t, env.svc, context.Background(), target.ID)
+	afterUndo, err := undoCurrent(t, env.svc, context.Background(), target.ID)
 	require.NoError(t, err)
-	require.Len(t, detail.Appearances, 1)
-	require.NotContains(t, detail.Aliases, "老李")
-	require.NotContains(t, detail.Aliases, "李四（乙节目）")
+	require.Len(t, afterUndo.Appearances, 1)
+	require.NotContains(t, afterUndo.Aliases, "老李")
+	require.NotContains(t, afterUndo.Aliases, "李四（乙节目）")
 
 	restored, err := env.svc.Get(context.Background(), source.ID)
 	require.NoError(t, err)
@@ -675,7 +675,10 @@ func TestUndoCreateDeletesProfile(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = undoCurrent(t, env.svc, context.Background(), detail.ID)
+	after, err := undoCurrent(t, env.svc, context.Background(), detail.ID)
+	require.NoError(t, err)
+	require.Nil(t, after)
+	_, err = env.svc.Get(context.Background(), detail.ID)
 	require.ErrorIs(t, err, ErrExpertNotFound)
 	list, err := env.svc.List(context.Background(), ListQuery{})
 	require.NoError(t, err)

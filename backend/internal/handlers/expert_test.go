@@ -308,3 +308,39 @@ func TestExpertAPIUnavailableWithoutModule(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
 	require.Contains(t, recorder.Body.String(), "EXPERT_UNAVAILABLE")
 }
+
+func TestExpertAPIUndoCreateReturnsSuccessWithoutDetail(t *testing.T) {
+	env := setupExpertAPI(t)
+	env.seedEpisode(t, 2, "artifact-1", personidentity.PersonView{
+		ID: 3, DisplayName: "李四", Status: personidentity.StatusConfirmed, Role: "guest", ConfirmedSpeech: 1,
+	})
+
+	status, payload := doExpertJSON(t, env.router, http.MethodPost, "/api/v1/experts", map[string]any{
+		"display_name": "李四",
+		"affiliation":  "甲公司",
+		"aliases":      []string{"老李"},
+		"appearances":  []map[string]any{{"episode_id": 2, "person_id": 3}},
+		"entry":        "single_episode",
+	})
+	require.Equal(t, http.StatusCreated, status)
+	require.True(t, payload["success"].(bool))
+	data := payload["data"].(map[string]any)
+	require.Equal(t, "李四", data["display_name"])
+	require.EqualValues(t, 1, data["stats"].(map[string]any)["episode_count"])
+
+	const path = "/api/v1/experts/"
+	root := path + fmt.Sprint(int(data["id"].(float64)))
+	status, preview := doExpertJSON(t, env.router, http.MethodPost, root+"/undo/preview", nil)
+	require.Equal(t, http.StatusOK, status)
+	operation := preview["data"].(map[string]any)["operation"].(map[string]any)
+	request := map[string]any{"operation_id": operation["id"]}
+	status, result := doExpertJSON(t, env.router, http.MethodPost, root+"/undo", request)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, true, result["success"])
+	require.Contains(t, result, "data")
+	require.Nil(t, result["data"])
+	status, _ = doExpertJSON(t, env.router, http.MethodGet, root, nil)
+	require.Equal(t, http.StatusNotFound, status)
+	status, _ = doExpertJSON(t, env.router, http.MethodPost, root+"/undo", request)
+	require.Equal(t, http.StatusNotFound, status)
+}

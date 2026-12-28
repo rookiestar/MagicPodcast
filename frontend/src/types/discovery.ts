@@ -8,6 +8,7 @@ export interface DiscoveryCandidate {
   episode_no: string;
   duration: number;
   candidate_time: string;
+  recent_after?: string;
   time_basis: "fetched_at" | "created_at";
   source: "最近更新";
   excerpt?: string;

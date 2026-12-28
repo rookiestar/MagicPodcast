@@ -58,6 +58,39 @@ const job = (id: number, workflowId: number, status = "completed"): Job =>
   }) as Job;
 
 describe("WorkflowJobsPanel (#698)", () => {
+  it("保留点击报告时的滚动位置，直达执行记录仍会自动定位", () => {
+    jobsValue = [job(11, 5), job(12, 5)];
+    const goTo = vi.fn();
+    const show = (record: number | null, report: number | null) => (
+      <WorkflowJobsPanel
+        workflowId={5}
+        requestedJobId={record}
+        selectJob={() => {}}
+        reportJobId={report}
+        setReportJobId={goTo}
+      />
+    );
+    const oldScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    const scroll = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { value: scroll, configurable: true });
+    try {
+      const { rerender } = render(show(null, null));
+      fireEvent.click(screen.getAllByTitle("查看报告").at(-1)!);
+      expect(goTo).toHaveBeenCalledWith(12);
+      rerender(show(12, 12));
+      rerender(show(null, null));
+      expect(scroll).not.toHaveBeenCalled();
+      rerender(show(12, 12));
+      expect(scroll).toHaveBeenCalledTimes(1);
+      rerender(show(null, null));
+      rerender(show(11, null));
+      expect(scroll).toHaveBeenCalledTimes(2);
+    } finally {
+      if (oldScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", oldScroll);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  });
+
   it("只展示属于当前工作流的执行，不串其他工作流的数据", () => {
     jobsValue = [
       job(11, 5),
