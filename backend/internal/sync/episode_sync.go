@@ -344,7 +344,7 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 				result.Incomplete = true
 				return result, fmt.Errorf("读取本轮已有单集失败: %w", err)
 			}
-			config.existingWorkflowTimes = times
+			config.workflowSelection = &workflowSelection{stored: times, retryBlocked: config.UpdateExisting}
 			sort.SliceStable(items, func(i, j int) bool {
 				a, b := feedSelectionTime(items[i]), feedSelectionTime(items[j])
 				if a.Equal(b) {
@@ -436,6 +436,11 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 			break
 		}
 		if !truncated {
+			if err := s.recheckWorkflowLimit(ctx, podcast, config, result, windowSize); err != nil {
+				result.Incomplete = true
+				firstWriteErr = err
+				break
+			}
 			// 全部条目成功提交：以本次同步开始时间为游标推进点。
 			result.RemainingItems = 0
 			if err := s.refreshPodcastEpisodeSyncFieldsWithCursor(podcast, result, updateLastFetchedAt, cursor); err != nil {
@@ -462,6 +467,57 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 		return result, err
 	}
 	return result, firstWriteErr
+}
+
+// Candidates are already sorted newest first. Keep only references to
+// items blocked by the library cutoff until older feed entries are checked.
+type workflowSelection struct {
+	stored        []time.Time
+	deferred      []*gofeed.Item
+	alreadyStored int
+	retryBlocked  bool
+}
+
+func (w *workflowSelection) admit(item *gofeed.Item, slot int) bool {
+	if w == nil {
+		return true
+	}
+	// On the second pass the refreshed library includes first-pass inserts.
+	boundary := slot + w.alreadyStored
+	if boundary > len(w.stored) || feedSelectionTime(item).After(w.stored[boundary-1]) {
+		return true
+	}
+	if w.retryBlocked {
+		w.deferred = append(w.deferred, item)
+	}
+	return false
+}
+
+// An existing episode can move down while syncing (e.g. a corrected date).
+// Recheck the blocked candidates after all windows, without another fetch.
+func (s *Service) recheckWorkflowLimit(ctx context.Context, podcast *models.Podcast, config EpisodeSyncConfig, result *EpisodeSyncResult, windowSize int) error {
+	selection := config.workflowSelection
+	if selection == nil || len(selection.deferred) == 0 || result.Updated == 0 || result.Created >= config.WorkflowRules.MaxResults {
+		return nil
+	}
+	times, err := s.workflowSelectionTimes(ctx, podcast.ID, config)
+	if err != nil {
+		return fmt.Errorf("复核节目收录上限失败: %w", err)
+	}
+	// The best rejected item cannot displace the last available place.
+	if len(times) == config.WorkflowRules.MaxResults && !feedSelectionTime(selection.deferred[0]).After(times[len(times)-1]) {
+		return nil
+	}
+	config.workflowSelection = &workflowSelection{stored: times, alreadyStored: result.Created}
+	for start := 0; start < len(selection.deferred) && result.Created < config.WorkflowRules.MaxResults; start += windowSize {
+		window := selection.deferred[start:min(start+windowSize, len(selection.deferred))]
+		// Replace the provisional skips with the actual per-item outcomes.
+		result.Skipped -= len(window)
+		if err := s.syncEpisodeWindow(ctx, podcast, window, config, result); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // A retry may receive only the older tail of the feed. Rank it against
@@ -737,8 +793,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				// New rows arrive newest first. On ties keep the stored choice
 				// so reversed feeds and retries cannot rotate the selection.
 				slot := rules.MaxResults - result.Created
-				stored := config.existingWorkflowTimes
-				if slot <= 0 || (slot <= len(stored) && !feedSelectionTime(item).After(stored[slot-1])) {
+				if slot <= 0 || !config.workflowSelection.admit(item, slot) {
 					result.Skipped++
 					continue
 				}
