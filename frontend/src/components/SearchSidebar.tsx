@@ -40,8 +40,6 @@ export default function SearchSidebar({ isOpen, onClose, standalone = false }: S
   // The standalone search page keeps normal back-navigation between queries.
   const updateSearchQuery = (values: Record<string, string | null>) =>
     updateQuery(values, !standalone);
-  const setSearchType = (value: SearchType) =>
-    updateSearchQuery({ type: value === "all" ? null : value });
   useEffect(() => {
     if (!isOpen || !href) return;
     const patch: Record<string, string | null> = {};
@@ -80,6 +78,15 @@ export default function SearchSidebar({ isOpen, onClose, standalone = false }: S
     if (returnedResults) setQuery(committedQuery, returnedResults);
     else setQuery(committedQuery);
   }, [committedQuery, isOpen, returnedResults, setQuery]);
+  const setSearchType = (value: SearchType) => {
+    const type = value === "all" ? null : value;
+    // 返回单集列表后切换范围会离开旧结果快照，避免用旧地址覆盖刚输入的新词。
+    if (returnedResults && query.trim() !== committedQuery) {
+      updateSearchQuery({ type, q: query.trim() || null });
+    } else {
+      updateSearchQuery({ type });
+    }
+  };
   const submitQuery = () =>
     query.trim() === committedQuery || updateSearchQuery({ q: query.trim() || null });
 

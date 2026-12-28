@@ -177,6 +177,26 @@ describe("return to standalone search results", () => {
     await waitFor(() => expect(link).toHaveFocus());
     expect(api.search).toHaveBeenCalledTimes(2);
   });
+
+  it("切换范围时沿用返回后重新输入的词，不能重新显示上一次的结果", async () => {
+    await openEpisodeFromSearch();
+    fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
+    const previous = await screen.findByRole("link", { name: /旧单集 12/ });
+    await waitFor(() => expect(previous).toHaveFocus());
+
+    const field = screen.getByRole("textbox", { name: "搜索节目和单集" });
+    api.search.mockResolvedValue({ data: makeResults("新") });
+    fireEvent.change(field, { target: { value: "新的关键词" } });
+    await screen.findByRole("link", { name: /新单集 1\b/ });
+    fireEvent.click(screen.getByRole("button", { name: /^节目/ }));
+    await waitFor(() => expect(window.location.search).toContain("type=podcasts"));
+    expect(field).toHaveValue("新的关键词");
+    expect(new URLSearchParams(window.location.search).get("q")).toBe("新的关键词");
+    fireEvent.click(screen.getByRole("button", { name: /^单集/ }));
+    expect(await screen.findByRole("link", { name: /新单集 1\b/ })).toBeVisible();
+    expect(screen.queryByRole("link", { name: /旧单集 / })).not.toBeInTheDocument();
+    expect(api.search).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("SearchSidebar input method composition", () => {
