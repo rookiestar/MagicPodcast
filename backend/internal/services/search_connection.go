@@ -20,9 +20,6 @@ func (s *SearchService) Search(req SearchRequest) (*SearchResponse, error) {
 // SearchContext keeps request cancellation in the pool, SQLite reads and ranking.
 func (s *SearchService) SearchContext(ctx context.Context, req SearchRequest) (*SearchResponse, error) {
 	started := time.Now()
-	for index := range s.indexes {
-		s.checkIndex(index)
-	}
 	var result *SearchResponse
 	var phases searchTimings
 	err := s.db.WithContext(ctx).Connection(func(db *gorm.DB) error {
@@ -31,15 +28,29 @@ func (s *SearchService) SearchContext(ctx context.Context, req SearchRequest) (*
 			return err
 		}
 
+		reader, err := searchHandle(db)
+		if err != nil {
+			return err
+		}
 		return db.Transaction(func(tx *gorm.DB) error {
+			// Make the proof and both result lists refer to the same read transaction.
+			version, err := searchSnapshotFor(tx, reader)
+			if err != nil {
+				return err
+			}
 			scoped := *s
+			scoped.snapshot = &version
 			scoped.timings = &phases
 			scoped.db = tx.Set("search.config", s.config).Session(&gorm.Session{NewDB: true})
-			var err error
 			result, err = scoped.search(req)
 			return err
 		}, &sql.TxOptions{ReadOnly: true})
 	})
+	// The source query can be canceled after it invalidates an old proof.
+	// Start verification after releasing the reader even when that query failed.
+	for index := range s.indexes {
+		s.checkIndex(index)
+	}
 	if phases.connectionWait == 0 {
 		phases.connectionWait = time.Since(started)
 	}
@@ -117,4 +128,49 @@ func registerSearchNormalization(ctx context.Context, db *gorm.DB) error {
 	}
 
 	return nil
+}
+
+// data_version is relative to a physical SQLite connection. Keep its
+// identity in the proof, including across pool replacement. total_changes
+// covers writes made by the same connection in writable test or embedded DBs.
+type searchSnapshot struct {
+	reader  *sqlite3.SQLiteConn
+	version int64
+	changes int64
+}
+
+func searchHandle(db *gorm.DB) (*sqlite3.SQLiteConn, error) {
+	conn, ok := db.Statement.ConnPool.(*sql.Conn)
+	if !ok {
+		return nil, fmt.Errorf("search version requires a pinned connection")
+	}
+	var reader *sqlite3.SQLiteConn
+	err := conn.Raw(func(raw any) error {
+		var ok bool
+		reader, ok = raw.(*sqlite3.SQLiteConn)
+		if !ok {
+			return fmt.Errorf("search version requires SQLite")
+		}
+		return nil
+	})
+	return reader, err
+}
+
+func searchSnapshotFor(db *gorm.DB, reader *sqlite3.SQLiteConn) (searchSnapshot, error) {
+	v := searchSnapshot{reader: reader}
+	err := db.Raw("SELECT data_version, total_changes() FROM pragma_data_version").Row().Scan(&v.version, &v.changes)
+	return v, err
+}
+
+func searchVersion(db *gorm.DB) (searchSnapshot, error) {
+	var v searchSnapshot
+	err := db.Connection(func(pinned *gorm.DB) error {
+		reader, err := searchHandle(pinned)
+		if err != nil {
+			return err
+		}
+		v, err = searchSnapshotFor(pinned, reader)
+		return err
+	})
+	return v, err
 }
