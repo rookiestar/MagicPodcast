@@ -81,3 +81,20 @@ func TestFullCitationDoesNotAuthorizeDroppingContext(t *testing.T) {
 		})
 	}
 }
+
+func TestPastPositionCannotBecomeCurrentAdvice(t *testing.T) {
+	for _, past := range []string{"此前", "之前", "先前", "曾经"} {
+		t.Run(past, func(t *testing.T) {
+			earlier := past + "我反对临时搬迁"
+			source := earlier + "，现在我支持临时搬迁。"
+			if !SentenceSupported(source, earlier) || !SentenceSupported(source, "现在我支持临时搬迁") {
+				t.Fatal("both original, time-qualified positions must remain readable")
+			}
+			for _, claim := range []string{"他现在反对临时搬迁", "他反对临时搬迁"} {
+				if SentenceSupported(source, claim) || QuoteSupported(source, "反对临时搬迁", claim) {
+					t.Errorf("attributed an earlier position to the present: %q", claim)
+				}
+			}
+		})
+	}
+}

@@ -597,3 +597,37 @@ func TestChatFirsthandChangeRemainsVerbatim(t *testing.T) {
 	require.Contains(t, answer, "无法据此推断跨期变化")
 	require.NotContains(t, answer, "仅供当轮")
 }
+
+// A simple stance check is still a factual question in simulation mode.
+// Section labels and invented caveats can make the entire response unverifiable.
+func TestSimulationAnswersGroundedQuestionsWithoutInventingHypotheses(t *testing.T) {
+	env, _ := extractTestEnv(t)
+	const quote = "此前我反对临时搬迁，现在我支持临时搬迁。"
+	env.setSpeech(2, 3, fact(4, 40000, quote))
+	bindChatSpeech(env, 2, 3)
+	expert, err := env.svc.Create(t.Context(), CreateRequest{DisplayName: "案例甲", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}}})
+	require.NoError(t, err)
+	env.svc.WithChatGenerator(chatGeneratorFunc(func(_ context.Context, p string) (string, error) {
+		require.Contains(t, p, "核对态度、事实或前后变化")
+		require.Contains(t, p, "保留完整语境")
+		require.NotContains(t, p, "先交代依据，再明确写出假设")
+		return "此前我反对临时搬迁，现在我支持临时搬迁[1]。", nil
+	}))
+	answer, sources, err := env.svc.AnswerPersona(t.Context(), expert.ID, "他现在反对临时搬迁吗？", 0)
+	require.NoError(t, err)
+	require.Contains(t, answer, "现在我支持临时搬迁[1]")
+	require.NotContains(t, answer, "暂时无法核对")
+	require.Len(t, sources, 1)
+	require.Equal(t, quote, sources[0].Quote)
+
+	env.svc.WithChatGenerator(chatGeneratorFunc(func(context.Context, string) (string, error) {
+		return "他现在反对临时搬迁[1]。", nil
+	}))
+	for _, scope := range []uint{0, 2} {
+		answer, sources, err = env.svc.AnswerPersona(t.Context(), expert.ID, "他现在反对临时搬迁吗？", scope)
+		require.NoError(t, err)
+		require.NotContains(t, answer, "他现在反对临时搬迁")
+		require.Contains(t, answer, "暂时无法核对")
+		require.Len(t, sources, 1)
+	}
+}
