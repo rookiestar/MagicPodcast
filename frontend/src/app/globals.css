@@ -9503,7 +9503,7 @@ textarea.editorial-field {
   .workflow-rhythm-row .workflow-rhythm-schedule {color:var(--editorial-muted)}
   .workflow-rhythm-row .workflow-rhythm-schedule small,.workflow-runs-text::before {display:none}
   .workflow-rhythm-row .workflow-rhythm-runs {order:2;min-height:0;padding:0}
-  .workflow-rhythm-runs button {min-height:44px;margin-block:-12px;min-width:44px}
+  .workflow-rhythm-runs button {min-width:44px}
   .workflow-rhythm-actions {position:absolute;right:0;top:calc(50% - 22px)}
   .workflow-rhythm-name:focus-visible h3 {outline:2px solid var(--editorial-focus)}
   .workflow-drawer-heading {flex-wrap:wrap;gap:4px}
