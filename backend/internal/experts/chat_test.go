@@ -122,10 +122,12 @@ func TestChatEvidenceTimeScopeAndComparisons(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, f.prompts[1], "验证需求")
 	require.Contains(t, answer, "独立原文不足")
-	f.svc.WithChatGenerator(chatGeneratorFunc(func(context.Context, string) (string, error) { return "前期 [1]，后期 [2]。", nil }))
+	f.svc.WithChatGenerator(chatGeneratorFunc(func(context.Context, string) (string, error) {
+		return "现在可以适当扩招 [1]。验证需求之前不要急着扩招 [2]。", nil
+	}))
 	answer, sources, err = f.svc.AnswerPersona(t.Context(), f.id, "比较两期的扩招判断", 0)
 	require.NoError(t, err)
-	require.Contains(t, answer, "前期")
+	require.Contains(t, answer, "现在可以适当扩招 [1]。验证需求之前不要急着扩招 [2]。")
 	require.Len(t, sources, 2)
 	require.NotEqual(t, sources[0].EpisodeID, sources[1].EpisodeID)
 	f.svc.WithChatGenerator(chatGeneratorFunc(func(context.Context, string) (string, error) { return "伪造 [200]。", nil }))
@@ -630,4 +632,41 @@ func TestSimulationAnswersGroundedQuestionsWithoutInventingHypotheses(t *testing
 		require.Contains(t, answer, "暂时无法核对")
 		require.Len(t, sources, 1)
 	}
+}
+
+func TestExpertClaimNeedsItsOwnEvidence(t *testing.T) {
+	f := newChatFixture(t)
+	ctx := t.Context()
+	var row models.ExpertStatement
+	require.NoError(t, f.db.First(&row).Error)
+	_, err := f.svc.WithdrawStatement(ctx, f.id, row.ID, "撤销后核查引用")
+	require.NoError(t, err)
+	const bogus = "验证需求之前应该立刻全面扩招 [1]。"
+	const accurate = "很多公司把工程效率误解为人数问题 [1]。"
+	for _, scope := range []uint{0, 2} {
+		for _, reply := range []string{
+			bogus,
+			"很多公司把人数翻倍就应该立刻全面扩招 [1]。",
+			"很多公司把工程效率误解为人数问题，所以应该立刻全面扩招 [1]。",
+			accurate,
+		} {
+			f.svc.WithChatGenerator(chatGeneratorFunc(func(context.Context, string) (string, error) { return reply, nil }))
+			answer, sources, err := f.svc.AnswerPersona(ctx, f.id, "他怎么看工程效率？", scope)
+			require.NoError(t, err)
+			require.Len(t, sources, 1)
+			require.Equal(t, 9, sources[0].FragmentOrder)
+			require.NotContains(t, answer, "立刻全面扩招")
+			if reply == accurate {
+				require.Contains(t, answer, accurate)
+			} else {
+				require.Contains(t, answer, "暂时无法核对")
+			}
+		}
+	}
+}
+
+func TestExpertExcerptRetainsContext(t *testing.T) {
+	require.False(t, expertClaimSupported("我不赞成加班。", "赞成加班"))
+	require.False(t, expertClaimSupported("如果订单增长才考虑扩招。", "考虑扩招"))
+	require.True(t, expertClaimSupported("我不赞成加班。", "“我不赞成加班”"))
 }
