@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -22,11 +23,15 @@ const (
 	lowBitrateKbps         = 66
 )
 
+func lowBitrate(size, ms int64) bool {
+	return size*8 <= ms*lowBitrateKbps
+}
+
 func playbackSavings(size, ms int64) (int64, string) {
 	if ms <= 0 {
 		return 0, "音频时长无效"
 	}
-	if size*8 <= ms*lowBitrateKbps {
+	if lowBitrate(size, ms) {
 		return 0, "原件码率已较低"
 	}
 	saving := size - (ms*playbackBytesPerSecond+999)/1000
@@ -49,6 +54,9 @@ func playbackDuration(ctx context.Context, path string) (int64, error) {
 }
 
 var errCompressionSkipped = errors.New("原件已足够小，保留原件")
+var errLowBitrate = fmt.Errorf("%w: 原件码率已较低", errCompressionSkipped)
+var errEstimatedSavings = fmt.Errorf("%w: 预计节省不足 20%%", errCompressionSkipped)
+var errActualSavings = fmt.Errorf("%w: 实际节省不足 20%%", errCompressionSkipped)
 var errCompressionSpace = errors.New("临时空间不足")
 
 // runMedia fixes LC_ALL=C. ffmpeg reports write failures on stderr even
@@ -92,8 +100,11 @@ func encodeMono(ctx context.Context, original ReadyAudio, fits func(string, int6
 	if err != nil || ms <= 0 {
 		return rec, errors.New("原件解码失败")
 	}
+	if lowBitrate(original.SizeBytes, ms) {
+		return rec, errLowBitrate
+	}
 	if _, reason := playbackSavings(original.SizeBytes, ms); reason != "" {
-		return rec, errCompressionSkipped
+		return rec, errEstimatedSavings
 	}
 
 	if !fits(dir, ms) {
@@ -136,7 +147,7 @@ func encodeMono(ctx context.Context, original ReadyAudio, fits func(string, int6
 		return rec, errors.New("无法读取压缩音频")
 	}
 	if size*5 > original.SizeBytes*4 {
-		return rec, errCompressionSkipped
+		return rec, errActualSavings
 	}
 	if err := file.Sync(); err != nil {
 		return rec, storageFailure(err, "压缩文件写入失败")

@@ -1862,6 +1862,19 @@ describe("EpisodeProcessingPanel", () => {
     expect(screen.getByText("正文段落")).toBeVisible();
   });
 
+  it.each([
+    ["disabled", "自动压缩已关闭 · 已跳过"],
+    ["low_bitrate", "自动压缩已开启 · 已跳过，原音频码率已较低"],
+    ["completed:15172129:8123456", "自动压缩已开启 · 压缩成功，15.17 MB → 8.12 MB"],
+  ])("shows the recorded compression decision %s", async (outcome, label) => {
+    const events = [{ id: 8, kind: "milestone", step: `audio_compression_${outcome}`, occurred_at: failedRun.updated_at }];
+    apiMocks.listEpisodeRuns.mockResolvedValue([failedRun]);
+    apiMocks.getRun.mockResolvedValue({ ...detail(), events });
+    render(<EpisodeProcessingPanel item={item} />);
+    const list = await screen.findByRole("list", { name: /运行步骤/ });
+    expect(list).toHaveTextContent(label);
+  });
+
   it("opens a failed run at its newest event and preserves distinct attempts", async () => {
     const events = [
       { id: 7, kind: "created", step: "", occurred_at: failedRun.created_at },
