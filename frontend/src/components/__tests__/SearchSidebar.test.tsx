@@ -115,6 +115,7 @@ describe("SearchSidebar", () => {
     const { rerender } = render(drawer);
     fireEvent.click(screen.getByRole("button", { name: `展开已加载的${unit}` }));
     const next = screen.getByRole("button", { name: `加载更多${unit}` });
+    expect(screen.queryByText(/已显示全部/)).not.toBeInTheDocument();
     next.focus();
     await user.keyboard(key);
     mockSearchSidebarState({ ...page, paging: { group } });
@@ -127,6 +128,7 @@ describe("SearchSidebar", () => {
     const results = { episodes: [], podcasts: [], [group]: resultsFor((id) => make(id), 21) };
     mockSearchSidebarState({ results });
     rerender(<SearchSidebar isOpen onClose={vi.fn()} />);
+    expect(screen.getByText(`已显示全部 21 个${unit}`)).toBeVisible();
     expect(screen.getAllByRole("link").filter((link) => link.classList.contains(
       group === "episodes" ? "search-episode-result" : "search-podcast-result",
     ))[20]).toHaveFocus();

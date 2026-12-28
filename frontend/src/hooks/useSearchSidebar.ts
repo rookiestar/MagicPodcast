@@ -185,7 +185,7 @@ export function useSearchSidebar({
 
   const more = (group: "episodes" | "podcasts") => {
     const page = allResults.pagination?.[group];
-    return Boolean(page && page.page < page.total_pages);
+    return page ? page.page < page.total_pages : undefined;
   };
 
   const loadMore = async (group: "episodes" | "podcasts") => {
