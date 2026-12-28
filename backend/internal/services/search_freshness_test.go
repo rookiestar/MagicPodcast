@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -131,4 +132,39 @@ func TestSearchInvalidatesOnLocalCommit(t *testing.T) {
 	require.EqualValues(t, 1, got.Podcasts[0].ID)
 	require.Equal(t, 1, got.Pagination.Podcasts.Total)
 	require.True(t, svc.canUseFTS(episodeSearchFTSTable, "original"))
+}
+
+func TestSearchRechecksAfterCancelledFallback(t *testing.T) {
+
+	db := testdb.Open(t)
+	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.Episode{}))
+	ddl, err := os.ReadFile("../../scripts/migrations/add_search_fts.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(ddl)).Error)
+	require.NoError(t, db.Exec("INSERT INTO podcasts(id,title,feed_url) VALUES (1,'original name','fixture')").Error)
+	svc := NewSearchServiceWithDB(db, defaultSearchConfig())
+	require.Eventually(t, func() bool {
+		return svc.canUseFTS(podcastSearchFTSTable, "original") && svc.canUseFTS(episodeSearchFTSTable, "original")
+	}, time.Second, 5*time.Millisecond)
+
+	require.NoError(t, db.Exec("UPDATE podcasts SET title='corrected name' WHERE id=1").Error)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h := svc.indexes[podcastSearchFTSTable]
+	// Cancel the source count, after the changed snapshot has been detected.
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:cancel_source_count", func(tx *gorm.DB) {
+		if tx.Statement.Table != "podcasts" {
+			return
+		}
+		h.mu.RLock()
+		stale := h.checked.IsZero() && h.reason != ""
+		h.mu.RUnlock()
+		if stale {
+			cancel()
+			tx.AddError(context.Canceled)
+		}
+	}))
+	_, err = svc.SearchContext(ctx, SearchRequest{Type: "podcasts", Query: "corrected", Page: 1, PageSize: 10, EpisodePage: 1, EpisodePageSize: 10})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Eventually(t, func() bool { return svc.canUseFTS(podcastSearchFTSTable, "corrected") }, 2*time.Second, 5*time.Millisecond)
 }

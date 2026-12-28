@@ -46,11 +46,10 @@ func (s *SearchService) SearchContext(ctx context.Context, req SearchRequest) (*
 			return err
 		}, &sql.TxOptions{ReadOnly: true})
 	})
-	// Release the single reader before scheduling verification of a new snapshot.
-	if err == nil {
-		for index := range s.indexes {
-			s.checkIndex(index)
-		}
+	// The source query can be canceled after it invalidates an old proof.
+	// Start verification after releasing the reader even when that query failed.
+	for index := range s.indexes {
+		s.checkIndex(index)
 	}
 	if phases.connectionWait == 0 {
 		phases.connectionWait = time.Since(started)
