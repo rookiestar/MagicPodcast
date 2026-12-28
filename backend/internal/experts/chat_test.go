@@ -666,7 +666,34 @@ func TestExpertClaimNeedsItsOwnEvidence(t *testing.T) {
 }
 
 func TestExpertExcerptRetainsContext(t *testing.T) {
-	require.False(t, expertClaimSupported("我不赞成加班。", "赞成加班"))
-	require.False(t, expertClaimSupported("如果订单增长才考虑扩招。", "考虑扩招"))
-	require.True(t, expertClaimSupported("我不赞成加班。", "“我不赞成加班”"))
+	require.False(t, expertClaimSupported("我不赞成加班。", "赞成加班", "。"))
+	require.False(t, expertClaimSupported("如果订单增长才考虑扩招。", "考虑扩招", "。"))
+	require.True(t, expertClaimSupported("我不赞成加班。", "“我不赞成加班”", "。"))
+}
+
+func TestExpertCompleteMixedPolarityExcerpt(t *testing.T) {
+	sources := []ChatSource{{Quote: "我不赞成加班，但支持提高效率。"}}
+	require.True(t, answerSupported("我不赞成加班，但支持提高效率[1]。", sources))
+	require.False(t, answerSupported("赞成加班，但支持提高效率[1]。", sources))
+}
+func TestExpertExplicitSimulationKeepsFactsSeparate(t *testing.T) {
+	f := newChatFixture(t)
+	const evidence = "我认为验证需求之前不要急着扩招 [1]。"
+	const projection = "假设：需求已经稳定。\n推演：可以考虑先试招一人。\n不确定性：还要看预算。"
+	for _, tc := range []struct {
+		question, reply string
+		allow           bool
+	}{
+		{"请模拟决策，应该如何招聘？", evidence + "\n" + projection, true},
+		{"请模拟决策，应该如何招聘？", evidence + "\n假设：需求稳定。\n推演：他认为应该马上全面扩招。\n不确定性：预算未知。", false},
+		{"他如何看扩招？", evidence + "\n" + projection, false},
+		{"请模拟决策，应该如何招聘？", "应该马上全面扩招 [1]。\n" + projection, false},
+		{"请模拟决策，应该如何招聘？", evidence + "\n假设：应该马上全面扩招 [1]。", false},
+	} {
+		f.svc.WithChatGenerator(chatGeneratorFunc(func(context.Context, string) (string, error) { return tc.reply, nil }))
+		answer, _, err := f.svc.AnswerPersona(t.Context(), f.id, tc.question, 2)
+		require.NoError(t, err)
+		require.Equal(t, tc.allow, strings.Contains(answer, projection), tc.question)
+		require.NotContains(t, answer, "马上全面扩招")
+	}
 }
