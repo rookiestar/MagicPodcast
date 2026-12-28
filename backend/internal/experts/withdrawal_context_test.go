@@ -15,7 +15,7 @@ func TestWithdrawalMixedSpeechAcrossTimelineAndAnswers(t *testing.T) {
 	const original = "在需求验证之前不要急着扩招。"
 	const second = "第二轮试验只测试渠道。"
 	const third = "每个月审查现金流。"
-	for _, stage := range []string{"punctuation changed", "order changed", "full passage", "same quote twice"} {
+	for _, stage := range []string{"added emphasis", "punctuation changed", "order changed", "full passage", "same quote twice"} {
 		t.Run(stage, func(t *testing.T) {
 			env, ext := extractTestEnv(t)
 			expert, err := env.svc.Create(t.Context(), CreateRequest{DisplayName: "李四", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}}})
@@ -31,6 +31,13 @@ func TestWithdrawalMixedSpeechAcrossTimelineAndAnswers(t *testing.T) {
 			_, err = env.svc.WithdrawStatement(t.Context(), expert.ID, record.ID, "归纳有误")
 			require.NoError(t, err)
 			switch stage {
+			case "added emphasis":
+				const correctedSpeech = "在需求验证之前千万不要急着扩招。"
+				env.setSpeech(2, 3, fact(4, 40000, "我认为"+correctedSpeech))
+				ext.outputs = append(ext.outputs, statementOutput("用工", "验证需求前不应急于扩招。", correctedSpeech, []int{4}))
+				timeline, err := env.svc.RebuildStatements(t.Context(), expert.ID)
+				require.NoError(t, err)
+				require.Empty(t, timeline.Topics)
 			case "punctuation changed":
 				env.setSpeech(2, 3, fact(4, 40000, "我认为在需求验证之前，不要急着扩招！"))
 			case "order changed":
@@ -343,6 +350,12 @@ func TestWithdrawalSurvivesMinorTranscriptCorrection(t *testing.T) {
 		quote  string
 		hidden bool
 	}{
+		{"在需求验证之前千万不要急着扩招。", true},
+		{"在需求验证之前不要那么急着扩招。", true},
+		{"在需求验证之前千万别急着扩招。", true},
+		{"在需求验证之前别那么急着扩招。", true},
+		{"在需求验证之前千万不要急着降价。", false},
+		{"在需求验证之前千万要急着扩招。", false},
 		{"在需求验证之前不要太急着扩招。", true},
 		{"在需求验证之前不要过于急着扩招。", true},
 		{"在需求验证之前别急着扩招。", true},
