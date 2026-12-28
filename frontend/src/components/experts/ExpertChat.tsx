@@ -230,12 +230,20 @@ export default function ExpertChat({ id, name, start, children, wikiTopics = [] 
   const panel = useRef<HTMLElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const locked = useRef(false);
+  const pendingRefresh = useRef(false);
+  const reading = useRef<AbortController | null>(null);
   const newThread = useRef(false);
 
   useEffect(() => {
     const refresh = (event: Event) => {
       if (event instanceof CustomEvent && event.detail !== id) return;
-      if (!locked.current) setReload((n) => n + 1);
+      if (locked.current) {
+        // Revalidate once after the action. An earlier read can miss its commit.
+        pendingRefresh.current = true;
+        return;
+      }
+      reading.current?.abort();
+      setReload((n) => n + 1);
     };
     window.addEventListener("expert-public-changed", refresh);
     window.addEventListener("focus", refresh);
@@ -246,7 +254,9 @@ export default function ExpertChat({ id, name, start, children, wikiTopics = [] 
   }, [id]);
 
   useEffect(() => {
+    if (locked.current) return;
     const controller = new AbortController();
+    reading.current = controller;
     request(id, undefined, controller.signal)
       .then((next) => {
         if (controller.signal.aborted || locked.current) return;
@@ -266,7 +276,10 @@ export default function ExpertChat({ id, name, start, children, wikiTopics = [] 
       .catch(() => {
         if (!controller.signal.aborted) setError("无法读取私人对话，请重新加载。");
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      reading.current = null;
+    };
   }, [id, reload]);
 
   useEffect(() => {
@@ -284,11 +297,12 @@ export default function ExpertChat({ id, name, start, children, wikiTopics = [] 
   const act: Act = async (action) => {
     if (locked.current) return;
     locked.current = true;
+    reading.current?.abort();
     setBusy(true);
     setError("");
     try {
       const next = await request(id, action);
-      setData(next);
+      if (!pendingRefresh.current) setData(next);
       setDeleting(false);
       setSelected([]);
       if (action.action === "ask") {
@@ -313,6 +327,10 @@ export default function ExpertChat({ id, name, start, children, wikiTopics = [] 
     } finally {
       setBusy(false);
       locked.current = false;
+      if (pendingRefresh.current) {
+        pendingRefresh.current = false;
+        setReload((n) => n + 1);
+      }
     }
   };
   const switchThread = (value: string) => {
