@@ -37,7 +37,7 @@ const resultListIds = {
 };
 
 interface SearchSidebarContentProps {
-  more?: (group: ResultGroup) => boolean;
+  more?: (group: ResultGroup) => boolean | undefined;
   paging?: { group: ResultGroup; error?: "refresh" | "retry" } | null;
   onLoadMore?: (group: ResultGroup) => void;
   contentRef: RefObject<HTMLDivElement>;
@@ -92,8 +92,18 @@ export function SearchSidebarContent({
   }, [contentRef, loadingMore, paging, panelState, results]);
 
   const nextButton = (group: ResultGroup, expanded: boolean, limit: number) => {
-    if (!more?.(group) || (!expanded && results[group].length > limit)) return null;
+    const count = results[group].length;
+    if (!expanded && count > limit) return null;
+    const hasNext = more?.(group);
+    if (hasNext === undefined || count === 0) return null;
     const unit = group === "episodes" ? "单集" : "节目";
+    if (!hasNext) {
+      return (
+        <div className="search-next-page">
+          <span className="type-label">已显示全部 {count} 个{unit}</span>
+        </div>
+      );
+    }
     const failed = paging?.group === group ? paging.error : undefined;
     const refresh = failed === "refresh";
     const busy = paging?.group === group && !failed;
@@ -119,7 +129,7 @@ export function SearchSidebarContent({
         >
           {busy ? "正在读取…" : failed ? (refresh ? "重新搜索" : "重试加载") : "加载更多" + unit}
         </button>
-        <span className="type-label">已加载 {results[group].length} 个{unit}</span>
+        <span className="type-label">已加载 {count} 个{unit}</span>
       </div>
     );
   };
