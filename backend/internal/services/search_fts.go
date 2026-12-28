@@ -33,7 +33,17 @@ func (s *SearchService) canUseFTS(tableName string, keyword string) bool {
 	h := s.indexes[tableName]
 	h.mu.RLock()
 	valid := h.reason == "" && time.Since(h.checked) < indexAuditLifetime
+	verified := h.verified
 	h.mu.RUnlock()
+	if s.snapshot != nil && verified.reader != nil && verified != *s.snapshot {
+		h.mu.Lock()
+		if h.verified == verified && !h.running {
+			h.reason = "database changed since verification"
+			h.checked = time.Time{}
+		}
+		h.mu.Unlock()
+		return false
+	}
 	if !valid {
 		return false
 	}

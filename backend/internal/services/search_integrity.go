@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -17,10 +18,11 @@ import (
 // An index is trusted only after a complete pass. The two collections can
 // degrade and recover independently. Checks never write to the search reader.
 type searchIndexHealth struct {
-	mu      sync.RWMutex
-	checked time.Time
-	reason  string
-	running bool
+	mu       sync.RWMutex
+	checked  time.Time
+	reason   string
+	running  bool
+	verified searchSnapshot
 }
 
 // After an idle period, use the source until the next audit completes.
@@ -90,7 +92,13 @@ func indexStructure(db *gorm.DB, index string) error {
 func (s *SearchService) checkIndex(index string) {
 	h := s.indexes[index]
 	h.mu.Lock()
-	if h.running || time.Since(h.checked) < indexAuditLifetime {
+	// Coalesce writes during a continuous import. An unstable audit never
+	// authorizes the index, even during the retry delay.
+	lifetime := indexAuditLifetime
+	if h.reason == errSnapshotMoved.Error() {
+		lifetime = 5 * time.Second
+	}
+	if h.running || time.Since(h.checked) < lifetime {
 		h.mu.Unlock()
 		return
 	}
@@ -99,11 +107,13 @@ func (s *SearchService) checkIndex(index string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		err := auditIndex(s.db.WithContext(ctx), index)
+		db := s.db.WithContext(ctx)
+		before, err := verifySearchSnapshot(db, index)
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.checked = time.Now()
 		h.running = false
+		h.verified = before
 		h.reason = ""
 		if err != nil {
 			h.reason = err.Error()
@@ -183,4 +193,28 @@ func auditIndex(db *gorm.DB, index string) error {
 		return err
 	}
 	return indexStructure(db, index)
+}
+
+var errSnapshotMoved = errors.New("database changed during verification")
+
+// The audit is deliberately chunked. A commit between chunks may invalidate
+// rows we have already visited. Retry once, then use source data until idle.
+func verifySearchSnapshot(db *gorm.DB, index string) (searchSnapshot, error) {
+	for range 2 {
+		before, err := searchVersion(db)
+		if err != nil {
+			return searchSnapshot{}, err
+		}
+		if err := auditIndex(db, index); err != nil {
+			return before, err
+		}
+		after, err := searchVersion(db)
+		if err != nil {
+			return searchSnapshot{}, err
+		}
+		if before == after {
+			return after, nil
+		}
+	}
+	return searchSnapshot{}, errSnapshotMoved
 }

@@ -14,10 +14,11 @@ import (
 
 // SearchService 搜索服务
 type SearchService struct {
-	db      *gorm.DB
-	config  config.SearchConfig
-	indexes map[string]*searchIndexHealth
-	timings *searchTimings
+	snapshot *searchSnapshot
+	db       *gorm.DB
+	config   config.SearchConfig
+	indexes  map[string]*searchIndexHealth
+	timings  *searchTimings
 }
 
 // NewSearchService 创建搜索服务
