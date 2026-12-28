@@ -920,29 +920,49 @@ func (rg *ReportGenerator) CountReportEpisodes(data []EpisodeReportData) int {
 // A zero value explicitly records a first scan of all available history.
 const windowLogPrefix = "recent-start-v1="
 
+func parseDeliveryStart(saved string) (*time.Time, error) {
+	t, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(saved, windowLogPrefix))
+	if err != nil || t.IsZero() {
+		return nil, err
+	}
+	return &t, nil
+}
+
 func deliveryStart(db *gorm.DB, job *models.Job, podcastID uint, initial *time.Time, saved string) (*time.Time, error) {
 	if strings.HasPrefix(saved, windowLogPrefix) {
-		t, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(saved, windowLogPrefix))
-		if err != nil || t.IsZero() {
-			return nil, err
-		}
-		return &t, nil
+		return parseDeliveryStart(saved)
 	}
-	previous := db.Table("reports r").Select("r.time_range_end").
-		Joins("JOIN jobs j ON j.id=r.job_id AND j.deleted_at IS NULL").
-		Joins("JOIN job_executions x ON x.job_id=j.id AND x.podcast_id=?", podcastID).
-		Where("r.deleted_at IS NULL AND j.workflow_id=? AND j.id<? AND j.status IN ? AND x.status=? AND x.deleted_at IS NULL", job.WorkflowID, job.ID, []models.JobStatus{models.JobStatusCompleted, models.JobStatusPartial}, models.ExecutionStatusSuccess)
+	history := db.Table("jobs j").
+		Joins("JOIN job_executions x ON x.job_id=j.id AND x.podcast_id=? AND x.deleted_at IS NULL", podcastID).
+		Where("j.deleted_at IS NULL AND j.workflow_id=? AND j.id<?", job.WorkflowID, job.ID)
 	if models.OfficialReportTrigger(job.TriggeredBy) {
-		previous = previous.Where("j.triggered_by IN ?", []string{"cron", "cron-catchup", "compensation"})
+		history = history.Where("j.triggered_by IN ?", []string{"cron", "cron-catchup", "compensation"})
 	}
 
+	finished := []models.JobStatus{models.JobStatusCompleted, models.JobStatusPartial}
 	var delivered struct{ TimeRangeEnd time.Time }
-	result := previous.Order("julianday(r.time_range_end) DESC").Limit(1).Scan(&delivered)
+	result := history.Session(&gorm.Session{}).Select("r.time_range_end").
+		Joins("JOIN reports r ON r.job_id=j.id AND r.deleted_at IS NULL").
+		Where("j.status IN ? AND x.status=?", finished, models.ExecutionStatusSuccess).
+		Order("julianday(r.time_range_end) DESC").Limit(1).Scan(&delivered)
 	if result.Error != nil {
 		return nil, result.Error
 	}
 	if result.RowsAffected == 1 {
 		return &delivered.TimeRangeEnd, nil
+	}
+
+	// Before the first delivery, another workflow may already have advanced
+	// the shared feed. Keep the original lower bound, including no lower bound.
+	var first struct{ LogInfo string }
+	result = history.Select("x.log_info").
+		Where("x.log_info LIKE ? AND (j.status NOT IN ? OR x.status<>?)", windowLogPrefix+"%", finished, models.ExecutionStatusSuccess).
+		Order("j.id ASC, x.id ASC").Limit(1).Scan(&first)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	if result.RowsAffected == 1 {
+		return parseDeliveryStart(first.LogInfo)
 	}
 	return initial, nil
 }
