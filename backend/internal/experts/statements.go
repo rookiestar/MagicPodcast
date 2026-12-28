@@ -539,6 +539,7 @@ func sameExcerpt(a, b string) bool {
 // suffix/prefix overlap. Keep the negative instruction and its object intact.
 // This comparison is for withdrawal checks only, never for verifying citations.
 var withdrawalWording = strings.NewReplacer(
+	"千万不要", "别", "千万别", "别", "不要那么", "别", "别那么", "别",
 	"不要过于", "别", "不要太", "别", "不要", "别",
 	"别过于", "别", "别太", "别",
 )
