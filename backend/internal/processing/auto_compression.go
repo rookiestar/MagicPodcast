@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"gorm.io/gorm"
+
 	"magicpodcast/internal/logger"
 	"magicpodcast/internal/models"
 )
@@ -63,32 +65,59 @@ func (s *Service) SetAutoCompression(enabled bool) error {
 	return os.Rename(marker.Name(), path)
 }
 
+func (s *Service) compressionEvent(db *gorm.DB, runID uint, outcome string) error {
+	return db.Create(&models.ProcessingRunEvent{
+		RunID: runID, OccurredAt: s.now().UTC(), Kind: "milestone", Step: "audio_compression_" + outcome,
+	}).Error
+}
+
 func (s *Service) prepareUploadAudio(ctx context.Context, run *models.EpisodeProcessingRun) error {
+	record := func(outcome string) error {
+		return s.compressionEvent(s.db.WithContext(ctx), run.ID, outcome)
+	}
+	failure := func(outcome, code, message string) error {
+		if err := record(outcome); err != nil {
+			logger.Warnf("processing run=%d compression event failed: %v", run.ID, err)
+		}
+		return NewAdapterError(code, message, true)
+	}
 	store, ok := s.audioPreparer.(*DiskAudioStore)
 	if !ok {
-		return nil
+		return record("unsupported")
 	}
 	since, err := store.enabledSince()
 	if err != nil {
-		return NewAdapterError("compression_setting_invalid", "读取压缩设置失败，尚未上传音频。", true)
+		return failure("unknown", "compression_setting_invalid", "读取压缩设置失败，尚未上传音频。")
 	}
-	if since.IsZero() || run.CreatedAt.Before(since) {
-		return nil
+	if since.IsZero() {
+		return record("disabled")
+	}
+	if run.CreatedAt.Before(since) {
+		return record("queued_before_enable")
 	}
 
 	original, err := store.GetReady(ctx, run.EpisodeID)
 	if err != nil || original.SHA256 != run.AudioDigest {
-		return NewAdapterError("compression_audio_unavailable", "转写音频已变化或不可用，尚未上传。", true)
+		return failure("unavailable", "compression_audio_unavailable", "转写音频已变化或不可用，尚未上传。")
 	}
 	if _, _, compressed := monoOrigin(original); compressed {
-		return nil
+		return record("already_compressed")
+	}
+	if err := record("started"); err != nil {
+		return err
 	}
 	_, err = s.compressManaged(ctx, original, 0, run.ID)
-	if errors.Is(err, errCompressionSkipped) {
-		return nil
-	}
-	if err != nil {
-		return NewAdapterError("audio_compression_failed", err.Error()+"，尚未上传。", true)
+	switch {
+	case errors.Is(err, errLowBitrate):
+		return record("low_bitrate")
+	case errors.Is(err, errEstimatedSavings):
+		return record("estimated_savings")
+	case errors.Is(err, errActualSavings):
+		return record("actual_savings")
+	case errors.Is(err, errCompressionSkipped):
+		return record("already_compressed")
+	case err != nil:
+		return failure("failed", "audio_compression_failed", err.Error()+"，尚未上传。")
 	}
 	refreshed, err := s.getRunModel(ctx, run.ID)
 	if err != nil {

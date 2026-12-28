@@ -392,6 +392,12 @@ func (s *Service) compressManaged(ctx context.Context, a models.EpisodeAudioAsse
 		if result.RowsAffected != 1 {
 			return errAudioChanged
 		}
+		if runID != 0 {
+			outcome := fmt.Sprintf("completed:%d:%d", a.SizeBytes, next.SizeBytes)
+			if err := s.compressionEvent(tx, runID, outcome); err != nil {
+				return err
+			}
+		}
 		if err := os.Rename(encoded.Path, dst); err != nil {
 			return storageFailure(err, "压缩音频保存失败")
 		}

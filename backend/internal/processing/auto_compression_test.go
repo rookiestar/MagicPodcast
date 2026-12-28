@@ -102,6 +102,16 @@ func TestAutoCompressionBeforeUpload(t *testing.T) {
 				require.NoError(t, err)
 				_, rel, compressed := monoOrigin(asset)
 				require.Equal(t, tc.compress, compressed)
+				detail, err := service.GetProcessingRun(ctx, req.RunID)
+				require.NoError(t, err)
+				want := "audio_compression_disabled"
+				if tc.compress {
+					want = fmt.Sprintf("audio_compression_completed:%d:%d", len(tc.data), len(data))
+				} else if tc.enabled {
+					want = "audio_compression_low_bitrate"
+				}
+				require.NotEmpty(t, detail.Events)
+				require.Equal(t, want, detail.Events[0].Step)
 				original = uploaded.Path
 				if compressed {
 					original = filepath.Join(store.root, rel)
@@ -221,13 +231,17 @@ func TestAutoCompressionPendingAndRetry(t *testing.T) {
 			ready, err := f.audio.ResolveReadyAudio(ctx, run.EpisodeID)
 			require.NoError(t, err)
 			require.Equal(t, ready.SHA256, run.AudioDigest)
+			var outcomes []string
+			require.NoError(t, s.db.Model(&models.ProcessingRunEvent{}).Where("run_id = ? AND step LIKE ?", run.ID, "audio_compression_%").Order("id").Pluck("step", &outcomes).Error)
 			switch scenario {
 			case "compression failed":
+				require.Equal(t, []string{"audio_compression_started", "audio_compression_failed"}, outcomes)
 				require.Equal(t, "audio_compression_failed", run.ErrorCode)
 				require.Equal(t, f.target, ready.Path)
 				require.Zero(t, tr.BeginCallCount())
 				return
 			case "already queued":
+				require.Equal(t, []string{"audio_compression_queued_before_enable"}, outcomes)
 				require.Equal(t, f.target, ready.Path)
 				require.Equal(t, 1, tr.BeginCallCount())
 				return
