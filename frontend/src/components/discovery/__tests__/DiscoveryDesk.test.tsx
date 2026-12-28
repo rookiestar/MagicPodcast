@@ -524,6 +524,95 @@ describe("DiscoveryDesk", () => {
       vi.unstubAllGlobals();
     }
   });
+  function movingWindow(total: number, hasTail: boolean) {
+    const rows = makePagedCandidates(9).map((item, index) => ({
+      ...item, recent_after: `1711000100000:${9 - index}`,
+    }));
+    const live = rows.filter((_, index) => index !== 0 && index !== 3 && (hasTail || index !== 8));
+    const request = vi.fn(async (url: string) => {
+      const params = new URL(url, "http://local").searchParams;
+      if (params.get("view") === "counts") {
+        const position = live.findIndex(row => row.episode_id === Number(params.get("focus_id"))) + 1;
+        return Response.json({ success: true, position, counts: { all: total, unread: total, uncollected: total } });
+      }
+      const after = params.get("after");
+      const before = params.get("before");
+      const limit = Number(params.get("limit"));
+      const id = (row: typeof rows[number]) => Number(row.recent_after.split(":")[1]);
+      const data = after
+        ? live.filter(row => id(row) < Number(after.split(":")[1])).slice(0, limit)
+        : before
+          ? live.filter(row => id(row) > Number(before.split(":")[1])).slice(-limit)
+          : live.slice(Number(params.get("offset")), Number(params.get("offset")) + limit);
+      return Response.json({ success: true, data });
+    });
+    vi.stubGlobal("fetch", request);
+    return rows;
+  }
+
+  it.each([
+    { total: 7, hasTail: true },
+    { total: 9, hasTail: false },
+  ])("uses the next row when the count says $total and earlier episodes leave the window", async ({ total, hasTail }) => {
+    const rows = movingWindow(total, hasTail);
+    try {
+      render(<DiscoveryDesk candidates={rows.slice(0, 4)} recentUntil={1711000100223} recentThroughID="9" />);
+      const next = screen.getByRole("button", { name: "下一页" });
+      await waitFor(() => expect(next).toBeEnabled());
+      fireEvent.click(next);
+      expect(await screen.findByText("分页单集 5")).toBeInTheDocument();
+      expect(screen.getByText("分页单集 8")).toBeInTheDocument();
+      expect(screen.queryByText("分页单集 9")).not.toBeInTheDocument();
+      if (!hasTail) {
+        expect(next).toBeDisabled();
+        expect(screen.getByText("2 / 2")).toBeVisible();
+        return;
+      }
+      expect(next).toBeEnabled();
+      fireEvent.click(next);
+      expect(await screen.findByText("分页单集 9")).toBeInTheDocument();
+      expect(next).toBeDisabled();
+      expect(window.location.search).toContain("page=3");
+      fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+      expect(await screen.findByText("分页单集 5")).toBeInTheDocument();
+      expect(next).toBeEnabled();
+      fireEvent.click(next);
+      expect(await screen.findByText("分页单集 9")).toBeInTheDocument();
+      expect(next).toBeDisabled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("walks across a changed boundary in preview without skipping episodes or resetting to the rank page", async () => {
+    const rows = movingWindow(7, true);
+    try {
+      openPreview(103);
+      render(<DiscoveryDesk candidates={rows.slice(0, 4)} recentUntil={1711000100223} recentThroughID="9" />);
+      const next = () => screen.getByRole("button", { name: "下一项" });
+      const back = () => screen.getByRole("button", { name: "上一项" });
+      await waitFor(() => expect(next()).toBeEnabled());
+      for (const n of [5, 6, 7, 8, 9]) {
+        fireEvent.click(next());
+        expect(await screen.findByRole("dialog", { name: "分页单集 " + n })).toBeVisible();
+      }
+      expect(next()).toBeDisabled();
+      expect(await screen.findByText("7 / 7")).toBeVisible();
+      for (const n of [8, 7, 6, 5, 3, 2]) {
+        fireEvent.click(back());
+        expect(await screen.findByRole("dialog", { name: "分页单集 " + n })).toBeVisible();
+      }
+      await waitFor(() => expect(back()).toBeDisabled());
+      expect(screen.getByText("1 / 7")).toBeVisible();
+      fireEvent.click(next());
+      expect(await screen.findByRole("dialog", { name: "分页单集 3" })).toBeVisible();
+      fireEvent.click(next());
+      expect(await screen.findByRole("dialog", { name: "分页单集 5" })).toBeVisible();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps the last usable page through slow reads, failure and retry", async () => {
     const rows = makePagedCandidates(12).map((row, i) => ({ ...row, recent_after: `1711000100000:${12 - i}` }));
     let rejectPage!: (error: Error) => void;
@@ -531,9 +620,10 @@ describe("DiscoveryDesk", () => {
     let requests = 0;
     const request = vi.fn(async (url: string) => {
       if (url.includes("view=counts")) return Response.json({ success: true, counts: { all: 12, unread: 12, uncollected: 12 } });
-      const start = Number(new URL(url, "http://local").searchParams.get("offset"));
+      const params = new URL(url, "http://local").searchParams;
+      const start = Number(params.get("offset"));
       if (start === 8 && ++requests === 1) return slow;
-      return Response.json({ success: true, data: rows.slice(start, start + 4) });
+      return Response.json({ success: true, data: rows.slice(start, start + Number(params.get("limit"))) });
     });
     vi.stubGlobal("fetch", request);
     try {
