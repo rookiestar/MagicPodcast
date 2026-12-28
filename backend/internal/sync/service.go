@@ -147,7 +147,7 @@ type EpisodeSyncConfig struct {
 	WorkflowAfter         *time.Time `json:"-"`
 	WorkflowStart         *time.Time `json:"-"`
 	OfficialWorkflowID    uint       `json:"-"`
-	existingWorkflowTimes []time.Time
+	workflowSelection     *workflowSelection
 	WorkflowRules         *models.RulesConfig `json:"-"`
 	WorkflowJobID         uint                `json:"-"`
 	Mode                  EpisodeSyncMode     // 同步模式
