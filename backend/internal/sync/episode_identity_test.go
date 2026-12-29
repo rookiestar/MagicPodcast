@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 
 	"github.com/mmcdole/gofeed"
 	ext "github.com/mmcdole/gofeed/extensions"
+	"github.com/stretchr/testify/require"
 )
 
 func TestEpisodeNoFromItemDoesNotUseUnreliableITunesPosition(t *testing.T) {
@@ -74,4 +76,41 @@ func TestEpisodeNoFromItemRecognizesChineseMarker(t *testing.T) {
 	if got := episodeNoFromItem(item); got != "229" {
 		t.Fatalf("episodeNoFromItem() = %q, want 229 from the chinese marker", got)
 	}
+}
+
+func TestAlternativeReviewRespectsDistinctEpisodes(t *testing.T) {
+	prior := models.Episode{
+		PodcastID: 7, GUID: "main", Title: "访谈", Duration: 1000,
+		PublishedDate: time.Date(2026, 12, 7, 5, 30, 0, 0, time.UTC),
+		Link:          "https://www.xiaoyuzhoufm.com/episode/6a0b0f8f1b7bd50295623a91",
+		ShowNotes:     "本期访谈介绍山谷的地形、天气、常见动植物和适合露营的场地，并邀请三位当地向导共同讲述他们如何带队完成徒步、应对雨雪以及遇到风险时如何撤离的经验。",
+	}
+	next := prior
+	next.GUID = "mirror"
+	next.Link = ""
+	key := alternativeReviewKey(&next)
+	require.NotEmpty(t, key)
+	require.Contains(t, episodeLookupKeys(&prior, true), key)
+	require.NotContains(t, episodeLookupKeys(&prior, false), key)
+	require.NotContains(t, episodeLookupKeys(&next, true), key)
+	require.NotNil(t, alternativeReviewCandidate([]models.Episode{prior}, &next, next.Link))
+	for name, modify := range map[string]func(*models.Episode){
+		"different podcast":  func(v *models.Episode) { v.PodcastID++ },
+		"different day":      func(v *models.Episode) { v.PublishedDate = v.PublishedDate.Add(24 * time.Hour) },
+		"missing date":       func(v *models.Episode) { v.PublishedDate = time.Time{} },
+		"missing duration":   func(v *models.Episode) { v.Duration = 0 },
+		"different duration": func(v *models.Episode) { v.Duration++ },
+		"different title":    func(v *models.Episode) { v.Title += "下篇" },
+	} {
+		item := next
+		modify(&item)
+		require.NotEqual(t, key, alternativeReviewKey(&item), name)
+	}
+	next.Link = "https://www.xiaoyuzhoufm.com/episode/6a0b0f8f1b7bd50295623a92"
+	require.Nil(t, alternativeReviewCandidate([]models.Episode{prior}, &next, next.Link))
+	next.Link = ""
+	next.ShowNotes = "只是一段很短的节目简介"
+	require.Nil(t, alternativeReviewCandidate([]models.Episode{prior}, &next, next.Link))
+	next.ShowNotes = strings.Repeat("内容不同", 24)
+	require.Nil(t, alternativeReviewCandidate([]models.Episode{prior}, &next, next.Link))
 }
