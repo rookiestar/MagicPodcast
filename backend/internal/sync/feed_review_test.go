@@ -403,7 +403,12 @@ func TestPrimaryRecoveryAfterVerifiedMirrorWithPublicationSkew(t *testing.T) {
 	db := setupTestDB(t)
 	require.NoError(t, db.AutoMigrate(&models.PodcastFeedReview{}))
 	saved := feed.NewMemorySnapshotStore(feed.LastGoodStoreConfig{})
-	coordinator := feed.NewCoordinator(feed.CoordinatorConfig{LastGoodStore: saved})
+	buildCoordinator := func() *feed.Coordinator {
+		return feed.NewCoordinator(feed.CoordinatorConfig{LastGoodStore: saved, DomainPolicies: map[string]feed.DomainPolicy{
+			feed.TargetDomain(primary.URL): {MaxConcurrency: 1, MinRefreshInterval: 5 * time.Minute},
+		}})
+	}
+	coordinator := buildCoordinator()
 	service, err := NewServiceWithFeedCoordinator(db, "", coordinator)
 	require.NoError(t, err)
 	defer service.Close()
@@ -434,14 +439,25 @@ func TestPrimaryRecoveryAfterVerifiedMirrorWithPublicationSkew(t *testing.T) {
 	require.Equal(t, "https://cdn.example.org/backup-52.mp3", old.MediumURL)
 
 	// 重新创建服务。来源证明保存在抓取快照中，不依赖第一次同步的内存结果。
-	renewed := feed.NewCoordinator(feed.CoordinatorConfig{LastGoodStore: saved})
+	renewed := buildCoordinator()
 	restored, err := NewServiceWithFeedCoordinator(db, "", renewed)
 	require.NoError(t, err)
 	defer restored.Close()
-	for range 2 {
-		next, err := restored.SyncPodcastEpisodesWithContext(t.Context(), podcast.ID, &progressReporter{}, cfg)
+	restarted, err := NewServiceWithFeedCoordinator(db, "", buildCoordinator())
+	require.NoError(t, err)
+	defer restarted.Close()
+	tests := []struct {
+		svc  *Service
+		want feed.AccessSource
+	}{
+		{restored, feed.AccessSourcePrimary},
+		{restored, feed.AccessSourceSharedCache},
+		{restarted, feed.AccessSourceLocalCache},
+	}
+	for _, tc := range tests {
+		next, err := tc.svc.SyncPodcastEpisodesWithContext(t.Context(), podcast.ID, &progressReporter{}, cfg)
 		require.NoError(t, err)
-		require.Equal(t, feed.AccessSourcePrimary, next.FeedAccess.SourceType)
+		require.Equal(t, tc.want, next.FeedAccess.SourceType)
 		require.Zero(t, next.Created)
 		require.Equal(t, 1, next.Conflicts)
 		var kept []models.Episode
@@ -474,7 +490,7 @@ func TestPrimaryRecoveryAfterVerifiedMirrorWithPublicationSkew(t *testing.T) {
 	mixed = old
 	mixed.Link = "https://www.xiaoyuzhoufm.com/episode/6a0b0f8f1b7bd50295623a92"
 	require.False(t, known.matches(&mixed))
-	require.Equal(t, int32(3), attempts.Load())
+	require.Equal(t, int32(2), attempts.Load())
 	// 验证来源身份不等于证明旧行由备用源抓到。不凭备注和标题直接认定。
 	stale := feed.FeedSnapshot{FeedURL: mirror, RawContent: []byte(mirrorBody), SourceAtCapture: string(feed.AccessSourceAlternative), RetrievedAt: time.Now().Add(-90 * 24 * time.Hour)}
 	require.NoError(t, saved.Save(stale))

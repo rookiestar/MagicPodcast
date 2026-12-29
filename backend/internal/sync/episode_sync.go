@@ -198,8 +198,13 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 	publicDuplicates := 0
 	usingFallback := result.FeedAccess != nil && result.FeedAccess.SourceType == feed.AccessSourceAlternative
 	config.verifiedAlternative = usingFallback
-	if s.feedReviewsEnabled && result.FeedAccess != nil && result.FeedAccess.SourceType == feed.AccessSourcePrimary {
-		config.priorAlternate = sync.OnceValue(func() capturedMirror { return s.priorMirror(ctx, &podcast) })
+	// 主订阅恢复后，热缓存、并发合并和进程重启后的新鲜本地副本都可能重放同一批来条。
+	// 不能只在第一轮核验。失败后的过期兜底和公开页补集不据此推断来源。
+	if s.feedReviewsEnabled && !publicList && result.FeedAccess != nil {
+		switch result.FeedAccess.SourceType {
+		case feed.AccessSourcePrimary, feed.AccessSourceSharedCache, feed.AccessSourceLocalCache:
+			config.priorAlternate = sync.OnceValue(func() capturedMirror { return s.priorMirror(ctx, &podcast) })
+		}
 	}
 	if usingFallback && s.feedReviewsEnabled {
 		config.UpdateExisting = false
