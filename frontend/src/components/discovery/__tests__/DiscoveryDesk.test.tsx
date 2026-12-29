@@ -1475,6 +1475,25 @@ describe("DiscoveryDesk", () => {
     expect(screen.getByTestId("discovery-candidate-list")).toBe(list);
   });
 
+  it("explains the homepage time without exposing a later fetch", () => {
+    render(
+      <DiscoveryDesk
+        candidates={[
+          { ...candidates[0], time_basis: "imported" },
+          { ...candidates[1], time_basis: "content_changed" },
+        ]}
+      />,
+    );
+    expect(screen.getByTitle("首次入库")).toHaveAttribute(
+      "datetime",
+      candidates[0].candidate_time,
+    );
+    expect(screen.getByTitle("标题、简介或正文有更新")).toHaveAttribute(
+      "datetime",
+      candidates[1].candidate_time,
+    );
+  });
+
   it("shows only verifiable recent-update metadata without recommendation scores", async () => {
     render(<DiscoveryDesk candidates={candidates} />);
 
@@ -1490,7 +1509,10 @@ describe("DiscoveryDesk", () => {
       hour: "2-digit",
       minute: "2-digit",
     }).format(new Date(candidates[0].candidate_time));
-    expect(screen.getByText(expectedCandidateDate)).toBeInTheDocument();
+    expect(screen.getByText(expectedCandidateDate)).toHaveAttribute(
+      "title",
+      "沿用先前记录的时间",
+    );
     expect(
       screen.getAllByText("这是一段基于 Show Notes 的摘要。"),
     ).toHaveLength(1);

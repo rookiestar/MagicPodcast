@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"magicpodcast/internal/testdb"
 	"testing"
 	"time"
 
@@ -42,6 +43,7 @@ func newLateArrivalFixture(t *testing.T) *lateArrivalFixture {
 		&models.Episode{},
 		&models.ReportEpisodeInclusion{},
 	))
+	testdb.AddEpisodeChanges(t, db)
 	workflow := models.Workflow{
 		Name:        "科技日报",
 		Schedule:    "0 30 7 * * *",

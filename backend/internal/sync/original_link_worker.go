@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"magicpodcast/internal/episodesource"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"magicpodcast/internal/cache"
 	"magicpodcast/internal/logger"
@@ -51,13 +53,23 @@ func (s *Service) StartOriginalLinkWorker() {
 func linkKey(pid, id uint) string { return fmt.Sprintf("%s%d:%d", linkPrefix, pid, id) }
 
 func (s *Service) createEpisodeWithLinkTask(p *models.Podcast, ep *models.Episode) error {
-	if s.links == nil || !p.IsSubscribed || strings.TrimSpace(ep.Link) != "" || ep.CollectionOnly {
-		return s.db.Create(ep).Error
+	var cfg EpisodeSyncConfig
+	cfg.startObservation(s.db.NowFunc(), nil)
+	return s.insertObservedEpisode(context.Background(), p, ep, cfg.observation)
+}
+
+func (s *Service) insertObservedEpisode(ctx context.Context, p *models.Podcast, ep *models.Episode, obs episodesource.Observation) error {
+	// Once the episode write starts, finish its observation and change log
+	// together. The caller checks cancellation again before cursor advancement.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	// Store the episode first. A task registration failure must not drop it.
 	return s.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(ep).Error; err != nil {
+		if err := obs.Insert(tx, ep); err != nil {
 			return err
+		}
+		if s.links == nil || !p.IsSubscribed || strings.TrimSpace(ep.Link) != "" || ep.CollectionOnly {
+			return nil
 		}
 		job := models.SyncConfig{ConfigKey: linkKey(p.ID, ep.ID), ConfigValue: linkPending}
 		if err := tx.Create(&job).Error; err != nil {
@@ -216,7 +228,16 @@ func (w *linkWorker) finish(db *sql.DB, j models.SyncConfig, r ol.Record) error 
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if ok {
+			// A resolved URL is metadata, not evidence of a new feed check.
+			_, err = tx.ExecContext(w.ctx, `INSERT INTO episode_changes
+                (episode_id,podcast_id,batch,source,changed_ms,fields,triggers,reason,rule_version,before_ms,after_ms)
+                SELECT id,podcast_id,?,'original_link',?,'link','','metadata',1,discovery_recent_ms,discovery_recent_ms
+                FROM episodes WHERE id=? AND podcast_id=?`, j.ConfigKey, time.Now().UnixMilli(), r.EpisodeID, r.PodcastID)
+			if err != nil {
+				return err
+			}
+		} else {
 			state = linkGap + "写前身份或链接变化"
 		}
 	} else if j.ConfigValue == linkPending && r.Source != ol.SourceConflict && !r.Permanent {

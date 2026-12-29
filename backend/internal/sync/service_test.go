@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"magicpodcast/internal/testdb"
 
 	"context"
 	"fmt"
@@ -84,6 +85,7 @@ func setupTestDB(t *testing.T) *gorm.DB {
 		&models.SyncConfig{})
 	assert.NoError(t, err)
 
+	testdb.AddEpisodeChanges(t, db)
 	return db
 }
 
@@ -875,7 +877,7 @@ func TestSyncPodcastEpisodeItemsDoesNotMoveEpisodeFromAnotherPodcast(t *testing.
 	assert.Equal(t, "Original Owner Episode", unchanged.Title)
 }
 
-func TestSyncPodcastEpisodeItemsSkipsUnchangedExistingEpisode(t *testing.T) {
+func TestSyncPodcastEpisodeItemsChecksUnchangedWithoutEditing(t *testing.T) {
 	db := setupTestDB(t)
 	service, err := NewService(db, "")
 	assert.NoError(t, err)
@@ -949,7 +951,7 @@ func TestSyncPodcastEpisodeItemsSkipsUnchangedExistingEpisode(t *testing.T) {
 	assert.NoError(t, db.First(&unchanged, existing.ID).Error)
 	assert.True(t, originalUpdatedAt.Equal(unchanged.UpdatedAt))
 	require.NotNil(t, unchanged.FetchedAt)
-	assert.True(t, fetched.Equal(*unchanged.FetchedAt))
+	assert.True(t, unchanged.FetchedAt.After(fetched))
 	assert.Equal(t, "user note", unchanged.Notes)
 	assert.Equal(t, 4, unchanged.MyRate)
 }

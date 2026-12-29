@@ -80,6 +80,7 @@ func TestSchema24FixtureIsHistoricalSanitizedAndComplete(t *testing.T) {
 		"53:workflow-job-timing",
 		"54:grant-budget-percent",
 		"55:feed-gap-selection",
+		"56:episode-source-changes",
 	}, migrationNames(status.Pending))
 
 	for table, want := range map[string]int64{
@@ -1012,7 +1013,8 @@ func TestGrantBudgetUpgrade(t *testing.T) {
 	require.NoError(t, db.Exec(`INSERT INTO ai_attempts(id,grant_id,step,model,fast,pilot,price_version,reserved,created,state) VALUES('pending','current','pending','model',0,1,'v',600150,2,'unknown')`).Error)
 	reports, err := newProductionMigrationRunner().run(db)
 	require.NoError(t, err)
-	require.Len(t, reports, 2)
+	require.Len(t, reports, 3)
+	require.Empty(t, reports[2].Violations)
 	require.Equal(t, 54, reports[0].Version)
 	require.Empty(t, reports[0].Violations)
 	require.Equal(t, 55, reports[1].Version)

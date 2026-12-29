@@ -59,7 +59,7 @@ func TestDiscoveryHandler_EditEarlierRow820(t *testing.T) {
 	require.Equal(t, uint(22), pageOne.Data[19].ID)
 	// Change the previously visible first row and the old tail. Both move past the cutoff.
 	future := time.UnixMilli(pageOne.Until + 500).UTC()
-	require.NoError(t, db.Exec("UPDATE episodes set title='标题已更新',fetched_at=? where id in (41,22)", future).Error)
+	require.NoError(t, db.Exec("UPDATE episodes set title='标题已更新',discovery_recent_ms=? where id in (41,22)", future.UnixMilli()).Error)
 	addr := "view=summary&limit=20&offset=20" + pin(pageOne)
 	if pageOne.Data[19].NextKey != "" {
 		addr += "&after=" + pageOne.Data[19].NextKey

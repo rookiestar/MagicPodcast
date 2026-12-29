@@ -28,6 +28,7 @@ func setupBatchTestDB(t *testing.T) *gorm.DB {
 		&models.Job{},
 		&models.JobExecution{},
 	))
+	testdb.AddEpisodeChanges(t, db)
 	return db
 }
 

@@ -3,6 +3,8 @@ package services
 import (
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
+	"magicpodcast/internal/episodesource"
 	"time"
 
 	"magicpodcast/internal/cache"
@@ -267,7 +269,7 @@ func (s *CollectionAdoptionService) resolveOrReuseEpisode(
 	if item.PublishedAt != nil {
 		episode.PublishedDate = *item.PublishedAt
 	}
-	if err := tx.Create(episode).Error; err != nil {
+	if err := (episodesource.Observation{Started: now, Source: "collection", Batch: uuid.NewString(), Cached: true}).Insert(tx, episode); err != nil {
 		return nil, false, false, err
 	}
 

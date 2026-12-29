@@ -11,7 +11,6 @@ import (
 	"magicpodcast/internal/logger"
 	"magicpodcast/internal/models"
 
-	"github.com/mmcdole/gofeed"
 	"gorm.io/gorm"
 )
 
@@ -206,7 +205,8 @@ func (s *Service) syncPodcastMetadataWithBudget(podcast *models.Podcast, budget 
 	ctx, cancel := feed.WithActiveBudget(context.Background(), budget, nil)
 	defer cancel()
 
-	resultChan := make(chan *gofeed.Feed, 1)
+	started := time.Now()
+	resultChan := make(chan *feed.FetchResult, 1)
 	errChan := make(chan error, 1)
 
 	// 使用带context的goroutine，确保可以被取消
@@ -231,14 +231,15 @@ func (s *Service) syncPodcastMetadataWithBudget(podcast *models.Podcast, budget 
 			errChan <- fmt.Errorf("订阅源未返回节目内容")
 			return
 		}
-		resultChan <- result.Feed
+		resultChan <- result
 	}()
 
 	timeoutErr := func() error { return fmt.Errorf("fetch feed timeout after %s: %w", budget, context.Cause(ctx)) }
 	select {
 	case <-ctx.Done():
 		return timeoutErr(), false, nil
-	case gofeed := <-resultChan:
+	case fetched := <-resultChan:
+		gofeed := fetched.Feed
 		// 探测器需要具体的截止时间，父上下文仍在剩余预算耗尽时取消。
 		writeCtx, stop := context.WithTimeout(ctx, budget)
 		defer stop()
@@ -306,6 +307,7 @@ func (s *Service) syncPodcastMetadataWithBudget(podcast *models.Podcast, budget 
 			MaxEpisodesPerPodcast: 1000, // 限制每个podcast最多1000个单集
 		}
 
+		config.startObservation(started, &fetched.Access)
 		episodeResult, err = s.syncPodcastEpisodeItemsWithContext(writeCtx, podcast, gofeed.Items, config, true, nil)
 		if err != nil {
 			return fmt.Errorf("同步单集并写回播客汇总失败: %w", err), false, episodeResult

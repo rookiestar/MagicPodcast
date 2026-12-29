@@ -3,6 +3,8 @@ package sync
 import (
 	"context"
 	"fmt"
+	"github.com/mmcdole/gofeed"
+	"magicpodcast/internal/episodesource"
 	"magicpodcast/internal/logger"
 	"strings"
 	"sync"
@@ -144,6 +146,9 @@ const (
 const WorkflowFeedBudget = 45 * time.Second
 
 type EpisodeSyncConfig struct {
+	observation episodesource.Observation
+	// Only an authoritative source with explicit deletion semantics may set these.
+	confirmedRemoval      map[*gofeed.Item]map[string]bool
 	WorkflowAfter         *time.Time `json:"-"`
 	WorkflowStart         *time.Time `json:"-"`
 	OfficialWorkflowID    uint       `json:"-"`
@@ -188,6 +193,7 @@ func ParseEpisodeSyncMode(mode string) EpisodeSyncMode {
 
 // EpisodeSyncResult Episode同步结果
 type EpisodeSyncResult struct {
+	ChangeBatch  string `json:"change_batch,omitempty"`
 	StoreMs      *int64 `json:"-"`
 	PodcastID    uint   `json:"podcast_id"`
 	PodcastTitle string `json:"podcast_title"`
