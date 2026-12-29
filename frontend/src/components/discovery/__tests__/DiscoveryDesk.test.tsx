@@ -565,6 +565,71 @@ describe("DiscoveryDesk", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("waits for a slow count instead of walking backward through every empty page", async () => {
+    window.history.replaceState({}, "", "/discovery?page=251");
+    const rows = makePagedCandidates(4);
+    let resolveCount!: (response: Response) => void;
+    const counts = new Promise<Response>((resolve) => { resolveCount = resolve; });
+    const offsets: number[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const params = new URL(url, "http://local").searchParams;
+      if (params.get("view") === "counts") return counts;
+      const offset = Number(params.get("offset"));
+      offsets.push(offset);
+      return Response.json({ success: true, data: rows.slice(offset) });
+    });
+    try {
+      render(<DiscoveryDesk candidates={rows} recentUntil={1711000100223} recentThroughID="1001" />);
+      await waitFor(() => expect(offsets).toContain(1000));
+      const n = rows.length;
+      resolveCount(Response.json({ success: true, counts: { all: n, unread: n, uncollected: n } }));
+      expect(await screen.findByText("1 / 1")).toBeVisible();
+      expect(offsets.filter(offset => offset > 0)).toEqual([1000]);
+      expect(screen.getByText("分页单集 4")).toBeVisible();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([5, 9])("recovers the last readable page when the tail of %i episodes disappears", async (total) => {
+    const rows = makePagedCandidates(total).map((item, index) => ({
+      ...item, recent_after: `1711000100000:${total - index}`,
+    }));
+    let live = rows;
+    vi.stubGlobal("fetch", async (url: string) => {
+      const params = new URL(url, "http://local").searchParams;
+      if (params.get("view") === "counts") {
+        const n = live.length;
+        return Response.json({ success: true, counts: { all: n, unread: n, uncollected: n } });
+      }
+      const offset = Number(params.get("offset"));
+      const limit = Number(params.get("limit"));
+      return Response.json({ success: true, data: live.slice(offset, offset + limit) });
+    });
+    try {
+      render(<DiscoveryDesk candidates={rows.slice(0, 4)} recentUntil={1711000100223} recentThroughID={String(total)} />);
+      const next = screen.getByRole("button", { name: "下一页" });
+      await waitFor(() => expect(next).toBeEnabled());
+      if (total === 9) {
+        fireEvent.click(next);
+        expect(await screen.findByText("分页单集 5")).toBeVisible();
+      }
+      live = rows.slice(0, -1);
+      fireEvent.click(next);
+      const last = live.length / 4;
+      expect(await screen.findByText(`${last} / ${last}`)).toBeVisible();
+      expect(next).toBeDisabled();
+      expect(screen.getByText(`分页单集 ${live.length}`)).toBeVisible();
+      expect(screen.queryByText("工作流暂时没有同步到新单集")).toBeNull();
+      await waitFor(() => {
+        expect(new URLSearchParams(window.location.search).get("page")).toBe(last > 1 ? String(last) : null);
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   function movingWindow(total: number, hasTail: boolean) {
     const rows = makePagedCandidates(9).map((item, index) => ({
       ...item, recent_after: `1711000100000:${9 - index}`,
