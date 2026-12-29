@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"magicpodcast/internal/testdb"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -54,6 +55,7 @@ func TestScheduledFetchLookbackExtendsIngestionWindow(t *testing.T) {
 		&models.Podcast{}, &models.Workflow{}, &models.Job{}, &models.JobExecution{},
 		&models.Report{}, &models.Episode{}, &models.ReportEpisodeInclusion{},
 	))
+	testdb.AddEpisodeChanges(t, db)
 
 	podcast := &models.Podcast{
 		XYZID: "lookback-podcast", Title: "回看节目", FeedURL: server.URL + "/feed.xml", IsSubscribed: true,

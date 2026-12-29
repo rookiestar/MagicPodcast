@@ -1090,9 +1090,18 @@ export default function DiscoveryDesk({
                           <span className="discovery-candidate-copy">
                             <span className="discovery-meta-line">
                               <span>{candidate.podcast_title}</span>
-                              <span>
+                              <time
+                                dateTime={candidate.candidate_time}
+                                title={
+                                  candidate.time_basis === "imported"
+                                    ? "首次入库"
+                                    : candidate.time_basis === "content_changed"
+                                      ? "标题、简介或正文有更新"
+                                      : "沿用先前记录的时间"
+                                }
+                              >
                                 {formatCandidateDate(candidate.candidate_time)}
-                              </span>
+                              </time>
                             </span>
                             <EditorialTitle as="strong" data-editorial-display-text="true">
                               {candidate.episode_title}

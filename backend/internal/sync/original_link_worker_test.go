@@ -182,6 +182,13 @@ func TestLinkWorkerSharesSyncSlotAndNeverUpgrades(t *testing.T) {
 	}
 	var after []models.Episode
 	require.NoError(t, db.Order("guid").Find(&after).Error)
+	require.Len(t, after, len(before))
+	for i := range after {
+		require.True(t, after[i].FetchedAt.After(*before[i].FetchedAt))
+		require.Greater(t, after[i].SourceObservedNS, before[i].SourceObservedNS)
+		before[i].FetchedAt = after[i].FetchedAt
+		before[i].SourceObservedNS = after[i].SourceObservedNS
+	}
 	require.Equal(t, before, after)
 	require.Equal(t, []ol.Source{ol.SourceXiaoyuzhou, ol.SourceApple}, requests)
 }

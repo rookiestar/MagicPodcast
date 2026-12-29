@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"magicpodcast/internal/cache"
+	"magicpodcast/internal/episodesource"
 	"magicpodcast/internal/feed"
 	"magicpodcast/internal/logger"
 	"magicpodcast/internal/originallink"
@@ -198,6 +199,10 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 	publicDuplicates := 0
 	usingFallback := result.FeedAccess != nil && result.FeedAccess.SourceType == feed.AccessSourceAlternative
 	config.verifiedAlternative = usingFallback
+	config.startObservation(fetchStarted, result.FeedAccess)
+	if publicList {
+		config.observation.Source = "public_list"
+	}
 	// 主订阅恢复后，热缓存、并发合并和进程重启后的新鲜本地副本都可能重放同一批来条。
 	// 不能只在第一轮核验。失败后的过期兜底和公开页补集不据此推断来源。
 	if s.feedReviewsEnabled && !publicList && result.FeedAccess != nil {
@@ -266,6 +271,7 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		s.db.Model(&models.PodcastFeedReview{}).Where("podcast_id = ? AND outcome = ? AND check_after IS NULL", podcast.ID, "insufficient_evidence").
 			Update("check_after", now)
 	}
+	logger.Infof("单集同步 batch=%s podcast=%d unchanged=%d created=%d updated=%d", result.ChangeBatch, podcast.ID, result.Unchanged, result.Created, result.Updated)
 	logger.Infof("✅ 同步完成: %s - 新增: %d, 更新: %d, 跳过: %d, 错误: %d",
 		podcast.Title, result.Created, result.Updated, result.Skipped, result.Errors)
 
@@ -314,7 +320,9 @@ func incrementalEpisodeBaseline(podcast *models.Podcast, config EpisodeSyncConfi
 // reporter 可为 nil；非 nil 时按窗口上报已按序核对的前缀长度与来源条目总数，
 // 供持久任务展示真实处理数量（#462）。
 func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcast *models.Podcast, items []*gofeed.Item, config EpisodeSyncConfig, updateLastFetchedAt bool, reporter ProgressReporter) (*EpisodeSyncResult, error) {
+	config.startObservation(s.db.NowFunc(), nil)
 	result := &EpisodeSyncResult{
+		ChangeBatch:  config.observation.Batch,
 		PodcastID:    podcast.ID,
 		PodcastTitle: podcast.Title,
 	}
@@ -587,6 +595,29 @@ func feedSelectionTime(item *gofeed.Item) time.Time {
 
 // syncEpisodeWindow 处理一个上限窗口内的单集写入，返回首个写入错误。
 func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast, items []*gofeed.Item, config EpisodeSyncConfig, result *EpisodeSyncResult) error {
+	config.startObservation(s.db.NowFunc(), nil)
+	obs := config.observation
+	writtenHere := make(map[uint]bool)
+	result.ChangeBatch = obs.Batch
+	writesSinceYield := 0
+	var checked []uint
+	observeCheck := func(id uint) error {
+		if id != 0 {
+			checked = append(checked, id)
+		}
+		if len(checked) < 128 && id != 0 {
+			return nil
+		}
+		if len(checked) == 0 {
+			return nil
+		}
+		if err := checkObservedEpisodes(s.db.WithContext(ctx), obs, podcast.ID, checked); err != nil {
+			return err
+		}
+		checked = checked[:0]
+		s.yieldAfterWrite(s.db, &writesSinceYield)
+		return nil
+	}
 	episodes := make([]*models.Episode, 0, len(items))
 	for _, item := range items {
 		episodes = append(episodes, s.convertGofeedItemToEpisode(podcast, item))
@@ -675,7 +706,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		}
 	}
 	var firstWriteErr error
-	writesSinceYield := 0
+
 	videoCandidates := make([]videoProbeCandidate, 0)
 
 	for index, episode := range episodes {
@@ -868,7 +899,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			}
 			// 新增
 			episode.HistoryImport = config.historyImport
-			if err := s.createEpisodeWithLinkTask(podcast, episode); err != nil {
+			if err := s.insertObservedEpisode(ctx, podcast, episode, obs); err != nil {
 				logger.Infof("   ❌ 创建episode失败: %s - %v", item.Title, err)
 				result.Errors++
 				if firstWriteErr == nil {
@@ -878,6 +909,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				logger.Infof("   ✅ 新增episode: %s", item.Title)
 				result.Created++
 				s.yieldAfterWrite(s.db, &writesSinceYield)
+				writtenHere[episode.ID] = true
 				existingByGUID[episode.GUID] = *episode
 				for _, identityKey := range episodeLookupKeys(episode, config.verifiedAlternative) {
 					existingByIdentity[identityKey] = append(existingByIdentity[identityKey], *episode)
@@ -902,36 +934,25 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		}
 
 		if exists {
-			// 已存在
+			// A replay is only valid within this window for a repeated GUID.
+			observed := obs.Started.UnixNano()
+			replay := existing.SourceObservedNS == observed && !writtenHere[existing.ID]
+			if obs.Cached || existing.SourceObservedNS > observed || replay {
+				result.Skipped++
+				continue
+			}
 			if config.UpdateExisting {
-				contentChanged := episodeNeedsUpdate(&existing, episode)
-				if !contentChanged {
-					// #600/#601：内容未变化单独计数，与守卫跳过区分开。
+				mergeSourceFields(&existing, episode, config.confirmedRemoval[item])
+				fields, triggers := episodesource.Diff(&existing, episode)
+				if len(fields) == 0 {
+					if err := observeCheck(existing.ID); err != nil {
+						return err
+					}
 					result.Unchanged++
 					videoCandidates = enqueueVideoProbe(videoCandidates, existing, false, false)
 					continue
 				}
-
-				// 内容变化后先回到 unknown；只有本批成功探测才恢复终态，
-				// 避免下架或链接变化后继续展示陈旧的「看视频」。
-				episode.ID = existing.ID
-				episode.VideoAvailability = ""
-
-				// Only update feed-owned columns. A note or rating saved after
-				// the batch read belongs to the user, even if it was cleared.
-				update := s.db.WithContext(ctx).Model(&models.Episode{}).
-					Where("id = ? AND podcast_id = ? AND guid = ?", existing.ID, podcast.ID, existing.GUID).
-					Select("EpisodeNo", "Title", "MediumURL", "ShowNotes", "PublishedDate",
-						"Duration", "Link", "Content", "ImageURL", "EnclosureType", "EnclosureLength",
-						"UpdatedDate", "GUID", "FetchedAt", "VideoAvailability")
-				if episode.Link == "" {
-					update = update.Omit("Link")
-				}
-				update = update.Updates(episode)
-				err := update.Error
-				if err == nil && update.RowsAffected != 1 {
-					err = fmt.Errorf("单集 %d 已删除或归属发生变化，请重新同步", existing.ID)
-				}
+				err := updateObservedEpisode(ctx, s.db, obs, &existing, episode, fields, triggers)
 				if err != nil {
 					logger.Infof("   ❌ 更新episode失败: %s - %v", item.Title, err)
 					result.Errors++
@@ -945,6 +966,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 						logger.Infof("   🔄 更新episode: %s", item.Title)
 					}
 					result.Updated++
+					writtenHere[episode.ID] = true
 					s.yieldAfterWrite(s.db, &writesSinceYield)
 					existingByGUID[episode.GUID] = *episode
 					for _, oldKey := range episodeLookupKeys(&existing, config.verifiedAlternative) {
@@ -958,15 +980,21 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 					if episode.Link != "" {
 						existingByLink[episode.Link] = append(existingByLink[episode.Link], *episode)
 					}
-					videoCandidates = enqueueVideoProbe(videoCandidates, *episode, false, contentChanged)
+					videoCandidates = enqueueVideoProbe(videoCandidates, *episode, false, episode.VideoAvailability == "")
 				}
 			} else {
+				if err := observeCheck(existing.ID); err != nil {
+					return err
+				}
 				result.Skipped++
 				videoCandidates = enqueueVideoProbe(videoCandidates, existing, false, false)
 			}
 		}
 	}
 
+	if err := observeCheck(0); err != nil {
+		return err
+	}
 	s.probeEpisodeVideoAvailability(ctx, videoCandidates)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1001,49 +1029,6 @@ func (s *Service) promoteCollectionEpisode(ctx context.Context, episode *models.
 	}
 	episode.CollectionOnly = false
 	return nil
-}
-
-func episodeNeedsUpdate(existing *models.Episode, next *models.Episode) bool {
-	if existing.PodcastID != next.PodcastID {
-		return true
-	}
-	if existing.EpisodeNo != next.EpisodeNo ||
-		existing.Title != next.Title ||
-		existing.MediumURL != next.MediumURL ||
-		existing.ShowNotes != next.ShowNotes ||
-		existing.Duration != next.Duration ||
-		existing.Link != next.Link ||
-		existing.Content != next.Content ||
-		existing.ImageURL != next.ImageURL ||
-		existing.EnclosureType != next.EnclosureType ||
-		existing.EnclosureLength != next.EnclosureLength ||
-		existing.GUID != next.GUID {
-		return true
-	}
-
-	if !sameTime(existing.PublishedDate, next.PublishedDate) {
-		return true
-	}
-
-	if !sameOptionalTime(existing.UpdatedDate, next.UpdatedDate) {
-		return true
-	}
-
-	return false
-}
-
-func sameTime(left, right time.Time) bool {
-	if left.IsZero() && right.IsZero() {
-		return true
-	}
-	return left.Equal(right)
-}
-
-func sameOptionalTime(left, right *time.Time) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return sameTime(*left, *right)
 }
 
 func collectEpisodeGUIDs(episodes []*models.Episode) []string {

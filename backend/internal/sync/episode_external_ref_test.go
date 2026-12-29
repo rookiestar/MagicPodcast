@@ -124,7 +124,8 @@ func TestSyncRefMatchDoesNotRefreshTimeWithoutContentChange(t *testing.T) {
 	var second models.Episode
 	require.NoError(t, db.First(&second, adopted.ID).Error)
 	assert.Equal(t, first.UpdatedAt, second.UpdatedAt, "无变化轮询不刷新单集时间")
-	assert.Equal(t, first.FetchedAt, second.FetchedAt)
+	assert.Equal(t, first.FetchedAt, second.FetchedAt, "跳过的跨源匹配不计抓取")
+	assert.Equal(t, first.DiscoveryRecentMS, second.DiscoveryRecentMS)
 }
 
 func TestSyncExternalRefBelongingToAnotherPodcastIsRejected(t *testing.T) {

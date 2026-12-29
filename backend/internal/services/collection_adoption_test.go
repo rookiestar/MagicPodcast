@@ -2,6 +2,7 @@ package services
 
 import (
 	"fmt"
+	"magicpodcast/internal/testdb"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ func setupAdoptionService(t *testing.T) (*CollectionAdoptionService, *gorm.DB, m
 		&models.EpisodeExternalRef{},
 		&models.EpisodeCollectionAdoption{},
 	))
+	testdb.AddEpisodeChanges(t, db)
 	require.NoError(t, db.Create(&[]models.ConsumptionQueueOrder{
 		{QueueState: models.QueueStateInbox, Revision: 1},
 		{QueueState: models.QueueStateFocus, Revision: 1},

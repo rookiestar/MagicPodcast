@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"magicpodcast/internal/testdb"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -41,6 +42,7 @@ func TestExecutePersistsUserAgentBlockAcrossJobsAndUsesVerifiedAlternative(t *te
 
 	db := setupTestDB(t)
 	require.NoError(t, db.AutoMigrate(&models.Episode{}, &models.Report{}, &models.JobFeedAttempt{}, &models.PodcastAlternativeFeed{}))
+	testdb.AddEpisodeChanges(t, db)
 	require.NoError(t, db.Exec(feed.FeedUserAgentGatesCreateTableSQL).Error)
 	require.NoError(t, db.Exec(feed.FeedUserAgentGatesCreateIndexSQL).Error)
 	require.NoError(t, db.Exec(feed.FeedUserAgentGateRecoveryFeedsCreateTableSQL).Error)

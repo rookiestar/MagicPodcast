@@ -195,7 +195,7 @@ func (s *DiscoveryService) listRecentCandidateEpisodes(
 			Joins("CROSS JOIN podcasts ON podcasts.id = episodes.podcast_id").
 			Select("episodes.id", "episodes.podcast_id", "episodes.title", "episodes.episode_no",
 				"episodes.show_notes", "episodes.duration", "episodes.link", "episodes.image_url",
-				"episodes.fetched_at", "episodes.created_at").
+				"episodes.discovery_recent_ms", "episodes.discovery_basis", "episodes.created_at").
 			Preload("Podcast", func(db *gorm.DB) *gorm.DB {
 				return db.Select("id", "title", "author", "custom_cover_url", "cover_url")
 			})
@@ -262,10 +262,12 @@ func buildDiscoveryCandidateSummary(episode models.Episode) DiscoveryCandidate {
 
 func buildDiscoveryCandidateMetadata(episode models.Episode) DiscoveryCandidate {
 	candidateTime := episode.CreatedAt
-	timeBasis := "created_at"
-	if episode.FetchedAt != nil && !episode.FetchedAt.IsZero() {
-		candidateTime = *episode.FetchedAt
-		timeBasis = "fetched_at"
+	timeBasis := episode.DiscoveryBasis
+	if episode.DiscoveryRecentMS != nil {
+		candidateTime = time.UnixMilli(*episode.DiscoveryRecentMS).UTC()
+	}
+	if timeBasis == "" {
+		timeBasis = "legacy"
 	}
 
 	showNotesStatus := "available"

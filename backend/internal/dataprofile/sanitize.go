@@ -43,7 +43,7 @@ const SanitizerVersion = "v15"
 // v51–53 retain numeric elapsed times. Identity digests, scheduling and recovery evidence stay local.
 // v54 only adds the share on ai_grants, which is removed in full.
 // v55 original selection keywords are removed with the entire feed_gaps row.
-const sanitizerSchemaFingerprint = "9d8e43e32f124c1bf1dc2dacc2f2ae8ded5ef9bf9c0f7ad5aec92af26d4d81ea"
+const sanitizerSchemaFingerprint = "c4b406e395c89e948158b3aa61907a9a3dc1914bf5586af99080660617a77213"
 
 // v38 adds the reviewed partial ordering index for recent updates. It
 // indexes existing episode timestamps. v39 adds the event lookup index and
@@ -54,7 +54,8 @@ const sanitizerSchemaFingerprint = "9d8e43e32f124c1bf1dc2dacc2f2ae8ded5ef9bf9c0f
 // v49 三表索引仅引用本票追踪列（专家、单集、状态、配对唯一）。
 // v50 indexes only expert / episode identifiers.
 // v52 due-time index contains only scheduled timestamps.
-const sanitizerSchemaObjectsFingerprint = "af103251f376480c5928d73da23daf0f25cb4bfc715f841d6fb24476436b08b1"
+// v56 change metadata contains private reading history. Remove all events.
+const sanitizerSchemaObjectsFingerprint = "a9de63070006be2f61172d9486996b40dc3cb04018be646406f59fe2aac2508f"
 
 var richTextURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 
@@ -105,6 +106,7 @@ func SanitizeSnapshot(db *sql.DB) error {
 		     rules_config = json_remove(COALESCE(rules_config, '{}'), '$.llm_user_prompt')`,
 		"UPDATE reports SET llm_error = '', llm_error_kind = '', llm_attempt_started_at = NULL, llm_attempt_instance = ''",
 		"DELETE FROM workflow_patrol_findings",
+		"DELETE FROM episode_changes",
 		"DELETE FROM feed_gaps",
 		`UPDATE job_executions
 		 SET error_message = '',
@@ -228,6 +230,7 @@ func VerifySanitizedSnapshot(db *sql.DB) error {
 		     OR json_extract(COALESCE(rules_config, '{}'), '$.llm_user_prompt') IS NOT NULL`, "workflow private configuration"},
 		{"SELECT COUNT(*) FROM reports WHERE llm_error <> '' OR llm_error_kind <> '' OR llm_attempt_started_at IS NOT NULL OR llm_attempt_instance <> ''", "report LLM errors"},
 		{"SELECT COUNT(*) FROM workflow_patrol_findings", "workflow patrol diagnostics"},
+		{"SELECT COUNT(*) FROM episode_changes", "episode change history"},
 		{"SELECT COUNT(*) FROM feed_gaps", "workflow recovery evidence"},
 		{"SELECT COUNT(*) FROM podcast_feed_reviews", "feed recovery queue"},
 		{`SELECT COUNT(*) FROM job_executions

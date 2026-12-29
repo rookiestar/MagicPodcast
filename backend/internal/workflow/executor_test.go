@@ -213,6 +213,7 @@ func checkStoreFailure(t *testing.T, interrupted bool) {
 
 	db := setupTestDB(t)
 	require.NoError(t, db.AutoMigrate(&models.Episode{}))
+	testdb.AddEpisodeChanges(t, db)
 	service, err := syncsvc.NewService(db, "")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
