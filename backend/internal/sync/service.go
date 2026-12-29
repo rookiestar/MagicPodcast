@@ -159,8 +159,9 @@ type EpisodeSyncConfig struct {
 
 	UsePublicEpisodeList  bool // 周期同步可使用小宇宙公开页面的近期列表
 	historyImport         bool
-	verifiedAlternative   bool // 只由已验证的备用订阅入口设置
-	preservePrimaryCursor bool // 近期列表不能证明原 RSS 历史已覆盖
+	priorAlternate        func() capturedMirror // 主源恢复时按需核验，多个窗口共用一次本地读取
+	verifiedAlternative   bool                  // 只由已验证的备用订阅入口设置
+	preservePrimaryCursor bool                  // 近期列表不能证明原 RSS 历史已覆盖
 }
 
 // DefaultEpisodeSyncConfig 默认Episode同步配置

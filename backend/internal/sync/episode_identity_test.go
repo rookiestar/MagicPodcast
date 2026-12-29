@@ -164,3 +164,29 @@ func TestAlternativeReviewPublicationSkew(t *testing.T) {
 		require.False(t, candidate(item), name)
 	}
 }
+
+func TestRecoveredMirrorWithoutDescriptionNeedsExactAudio(t *testing.T) {
+	prior := models.Episode{
+		GUID: "origin-a", PodcastID: 9, Title: "特刊", Duration: 6072, PublishedDate: time.Now().UTC(),
+		MediumURL: "https://cdn.example.org/special.mp3?sig=alternate",
+	}
+	fresh := prior
+	fresh.PublishedDate = fresh.PublishedDate.Add(245 * time.Second)
+	fresh.GUID = "main-a"
+	const public = "https://www.xiaoyuzhoufm.com/episode/6a0b0f8f1b7bd50295623a92"
+	existing := []models.Episode{prior}
+	require.True(t, needsMirrorCheck(&fresh, true))
+	require.False(t, needsMirrorCheck(&fresh, false))
+	require.NotNil(t, recoveredMirrorCandidate(existing, &fresh, public))
+	require.Nil(t, recoveredMirrorCandidate(existing, &fresh, ""))
+	for name, change := range map[string]func(*models.Episode){
+		"changed url signature alone": func(r *models.Episode) { r.MediumURL += "x" },
+		"other recording":             func(r *models.Episode) { r.MediumURL = "https://cdn.example.org/distinct.mp3" },
+		"other title":                 func(r *models.Episode) { r.Title += "下集" },
+		"next release":                func(r *models.Episode) { r.PublishedDate = r.PublishedDate.Add(24 * time.Hour) },
+	} {
+		candidate := fresh
+		change(&candidate)
+		require.Nil(t, recoveredMirrorCandidate(existing, &candidate, public), name)
+	}
+}

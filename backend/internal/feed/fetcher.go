@@ -751,6 +751,31 @@ func (f *Fetcher) FetchLastGoodWithContext(ctx context.Context, feedURL string, 
 	return f.coordinator.LastGood(ctx, feedURL, failure)
 }
 
+// CapturedAlternative checks local provenance, never fetches a feed or
+// advances its freshness. A primary snapshot at the same URL is not proof.
+func (f *Fetcher) CapturedAlternative(feedURL string) *gofeed.Feed {
+	if f == nil || f.coordinator == nil || feedURL == "" {
+		return nil
+	}
+	c := f.coordinator
+	c.mu.Lock()
+	store := c.lastGood
+	c.mu.Unlock()
+	if store == nil {
+		return nil
+	}
+	key := CanonicalizeURL(feedURL)
+	snap, ok, err := store.Load(key)
+	if err != nil || !ok || snap == nil || snap.SourceAtCapture != string(AccessSourceAlternative) || !snapshotUsable(snap, key, c.maxStaleAge) {
+		return nil
+	}
+	source, err := parseSnapshot(snap)
+	if err != nil {
+		return nil
+	}
+	return source
+}
+
 // SetIncrementalItems derives the incremental view from an already selected
 // Feed, including a local last-good result.
 func (r *FetchResult) SetIncrementalItems(lastFetchTime time.Time) {

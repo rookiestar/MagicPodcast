@@ -1,7 +1,9 @@
 package sync
 
 import (
+	"context"
 	"fmt"
+	"magicpodcast/internal/feed"
 	"net/url"
 	"strings"
 	"time"
@@ -338,4 +340,71 @@ func fallbackEpisodeGUID(podcastID uint, item *gofeed.Item) string {
 		return generateHashID(fmt.Sprintf("audio:%d:%s:%s", podcastID, item.Enclosures[0].URL, strings.TrimSpace(item.Title)))
 	}
 	return generateHashID(fmt.Sprintf("feed:%d:%d:%s:%s", podcastID, published, item.Link, item.Title))
+}
+
+// 只以当前节目仍有效的备用订阅快照为佐证，换站、改绑或快照失效后不猜测归属。
+// GUID 和音频地址用于核对旧行的来源，不作为两条跨平台录音的合并依据。
+type capturedMirror map[string]string
+
+func needsMirrorCheck(row *models.Episode, recovering bool) bool {
+	return row.Duration > 0 && (recovering && row.MediumURL != "" || len(row.ShowNotes) >= alternativeExcerpt*driftEvidence)
+}
+
+func (s *Service) priorMirror(ctx context.Context, podcast *models.Podcast) capturedMirror {
+	binding := alternativeIdentity{itunesID: parseITunesID(podcast.ITunesID), podcastGUID: normalizeIdentity(podcast.PodcastGUID)}
+	if binding.itunesID == 0 && binding.podcastGUID == "" {
+		return nil
+	}
+	current, ok := s.readMatchingAlternative(ctx, podcast, binding)
+	if !ok || current.Status != models.AlternativeCacheVerified ||
+		(current.Verification != feed.IdentityVerificationVerifiedMetadata && current.Verification != feed.IdentityVerificationVerifiedEpisode) {
+		return nil
+	}
+	if ctx.Err() != nil || feed.CanonicalizeURL(current.AlternativeFeedURL) == feed.CanonicalizeURL(podcast.FeedURL) {
+		return nil
+	}
+	prior := s.feedFetcher.CapturedAlternative(current.AlternativeFeedURL)
+	if prior == nil {
+		return nil
+	}
+	audio := make(capturedMirror)
+	for _, item := range prior.Items {
+		if item == nil || item.GUID == "" || xiaoyuzhouEpisodeID(item.Link, item.GUID) != "" {
+			continue
+		}
+		if _, repeat := audio[item.GUID]; repeat {
+			audio[item.GUID] = ""
+			continue
+		}
+		audio[item.GUID] = ""
+		if len(item.Enclosures) > 0 && item.Enclosures[0] != nil {
+			audio[item.GUID] = item.Enclosures[0].URL
+		}
+	}
+	return audio
+}
+
+func (a capturedMirror) matches(ep *models.Episode) bool {
+	return ep.MediumURL != "" && a[ep.GUID] == ep.MediumURL && xiaoyuzhouEpisodeID(ep.Link, ep.GUID) == ""
+}
+
+// 主源恢复后只把曾在备用源出现且仍有相同媒体的旧行标为待核；
+// 两条都带明确公开单集链接时，仍各自独立。
+func recoveredMirrorCandidate(rows []models.Episode, incoming *models.Episode, link string) *models.Episode {
+	if len(rows) == 0 || xiaoyuzhouEpisodeID(link, incoming.GUID) == "" {
+		return nil
+	}
+	for i := range rows {
+		// 备用源可能没有简介。仅在主源也给出相同的完整音频地址、原题、
+		// 正时长和相近时间时登记，下载签名、路径片段或时长单独都不能推断。
+		prior := &rows[i]
+		if prior.MediumURL != "" && prior.MediumURL == incoming.MediumURL && strings.TrimSpace(prior.Title) != "" &&
+			prior.Title == incoming.Title && prior.PublishedDate.Sub(incoming.PublishedDate).Abs() <= alternativeClockTolerance {
+			return prior
+		}
+		if alternativeReviewCandidate([]models.Episode{*incoming}, prior, prior.Link) != nil {
+			return &rows[i]
+		}
+	}
+	return nil
 }

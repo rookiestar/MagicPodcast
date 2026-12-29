@@ -3,8 +3,11 @@ package sync
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -372,4 +375,117 @@ func TestVerifiedAlternativeHistoryWithoutNumber(t *testing.T) {
 		require.Equal(t, old.Link, episodes[1].Link)
 		require.ElementsMatch(t, []string{"new-recording", "other-id", "next-day"}, []string{episodes[2].GUID, episodes[3].GUID, episodes[4].GUID})
 	}
+}
+
+func TestPrimaryRecoveryAfterVerifiedMirrorWithPublicationSkew(t *testing.T) {
+	const conversation = "在清晨和傍晚之间，两个人沿着河道走到接近入海口的小镇，一路访问经营客栈的居民，询问他们怎么在潮起潮落的时候挑选船只靠岸的位置，为什么起初决定在这里住下来。" + "这一段对话包含他们准备登上渡船和选择返程路线的判断，也谈到了小镇中其他居民对旱季水流的担心和夏季暴雨频发时人们面对危险通常会有哪些准备。" + "一位来到这里八年的厨师回顾了他在不同店铺尝试烹饪新鲜鱼类的过程，讨论不同季节的水温、鱼群迁移和渔民出海安排会如何影响菜式和采购周期。" + "傍晚的路程里，主持人决定先去寻找口述历史中那座改建了三次的石桥，再看看曾经两代人居住过的老房子，以及道路尽头新修的车站和学校。"
+	rss := func(label, tag, link, stamp string) string {
+		return fmt.Sprintf(`<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>稳定节目</title><description>test</description><item><title>%s</title><guid>%s</guid><link>%s</link><pubDate>%s</pubDate><itunes:duration>01:03:39</itunes:duration><description>%s</description><enclosure url="https://cdn.example.org/%s.mp3" type="audio/mpeg" length="1701"/></item></channel></rss>`, label, tag, link, stamp, conversation, tag)
+	}
+	const mainID = "6a0b0f8f1b7bd50295623a91"
+	canonical := rss("219. 河道尽头的船只和小镇", mainID, "https://www.xiaoyuzhoufm.com/episode/"+mainID, "Mon, 18 May 2026 21:00:00 GMT")
+	mirrorBody := rss("河道尽头的船只和小镇", "backup-52", "https://feed.example.org/items/52", "Mon, 18 May 2026 20:55:55 GMT")
+	source, err := gofeed.NewParser().Parse(strings.NewReader(mirrorBody))
+	require.NoError(t, err)
+	var attempts atomic.Int32
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveRobotsNotFoundSync(w, r) {
+			return
+		}
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/rss+xml")
+		fmt.Fprint(w, canonical)
+	}))
+	t.Cleanup(primary.Close)
+	db := setupTestDB(t)
+	require.NoError(t, db.AutoMigrate(&models.PodcastFeedReview{}))
+	saved := feed.NewMemorySnapshotStore(feed.LastGoodStoreConfig{})
+	coordinator := feed.NewCoordinator(feed.CoordinatorConfig{LastGoodStore: saved})
+	service, err := NewServiceWithFeedCoordinator(db, "", coordinator)
+	require.NoError(t, err)
+	defer service.Close()
+	podcast := &models.Podcast{XYZID: "archive-fixture", Title: "稳定节目", FeedURL: primary.URL + "/rss", ITunesID: "654"}
+	require.NoError(t, db.Create(podcast).Error)
+	const mirror = "https://publisher.example.com/verified.xml"
+	require.NoError(t, saveAlternative(db, podcast, alternativeIdentity{itunesID: 654}, models.AlternativeCacheVerified,
+		mirror, feed.IdentityVerificationVerifiedMetadata, ""))
+	service.fetchPublicAlternative = func(_ context.Context, address string) (*feed.FetchResult, error) {
+		require.Equal(t, mirror, address)
+		require.NoError(t, saved.Save(feed.FeedSnapshot{FeedURL: mirror, RawContent: []byte(mirrorBody), SourceAtCapture: string(feed.AccessSourceAlternative)}))
+		return &feed.FetchResult{Feed: source}, nil
+	}
+
+	cfg := DefaultEpisodeSyncConfig
+	cfg.Mode = SyncModeFull
+	cfg.UpdateExisting = true
+	first, err := service.SyncPodcastEpisodesWithContext(t.Context(), podcast.ID, &progressReporter{}, cfg)
+	require.NoError(t, err)
+	require.Equal(t, feed.AccessSourceAlternative, first.FeedAccess.SourceType)
+	require.Equal(t, 1, first.Created)
+	var old models.Episode
+	require.NoError(t, db.Where("podcast_id=?", podcast.ID).First(&old).Error)
+	require.NoError(t, db.Model(&old).Update("notes", "已写笔记").Error)
+	require.NotEmpty(t, old.ShowNotes)
+	require.Equal(t, 3819, old.Duration)
+	require.Equal(t, "backup-52", old.GUID)
+	require.Equal(t, "https://cdn.example.org/backup-52.mp3", old.MediumURL)
+
+	// 重新创建服务。来源证明保存在抓取快照中，不依赖第一次同步的内存结果。
+	renewed := feed.NewCoordinator(feed.CoordinatorConfig{LastGoodStore: saved})
+	restored, err := NewServiceWithFeedCoordinator(db, "", renewed)
+	require.NoError(t, err)
+	defer restored.Close()
+	for range 2 {
+		next, err := restored.SyncPodcastEpisodesWithContext(t.Context(), podcast.ID, &progressReporter{}, cfg)
+		require.NoError(t, err)
+		require.Equal(t, feed.AccessSourcePrimary, next.FeedAccess.SourceType)
+		require.Zero(t, next.Created)
+		require.Equal(t, 1, next.Conflicts)
+		var kept []models.Episode
+		require.NoError(t, db.Where("podcast_id=?", podcast.ID).Find(&kept).Error)
+		require.Len(t, kept, 1)
+		require.Equal(t, old.ID, kept[0].ID)
+		require.Equal(t, old.GUID, kept[0].GUID)
+		require.Equal(t, old.MediumURL, kept[0].MediumURL)
+		require.Equal(t, old.Link, kept[0].Link)
+		require.True(t, old.PublishedDate.Equal(kept[0].PublishedDate))
+		require.Equal(t, "已写笔记", kept[0].Notes)
+	}
+
+	// 只认同节目当前核实的备用来源。迁移前的绑定和过期抓取不能用作归属证据。
+
+	changed := *podcast
+	changed.FeedURL += "/moved"
+	require.Empty(t, service.priorMirror(t.Context(), &changed))
+	changed = *podcast
+	changed.ITunesID = "999999"
+	require.Empty(t, service.priorMirror(t.Context(), &changed))
+	changed = *podcast
+	changed.ID++
+	require.Empty(t, service.priorMirror(t.Context(), &changed))
+	known := service.priorMirror(t.Context(), podcast)
+	require.True(t, known.matches(&old))
+	mixed := old
+	mixed.MediumURL += "?different=1"
+	require.False(t, known.matches(&mixed))
+	mixed = old
+	mixed.Link = "https://www.xiaoyuzhoufm.com/episode/6a0b0f8f1b7bd50295623a92"
+	require.False(t, known.matches(&mixed))
+	require.Equal(t, int32(3), attempts.Load())
+	// 验证来源身份不等于证明旧行由备用源抓到。不凭备注和标题直接认定。
+	stale := feed.FeedSnapshot{FeedURL: mirror, RawContent: []byte(mirrorBody), SourceAtCapture: string(feed.AccessSourceAlternative), RetrievedAt: time.Now().Add(-90 * 24 * time.Hour)}
+	require.NoError(t, saved.Save(stale))
+	require.Empty(t, service.priorMirror(t.Context(), podcast))
+	require.NoError(t, saved.Save(feed.FeedSnapshot{FeedURL: mirror, RawContent: []byte(mirrorBody), SourceAtCapture: string(feed.AccessSourcePrimary)}))
+	require.Empty(t, service.priorMirror(t.Context(), podcast))
+	require.NoError(t, saved.Save(feed.FeedSnapshot{FeedURL: mirror, RawContent: []byte("<broken"), SourceAtCapture: string(feed.AccessSourceAlternative)}))
+	require.Empty(t, service.priorMirror(t.Context(), podcast))
+	doubled := strings.Replace(mirrorBody, "</channel>", "<item><title>另一条编号碰撞的记录</title><guid>backup-52</guid></item></channel>", 1)
+	require.NoError(t, saved.Save(feed.FeedSnapshot{FeedURL: mirror, RawContent: []byte(doubled), SourceAtCapture: string(feed.AccessSourceAlternative)}))
+	require.False(t, service.priorMirror(t.Context(), podcast).matches(&old))
+	require.NoError(t, saved.Delete(mirror))
+	require.Empty(t, service.priorMirror(t.Context(), podcast))
 }
