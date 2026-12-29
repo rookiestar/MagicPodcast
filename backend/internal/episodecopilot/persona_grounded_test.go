@@ -130,6 +130,25 @@ func TestPreparedAnswerRejectsNeighbourSpeakerQuote(t *testing.T) {
 	require.Empty(t, a.directAnswer(9, []contentsearch.Hit{h}))
 }
 
+func TestPersonaStanceGatePreservesConditionDirection(t *testing.T) {
+	const original = "只有下周补齐人手，我才支持延长开放时间"
+	const stronger = "只要下周补齐人手，我就支持延长开放时间"
+	for _, claim := range []string{original, stronger} {
+		gate := newPersonaStanceGate([]contentsearch.Hit{confirmedUtterance(original + "。")})
+		var visible strings.Builder
+		for _, r := range claim + "[库内 S1]。" {
+			visible.WriteString(gate.Write(string(r)))
+			require.NotContains(t, visible.String(), stronger)
+		}
+		visible.WriteString(gate.Flush())
+		if claim == original {
+			require.Equal(t, original+"[库内 S1]。", visible.String())
+		} else {
+			require.Equal(t, personaWithheldNotice, visible.String())
+		}
+	}
+}
+
 func TestPersonaStanceGateWithholdsReversedCitedSentences(t *testing.T) {
 	h := confirmedUtterance("我不赞成无限制加班。")
 	gate := newPersonaStanceGate([]contentsearch.Hit{h})
