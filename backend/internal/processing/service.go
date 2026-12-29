@@ -625,7 +625,15 @@ func requireProcessingQueue(db *gorm.DB, episodeID uint, triggerSource string) e
 	return nil
 }
 
+// EarlierUnconfirmedUpload is a read-only reference. It does not grant retry
+// permission on a completed run or expose an external file or minutes token.
+type EarlierUnconfirmedUpload struct {
+	RunID uint   `json:"run_id"`
+	Stage string `json:"stage"`
+}
+
 type RunDetail struct {
+	EarlierUnconfirmedUpload *EarlierUnconfirmedUpload   `json:"earlier_unconfirmed_upload,omitempty"`
 	Events                   []models.ProcessingRunEvent `json:"events"`
 	Run                      models.EpisodeProcessingRun `json:"run"`
 	Artifact                 *models.EpisodeArtifactSet  `json:"artifact,omitempty"`
@@ -698,6 +706,23 @@ func (s *Service) GetProcessingRun(ctx context.Context, runID uint) (RunDetail, 
 			return RunDetail{}, err
 		}
 		detail.CurrentArtifact = &currentArtifact
+		// A newer readable artifact cannot resolve an older external write.
+		if run.Status == models.ProcessingRunStatusCompleted && currentArtifact.RunID == run.ID {
+			prior, err := unresolvedUpload(s.db.WithContext(ctx), run.EpisodeID)
+			if err != nil {
+				return RunDetail{}, err
+			}
+			if prior != nil && prior.ID < run.ID {
+				stage := "unknown"
+				switch prior.ErrorCode {
+				case "lark_drive_result_unknown":
+					stage = "drive"
+				case "lark_minutes_result_unknown":
+					stage = "minutes"
+				}
+				detail.EarlierUnconfirmedUpload = &EarlierUnconfirmedUpload{RunID: prior.ID, Stage: stage}
+			}
+		}
 	case !errors.Is(currentArtifactErr, gorm.ErrRecordNotFound):
 		return RunDetail{}, fmt.Errorf("read current episode artifact: %w", currentArtifactErr)
 	}
