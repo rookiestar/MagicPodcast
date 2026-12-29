@@ -7,6 +7,11 @@ func TestPreserveStanceOwnerAndScope(t *testing.T) {
 		name, source, claim string
 		want                bool
 	}{
+		{"观点前的自述", "我的看法是我赞成延长借阅期限。", "我赞成延长借阅期限", true},
+		{"前置本人引语", "我说：“我赞成延长借阅期限”。", "我赞成延长借阅期限", true},
+		{"前置他人引语", "我同事说：“我赞成延长借阅期限”。", "我赞成延长借阅期限", false},
+		{"修饰语不改变主语", "我特别支持延长借阅期限。", "我特别支持延长借阅期限", true},
+		{"修饰语不改变立场", "我坚定支持延长借阅期限。", "我坚定支持延长借阅期限", true},
 		{"保留第三方主语", "另一位馆员赞成延长借阅期限。", "另一位馆员赞成延长借阅期限", true},
 		{"直接转写本人", "我赞成延长借阅期限。", "赞成延长借阅期限", true},
 		{"否定保留", "我不赞成延长借阅期限。", "不赞成延长借阅期限", true},
@@ -41,5 +46,13 @@ func TestPreserveStanceOwnerAndScope(t *testing.T) {
 				t.Errorf("episode claim: %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestFirstPersonModifierCanBeOmittedInAnswer(t *testing.T) {
+	for _, source := range []string{"我特别支持延长借阅期限。", "我坚定支持延长借阅期限。"} {
+		if !SentenceSupported(source, "我支持延长借阅期限") {
+			t.Errorf("first-person stance lost for %q", source)
+		}
 	}
 }

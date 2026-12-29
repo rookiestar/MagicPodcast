@@ -977,21 +977,35 @@ func orderedAdvice(speech, quote, claim string) bool {
 	return false
 }
 
-var firstPersonOwner = regexp.MustCompile(`(?:我(?:们|个人|本人|自己)?|本人)(?:愿意|乐于|愿|才|还|倒|就是|说|就说|当时说|只说|也|同样|比较|一直|非常|很|始终|曾经|当时|现在|以前|不|并不|从不|仍然|还是|会|更|只|就|并非|没有|没|真|都)*$`)
+// Possession ("我的同事") and indirect objects ("他告诉我") do not
+// establish a first-person subject. Modifiers on the speaker's own
+// predicate, on the other hand, need not be repeated verbatim.
+var otherOwner = regexp.MustCompile(`^(?:的|们的|同事|同伴|朋友|同学|家人|老师|老板|团队|同僚|同仁|父亲|母亲|爸|妈|哥|姐|弟|妹|妻子|丈夫|爱人|孩子|儿子|女儿|邻居|同桌|组长|搭档|助理|们组|们班|们公司)`)
+
+func firstPersonOwner(subject string) bool {
+	if strings.HasPrefix(subject, "本人") {
+		return !strings.HasPrefix(subject, "本人的")
+	}
+	pos := strings.LastIndex(subject, "我")
+	return pos >= 0 && !otherOwner.MatchString(subject[pos+len("我"):])
+}
+
+var introducesOwnWords = regexp.MustCompile(`(?:^|[，,])\s*(?:我(?:自己|本人|亲口|当时)?|本人)(?:说|说过|写道|表示|回答|强调|的原话是)[：:]?$`)
 
 // Direct speech can be attributed on either side of the cited span.
 // Inspect the enclosing sentence, including any text outside the quotation.
 func losesQuotationFrame(source []rune, start, at, end int) bool {
 	head := strings.TrimSpace(string(source[start:at]))
-	if sep := strings.LastIndexAny(head, "：:"); sep >= 0 && containsAny(head[:sep], []string{"引用", "摘录", "转述", "复述", "留言", "来信", "原话"}) {
+	if sep := strings.LastIndexAny(head, "：:"); sep >= 0 && containsAny(head[:sep], []string{"引用", "摘录", "转述", "复述", "留言", "来信", "原话"}) && !introducesOwnWords.MatchString(head) {
 		return true
 	}
 	for _, bounds := range [][2]string{{"“", "”"}, {"「", "」"}, {"『", "』"}, {"‘", "’"}} {
-		if strings.LastIndex(head, bounds[0]) <= strings.LastIndex(head, bounds[1]) {
+		open := strings.LastIndex(head, bounds[0])
+		if open <= strings.LastIndex(head, bounds[1]) {
 			continue
 		}
 		if _, tail, closed := strings.Cut(string(source[at:end]), bounds[1]); closed {
-			return !ownsQuotation.MatchString(strings.TrimSpace(tail))
+			return !ownsQuotation.MatchString(strings.TrimSpace(tail)) && !introducesOwnWords.MatchString(strings.TrimSpace(head[:open]))
 		}
 	}
 	return false
@@ -1021,7 +1035,7 @@ func dropsStanceSubject(source []rune, answer string, anchor []rune, at int) boo
 		if subject == "" || strings.Contains(answer, subject) {
 			return false
 		}
-		return !firstPersonOwner.MatchString(subject)
+		return !firstPersonOwner(subject)
 	}
 	return false
 }
