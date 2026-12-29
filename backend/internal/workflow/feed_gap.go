@@ -228,7 +228,49 @@ type gapClaim struct{ jobID, episodeID uint }
 type gapReportItem struct {
 	EpisodeID    uint   `json:"episode_id"`
 	PodcastID    uint   `json:"podcast_id"`
+	PodcastTitle string `json:"podcast_title"`
 	EpisodeTitle string `json:"episode_title"`
+}
+
+type gapHeading struct{ show, episode string }
+
+// Compare the two saved views of a report, never the current feed. Distinct
+// shows can publish the same recording with an identical title and link.
+// A single heading cannot prove two IDs. Older reports can reorder shows.
+func verifiedGapHeadings(body string, entries []gapReportItem) map[gapHeading]bool {
+	const marker = "\n## 📝 单集详情\n"
+	_, details, found := strings.Cut(body, marker)
+	if !found || strings.Contains(details, marker) {
+		return nil
+	}
+	counts := make(map[gapHeading]int, len(entries))
+	// The generator puts a show after the section break and each episode
+	// after the show count or the preceding episode separator. A free-standing
+	// heading in show notes is not an additional publication.
+	var show, previous string
+	// Titles are written verbatim. Read the whole heading paragraph so a line
+	// break inside a feed title is not confused with the end of its heading.
+	for block := range strings.SplitSeq(details, "\n\n") {
+		block = strings.TrimLeft(block, "\n")
+		if block == "" {
+			continue
+		}
+		afterBreak := previous == "---"
+		if name, ok := strings.CutPrefix(block, "### 节目名称："); ok && (previous == "" || afterBreak) {
+			show = name
+		} else if title, ok := strings.CutPrefix(block, "#### 单集名称："); ok && show != "" && (afterBreak || strings.HasPrefix(previous, "**单集数量**: ")) {
+			counts[gapHeading{show, title}]++
+		}
+		previous = block
+	}
+	verified := make(map[gapHeading]bool, len(entries))
+	for _, item := range entries {
+		key := gapHeading{item.PodcastTitle, item.EpisodeTitle}
+		// A repeated show/title pair cannot distinguish which ID is visible.
+		verified[key] = counts[key] == 1
+		delete(counts, key)
+	}
+	return verified
 }
 
 // A committed inclusion reserves the slot even if the report is disputed.
@@ -261,6 +303,10 @@ func verifyGapClaims(db *gorm.DB, gap *models.FeedGap, claims map[uint][]gapClai
 		if json.Unmarshal(raw, &entries) != nil {
 			continue
 		}
+		headings := verifiedGapHeadings(body, entries)
+		if len(headings) == 0 {
+			continue
+		}
 		indexed := make(map[uint]gapReportItem, len(entries))
 		for _, entry := range entries {
 			if _, seen := indexed[entry.EpisodeID]; seen {
@@ -275,8 +321,7 @@ func verifyGapClaims(db *gorm.DB, gap *models.FeedGap, claims map[uint][]gapClai
 				item.EpisodeID != claim.episodeID || strings.TrimSpace(item.EpisodeTitle) == "" {
 				continue
 			}
-			heading := "#### 单集名称：" + item.EpisodeTitle + "\n"
-			if !strings.HasPrefix(body, heading) && !strings.Contains(body, "\n"+heading) {
+			if !headings[gapHeading{item.PodcastTitle, item.EpisodeTitle}] {
 				continue
 			}
 

@@ -228,9 +228,9 @@ func TestPatrolReviewKeepsOriginalSelectionThroughCatchup(t *testing.T) {
 	read("disputed", true, 1, models.PatrolStatusOpen, 0)
 	var selected models.Episode
 	require.NoError(t, db.First(&selected, selectedID).Error)
-	entries := models.ReportEpisodeList{{EpisodeID: selected.ID, PodcastID: podcast.ID, EpisodeTitle: selected.Title}}
+	entries := models.ReportEpisodeList{{EpisodeID: selected.ID, PodcastID: podcast.ID, PodcastTitle: podcast.Title, EpisodeTitle: selected.Title}}
 	require.NoError(t, db.Model(&catchup).Updates(map[string]any{
-		"content":             "#### 单集名称：" + selected.Title + "\n\n",
+		"content":             "# 正式报告\n\n## 📝 单集详情\n\n### 节目名称：" + podcast.Title + "\n\n**单集数量**: 1\n\n#### 单集名称：" + selected.Title + "\n\n",
 		"structured_episodes": entries, "episodes_count": 1, "matched_count": 1,
 	}).Error)
 	run(3)
