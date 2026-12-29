@@ -1026,13 +1026,26 @@ var rejectsWording = regexp.MustCompile(`^(?:这(?:种|个|样的|句)|那(?:种
 // first position must keep its owner. An interviewer asking about a
 // decision is not evidence that the speaker made that decision.
 // Objecting to two changes together does not establish an objection
-// to either change independently. Preserve the scope of the joint action.
+// to either change independently. Compare both objects, allowing the
+// conjunction to vary and a generic suffix such as 的做法 to be omitted.
+var jointActions = regexp.MustCompile(`^(.+?)(?:和|与|以及)(.+)$`)
+
 func dropsJointDecision(clause, answer string) bool {
 	for _, verb := range stanceStanceVerbs {
-		_, both, ok := strings.Cut(clause, verb+"同时")
-		if ok && strings.Contains(answer, verb) && containsAny(both, []string{"和", "与", "以及"}) {
-			return !strings.Contains(answer, verb+"同时"+both)
+		_, actions, found := strings.Cut(clause, verb+"同时")
+		if !found || !strings.Contains(answer, verb) {
+			continue
 		}
+		both := jointActions.FindStringSubmatch(strings.TrimSuffix(actions, "的做法"))
+		if both == nil {
+			continue
+		}
+		for _, link := range []string{"和", "与", "以及"} {
+			if strings.Contains(answer, verb+"同时"+both[1]+link+both[2]) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }
@@ -1101,7 +1114,11 @@ func dropsTrailingPremise(sentence []rune, answer string, at int) bool {
 	}
 	tail := strings.TrimSpace(string(sentence[end+1 : clauseEnd(sentence, end+1)]))
 	premise, ok := strings.CutPrefix(tail, "前提是")
-	return ok && premise != "" && !strings.Contains(answer, tail)
+	if !ok || premise == "" || strings.Contains(answer, tail) {
+		return false
+	}
+	// 前提是甲 expresses a necessary condition. 只要甲 would make it sufficient.
+	return !conditionPreserved("只有", premise, answer)
 }
 
 func dropsCondition(sentence []rune, answer string, at int) bool {
