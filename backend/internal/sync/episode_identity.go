@@ -186,6 +186,32 @@ func sourceEpisodeGUID(podcastID uint, item *gofeed.Item) string {
 	if item.GUID != "" {
 		return item.GUID
 	}
+	if id := xiaoyuzhouEpisodePathSegment(item.Link); id != "" {
+		return publicLinkGUID(podcastID, id)
+	}
+	return fallbackEpisodeGUID(podcastID, item)
+}
+
+func publicLinkGUID(podcastID uint, id string) string {
+	return generateHashID(fmt.Sprintf("xyz:%d:%s", podcastID, id))
+}
+
+// A later feed may omit a previously verified link. Keep this alias in
+// the window index, not in the unique GUID column: two rows may share it.
+func episodeLookupKeys(row *models.Episode) []string {
+	var keys []string
+	if k, ok := episodeIdentityKey(row); ok {
+		keys = append(keys, k)
+	}
+	if id := xiaoyuzhouEpisodePathSegment(row.Link); id != "" && row.GUID == publicLinkGUID(row.PodcastID, id) {
+		keys = append(keys, fallbackEpisodeGUID(row.PodcastID, &gofeed.Item{Title: row.Title, PublishedParsed: &row.PublishedDate}))
+	}
+	return keys
+}
+
+// Before public links supplied an identity, a title and timestamp could
+// stand for two releases. Reuse a stored key only for its original episode.
+func fallbackEpisodeGUID(podcastID uint, item *gofeed.Item) string {
 	var published int64
 	if item.PublishedParsed != nil {
 		published = item.PublishedParsed.UnixNano()

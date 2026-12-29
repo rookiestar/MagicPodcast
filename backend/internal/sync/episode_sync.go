@@ -584,7 +584,14 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 	}
 
 	guidLookup := collectEpisodeGUIDs(episodes)
-	for _, item := range items {
+	// 同一批里可能有两集共用旧键。先查新键，旧行只留给原单集。
+	oldPublicKeys := make(map[int]string)
+	for i, item := range items {
+		if item.GUID == "" && xiaoyuzhouEpisodePathSegment(item.Link) != "" {
+			key := fallbackEpisodeGUID(podcast.ID, item)
+			oldPublicKeys[i] = key
+			guidLookup = append(guidLookup, key)
+		}
 		if key := legacyFallbackGUID(podcast.ID, item); key != "" {
 			guidLookup = append(guidLookup, key)
 		}
@@ -666,6 +673,27 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			continue
 		}
 		existing, exists := existingByGUID[episode.GUID]
+		if item.GUID == "" && xiaoyuzhouEpisodePathSegment(item.Link) == "" {
+			candidates := existingByIdentity[episode.GUID]
+			if len(candidates) > 1 || (exists && len(candidates) > 0) {
+				logger.Infof("节目 %d 缺少单集链接，无法区分同时发布的同名单集，保留原记录待核实", podcast.ID)
+				result.Conflicts++
+				continue
+			}
+			if len(candidates) == 1 {
+				existing, exists = candidates[0], true
+				episode.GUID = existing.GUID
+			}
+		}
+		if key, ok := oldPublicKeys[index]; !exists && ok {
+			if prior, found := existingByGUID[key]; found && prior.PodcastID == podcast.ID {
+				publicID := xiaoyuzhouEpisodePathSegment(prior.Link)
+				if publicID == "" || publicID == xiaoyuzhouEpisodePathSegment(item.Link) {
+					existing, exists = prior, true
+					episode.GUID = prior.GUID
+				}
+			}
+		}
 		if key := legacyFallbackGUID(podcast.ID, item); !exists && key != "" {
 			if prior, ok := existingByGUID[key]; ok && matchesLegacyFallback(&prior, episode) {
 				// Retain both the ID and the persisted GUID during metadata refresh.
@@ -758,6 +786,9 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			continue
 		}
 
+		if exists && item.GUID == "" && xiaoyuzhouEpisodePathSegment(item.Link) == "" && xiaoyuzhouEpisodePathSegment(existing.Link) != "" {
+			episode.Link = existing.Link
+		}
 		if exists && item.GUID == "" && conflictingFallbackAudio(&existing, episode) {
 			logger.Infof("单集 %d 缺少稳定编号且音频归属有冲突，保留原记录待核实", existing.ID)
 			result.Conflicts++
@@ -814,7 +845,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				result.Created++
 				s.yieldAfterWrite(s.db, &writesSinceYield)
 				existingByGUID[episode.GUID] = *episode
-				if identityKey, ok := episodeIdentityKey(episode); ok {
+				for _, identityKey := range episodeLookupKeys(episode) {
 					existingByIdentity[identityKey] = append(existingByIdentity[identityKey], *episode)
 				}
 				if episode.Link != "" {
@@ -882,10 +913,10 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 					result.Updated++
 					s.yieldAfterWrite(s.db, &writesSinceYield)
 					existingByGUID[episode.GUID] = *episode
-					if oldKey, ok := episodeIdentityKey(&existing); ok {
+					for _, oldKey := range episodeLookupKeys(&existing) {
 						removeEpisodeFromIndex(existingByIdentity, oldKey, existing.ID)
 					}
-					if identityKey, ok := episodeIdentityKey(episode); ok {
+					for _, identityKey := range episodeLookupKeys(episode) {
 						existingByIdentity[identityKey] = append(existingByIdentity[identityKey], *episode)
 					}
 					// 链接索引跟随最新行内容，后续批内条目按最新链接核对。
@@ -1052,11 +1083,9 @@ func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*mod
 		return nil, err
 	}
 	for _, episode := range existingEpisodes {
-		identityKey, ok := episodeIdentityKey(&episode)
-		if !ok {
-			continue
+		for _, identityKey := range episodeLookupKeys(&episode) {
+			existingByIdentity[identityKey] = append(existingByIdentity[identityKey], episode)
 		}
-		existingByIdentity[identityKey] = append(existingByIdentity[identityKey], episode)
 	}
 	return existingByIdentity, nil
 }
