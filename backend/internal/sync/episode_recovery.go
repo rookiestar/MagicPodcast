@@ -166,6 +166,7 @@ func publicRecoveryCandidate(item *gofeed.Item) bool {
 }
 
 func existingRecoveryEpisode(item *gofeed.Item, episode *models.Episode, candidates []models.Episode) bool {
+	incomingID := xiaoyuzhouEpisodeID(item.Link, item.GUID)
 	// Reused media (for instance a trailer) does not by itself prove that
 	// a different release was saved. Use the same title/date guard as import.
 	for i := range candidates {
@@ -176,11 +177,16 @@ func existingRecoveryEpisode(item *gofeed.Item, episode *models.Episode, candida
 		if episode.GUID != "" && episode.GUID == prior.GUID {
 			return true
 		}
+		if incomingID != "" {
+			if priorID := xiaoyuzhouEpisodeID(prior.Link, prior.GUID); priorID != "" && priorID != incomingID {
+				continue
+			}
+		}
 		if episode.MediumURL != "" && episode.MediumURL == prior.MediumURL && matchesLegacyFallback(prior, episode) {
 			return true
 		}
 	}
-	return matchPriorPublicEpisode(xiaoyuzhouEpisodePathSegment(item.Link), episode, candidates) != nil
+	return matchPriorPublicEpisode(incomingID, episode, candidates) != nil
 }
 
 // verifiedRecoveryList keeps the independently usable subset even when the

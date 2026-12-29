@@ -282,3 +282,107 @@ func TestFallbackIdentityDoesNotTransferConflictingAudio(t *testing.T) {
 		require.Equal(t, first.Enclosures[0].URL, rows[0].MediumURL)
 	}
 }
+
+func TestDistinctPublisherEpisodesShareNumberAndInstant(t *testing.T) {
+	for _, single := range []bool{true, false} {
+		t.Run(fmt.Sprintf("one_batch_%t", single), func(t *testing.T) {
+			db := setupTestDB(t)
+			svc := &Service{db: db}
+			show := models.Podcast{Title: "同一节目", XYZID: "600000000000000000000001", FeedURL: "https://fixture.invalid/rss", IsSubscribed: true}
+			require.NoError(t, db.Create(&show).Error)
+			at := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+			items := []*gofeed.Item{}
+			for i, half := range []string{"上", "下"} {
+				key := fmt.Sprintf("69000000000000000000000%d", i)
+				items = append(items, &gofeed.Item{
+					Title: "第229期 访谈" + half, GUID: key, PublishedParsed: &at,
+					Link:       "https://www.xiaoyuzhoufm.com/episode/" + key,
+					Enclosures: []*gofeed.Enclosure{{URL: fmt.Sprintf("https://media.fixture.invalid/%d.mp3", i)}},
+				})
+			}
+			result := EpisodeSyncResult{}
+			save := func(batch ...*gofeed.Item) {
+				require.NoError(t, svc.syncEpisodeWindow(t.Context(), &show, batch, EpisodeSyncConfig{UpdateExisting: true, UsePublicEpisodeList: true}, &result))
+			}
+			if single {
+				save(items...)
+			} else {
+				save(items[1])
+				save(items[0])
+			}
+			require.Equal(t, 2, result.Created)
+			var rows []models.Episode
+			require.NoError(t, db.Order("guid").Find(&rows).Error)
+			require.Len(t, rows, 2)
+			for i, row := range rows {
+				require.Equal(t, items[i].GUID, row.GUID)
+				require.Equal(t, items[i].Title, row.Title)
+				require.Equal(t, items[i].Enclosures[0].URL, row.MediumURL)
+				require.NoError(t, db.Model(&row).Update("notes", row.Title).Error)
+			}
+			save(items[1], items[0])
+			// A verified alternate can assign its own GUID to both releases.
+			// The exact episode links still point to their original public IDs.
+			for i, item := range items {
+				alias := *item
+				alias.GUID = fmt.Sprintf("alternate-%d", i)
+				save(&alias)
+			}
+			// A source with only a show page and no verifiable single-episode
+			// identifier cannot choose either part by issue number.
+			weak := *items[0]
+			weak.GUID = "unverified"
+			weak.Link = "https://fixture.invalid/episodes"
+			save(&weak)
+			require.Equal(t, 1, result.Conflicts)
+			require.Equal(t, 2, result.Created)
+			var got []models.Episode
+			require.NoError(t, db.Order("guid").Find(&got).Error)
+			require.Len(t, got, 2)
+			for i, row := range got {
+				require.Equal(t, rows[i].ID, row.ID)
+				require.Equal(t, rows[i].Title, row.Notes)
+			}
+		})
+	}
+}
+
+func TestPublisherEvidenceForNumberedEpisode(t *testing.T) {
+	const a = "690000000000000000000011"
+	const b = "690000000000000000000012"
+	const site = "https://www.xiaoyuzhoufm.com/episode/"
+	prior := models.Episode{GUID: a}
+	item := &gofeed.Item{GUID: b}
+	got, ambiguous := numberedEpisodeMatch([]models.Episode{prior}, item, false)
+	require.NotNil(t, got, "an unrelated service may use 24-digit GUIDs")
+	require.False(t, ambiguous)
+	got, ambiguous = numberedEpisodeMatch([]models.Episode{prior}, item, true)
+	require.Nil(t, got)
+	require.False(t, ambiguous)
+	prior.Link = site + a
+	item.GUID = site + b
+	got, ambiguous = numberedEpisodeMatch([]models.Episode{prior}, item, false)
+	require.Nil(t, got)
+	require.False(t, ambiguous)
+	// A recognized URL is stronger than a source-specific GUID.
+	item.Link = site + a + "?tracking=remove"
+	got, ambiguous = numberedEpisodeMatch([]models.Episode{prior}, item, false)
+	require.NotNil(t, got)
+	require.False(t, ambiguous)
+	got, ambiguous = numberedEpisodeMatch([]models.Episode{prior, prior}, item, false)
+	require.Nil(t, got)
+	require.True(t, ambiguous)
+}
+
+func TestRecoveryRespectsDistinctPublicIDsDespiteReusedAudio(t *testing.T) {
+	at := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	const link = "https://www.xiaoyuzhoufm.com/episode/"
+	prior := models.Episode{PodcastID: 11, GUID: "rss-original", Link: link + "690000000000000000000011", Title: "第229期 特辑", PublishedDate: at, MediumURL: "https://media.fixture.invalid/clip.mp3"}
+	next := prior
+	next.GUID = "rss-additional"
+	next.Link = link + "690000000000000000000012"
+	entry := &gofeed.Item{GUID: next.GUID, Link: next.Link}
+	require.False(t, existingRecoveryEpisode(entry, &next, []models.Episode{prior}))
+	entry.Link = prior.Link
+	require.True(t, existingRecoveryEpisode(entry, &next, []models.Episode{prior}))
+}

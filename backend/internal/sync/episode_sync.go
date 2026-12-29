@@ -596,10 +596,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 	showID := xiaoyuzhouSubscribedPodcastID(podcast)
 	if showID != "" {
 		for index, item := range items {
-			externalID := xiaoyuzhouEpisodePathSegment(item.Link)
-			if externalID == "" && isXiaoyuzhouEpisodeID(item.GUID) {
-				externalID = item.GUID
-			}
+			externalID := xiaoyuzhouEpisodeID(item.Link, item.GUID)
 			if externalID != "" {
 				scopedGUID := feed.XiaoyuzhouCoProductionGUID(showID, externalID)
 				if episodes[index].GUID != scopedGUID {
@@ -682,12 +679,13 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				existing, exists, matchedByIdentity = scoped, true, true
 			}
 		}
+		ambiguousNumber := false
 		if !exists {
-			if identityKey, ok := episodeIdentityKey(episode); ok {
-				if identityExisting, identityExists := existingByIdentity[identityKey]; identityExists {
-					existing = identityExisting
-					exists = true
-					matchedByIdentity = true
+			if key, ok := episodeIdentityKey(episode); ok {
+				prior, ambiguous := numberedEpisodeMatch(existingByIdentity[key], item, showID != "")
+				ambiguousNumber = ambiguous
+				if prior != nil {
+					existing, exists, matchedByIdentity = *prior, true, true
 				}
 			}
 		}
@@ -718,6 +716,11 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				exists = true
 				matchedByExternalRef = true
 			}
+		}
+		if !exists && ambiguousNumber {
+			logger.Infof("   ⚠️  节目 %d 在 %s 有多条同期期号记录，无法确认归属，保留原记录待核实", podcast.ID, episode.PublishedDate.UTC().Format(time.RFC3339Nano))
+			result.Conflicts++
+			continue
 		}
 		matchedByLinkFallback := false
 		if !exists {
@@ -812,7 +815,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				s.yieldAfterWrite(s.db, &writesSinceYield)
 				existingByGUID[episode.GUID] = *episode
 				if identityKey, ok := episodeIdentityKey(episode); ok {
-					existingByIdentity[identityKey] = *episode
+					existingByIdentity[identityKey] = append(existingByIdentity[identityKey], *episode)
 				}
 				if episode.Link != "" {
 					existingByLink[episode.Link] = append(existingByLink[episode.Link], *episode)
@@ -879,11 +882,14 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 					result.Updated++
 					s.yieldAfterWrite(s.db, &writesSinceYield)
 					existingByGUID[episode.GUID] = *episode
+					if oldKey, ok := episodeIdentityKey(&existing); ok {
+						removeEpisodeFromIndex(existingByIdentity, oldKey, existing.ID)
+					}
 					if identityKey, ok := episodeIdentityKey(episode); ok {
-						existingByIdentity[identityKey] = *episode
+						existingByIdentity[identityKey] = append(existingByIdentity[identityKey], *episode)
 					}
 					// 链接索引跟随最新行内容，后续批内条目按最新链接核对。
-					removeEpisodeFromLinkIndex(existingByLink, existing.Link, existing.ID)
+					removeEpisodeFromIndex(existingByLink, existing.Link, existing.ID)
 					if episode.Link != "" {
 						existingByLink[episode.Link] = append(existingByLink[episode.Link], *episode)
 					}
@@ -1021,8 +1027,8 @@ func (s *Service) loadExistingEpisodesByGUID(guids []string) (map[string]models.
 	return existingByGUID, nil
 }
 
-func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*models.Episode) (map[string]models.Episode, error) {
-	existingByIdentity := make(map[string]models.Episode)
+func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*models.Episode) (map[string][]models.Episode, error) {
+	existingByIdentity := make(map[string][]models.Episode)
 	publishedDates := make([]time.Time, 0, len(episodes))
 	seenDates := make(map[int64]struct{}, len(episodes))
 	for _, episode := range episodes {
@@ -1050,10 +1056,7 @@ func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*mod
 		if !ok {
 			continue
 		}
-		current, exists := existingByIdentity[identityKey]
-		if !exists || episode.ID < current.ID {
-			existingByIdentity[identityKey] = episode
-		}
+		existingByIdentity[identityKey] = append(existingByIdentity[identityKey], episode)
 	}
 	return existingByIdentity, nil
 }
