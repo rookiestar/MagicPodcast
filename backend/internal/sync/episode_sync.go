@@ -1072,9 +1072,14 @@ func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*mod
 	existingByIdentity := make(map[string][]models.Episode)
 	publishedDates := make([]time.Time, 0, len(episodes))
 	seenDates := make(map[int64]struct{}, len(episodes))
+	durations := make(map[int]struct{})
 	for _, episode := range episodes {
 		if episode == nil || episode.PublishedDate.IsZero() {
 			continue
+		}
+		// 正文过短时只能适用原有精确时间判断，避免全量扫同长度的片头、预告。
+		if verifiedAlternative && episode.Duration > 0 && len(episode.ShowNotes) >= alternativeExcerpt*driftEvidence {
+			durations[episode.Duration] = struct{}{}
 		}
 		published := episode.PublishedDate.UTC()
 		key := published.UnixNano()
@@ -1089,7 +1094,18 @@ func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*mod
 	}
 
 	var existingEpisodes []models.Episode
-	if err := s.db.Where("podcast_id = ? AND published_date IN ?", podcastID, publishedDates).Find(&existingEpisodes).Error; err != nil {
+	// 仅在核实过的备用源下扩大同节目候选范围。原有期号、标题及公开编号判断仍沿用精确条件。
+	lookup := s.db.Where("podcast_id = ?", podcastID)
+	if len(durations) > 0 {
+		lengthKeys := make([]int, 0, len(durations))
+		for d := range durations {
+			lengthKeys = append(lengthKeys, d)
+		}
+		lookup = lookup.Where("(published_date IN ? OR duration IN ?)", publishedDates, lengthKeys)
+	} else {
+		lookup = lookup.Where("published_date IN ?", publishedDates)
+	}
+	if err := lookup.Find(&existingEpisodes).Error; err != nil {
 		return nil, err
 	}
 	for _, episode := range existingEpisodes {

@@ -296,12 +296,16 @@ func TestRejectedBindingIsSuspendedUntilEpisodeIdentityMatchesAgain(t *testing.T
 	_, ok = s.fetchVerifiedAlternative(t.Context(), &show, now, false, nil)
 	require.True(t, ok)
 }
+
 func TestVerifiedAlternativeHistoryWithoutNumber(t *testing.T) {
 	const common = "这是一段只属于当前单集的节目介绍，用来验证两个来源对同一次录音的描述。主持人先聊起凌晨出发穿过山谷的经历，接着回忆傍晚回到营地搭帐篷的过程，最后谈到如何在雨天准备下一次远行。"
+	const conversation = "在清晨和傍晚之间，两个人沿着河道走到接近入海口的小镇，一路访问经营客栈的居民，询问他们怎么在潮起潮落的时候挑选船只靠岸的位置，为什么起初决定在这里住下来。" + "这一段对话包含他们准备登上渡船和选择返程路线的判断，也谈到了小镇中其他居民对旱季水流的担心和夏季暴雨频发时人们面对危险通常会有哪些准备。" + "一位来到这里八年的厨师回顾了他在不同店铺尝试烹饪新鲜鱼类的过程，讨论不同季节的水温、鱼群迁移和渔民出海安排会如何影响菜式和采购周期。" + "傍晚的路程里，主持人决定先去寻找口述历史中那座改建了三次的石桥，再看看曾经两代人居住过的老房子，以及道路尽头新修的车站和学校。"
 	body := `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>稳定节目</title><description>archive</description>
  <item><title>山谷访谈</title><guid>mirror-key</guid><pubDate>Mon, 18 May 2026 23:00:00 GMT</pubDate><itunes:duration>01:00:00</itunes:duration><description>渠道说明：` + common + `</description><enclosure url="https://example.org/other.aac" type="audio/aac" length="12345"/></item>
  <item><title>山谷访谈</title><guid>new-recording</guid><pubDate>Mon, 18 May 2026 23:00:00 GMT</pubDate><itunes:duration>01:01:00</itunes:duration><description>另一场访谈</description><enclosure url="https://example.org/next.aac" type="audio/aac" length="23456"/></item>
  <item><title>山谷访谈</title><guid>other-id</guid><link>https://www.xiaoyuzhoufm.com/episode/6a0b0f8f1b7bd50295623a92</link><pubDate>Mon, 18 May 2026 23:00:00 GMT</pubDate><itunes:duration>01:00:00</itunes:duration><description>渠道说明：` + common + `</description><enclosure url="https://example.org/other-id.aac" type="audio/aac" length="44444"/></item>
+ <item><title>河道尽头的船只和小镇</title><guid>alternate-drift</guid><pubDate>Mon, 18 May 2026 20:55:55 GMT</pubDate><itunes:duration>01:03:39</itunes:duration><description>` + conversation + `</description><enclosure url="https://example.org/alternate.mp3" type="audio/mpeg" length="1151"/></item>
+ <item><title>河道尽头的船只和小镇</title><guid>next-day</guid><pubDate>Tue, 19 May 2026 20:55:55 GMT</pubDate><itunes:duration>01:03:39</itunes:duration><description>` + conversation + `</description><enclosure url="https://example.org/tomorrow.mp3" type="audio/mpeg" length="1841"/></item>
  </channel></rss>`
 	source, err := gofeed.NewParser().Parse(strings.NewReader(body))
 	require.NoError(t, err)
@@ -332,7 +336,16 @@ func TestVerifiedAlternativeHistoryWithoutNumber(t *testing.T) {
 		ShowNotes:     "<p>" + common + "</p>节目主页",
 	}
 	require.NoError(t, db.Create(&prior).Error)
-	for round, want := range []int{2, 0} {
+	old := models.Episode{
+		PodcastID: podcast.ID, GUID: "710b0f8f1b7bd50295623a92",
+		Link:  "https://www.xiaoyuzhoufm.com/episode/710b0f8f1b7bd50295623a92",
+		Title: "219. 河道尽头的船只和小镇", EpisodeNo: "219",
+		MediumURL:     "https://example.org/initial.mp3",
+		PublishedDate: time.Date(2026, 5, 18, 21, 0, 0, 0, time.UTC), Duration: 3819,
+		ShowNotes: "平台说明<p>" + conversation + "</p>后记", Notes: "原来那条的笔记",
+	}
+	require.NoError(t, db.Create(&old).Error)
+	for round, want := range []int{3, 0} {
 		cfg := DefaultEpisodeSyncConfig
 		cfg.Mode = SyncModeFull
 		cfg.historyImport = true
@@ -341,16 +354,22 @@ func TestVerifiedAlternativeHistoryWithoutNumber(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, feed.AccessSourceAlternative, result.FeedAccess.SourceType)
 		require.Equal(t, want, result.Created, "round %d", round)
-		require.Equal(t, 1, result.Conflicts)
+		require.Equal(t, 2, result.Conflicts)
 		require.Zero(t, result.Errors)
 		var episodes []models.Episode
 		require.NoError(t, db.Order("id").Find(&episodes).Error)
-		require.Len(t, episodes, 3)
+		require.Len(t, episodes, 5)
 		require.Equal(t, prior.ID, episodes[0].ID)
 		require.Equal(t, prior.ShowNotes, episodes[0].ShowNotes)
 		require.Equal(t, prior.Notes, episodes[0].Notes)
 		require.Equal(t, prior.GUID, episodes[0].GUID)
 		require.Equal(t, prior.MediumURL, episodes[0].MediumURL)
-		require.ElementsMatch(t, []string{"new-recording", "other-id"}, []string{episodes[1].GUID, episodes[2].GUID})
+		require.Equal(t, old.ID, episodes[1].ID)
+		require.Equal(t, old.GUID, episodes[1].GUID)
+		require.Equal(t, old.Notes, episodes[1].Notes)
+		require.True(t, old.PublishedDate.Equal(episodes[1].PublishedDate))
+		require.Equal(t, old.Title, episodes[1].Title)
+		require.Equal(t, old.Link, episodes[1].Link)
+		require.ElementsMatch(t, []string{"new-recording", "other-id", "next-day"}, []string{episodes[2].GUID, episodes[3].GUID, episodes[4].GUID})
 	}
 }
