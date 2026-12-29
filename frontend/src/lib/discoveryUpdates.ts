@@ -12,18 +12,34 @@ function openChannel() {
   }
 }
 
-export function notifyDiscoveryChange() {
+// BroadcastChannel excludes the sending channel, including when the
+// sender also subscribes. Other tabs (and other views) still receive it.
+export function notifyDiscoveryChange(sender?: BroadcastChannel) {
+  if (sender) {
+    try {
+      sender.postMessage("changed");
+      return;
+    } catch {
+      // The view may have unmounted while the save was in flight.
+    }
+  }
   const channel = openChannel();
   if (!channel) return;
   try {
     channel.postMessage("changed");
+  } catch {
+    // A failed broadcast must not turn a committed save into a failed save.
   } finally {
     channel.close();
   }
 }
 
-export function subscribeDiscoveryChanges(refresh: () => void) {
+export function subscribeDiscoveryChanges(
+  refresh: () => void,
+  sender?: { current: BroadcastChannel | undefined },
+) {
   const channel = openChannel();
+  if (sender) sender.current = channel;
   let timer: number | undefined;
   let dirty = false;
   const flush = () => {
@@ -44,6 +60,7 @@ export function subscribeDiscoveryChanges(refresh: () => void) {
   window.addEventListener("pageshow", resume);
   return () => {
     window.clearTimeout(timer);
+    if (sender) sender.current = undefined;
     channel?.close();
     document.removeEventListener("visibilitychange", channel ? flush : schedule);
     window.removeEventListener("pageshow", resume);

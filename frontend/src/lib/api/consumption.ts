@@ -130,7 +130,7 @@ export const consumptionApi = {
   setQueue: async (
     episodeId: number,
     queueState: ConsumptionQueue,
-    options: { acknowledgeFocusLimit?: boolean } &
+    options: { acknowledgeFocusLimit?: boolean; changeSender?: BroadcastChannel } &
       Pick<ApiRequestConfig, "errorPresentation"> = {},
   ): Promise<ConsumptionItem> => {
     const requestConfig: ApiRequestConfig = {
@@ -145,7 +145,7 @@ export const consumptionApi = {
       requestConfig,
     );
     const item = handleResponse(response);
-    notifyDiscoveryChange();
+    notifyDiscoveryChange(options.changeSender);
     void revalidateConsumptionSummary();
     return item;
   },
