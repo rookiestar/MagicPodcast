@@ -66,6 +66,7 @@ func TestPatrolHistoricalPreview43(t *testing.T) {
 		if c.Included > 0 {
 			ep := models.Episode{PodcastID: p.ID, Title: "fixture", GUID: fmt.Sprint(c.Job), PublishedDate: r.TimeRangeEnd.Add(-time.Minute)}
 			require.NoError(t, db.Create(&ep).Error)
+			writeGapFixtureReport(t, db, reports[c.Included], p.ID, ep.ID)
 			require.NoError(t, db.Create(&models.ReportEpisodeInclusion{EpisodeID: ep.ID, ReportID: reports[c.Included].ID, JobID: c.Included, WorkflowID: j.WorkflowID, Trigger: "cron"}).Error)
 		}
 	}
@@ -167,6 +168,7 @@ func TestGapEvidenceAndConcurrentCorrection(t *testing.T) {
 	require.NoError(t, EvaluateGap(db, &g, now))
 	require.Equal(t, models.GapAwaitReport, g.State)
 	require.Equal(t, 1, g.Pending)
+	writeGapFixtureReport(t, db, r, p.ID, ep.ID)
 	require.NoError(t, db.Create(&models.ReportEpisodeInclusion{WorkflowID: w.ID, JobID: j.ID, EpisodeID: ep.ID, ReportID: r.ID, Trigger: "cron"}).Error)
 	require.NoError(t, EvaluateGap(db, &g, now))
 	require.Equal(t, models.GapIncluded, g.State)
@@ -221,6 +223,7 @@ func TestGapAppliesOriginalSelectionBeforePerShowLimit(t *testing.T) {
 		return ep.ID
 	}
 	claim := func(id uint, r models.Report) {
+		writeGapFixtureReport(t, db, r, p.ID, id)
 		require.NoError(t, db.Create(&models.ReportEpisodeInclusion{WorkflowID: w.ID, JobID: r.JobID, EpisodeID: id, ReportID: r.ID, Trigger: "cron"}).Error)
 	}
 	insert("超出上限", 1801)
@@ -388,6 +391,7 @@ func TestGapUsesUnclaimedEpisodeTimeForLateWindow(t *testing.T) {
 
 	// A later claim satisfies the selected slot even when a still older
 	// episode was left out by the original cap.
+	writeGapFixtureReport(t, db, latest, p.ID, ep.ID)
 	require.NoError(t, db.Create(&models.ReportEpisodeInclusion{WorkflowID: w.ID, EpisodeID: ep.ID, JobID: later.ID, ReportID: latest.ID, Trigger: "cron-catchup"}).Error)
 	require.NoError(t, EvaluateGap(db, &gap, next))
 	require.Zero(t, gap.Pending)
@@ -412,4 +416,122 @@ func TestGapUsesLatestScheduledCutoffNotLatestStart(t *testing.T) {
 	start, err := latestGapWindowStart(db, w.ID)
 	require.NoError(t, err)
 	require.True(t, start.Equal(end.AddDate(0, 0, -10)), start)
+}
+
+func writeGapFixtureReport(t *testing.T, db *gorm.DB, report models.Report, showID, episodeID uint) {
+	t.Helper()
+	var ep models.Episode
+	require.NoError(t, db.First(&ep, episodeID).Error)
+	entries := models.ReportEpisodeList{{EpisodeID: episodeID, PodcastID: showID, EpisodeTitle: ep.Title}}
+	body := "#### 单集名称：" + ep.Title + "\n\n"
+	require.NoError(t, db.Model(&report).Updates(map[string]any{"content": body, "structured_episodes": entries, "episodes_count": 1, "matched_count": 1}).Error)
+}
+func TestGapRejectsDisputedPublication(t *testing.T) {
+	db := newPatrolDB(t)
+	require.NoError(t, db.AutoMigrate(&models.FeedGap{}))
+	now := patrolNow.UTC()
+	w := patrolWorkflow(t, db, "日期冻结", true)
+	j := patrolJob(t, db, w.ID, "cron", now.Add(-time.Hour), models.JobStatusPartial, 20*time.Second)
+	p := models.Podcast{FeedURL: "https://fixture.invalid/program", XYZID: "stable", IsSubscribed: true}
+	require.NoError(t, db.Create(&p).Error)
+	r := models.Report{JobID: j.ID, TimeRangeStart: now.Add(-25 * time.Hour), TimeRangeEnd: now.Add(-time.Hour), GeneratedAt: now}
+	require.NoError(t, db.Create(&r).Error)
+	exec := models.JobExecution{JobID: j.ID, PodcastID: &p.ID, PodcastFeedURL: p.FeedURL, Status: models.ExecutionStatusFailed}
+	require.NoError(t, db.Create(&exec).Error)
+	require.NoError(t, registerReportGaps(db, &j, &r))
+	var g models.FeedGap
+	require.NoError(t, db.First(&g).Error)
+	require.NoError(t, EvaluateGap(db, &g, now))
+	require.False(t, GapComplete(g))
+	g.RecoveredAt = &now
+	require.NoError(t, EvaluateGap(db, &g, now))
+	require.Equal(t, models.GapCovered, g.State)
+	ep := models.Episode{PodcastID: p.ID, Title: "same boundary", GUID: "episode", PublishedDate: g.Until}
+	require.NoError(t, db.Create(&ep).Error)
+
+	// Legacy registration has no recorded filter. The date alone is not a claim.
+	require.Nil(t, g.Selection)
+	require.NoError(t, EvaluateGap(db, &g, now))
+	require.Equal(t, models.GapManual, g.State)
+	require.Equal(t, 1, g.Pending)
+	require.False(t, GapComplete(g))
+
+	// Report creation records even an unrestricted selection in the same transaction.
+	require.NoError(t, db.Model(&g).Update("selection", models.RulesConfig{}).Error)
+	require.NoError(t, db.First(&g).Error)
+	require.Equal(t, &models.RulesConfig{}, g.Selection)
+	require.NoError(t, EvaluateGap(db, &g, now))
+	require.Equal(t, models.GapAwaitReport, g.State)
+	require.Equal(t, 1, g.Pending)
+	require.NoError(t, db.Create(&models.ReportEpisodeInclusion{WorkflowID: w.ID, JobID: j.ID, EpisodeID: ep.ID, ReportID: r.ID, Trigger: "cron"}).Error)
+
+	mark := "#### 单集名称：" + ep.Title + "\n\n"
+	entries := models.ReportEpisodeList{{EpisodeID: ep.ID, PodcastID: p.ID, EpisodeTitle: ep.Title}}
+	require.NoError(t, db.Model(&j).Update("episodes_matched", 1).Error)
+	require.NoError(t, db.Model(&r).Updates(map[string]any{"content": mark, "episodes_count": 1, "matched_count": 1, "structured_episodes": entries}).Error)
+	require.NoError(t, EvaluateGap(db, &g, now))
+	require.True(t, GapComplete(g))
+	for _, tc := range []struct {
+		name   string
+		body   string
+		status models.JobStatus
+		list   models.ReportEpisodeList
+	}{
+		{"no body", "  ", j.Status, entries},
+		{"quoted heading", "正文提到了" + mark, j.Status, entries},
+		{"missing list", mark, j.Status, nil},
+		{"unrelated body", "#### 单集名称：另一集\n\n", j.Status, entries},
+		{"wrong episode", mark, j.Status, models.ReportEpisodeList{{EpisodeID: ep.ID + 1, PodcastID: p.ID, EpisodeTitle: ep.Title}}},
+		{"wrong show", mark, j.Status, models.ReportEpisodeList{{EpisodeID: ep.ID, PodcastID: p.ID + 1, EpisodeTitle: ep.Title}}},
+		{"cancelled", mark, models.JobStatusCancelled, entries},
+		{"not final", mark, models.JobStatusFinalizing, entries},
+		{"duplicate", mark, j.Status, append(entries, entries[0])},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, db.Model(&r).Updates(map[string]any{"content": tc.body, "structured_episodes": tc.list}).Error)
+			require.NoError(t, db.Model(&j).Update("status", tc.status).Error)
+			require.NoError(t, EvaluateGap(db, &g, now))
+			require.False(t, GapComplete(g))
+			require.Equal(t, models.GapManual, g.State)
+			require.Zero(t, g.IncludedReportID)
+			require.Equal(t, 1, g.Pending)
+			var claims int64
+			require.NoError(t, db.Model(&models.ReportEpisodeInclusion{}).Where("episode_id=?", ep.ID).Count(&claims).Error)
+			require.EqualValues(t, 1, claims)
+		})
+	}
+
+	// SQLite allows an older claim to omit the job. Check the earlier-report
+	// exclusion and the later claim separately. Neither case releases the slot.
+	require.NoError(t, db.Model(&r).Updates(map[string]any{"content": mark, "structured_episodes": entries}).Error)
+	require.NoError(t, db.Model(&models.ReportEpisodeInclusion{}).Where("episode_id=?", ep.ID).Update("job_id", nil).Error)
+	for _, rid := range []uint{r.ID, r.ID + 1} {
+		clone := g
+		clone.Pending = 0
+		clone.IncludedReportID = 0
+		clone.ReportID = rid
+		_, err := evaluateGapSelection(db, &clone)
+		require.NoError(t, err)
+		require.Equal(t, 1, clone.Pending)
+		require.Zero(t, clone.IncludedReportID)
+	}
+	require.NoError(t, EvaluateGap(db, &g, now))
+	require.Equal(t, models.GapManual, g.State)
+	require.NoError(t, db.Model(&models.ReportEpisodeInclusion{}).Where("episode_id=?", ep.ID).Update("job_id", j.ID).Error)
+
+	// Bad historical JSON only affects the disputed gap, not the entire patrol.
+	require.NoError(t, db.Model(&r).Update("structured_episodes", "{").Error)
+	require.NoError(t, EvaluateGap(db, &g, now))
+	require.Equal(t, models.GapManual, g.State)
+	require.Equal(t, 1, g.Pending)
+
+	// A later correction can close the original gap. Current metadata is not
+	// the title that appeared in the earlier report.
+	require.NoError(t, db.Model(&ep).Update("title", "后来改的新标题").Error)
+	require.NoError(t, db.Model(&r).Updates(map[string]any{"content": mark, "structured_episodes": entries}).Error)
+	require.NoError(t, db.Model(&j).Update("status", models.JobStatusCompleted).Error)
+	require.NoError(t, EvaluateGap(db, &g, now))
+	require.Equal(t, models.GapIncluded, g.State)
+	require.Equal(t, r.ID, g.IncludedReportID)
+	require.Zero(t, g.Pending)
 }
