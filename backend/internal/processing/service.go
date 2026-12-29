@@ -1212,43 +1212,57 @@ func (s *Service) recordCancellationNotice(
 	return run, nil
 }
 
-func shouldRestartTranscriptionOnRetry(
-	run models.EpisodeProcessingRun,
-	checkpoint models.ProcessingCheckpoint,
-) bool {
-	if !usesNativeMinutesPipeline(run.PipelineVersion) {
-		return false
-	}
-	if checkpoint.Adapter == feishuMinutesAdapterName {
-		if c, err := decodeFeishuCheckpoint([]byte(checkpoint.StateJSON)); err == nil && len(c.Parts) > 0 {
-			return false
-		}
-	}
-	switch run.ErrorCode {
-	case transcriptTimelineInvalidCode:
-		if checkpoint.Adapter != feishuMinutesAdapterName ||
-			checkpoint.AdapterVersion != feishuMinutesAdapterVersion ||
-			!checkpointIsValid(checkpoint) {
-			return true
-		}
-		state, err := decodeFeishuCheckpoint(json.RawMessage(checkpoint.StateJSON))
-		if err != nil || state.AudioDigest != run.AudioDigest {
-			return true
-		}
-		// #672：妙记已存在（分钟身份在案，阶段已过分钟创建）时，排版解析
-		// 失败不重新上传——重试改为重读同一条妙记并按修正后的排版重新解析。
-		minuteExists := strings.TrimSpace(state.MinuteToken) != "" &&
-			(state.Phase == feishuPhaseMinutesCreated ||
-				state.Phase == feishuPhaseMinutesEnrichment ||
-				state.Phase == feishuPhaseTranscriptStored)
-		return !minuteExists
-	case "stored_transcript_unavailable",
-		"stored_summary_unavailable",
-		artifactPublicReadLimitExceededCode,
-		artifactTextInvalidCode:
+func needsMinuteReread(code string) bool {
+	switch code {
+	case transcriptTimelineInvalidCode, "stored_transcript_unavailable", "stored_summary_unavailable":
 		return true
 	default:
 		return false
+	}
+}
+
+func shouldRestartTranscriptionOnRetry(
+	run models.EpisodeProcessingRun,
+	checkpoint models.ProcessingCheckpoint,
+) (bool, error) {
+	if !usesNativeMinutesPipeline(run.PipelineVersion) {
+		return false, nil
+	}
+	if needsMinuteReread(run.ErrorCode) {
+		state, err := decodeFeishuCheckpoint(json.RawMessage(checkpoint.StateJSON))
+		if checkpoint.Adapter != feishuMinutesAdapterName || checkpoint.AdapterVersion != feishuMinutesAdapterVersion {
+			// 旧格式不一定能恢复，但已有外部凭据时不能把它当成从未发送。
+			if state.MinuteToken != "" || state.FileToken != "" || len(state.Parts) > 0 {
+				return false, ErrRetryUnsafe
+			}
+			return true, nil
+		}
+		if !checkpointIsValid(checkpoint) || err != nil || state.AudioDigest != run.AudioDigest {
+			return false, ErrRetryUnsafe
+		}
+		if len(state.Parts) > 0 {
+			return false, nil
+		}
+		// 只允许重读原音频已创建的妙记，本地副本丢失不能触发重新上传。
+		minuteExists := larkTokenPattern.MatchString(state.MinuteToken) &&
+			(state.Phase == feishuPhaseMinutesCreated ||
+				state.Phase == feishuPhaseMinutesEnrichment ||
+				state.Phase == feishuPhaseTranscriptStored)
+		if !minuteExists {
+			return false, ErrRetryUnsafe
+		}
+		return false, nil
+	}
+	switch run.ErrorCode {
+	case artifactPublicReadLimitExceededCode, artifactTextInvalidCode:
+		if checkpoint.Adapter == feishuMinutesAdapterName {
+			if c, err := decodeFeishuCheckpoint([]byte(checkpoint.StateJSON)); err == nil && len(c.Parts) > 0 {
+				return false, nil
+			}
+		}
+		return true, nil
+	default:
+		return false, nil
 	}
 }
 
@@ -1256,7 +1270,7 @@ func shouldResetFeishuEnrichmentOnRetry(
 	run models.EpisodeProcessingRun,
 	checkpoint models.ProcessingCheckpoint,
 ) (bool, error) {
-	if isMinutesEnrichmentResyncError(run.ErrorCode) {
+	if needsMinuteReread(run.ErrorCode) || isMinutesEnrichmentResyncError(run.ErrorCode) {
 		return true, nil
 	}
 	if !isMinutesEnrichmentCredentialError(run.ErrorCode) ||
@@ -1495,7 +1509,10 @@ func (s *Service) RetryProcessingRunWithResolution(
 		checkpointErr := tx.
 			Where("run_id = ? AND step = ?", sourceRunID, StepTranscription).
 			First(&checkpoint).Error
-		restartTranscription := shouldRestartTranscriptionOnRetry(source, checkpoint)
+		restartTranscription, restartErr := shouldRestartTranscriptionOnRetry(source, checkpoint)
+		if restartErr != nil {
+			return restartErr
+		}
 		switch {
 		case checkpointErr == nil:
 			if !restartTranscription && !checkpointIsValid(checkpoint) {
@@ -1568,8 +1585,8 @@ func (s *Service) RetryProcessingRunWithResolution(
 			if resetEnrichment {
 				var reset models.ProcessingCheckpoint
 				var resetErr error
-				if source.ErrorCode == transcriptTimelineInvalidCode {
-					// #672：排版失败重读同一条妙记（回退到 minutes_created）。
+				if needsMinuteReread(source.ErrorCode) {
+					// 重新读取原来的妙记，不进入上传阶段。
 					reset, resetErr = resetCopiedFeishuCheckpointForReparse(checkpoint, now)
 				} else {
 					reset, resetErr = resetCopiedFeishuCheckpoint(checkpoint, now)
