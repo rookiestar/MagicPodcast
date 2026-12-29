@@ -469,8 +469,48 @@ func TestDistinctPublicLinksWithoutFeedGUID(t *testing.T) {
 					items[0].Link += "?utm_source=retry"
 					items[1].Link += "?utm_source=retry"
 					save(items[0], items[1])
+					// A retry without either public ID cannot choose one of the two notes.
+					noLink := *items[0]
+					noLink.Link = ""
+					noLink.Description = "不能凭节目名挂到任意一集"
+					conflict, err := svc.syncPodcastEpisodeItems(&show, []*gofeed.Item{&noLink}, EpisodeSyncConfig{Mode: SyncModeFull, UpdateExisting: true})
+					require.NoError(t, err)
+					require.Equal(t, 1, conflict.Conflicts)
+					require.Zero(t, conflict.Created)
+					require.Zero(t, conflict.Updated)
 				}
 			}
 		})
 	}
+}
+
+func TestPublicEpisodeMissingLinkOnRetry(t *testing.T) {
+	db := setupTestDB(t)
+	svc := &Service{db: db}
+	show := models.Podcast{Title: "每周", XYZID: "600000000000000000000001", FeedURL: "https://fixture.invalid/show", IsSubscribed: true}
+	require.NoError(t, db.Create(&show).Error)
+	at := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	const link = "https://www.xiaoyuzhoufm.com/episode/690000000000000000000001"
+	item := &gofeed.Item{Title: "每周访谈", PublishedParsed: &at, Link: link, Enclosures: []*gofeed.Enclosure{{URL: "https://media.fixture.invalid/interview.mp3"}}}
+	save := func() {
+		t.Helper()
+		_, err := svc.syncPodcastEpisodeItems(&show, []*gofeed.Item{item}, EpisodeSyncConfig{Mode: SyncModeFull, UpdateExisting: true})
+		require.NoError(t, err)
+	}
+	save()
+	var first models.Episode
+	require.NoError(t, db.First(&first).Error)
+	require.NoError(t, db.Model(&first).Update("notes", "我的原稿").Error)
+	item.Link = ""
+	item.Description = "节目补充说明"
+	save()
+	save()
+	var rows []models.Episode
+	require.NoError(t, db.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, first.ID, rows[0].ID)
+	require.Equal(t, first.GUID, rows[0].GUID)
+	require.Equal(t, link, rows[0].Link)
+	require.Equal(t, "我的原稿", rows[0].Notes)
+	require.Equal(t, item.Description, rows[0].ShowNotes)
 }
