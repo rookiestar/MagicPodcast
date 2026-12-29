@@ -1,12 +1,14 @@
 package workflow
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
+
 	"gorm.io/gorm"
 	"magicpodcast/internal/models"
 	syncsvc "magicpodcast/internal/sync"
-	"strings"
-	"time"
 )
 
 func registerReportGaps(tx *gorm.DB, job *models.Job, report *models.Report) error {
@@ -81,6 +83,10 @@ func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	if selection.disputed > 0 {
+		row.State, row.Evidence = models.GapManual, fmt.Sprintf("有 %d 集的收录记录与正式报告不符，请核对任务和正文", selection.disputed)
+		return nil
+	}
 	if row.RecoveredAt == nil {
 		if row.Attempts >= 3 && row.DueAt == nil {
 			row.State = models.GapManual
@@ -128,7 +134,7 @@ func latestGapWindowStart(db *gorm.DB, workflowID uint) (time.Time, error) {
 }
 
 type gapSelectionStats struct {
-	total, excluded, expired int
+	total, excluded, expired, disputed int
 }
 
 // The gap belongs to one podcast. Follow report ordering and exclude earlier
@@ -154,10 +160,9 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, 
 	rows, err := db.Table("episodes AS e").
 		Select(`e.id, CASE WHEN ? THEN COALESCE(e.title,'') ELSE '' END,
 			CASE WHEN ? THEN COALESCE(e.show_notes,'') ELSE '' END,
-			COALESCE(e.duration,0), r.id,
+			COALESCE(e.duration,0), i.report_id, i.job_id,
    julianday(COALESCE(e.updated_date,e.published_date)) < julianday(?)`, needText, needText, windowStart).
 		Joins("LEFT JOIN report_episode_inclusions i ON i.episode_id=e.id AND i.workflow_id=? AND i.deleted_at IS NULL", row.WorkflowID).
-		Joins("LEFT JOIN reports r ON r.id=i.report_id AND r.deleted_at IS NULL AND r.job_id=i.job_id AND EXISTS (SELECT 1 FROM jobs j WHERE j.id=r.job_id AND j.workflow_id=i.workflow_id AND j.deleted_at IS NULL AND j.triggered_by IN ('cron','cron-catchup','compensation'))").
 		Where("e.podcast_id=? AND +e.deleted_at IS NULL AND e.collection_only=0 AND COALESCE(e.history_import,0)=0", row.PodcastID).
 		Where("julianday(COALESCE(e.updated_date,e.published_date)) BETWEEN julianday(?) AND julianday(?)", row.From, row.Until).
 		Order("julianday(COALESCE(e.updated_date,e.published_date)) DESC, e.id DESC").Rows()
@@ -165,18 +170,19 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, 
 		return stats, err
 	}
 	defer rows.Close()
+	claims := make(map[uint][]gapClaim)
 	selected := 0
 	for rows.Next() {
 		var ep models.Episode
-		var reportID *uint
+		var reportID, jobID *uint
 		var expired bool
-		if err := rows.Scan(&ep.ID, &ep.Title, &ep.ShowNotes, &ep.Duration, &reportID, &expired); err != nil {
+		if err := rows.Scan(&ep.ID, &ep.Title, &ep.ShowNotes, &ep.Duration, &reportID, &jobID, &expired); err != nil {
 			return stats, err
 		}
 		// Report and official claims are saved in one transaction. Job IDs
 		// order starts, not publication, when runs finish out of order.
 		if reportID != nil && *reportID < row.ReportID {
-			row.IncludedReportID = *reportID
+			claims[*reportID] = append(claims[*reportID], gapClaim{jobID: *jobID, episodeID: ep.ID})
 			stats.total++
 			continue
 		}
@@ -192,12 +198,94 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, 
 				stats.expired++
 			}
 		} else {
-			row.IncludedReportID = *reportID
+			claims[*reportID] = append(claims[*reportID], gapClaim{jobID: *jobID, episodeID: ep.ID})
 		}
 	}
-	return stats, rows.Err()
+	if err := rows.Err(); err != nil {
+		return stats, err
+	}
+	if err := rows.Close(); err != nil {
+		return stats, err
+	}
+	if len(claims) > 0 {
+		disputed, err := verifyGapClaims(db, row, claims)
+		if err != nil {
+			return stats, err
+		}
+		stats.disputed = disputed
+		row.Pending += disputed
+	}
+	return stats, nil
 }
 
 func GapComplete(row models.FeedGap) bool {
 	return row.State == models.GapIncluded || row.State == models.GapCovered
+}
+
+type gapClaim struct{ jobID, episodeID uint }
+
+// Decode only the publication snapshot. A later rename of the live episode
+// must not invalidate a report that still shows the original title.
+type gapReportItem struct {
+	EpisodeID    uint   `json:"episode_id"`
+	PodcastID    uint   `json:"podcast_id"`
+	EpisodeTitle string `json:"episode_title"`
+}
+
+// A committed inclusion reserves the slot even if the report is disputed.
+// Group by report so a long issue is decoded once, after closing the selection
+// cursor on the shared SQLite connection. Never rewrite or release claims here.
+func verifyGapClaims(db *gorm.DB, gap *models.FeedGap, claims map[uint][]gapClaim) (int, error) {
+	ids := make([]uint, 0, len(claims))
+	pending := 0
+	for id, group := range claims {
+		ids = append(ids, id)
+		pending += len(group)
+	}
+	rows, err := db.Table("reports r").Select("r.id,r.job_id,r.content,r.structured_episodes").
+		Joins("JOIN jobs j ON j.id=r.job_id AND j.deleted_at IS NULL").
+		Where("r.id IN ? AND r.deleted_at IS NULL AND j.workflow_id=?", ids, gap.WorkflowID).
+		Where("j.status IN ?", []models.JobStatus{models.JobStatusCompleted, models.JobStatusPartial}).
+		Where("j.triggered_by IN ?", []string{"cron", "cron-catchup", "compensation"}).Rows()
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rid, jid uint
+		var body string
+		var raw []byte
+		if err := rows.Scan(&rid, &jid, &body, &raw); err != nil {
+			return 0, err
+		}
+		var entries []gapReportItem
+		if json.Unmarshal(raw, &entries) != nil {
+			continue
+		}
+		indexed := make(map[uint]gapReportItem, len(entries))
+		for _, entry := range entries {
+			if _, seen := indexed[entry.EpisodeID]; seen {
+				indexed[entry.EpisodeID] = gapReportItem{}
+				continue
+			}
+			indexed[entry.EpisodeID] = entry
+		}
+		for _, claim := range claims[rid] {
+			item := indexed[claim.episodeID]
+			if jid != claim.jobID || item.PodcastID != gap.PodcastID ||
+				item.EpisodeID != claim.episodeID || strings.TrimSpace(item.EpisodeTitle) == "" {
+				continue
+			}
+			heading := "#### 单集名称：" + item.EpisodeTitle + "\n"
+			if !strings.HasPrefix(body, heading) && !strings.Contains(body, "\n"+heading) {
+				continue
+			}
+
+			pending--
+			if rid > gap.IncludedReportID {
+				gap.IncludedReportID = rid
+			}
+		}
+	}
+	return pending, rows.Err()
 }
