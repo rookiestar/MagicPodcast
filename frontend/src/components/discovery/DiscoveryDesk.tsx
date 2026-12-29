@@ -368,6 +368,17 @@ export default function DiscoveryDesk({
 
   useEffect(() => {
     if (!currentCandidates) return;
+    // Another reader can remove the entire tail after we counted it.
+    // Keep the readable page until a fresh count and summary can replace it.
+    if (recentUntil && remotePage > 0 && currentCandidates.length === 0) {
+      // A restored deep link can resolve before its count. Let the count
+      // clamp the offset instead of fetching each intervening page.
+      if (count === undefined && !totals.error) return;
+      setResumePoint(undefined);
+      dispatchRecentPagination({ type: "set-page", page: totals.error ? 0 : remotePage - 1 });
+      refreshWindow();
+      return;
+    }
     setAppliedPage({ rows: currentCandidates, page: recentUntil ? remotePage : 0, filter: activeFilter });
     setDisplayCandidates((previous) => {
       const currentByEpisodeID = new Map(
@@ -386,7 +397,7 @@ export default function DiscoveryDesk({
         };
       });
     });
-  }, [currentCandidates, recentUntil, remotePage, activeFilter]);
+  }, [currentCandidates, recentUntil, remotePage, activeFilter, count, totals.error]);
 
   const filterCounts = useMemo(
     () => ({
