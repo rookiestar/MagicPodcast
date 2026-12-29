@@ -372,7 +372,8 @@ func (s *Service) knownTopics(expertID uint) []string {
 }
 
 // publishExtraction 校验并发布整理结果：quote 逐字存在、kind 合法、片段存在。
-// 事务内先清该出场的旧生成物（保留用户撤销与用户修改），再写入新集。
+// 只隔离已定位引文但不能确认归属的归纳。混合批次必须有可见观点，
+// 且不得替换上次结果。撤销过滤、新旧记录替换和整理状态在同一事务提交。
 func (s *Service) publishExtraction(ctx Ctx, expertID uint, target *models.ExpertAppearance, fingerprint string, out ExtractOutput, info episodeInfo, ledger *models.ExpertExtraction) error {
 	// 校验（事务外；确定性拒绝不进事务）。
 	facts, err := s.people.ReliableSpeech(ctx, target.EpisodeID, target.PersonID)
@@ -387,6 +388,7 @@ func (s *Service) publishExtraction(ctx Ctx, expertID uint, target *models.Exper
 		byOrder[fact.FragmentOrder] = fact
 	}
 	validated := make([]models.ExpertStatement, 0, len(out.Statements))
+	unsupported := 0
 	for _, st := range out.Statements {
 		st.FragOrders = parseOrderList(json.RawMessage(st.FragOrdersRaw))
 		kind := normalizeStatementKind(st.Kind)
@@ -403,7 +405,10 @@ func (s *Service) publishExtraction(ctx Ctx, expertID uint, target *models.Exper
 			return fmt.Errorf("%w: 引文无法在可靠发言中逐字定位（topic=%s）", ErrStatementGrounding, st.Topic)
 		}
 		if !stance.AttributedClaim(byOrder[anchorOrder].Text, quote, st.Statement) {
-			return fmt.Errorf("%w: 原文无法支持该观点，请核对上下文", ErrStatementGrounding)
+			// The quote is genuine, but a quoted speaker or a question
+			// cannot justify this statement. Never store the rejected text.
+			unsupported++
+			continue
 		}
 		orders, _ := json.Marshal([]int{anchorOrder})
 		validated = append(validated, models.ExpertStatement{
@@ -416,6 +421,9 @@ func (s *Service) publishExtraction(ctx Ctx, expertID uint, target *models.Exper
 			ExtractionVersion: StatementExtractionVersion,
 		})
 
+	}
+	if unsupported > 0 && len(validated) == 0 {
+		return fmt.Errorf("%w: 原文无法支持该观点，请核对上下文", ErrStatementGrounding)
 	}
 	career := make([]models.ExpertCareerEvent, 0, len(out.Career))
 	for _, ev := range out.Career {
@@ -447,23 +455,42 @@ func (s *Service) publishExtraction(ctx Ctx, expertID uint, target *models.Exper
 		if err := tx.Model(&models.ExpertStatement{}).Where("expert_id=? AND episode_id=? AND person_id=? AND status=?", expertID, target.EpisodeID, target.PersonID, models.ExpertStatementWithdrawn).Find(&removed).Error; err != nil {
 			return err
 		}
-		// 清旧生成物：仅删除非用户撤销的机器记录（用户撤销保留，重建不复活）。
-		if err := tx.Where("expert_id = ? AND episode_id = ? AND person_id = ? AND source_version = ? AND status <> ?",
-			expertID, target.EpisodeID, target.PersonID, target.SourceVersion, models.ExpertStatementWithdrawn).
-			Delete(&models.ExpertStatement{}).Error; err != nil {
-			return fmt.Errorf("experts: clear old statements: %w", err)
-		}
-		if err := tx.Where("expert_id = ? AND episode_id = ? AND person_id=? AND status <> ?",
-			expertID, target.EpisodeID, target.PersonID, models.ExpertStatementWithdrawn).
-			Delete(&models.ExpertCareerEvent{}).Error; err != nil {
-			return fmt.Errorf("experts: clear old career: %w", err)
-		}
-		for i := range validated {
-			row, visible := statementAfterWithdrawals(removed, validated[i])
-			if !visible {
-				continue
+		// Apply withdrawals in the same transaction as publication. A mixed
+		// batch needs a surviving position, not just a valid career event.
+		visibleRows := validated[:0]
+		for _, candidate := range validated {
+			if row, ok := statementAfterWithdrawals(removed, candidate); ok {
+				visibleRows = append(visibleRows, row)
 			}
-			if err := tx.Create(&row).Error; err != nil {
+		}
+		warning := ""
+		if unsupported > 0 {
+			if len(visibleRows) == 0 {
+				return fmt.Errorf("%w: 其余观点已被撤回，未写入本批内容", ErrStatementGrounding)
+			}
+			// A completed extraction keeps its fingerprint and retry behavior.
+			// The status panel can explain omissions without exposing the draft.
+			warning = fmt.Sprintf("有 %d 条归纳无法确认是本人立场，已保留原文供核对。", unsupported)
+		}
+		// A filtered batch can fill an empty appearance, never displace
+		// existing work. Returning an error rolls back both deletes.
+		const preserve = "部分归纳无法核实，已保留原有整理结果"
+		if deletion := tx.Where("expert_id = ? AND episode_id = ? AND person_id = ? AND source_version = ? AND status <> ?",
+			expertID, target.EpisodeID, target.PersonID, target.SourceVersion, models.ExpertStatementWithdrawn).
+			Delete(&models.ExpertStatement{}); deletion.Error != nil {
+			return fmt.Errorf("experts: clear old statements: %w", deletion.Error)
+		} else if unsupported > 0 && deletion.RowsAffected != 0 {
+			return fmt.Errorf("%w: %s", ErrStatementGrounding, preserve)
+		}
+		if deletion := tx.Where("expert_id = ? AND episode_id = ? AND person_id=? AND status <> ?",
+			expertID, target.EpisodeID, target.PersonID, models.ExpertStatementWithdrawn).
+			Delete(&models.ExpertCareerEvent{}); deletion.Error != nil {
+			return fmt.Errorf("experts: clear old career: %w", deletion.Error)
+		} else if unsupported > 0 && deletion.RowsAffected != 0 {
+			return fmt.Errorf("%w: %s", ErrStatementGrounding, preserve)
+		}
+		for i := range visibleRows {
+			if err := tx.Create(&visibleRows[i]).Error; err != nil {
 				return fmt.Errorf("experts: create statement: %w", err)
 			}
 		}
@@ -474,7 +501,7 @@ func (s *Service) publishExtraction(ctx Ctx, expertID uint, target *models.Exper
 		}
 		done := tx.Model(&models.ExpertExtraction{}).Where("id=? AND attempts=? AND status=?", ledger.ID, ledger.Attempts, models.ExpertExtractionRunning).Updates(map[string]any{
 			"status": models.ExpertExtractionCompleted, "run_fingerprint": fingerprint,
-			"last_error": "", "finished_at": time.Now(),
+			"last_error": warning, "finished_at": time.Now(),
 		})
 		if done.Error != nil {
 			return done.Error

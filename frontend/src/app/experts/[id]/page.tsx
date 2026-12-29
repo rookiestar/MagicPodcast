@@ -33,6 +33,10 @@ const VALIDITY_LABELS: Record<string, string> = {
   episode_deleted: "单集已删除",
 };
 
+function hasUnconfirmedStatements(item: ExpertTimelineDetail["extractions"][number]) {
+  return !item.stale && item.status === "completed" && !!item.last_error;
+}
+
 function fragmentHref(appearance: ExpertAppearanceView, fragmentOrder: number, sourceVersion: string) {
   return `/episodes/${appearance.episode_id}?tab=transcript&artifact=transcript&source=${encodeURIComponent(
     sourceVersion || appearance.source_version,
@@ -279,6 +283,7 @@ export default function ExpertDetailPage() {
       setTimeline(tl);
       window.dispatchEvent(new CustomEvent("expert-public-changed",{detail:expertID}));
       setError(null);
+      return tl;
     } catch (cause) {
       setError(getApiErrorMessage(cause));
     }
@@ -402,8 +407,11 @@ export default function ExpertDetailPage() {
       setNotice(null);
       try {
         await timelineApi.extract(expertID, episodeID);
-        await reload();
-        setNotice("整理完成");
+        const refreshed = await reload();
+        const partial = refreshed?.extractions.some(
+          (item) => item.episode_id === episodeID && hasUnconfirmedStatements(item),
+        );
+        if (refreshed) setNotice(partial ? "已整理可核实的观点，详情见整理状态" : "整理完成");
       } catch (cause) {
         setNotice(getApiErrorMessage(cause));
         await reload().catch(() => {});
@@ -420,7 +428,11 @@ export default function ExpertDetailPage() {
     try {
       const next = await timelineApi.rebuild(expertID);
       setTimeline(next);
-      setNotice("已按有效原文重新整理");
+      setNotice(
+        next.extractions.some(hasUnconfirmedStatements)
+          ? "已整理可核实的观点，详情见整理状态"
+          : "已按有效原文重新整理",
+      );
     } catch (cause) {
       setNotice(getApiErrorMessage(cause));
       await reload().catch(() => {});
@@ -726,11 +738,16 @@ export default function ExpertDetailPage() {
                     <span>
                       {item.podcast_title} · {item.episode_title}
                     </span>
-                    <span className={`expert-extraction-status is-${item.status}${item.stale ? " is-stale" : ""}`}>
-                      {item.stale ? "需重算" : item.status === "completed" ? "已整理" : item.status === "failed" ? "失败" : item.status === "paused" ? "额度暂停" : item.status === "running" ? "整理中" : item.status === "stale" ? "需重算" : "待整理"}
+                    <span className={`expert-extraction-status is-${hasUnconfirmedStatements(item) ? "partial" : item.status}${item.stale ? " is-stale" : ""}`}>
+                      {item.stale ? "需重算" : hasUnconfirmedStatements(item) ? "部分整理" : item.status === "completed" ? "已整理" : item.status === "failed" ? "失败" : item.status === "paused" ? "额度暂停" : item.status === "running" ? "整理中" : item.status === "stale" ? "需重算" : "待整理"}
                     </span>
                     {item.last_error && (
-                      <span className="expert-extraction-error" role="alert">{item.last_error}</span>
+                      <span
+                        className={hasUnconfirmedStatements(item) ? "expert-extraction-warning" : "expert-extraction-error"}
+                        role={hasUnconfirmedStatements(item) ? "status" : "alert"}
+                      >
+                        {item.last_error}
+                      </span>
                     )}
                     <button
                       type="button"

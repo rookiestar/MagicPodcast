@@ -292,6 +292,27 @@ describe("expert detail page (#768)", () => {
     });
   });
 
+  it("distinguishes a partially verified extraction from failures and full success", async () => {
+    const row = {
+      expert_id: 1, person_id: 3, person_name: "策划人", podcast_title: "录音室",
+      source_version: "v5", stale: false, attempts: 1, statement_count: 1, status: "completed",
+    };
+    timelineGetMock.mockResolvedValue({
+      expert_id: 1, topics: [], career: [], needs_recompute: 0,
+      extractions: [
+        { ...row, episode_id: 2, episode_title: "来信", last_error: "有 1 条归纳无法确认是本人立场。" },
+        { ...row, episode_id: 3, episode_title: "计划" },
+        { ...row, episode_id: 5, episode_title: "上次录音", status: "failed", statement_count: 0, last_error: "未找到引文。" },
+      ],
+    });
+    await renderExpertDetail();
+    expect(await screen.findByText("部分整理")).toBeInTheDocument();
+    expect(screen.getByText("有 1 条归纳无法确认是本人立场。")).toHaveAttribute("role", "status");
+    expect(screen.getByText("已整理")).toBeInTheDocument();
+    expect(screen.getByText("失败")).toBeInTheDocument();
+    expect(screen.getByText("未找到引文。")).toHaveAttribute("role", "alert");
+  });
+
   it("renders topic timeline with kind badges, quotes and withdraw (#769)", async () => {
     timelineGetMock.mockResolvedValue({
       expert_id: 1,
