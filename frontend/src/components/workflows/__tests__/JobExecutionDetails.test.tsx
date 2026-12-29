@@ -47,3 +47,37 @@ it("区分本地限速等待、实际请求和计划重试，保留旧记录的�
   expect(screen.getByText(/等待限速放行.*排队时间已用完/)).toBeTruthy();
   expect(screen.queryByText(/请求 0 毫秒/)).toBeNull();
 });
+
+it("按最终抓取记录区分历史未尝试、抓取中断和抓取后同步失败", () => {
+  const job = {
+    id: 12,
+    executions: ["甲节目", "乙节目", "未开始样本", "旧版无明细", "等待超时样本", "缺少观测样本"].map((podcast_title, index) => ({
+      id: index + 1,
+      podcast_id: index + 1,
+      podcast_title,
+      status: "failed",
+      feed_error_category: "unattempted",
+      episodes_created: 0,
+      episodes_matched: 0,
+    })),
+    feed_attempts: [
+      { id: 1, podcast_id: 1, attempt_no: 1, source_type: "primary", error_category: "cancelled", is_final_result: true },
+      { id: 2, podcast_id: 2, attempt_no: 1, source_type: "primary", error_category: "access_denied", http_status: 302 },
+      { id: 3, podcast_id: 2, attempt_no: 2, source_type: "alternative", error_category: "none", http_status: 200, is_final_result: true },
+      { id: 4, podcast_id: 3, attempt_no: 1, source_type: "unknown", error_category: "unattempted", is_final_result: true },
+      { id: 5, podcast_id: 5, attempt_no: 1, source_type: "primary", error_category: "queue_timeout", is_final_result: true },
+      { id: 6, podcast_id: 6, attempt_no: 1, source_type: "unknown", error_category: "not_observed", is_final_result: true },
+    ],
+  } as unknown as Job;
+
+  const { container } = render(<JobExecutionDetails job={job} />);
+  const result = (title: string) => screen.getByText(title).closest("summary")?.textContent;
+  expect(result("甲节目")).toContain("抓取中断");
+  expect(result("乙节目")).toContain("同步失败");
+  expect(result("未开始样本")).toContain("未尝试");
+  expect(result("旧版无明细")).toContain("未尝试");
+  expect(container.textContent).toContain("抓取后同步失败 1 个");
+  expect(result("等待超时样本")).toContain("本次等待来源超时");
+  expect(result("缺少观测样本")).toContain("未尝试");
+  expect(container.textContent).toContain("4 个未尝试");
+});

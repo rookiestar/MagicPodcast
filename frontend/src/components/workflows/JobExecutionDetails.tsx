@@ -83,24 +83,24 @@ const timeOfDay = new Intl.DateTimeFormat("zh-CN", {
   hourCycle: "h23",
 });
 
+function feedCategory(execution: Execution, finalAttempt?: Attempt) {
+  // 旧执行记录可能把取消后的收尾统一记成未尝试，有明确的最终来源记录时以它为准。
+  const observedCategory = finalAttempt?.error_category;
+  return observedCategory && observedCategory !== "not_observed"
+    ? observedCategory
+    : execution.feed_error_category;
+}
+
 function classifyExecution(execution: Execution, finalAttempt?: Attempt): Outcome {
-  if (
-    execution.feed_error_category === "unattempted" ||
-    finalAttempt?.error_category === "unattempted"
-  ) {
-    return "unattempted";
-  }
+  const category = feedCategory(execution, finalAttempt);
+  if (category === "unattempted" || category === "queue_timeout") return "unattempted";
 
   switch (execution.status) {
     case "failed":
     case "success": {
-      const observedCategory = finalAttempt?.error_category;
-      const category = observedCategory && observedCategory !== "not_observed"
-        ? observedCategory
-        : execution.feed_error_category;
       if (execution.status === "failed" && category !== "none") return "failed";
 
-      const source = observedCategory === "none" ? finalAttempt?.source_type : execution.feed_source_type;
+      const source = finalAttempt?.error_category === "none" ? finalAttempt?.source_type : execution.feed_source_type;
       return source === "alternative" ? "alternative" : "success";
     }
     case "pending":
@@ -117,7 +117,7 @@ function describeFailure(execution: Execution, finalAttempt?: Attempt) {
     return "抓取被中断";
   }
 
-  const category = finalAttempt?.error_category || execution.feed_error_category;
+  const category = feedCategory(execution, finalAttempt);
   if (deniedCategories.has(category) && (finalAttempt?.source_type ?? execution.feed_source_type) === "primary") {
     return "原地址被拒绝";
   }
@@ -242,7 +242,7 @@ function PodcastLog({ execution, attempts, outcome, syncFailed }: {
     .filter(Boolean).join(" · ");
   const statusDetail = outcome === "failed"
     ? describeFailure(execution, finalAttempt)
-    : outcome === "unattempted" ? categoryLabels.unattempted : detail;
+    : outcome === "unattempted" ? categoryLabels[feedCategory(execution, finalAttempt)] : detail;
   const technicalFields = [
     ["订阅地址", execution.podcast_feed_url],
     ["本次来源地址", execution.feed_source_url],
