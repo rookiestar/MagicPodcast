@@ -333,3 +333,83 @@ func TestReviewRechecksAndRollsBack(t *testing.T) {
 	require.NoError(t, db.Create(&ep).Error)
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { apply(tx, false); return nil }))
 }
+
+func TestGapUsesUnclaimedEpisodeTimeForLateWindow(t *testing.T) {
+	db := newPatrolDB(t)
+	w := patrolWorkflow(t, db, "晚到复核", true)
+	w.RulesConfig.TimeRange = 7
+	end := time.Date(2026, 12, 27, 7, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	from := end.AddDate(0, 0, -7)
+	next := end.AddDate(0, 0, 7)
+	p := models.Podcast{FeedURL: "https://fixture.invalid/weekly", IsSubscribed: true}
+
+	require.NoError(t, db.Create(&p).Error)
+	require.NoError(t, db.Model(&p).Update("created_at", from.AddDate(0, 0, -7)).Error)
+	job := patrolJob(t, db, w.ID, "cron", end, models.JobStatusPartial, time.Second)
+	first := models.Report{JobID: job.ID, TimeRangeStart: from, TimeRangeEnd: end, GeneratedAt: end}
+	require.NoError(t, db.Create(&first).Error)
+	require.NoError(t, db.Create(&models.JobExecution{JobID: job.ID, PodcastID: &p.ID, Status: models.ExecutionStatusFailed}).Error)
+	gap := models.FeedGap{WorkflowID: w.ID, PodcastID: p.ID, JobID: job.ID, ReportID: first.ID, Identity: syncsvc.FeedBinding(&p), From: from, Until: end, RecoveredAt: &next, Selection: &models.RulesConfig{}}
+	cutoff := next.AddDate(0, 0, -ScheduledFetchLookbackDays(7))
+	updated := cutoff
+	ep := models.Episode{PodcastID: p.ID, GUID: "late", Title: "修订在回看边界", PublishedDate: from.Add(time.Hour), UpdatedDate: &updated}
+	require.NoError(t, db.Create(&ep).Error)
+	rg := NewReportGenerator(db, nil)
+	arrivals, err := rg.lateArrivalCandidates([]uint{p.ID}, cutoff, end)
+	require.NoError(t, err)
+	require.Len(t, arrivals, 1)
+
+	selected, err := rg.eligibleLateEpisodeIDs(&w, arrivals)
+	require.NoError(t, err)
+	require.Equal(t, []uint{ep.ID}, selected)
+
+	// Another unsuccessful fetch in the next scheduled window must
+	// not label a candidate which is still inside that window as expired.
+	later := patrolJob(t, db, w.ID, "cron-catchup", next, models.JobStatusPartial, time.Second)
+	latest := models.Report{JobID: later.ID, TimeRangeStart: end, TimeRangeEnd: next, GeneratedAt: next}
+	require.NoError(t, db.Create(&latest).Error)
+	require.NoError(t, EvaluateGap(db, &gap, next))
+	require.Equal(t, 1, gap.Pending)
+	require.Equal(t, models.GapAwaitReport, gap.State, gap.Evidence)
+
+	// A second, older episode has fallen out. It must not be counted
+	// as two expired episodes or consume a slot ahead of the newer one.
+	early := models.Episode{PodcastID: p.ID, GUID: "expired", Title: "窗口前一秒", PublishedDate: cutoff.Add(-time.Second)}
+	require.NoError(t, db.Create(&early).Error)
+	require.NoError(t, EvaluateGap(db, &gap, next))
+	require.Equal(t, models.GapManual, gap.State)
+	require.Equal(t, 2, gap.Pending)
+	require.Contains(t, gap.Evidence, "其中 1 集已超出")
+	gap.Selection.MaxResults = 1
+	require.NoError(t, EvaluateGap(db, &gap, next))
+	require.Equal(t, models.GapAwaitReport, gap.State)
+	require.Equal(t, 1, gap.Pending)
+	require.Contains(t, gap.Evidence, "原规则排除 1 集")
+
+	// A later claim satisfies the selected slot even when a still older
+	// episode was left out by the original cap.
+	require.NoError(t, db.Create(&models.ReportEpisodeInclusion{WorkflowID: w.ID, EpisodeID: ep.ID, JobID: later.ID, ReportID: latest.ID, Trigger: "cron-catchup"}).Error)
+	require.NoError(t, EvaluateGap(db, &gap, next))
+	require.Zero(t, gap.Pending)
+	require.Equal(t, models.GapIncluded, gap.State)
+	gap.Selection.MaxResults = 0
+	require.NoError(t, EvaluateGap(db, &gap, next))
+	require.Equal(t, 1, gap.Pending)
+	require.Equal(t, models.GapManual, gap.State)
+}
+
+func TestGapUsesLatestScheduledCutoffNotLatestStart(t *testing.T) {
+	db := newPatrolDB(t)
+	w := patrolWorkflow(t, db, "改排期", true)
+	end := time.Date(2027, 1, 3, 7, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	report := func(trigger string, until time.Time, days int) {
+		job := patrolJob(t, db, w.ID, trigger, until, models.JobStatusCompleted, time.Second)
+		require.NoError(t, db.Create(&models.Report{JobID: job.ID, TimeRangeStart: until.AddDate(0, 0, -days), TimeRangeEnd: until, GeneratedAt: end}).Error)
+	}
+	report("cron", end, 7)
+	report("cron-catchup", end.AddDate(0, 0, -1), 1)
+	report("manual", end.AddDate(0, 0, 1), 1)
+	start, err := latestGapWindowStart(db, w.ID)
+	require.NoError(t, err)
+	require.True(t, start.Equal(end.AddDate(0, 0, -10)), start)
+}

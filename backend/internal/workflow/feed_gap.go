@@ -77,7 +77,7 @@ func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
 		}
 	}
 	row.Pending, row.IncludedReportID = 0, 0
-	total, excluded, err := evaluateGapSelection(db, row)
+	selection, err := evaluateGapSelection(db, row)
 	if err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
 		return nil
 	}
 	switch {
-	case total == 0:
+	case selection.total == 0:
 		row.State, row.Evidence = models.GapCovered, "已核实原区间没有符合条件的新集"
 	case row.Pending == 0:
 		row.State, row.Evidence = models.GapIncluded, "原区间应收单集均已正式收录"
@@ -100,26 +100,52 @@ func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
 		row.State, row.Evidence = models.GapManual, fmt.Sprintf("缺少原筛选条件，%d 集未查到正式收录，请核对是否符合原规则", row.Pending)
 	default:
 		row.State, row.Evidence = models.GapAwaitReport, fmt.Sprintf("已有 %d 集入库，等待正式收录", row.Pending)
-		var latest models.Report
-		if err := db.Select("reports.time_range_start,reports.id").Joins("JOIN jobs j ON j.id=reports.job_id AND j.deleted_at IS NULL").Where("j.workflow_id=? AND j.triggered_by IN ?", row.WorkflowID, []string{"cron", "cron-catchup"}).Order("reports.time_range_start DESC").Limit(1).Find(&latest).Error; err != nil {
-			return err
-		}
-		// Use the original report dates. Do not derive a historical schedule from the current workflow settings.
-		days := max(1, int(row.Until.Sub(row.From).Hours()/24))
-		if latest.ID != 0 && latest.TimeRangeStart.After(row.From.AddDate(0, 0, ScheduledFetchLookbackDays(days)-days)) {
-			row.State, row.Evidence = models.GapManual, "已超出晚到自动选集范围，请核对原任务"
+		if selection.expired > 0 {
+			row.State = models.GapManual
+			row.Evidence = fmt.Sprintf("待收录 %d 集，其中 %d 集已超出晚到自动选集范围，请核对原任务", row.Pending, selection.expired)
 		}
 	}
-	if excluded > 0 {
-		row.Evidence += fmt.Sprintf("；原规则排除 %d 集", excluded)
+	if selection.excluded > 0 {
+		row.Evidence += fmt.Sprintf("；原规则排除 %d 集", selection.excluded)
 	}
 	return nil
+}
+
+// Compare against the schedule that actually ran. A catch-up report
+// can be published last even though it covers an earlier window.
+func latestGapWindowStart(db *gorm.DB, workflowID uint) (time.Time, error) {
+	var latest models.Report
+	err := db.Select("reports.time_range_start,reports.time_range_end").
+		Joins("JOIN jobs j ON j.id=reports.job_id AND j.deleted_at IS NULL").
+		Where("j.workflow_id=? AND j.triggered_by IN ?", workflowID, []string{"cron", "cron-catchup"}).
+		Order("julianday(reports.time_range_end) DESC, reports.id DESC").Limit(1).Find(&latest).Error
+	if err != nil || latest.TimeRangeStart.IsZero() || !latest.TimeRangeEnd.After(latest.TimeRangeStart) {
+		return time.Time{}, err
+	}
+	// AddDate windows can be one hour shorter or longer across DST.
+	days := int((latest.TimeRangeEnd.Sub(latest.TimeRangeStart) + 12*time.Hour) / (24 * time.Hour))
+	return latest.TimeRangeStart.AddDate(0, 0, days-ScheduledFetchLookbackDays(days)), nil
+}
+
+type gapSelectionStats struct {
+	total, excluded, expired int
 }
 
 // The gap belongs to one podcast. Follow report ordering and exclude earlier
 // claims before applying its limit. A later report can satisfy a selected slot
 // but must not make another, lower-ranked episode eligible for the same slot.
-func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (int, int, error) {
+func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, error) {
+	var stats gapSelectionStats
+	windowStart := row.From
+	if row.RecoveredAt != nil && row.Selection != nil {
+		latest, err := latestGapWindowStart(db, row.WorkflowID)
+		if err != nil {
+			return stats, err
+		}
+		if latest.After(windowStart) {
+			windowStart = latest
+		}
+	}
 	var rules models.RulesConfig
 	if row.Selection != nil {
 		rules = *row.Selection
@@ -128,43 +154,48 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (int, int, error) {
 	rows, err := db.Table("episodes AS e").
 		Select(`e.id, CASE WHEN ? THEN COALESCE(e.title,'') ELSE '' END,
 			CASE WHEN ? THEN COALESCE(e.show_notes,'') ELSE '' END,
-			COALESCE(e.duration,0), r.id`, needText, needText).
+			COALESCE(e.duration,0), r.id,
+   julianday(COALESCE(e.updated_date,e.published_date)) < julianday(?)`, needText, needText, windowStart).
 		Joins("LEFT JOIN report_episode_inclusions i ON i.episode_id=e.id AND i.workflow_id=? AND i.deleted_at IS NULL", row.WorkflowID).
 		Joins("LEFT JOIN reports r ON r.id=i.report_id AND r.deleted_at IS NULL AND r.job_id=i.job_id AND EXISTS (SELECT 1 FROM jobs j WHERE j.id=r.job_id AND j.workflow_id=i.workflow_id AND j.deleted_at IS NULL AND j.triggered_by IN ('cron','cron-catchup','compensation'))").
 		Where("e.podcast_id=? AND +e.deleted_at IS NULL AND e.collection_only=0 AND COALESCE(e.history_import,0)=0", row.PodcastID).
 		Where("julianday(COALESCE(e.updated_date,e.published_date)) BETWEEN julianday(?) AND julianday(?)", row.From, row.Until).
 		Order("julianday(COALESCE(e.updated_date,e.published_date)) DESC, e.id DESC").Rows()
 	if err != nil {
-		return 0, 0, err
+		return stats, err
 	}
 	defer rows.Close()
-	selected, total, excluded := 0, 0, 0
+	selected := 0
 	for rows.Next() {
 		var ep models.Episode
 		var reportID *uint
-		if err := rows.Scan(&ep.ID, &ep.Title, &ep.ShowNotes, &ep.Duration, &reportID); err != nil {
-			return 0, 0, err
+		var expired bool
+		if err := rows.Scan(&ep.ID, &ep.Title, &ep.ShowNotes, &ep.Duration, &reportID, &expired); err != nil {
+			return stats, err
 		}
 		// Report and official claims are saved in one transaction. Job IDs
 		// order starts, not publication, when runs finish out of order.
 		if reportID != nil && *reportID < row.ReportID {
 			row.IncludedReportID = *reportID
-			total++
+			stats.total++
 			continue
 		}
 		if (rules.MaxResults > 0 && selected >= rules.MaxResults) || !rules.MatchesEpisode(ep.Title, ep.ShowNotes, ep.Duration) {
-			excluded++
+			stats.excluded++
 			continue
 		}
 		selected++
-		total++
+		stats.total++
 		if reportID == nil {
 			row.Pending++
+			if expired {
+				stats.expired++
+			}
 		} else {
 			row.IncludedReportID = *reportID
 		}
 	}
-	return total, excluded, rows.Err()
+	return stats, rows.Err()
 }
 
 func GapComplete(row models.FeedGap) bool {
