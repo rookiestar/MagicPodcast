@@ -870,6 +870,37 @@ describe("DiscoveryDesk", () => {
     }
   });
 
+  it("keeps the page totals when a preview step marks the next row read", async () => {
+    openPreview(100);
+    const rows = makePagedCandidates(4);
+    const request = vi.fn(async () => Response.json({
+      success: true, counts: { all: 4, unread: 4, uncollected: 4 }, position: 1,
+    }));
+    const saved = { episode_id: 101, read_at: "2026-07-29T08:00:00Z", queue_state: null };
+    const read = vi.fn(async () => saved);
+    vi.stubGlobal("fetch", request);
+    try {
+      const cache = new Map();
+      const view = (done: boolean) => (
+        <SWRConfig value={{ provider: () => cache }}>
+          <DiscoveryDesk candidates={rows} recentUntil={1711000100776} recentThroughID="103"
+            changes={done ? { 101: saved } : {}} onRead={read} />
+        </SWRConfig>
+      );
+      const desk = testingRender(view(false));
+      expect(await screen.findByRole("button", { name: "未读 4" })).toBeVisible();
+      request.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "下一项" }));
+      expect(await screen.findByRole("dialog", { name: "分页单集 2" })).toBeVisible();
+      expect(read).toHaveBeenCalledExactlyOnceWith(101);
+      desk.rerender(view(true));
+      expect(await screen.findByRole("button", { name: "未读 3" })).toBeVisible();
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("walks across a changed boundary in preview without skipping episodes or resetting to the rank page", async () => {
     const rows = movingWindow(7, true);
     try {
@@ -884,6 +915,7 @@ describe("DiscoveryDesk", () => {
       }
       expect(next()).toBeDisabled();
       expect(await screen.findByText("7 / 7")).toBeVisible();
+      expect(within(screen.getByRole("dialog")).getByText("7 / 7")).toBeInTheDocument();
       for (const n of [8, 7, 6, 5, 3, 2]) {
         fireEvent.click(back());
         expect(await screen.findByRole("dialog", { name: "分页单集 " + n })).toBeVisible();
