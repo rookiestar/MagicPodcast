@@ -301,6 +301,7 @@ func TestVerifiedAlternativeHistoryWithoutNumber(t *testing.T) {
 	body := `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>稳定节目</title><description>archive</description>
  <item><title>山谷访谈</title><guid>mirror-key</guid><pubDate>Mon, 18 May 2026 23:00:00 GMT</pubDate><itunes:duration>01:00:00</itunes:duration><description>渠道说明：` + common + `</description><enclosure url="https://example.org/other.aac" type="audio/aac" length="12345"/></item>
  <item><title>山谷访谈</title><guid>new-recording</guid><pubDate>Mon, 18 May 2026 23:00:00 GMT</pubDate><itunes:duration>01:01:00</itunes:duration><description>另一场访谈</description><enclosure url="https://example.org/next.aac" type="audio/aac" length="23456"/></item>
+ <item><title>山谷访谈</title><guid>other-id</guid><link>https://www.xiaoyuzhoufm.com/episode/6a0b0f8f1b7bd50295623a92</link><pubDate>Mon, 18 May 2026 23:00:00 GMT</pubDate><itunes:duration>01:00:00</itunes:duration><description>渠道说明：` + common + `</description><enclosure url="https://example.org/other-id.aac" type="audio/aac" length="44444"/></item>
  </channel></rss>`
 	source, err := gofeed.NewParser().Parse(strings.NewReader(body))
 	require.NoError(t, err)
@@ -331,7 +332,7 @@ func TestVerifiedAlternativeHistoryWithoutNumber(t *testing.T) {
 		ShowNotes:     "<p>" + common + "</p>节目主页",
 	}
 	require.NoError(t, db.Create(&prior).Error)
-	for round, want := range []int{1, 0} {
+	for round, want := range []int{2, 0} {
 		cfg := DefaultEpisodeSyncConfig
 		cfg.Mode = SyncModeFull
 		cfg.historyImport = true
@@ -344,14 +345,12 @@ func TestVerifiedAlternativeHistoryWithoutNumber(t *testing.T) {
 		require.Zero(t, result.Errors)
 		var episodes []models.Episode
 		require.NoError(t, db.Order("id").Find(&episodes).Error)
-		require.Len(t, episodes, 2)
+		require.Len(t, episodes, 3)
 		require.Equal(t, prior.ID, episodes[0].ID)
 		require.Equal(t, prior.ShowNotes, episodes[0].ShowNotes)
 		require.Equal(t, prior.Notes, episodes[0].Notes)
 		require.Equal(t, prior.GUID, episodes[0].GUID)
-		require.Equal(t, prior.ShowNotes, episodes[0].ShowNotes)
-		require.Equal(t, prior.Notes, episodes[0].Notes)
 		require.Equal(t, prior.MediumURL, episodes[0].MediumURL)
-		require.Equal(t, "new-recording", episodes[1].GUID)
+		require.ElementsMatch(t, []string{"new-recording", "other-id"}, []string{episodes[1].GUID, episodes[2].GUID})
 	}
 }

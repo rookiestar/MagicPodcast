@@ -228,8 +228,8 @@ func alternativeReviewKey(row *models.Episode) string {
 
 // 只在没有公开单集编号时查找跨平台重发。两条明确的单集链接仍各自独立。
 // 标题、时长和发布时间重合不足以拦截另一集，还要有一段足够长的共同正文。
-func alternativeReviewCandidate(rows []models.Episode, incoming *models.Episode) *models.Episode {
-	if len(rows) == 0 || xiaoyuzhouEpisodeID(incoming.Link, incoming.GUID) != "" {
+func alternativeReviewCandidate(rows []models.Episode, incoming *models.Episode, incomingLink string) *models.Episode {
+	if len(rows) == 0 || xiaoyuzhouEpisodeID(incomingLink, incoming.GUID) != "" {
 		return nil
 	}
 	text := alternativeReviewText(incoming.ShowNotes)

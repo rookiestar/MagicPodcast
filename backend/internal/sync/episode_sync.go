@@ -772,7 +772,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 
 		if !exists && config.verifiedAlternative {
 			key := alternativeReviewKey(episode)
-			if prior := alternativeReviewCandidate(existingByIdentity[key], episode); prior != nil {
+			if prior := alternativeReviewCandidate(existingByIdentity[key], episode, incomingLinks[index]); prior != nil {
 				logger.Infof("节目 %d 的备用来源与已收录单集 %d 时间、标题、时长和简介重合，身份编号不同，待核实", podcast.ID, prior.ID)
 				result.Conflicts++
 				continue

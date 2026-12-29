@@ -93,7 +93,7 @@ func TestAlternativeReviewRespectsDistinctEpisodes(t *testing.T) {
 	require.Contains(t, episodeLookupKeys(&prior, true), key)
 	require.NotContains(t, episodeLookupKeys(&prior, false), key)
 	require.NotContains(t, episodeLookupKeys(&next, true), key)
-	require.NotNil(t, alternativeReviewCandidate([]models.Episode{prior}, &next))
+	require.NotNil(t, alternativeReviewCandidate([]models.Episode{prior}, &next, next.Link))
 	for name, modify := range map[string]func(*models.Episode){
 		"different podcast":  func(v *models.Episode) { v.PodcastID++ },
 		"different day":      func(v *models.Episode) { v.PublishedDate = v.PublishedDate.Add(24 * time.Hour) },
@@ -107,10 +107,10 @@ func TestAlternativeReviewRespectsDistinctEpisodes(t *testing.T) {
 		require.NotEqual(t, key, alternativeReviewKey(&item), name)
 	}
 	next.Link = "https://www.xiaoyuzhoufm.com/episode/6a0b0f8f1b7bd50295623a92"
-	require.Nil(t, alternativeReviewCandidate([]models.Episode{prior}, &next))
+	require.Nil(t, alternativeReviewCandidate([]models.Episode{prior}, &next, next.Link))
 	next.Link = ""
 	next.ShowNotes = "只是一段很短的节目简介"
-	require.Nil(t, alternativeReviewCandidate([]models.Episode{prior}, &next))
+	require.Nil(t, alternativeReviewCandidate([]models.Episode{prior}, &next, next.Link))
 	next.ShowNotes = strings.Repeat("内容不同", 24)
-	require.Nil(t, alternativeReviewCandidate([]models.Episode{prior}, &next))
+	require.Nil(t, alternativeReviewCandidate([]models.Episode{prior}, &next, next.Link))
 }
