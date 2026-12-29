@@ -20,7 +20,8 @@ func NewNoteHandler() *NoteHandler {
 // UpdateNoteRequest 更新备注请求
 type UpdateNoteRequest struct {
 	OriginalNotes *string `json:"original_notes" binding:"omitempty,max=2000"`
-	Notes         string  `json:"notes" binding:"max=2000"`
+	// A missing or null value must not clear a note. Only an explicit "" clears it.
+	Notes *string `json:"notes" binding:"required,max=2000"`
 }
 
 // UpdatePodcastNotes 更新播客备注
@@ -30,7 +31,7 @@ type UpdateNoteRequest struct {
 // @Accept json
 // @Produce json
 // @Param id path int true "播客 ID"
-// @Param request body UpdateNoteRequest true "备注内容"
+// @Param request body UpdateNoteRequest true "必须提交备注字符串，明确传空字符串可清空"
 // @Success 200 {object} map[string]interface{}
 // @Failure 400 {object} map[string]interface{}
 // @Failure 404 {object} map[string]interface{}
@@ -63,7 +64,7 @@ func (h *NoteHandler) UpdatePodcastNotes(c *gin.Context) {
 		return
 	}
 	update := db.WithContext(c.Request.Context()).Model(&podcast).
-		Where("COALESCE(notes, '') = ?", *req.OriginalNotes).Update("notes", req.Notes)
+		Where("COALESCE(notes, '') = ?", *req.OriginalNotes).Update("notes", *req.Notes)
 	if update.Error != nil {
 		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "保存节目备注失败，请重试。")
 		return
@@ -122,7 +123,7 @@ func (h *NoteHandler) GetPodcastNotes(c *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param id path int true "单集 ID"
-// @Param request body UpdateNoteRequest true "备注内容"
+// @Param request body UpdateNoteRequest true "必须提交备注字符串，明确传空字符串可清空"
 // @Success 200 {object} map[string]interface{}
 // @Failure 400 {object} map[string]interface{}
 // @Failure 404 {object} map[string]interface{}
@@ -149,7 +150,7 @@ func (h *NoteHandler) UpdateEpisodeNotes(c *gin.Context) {
 	}
 
 	// 更新备注
-	if err := db.Model(&episode).Update("notes", req.Notes).Error; err != nil {
+	if err := db.Model(&episode).Update("notes", *req.Notes).Error; err != nil {
 		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "更新备注失败: "+err.Error())
 		return
 	}
