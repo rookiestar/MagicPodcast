@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/testdb"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,7 @@ func newTestDB(t *testing.T) *gorm.DB {
 		&models.EpisodeExternalRef{},
 		&models.EpisodeCollectionAdoption{},
 	))
+	testdb.AddEpisodeChanges(t, db)
 	return db
 }
 

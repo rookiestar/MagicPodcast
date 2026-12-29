@@ -83,9 +83,14 @@ func setDiscoveryEpisodeSystemTime(
 	createdAt time.Time,
 ) {
 	t.Helper()
-	require.NoError(t, db.Model(&episode).UpdateColumns(map[string]interface{}{
-		"fetched_at": fetchedAt,
-		"created_at": createdAt,
+	stamp := createdAt
+	if fetchedAt != nil {
+		stamp = *fetchedAt
+	}
+	require.NoError(t, db.Table("episodes").Where("id=?", episode.ID).UpdateColumns(map[string]interface{}{
+		"fetched_at":          fetchedAt,
+		"discovery_recent_ms": stamp.Round(time.Millisecond).UnixMilli(),
+		"created_at":          createdAt,
 	}).Error)
 }
 
@@ -124,9 +129,9 @@ func TestDiscoveryService_ListRecentCandidates_UsesSystemSyncRecency(t *testing.
 	assert.Equal(t, firstTie.ID, candidates[2].EpisodeID)
 	assert.Equal(t, legacy.ID, candidates[3].EpisodeID)
 	assert.Equal(t, latestSync, candidates[0].CandidateTime)
-	assert.Equal(t, "fetched_at", candidates[0].TimeBasis)
+	assert.Equal(t, "legacy", candidates[0].TimeBasis)
 	assert.Equal(t, legacyCreated, candidates[3].CandidateTime)
-	assert.Equal(t, "created_at", candidates[3].TimeBasis)
+	assert.Equal(t, "legacy", candidates[3].TimeBasis)
 	assert.NotContains(t, []uint{
 		candidates[0].EpisodeID,
 		candidates[1].EpisodeID,

@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"magicpodcast/internal/testdb"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ func newPatrolDB(t *testing.T) *gorm.DB {
 		&models.Podcast{}, &models.Episode{}, &models.ReportEpisodeInclusion{},
 		&models.SyncConfig{}, &models.WorkflowPatrolFinding{},
 	))
+	testdb.AddEpisodeChanges(t, db)
 	return db
 }
 

@@ -2,6 +2,7 @@
 package testdb
 
 import (
+	"magicpodcast/internal/models"
 	"testing"
 
 	"gorm.io/driver/sqlite"
@@ -27,4 +28,18 @@ func Open(t testing.TB, options ...gorm.Option) *gorm.DB {
 		}
 	})
 	return db
+}
+
+// AddEpisodeChanges completes AutoMigrate-only fixtures. Production uses
+// migrations 40 and 56, including the discovery index and legacy clock.
+func AddEpisodeChanges(t testing.TB, db *gorm.DB) {
+	t.Helper()
+	if err := db.AutoMigrate(&models.EpisodeChange{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, definition := range []string{"discovery_recent_ms INTEGER", "discovery_basis TEXT NOT NULL DEFAULT 'legacy'", "source_observed_ns INTEGER NOT NULL DEFAULT 0"} {
+		if err := db.Exec("ALTER TABLE episodes ADD COLUMN " + definition).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 }

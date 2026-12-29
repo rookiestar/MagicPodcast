@@ -46,3 +46,33 @@ func applyDiscoveryRecentIntegerIndex(db *gorm.DB) error {
 	}
 	return nil
 }
+
+// v40 already materialized the exact legacy order, including unknown times.
+// Keep those values in place. Old binaries refuse v56 at startup.
+func applyEpisodeChanges(db *gorm.DB) error {
+	for _, statement := range []string{
+		"ALTER TABLE episodes ADD COLUMN discovery_basis TEXT NOT NULL DEFAULT 'legacy'",
+		"ALTER TABLE episodes ADD COLUMN source_observed_ns INTEGER NOT NULL DEFAULT 0",
+		"DROP TRIGGER " + discoveryRecentUpdateTrigger,
+	} {
+		if err := db.Exec(statement).Error; err != nil {
+			return err
+		}
+	}
+	// GORM emits indexes in map order. A verified preflight and apply must
+	// report the same ordered DDL for an identical input.
+	if err := db.Exec(`CREATE TABLE episode_changes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, episode_id INTEGER NOT NULL, podcast_id INTEGER NOT NULL,
+        batch TEXT NOT NULL, source TEXT NOT NULL, changed_ms INTEGER NOT NULL,
+        fields TEXT NOT NULL, triggers TEXT NOT NULL, reason TEXT NOT NULL, rule_version INTEGER NOT NULL,
+        before_ms INTEGER, after_ms INTEGER
+    )`).Error; err != nil {
+		return err
+	}
+	for _, column := range []string{"episode_id", "batch", "changed_ms"} {
+		if err := db.Exec("CREATE INDEX idx_episode_changes_" + column + " ON episode_changes(" + column + ")").Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}

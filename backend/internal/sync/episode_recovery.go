@@ -89,6 +89,8 @@ func (s *Service) recoverBoundWindow(ctx context.Context, id uint, from, until t
 			}
 		}()
 		config := EpisodeSyncConfig{preservePrimaryCursor: true, UsePublicEpisodeList: true}
+		config.startObservation(s.db.NowFunc(), &fetched.Access)
+		config.observation.Source = "recovery"
 		for _, item := range candidates {
 			episode := s.convertGofeedItemToEpisode(&podcast, item)
 			if binding == "" && existingRecoveryEpisode(item, episode, existing) {

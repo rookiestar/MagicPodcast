@@ -9,7 +9,7 @@ export interface DiscoveryCandidate {
   duration: number;
   candidate_time: string;
   recent_after?: string;
-  time_basis: "fetched_at" | "created_at";
+  time_basis: "fetched_at" | "created_at" | "imported" | "content_changed" | "legacy";
   source: "最近更新";
   excerpt?: string;
   metadata_only?: boolean;

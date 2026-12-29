@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"magicpodcast/internal/testdb"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -49,6 +50,7 @@ func TestExecuteStopsSameDomainUserAgentACLRequestsAndKeepsVerifiedAlternative(t
 
 	db := setupTestDB(t)
 	require.NoError(t, db.AutoMigrate(&models.Episode{}, &models.Report{}, &models.JobFeedAttempt{}, &models.PodcastAlternativeFeed{}))
+	testdb.AddEpisodeChanges(t, db)
 	coordinator := feed.NewCoordinator(feed.CoordinatorConfig{
 		DomainPolicies: map[string]feed.DomainPolicy{
 			feed.TargetDomain(primary.URL): {MaxConcurrency: 1},

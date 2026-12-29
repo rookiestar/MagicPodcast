@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion = 55
+const CurrentSchemaVersion = 56
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -725,6 +725,20 @@ func migrationRegistry() []Migration {
 				return addColumnIfMissing(db, &models.FeedGap{}, "selection", "TEXT")
 			},
 			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{{Operation: SchemaChangeAddColumn, Table: "feed_gaps", Object: "selection"}}},
+		},
+		{
+			Version: 56, Name: "episode-source-changes",
+			Description: "Separate source observations from discovery order and record field changes (#915).",
+			Apply:       applyEpisodeChanges,
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeAddColumn, Table: "episodes", Object: "discovery_basis"},
+				{Operation: SchemaChangeAddColumn, Table: "episodes", Object: "source_observed_ns"},
+				{Operation: SchemaChangeDropTrigger, Table: "episodes", Object: discoveryRecentUpdateTrigger},
+				{Operation: SchemaChangeCreateTable, Table: "episode_changes"},
+				{Operation: SchemaChangeCreateIndex, Table: "episode_changes", Object: "idx_episode_changes_episode_id"},
+				{Operation: SchemaChangeCreateIndex, Table: "episode_changes", Object: "idx_episode_changes_batch"},
+				{Operation: SchemaChangeCreateIndex, Table: "episode_changes", Object: "idx_episode_changes_changed_ms"},
+			}},
 		},
 	}
 }

@@ -271,40 +271,6 @@ func feedURLToID(feedURL string) string {
 	return fmt.Sprintf("opml_%d", hash)
 }
 
-// saveEpisode 保存单集
-func (s *Service) saveEpisode(podcast *models.Podcast, item *gofeed.Item) error {
-	// 检查是否已存在（通过GUID）
-	if item.GUID != "" {
-		var count int64
-		s.db.Model(&models.Episode{}).Where("guid = ?", item.GUID).Count(&count)
-		if count > 0 {
-			return nil // 已存在，跳过
-		}
-	}
-
-	episode := &models.Episode{
-		PodcastID: podcast.ID,
-		Title:     item.Title,
-		EpisodeNo: episodeNoFromItem(item),
-		ShowNotes: item.Description,
-		GUID:      item.GUID,
-	}
-
-	// 获取音频URL（从enclosures数组）
-	if len(item.Enclosures) > 0 {
-		episode.MediumURL = item.Enclosures[0].URL
-	}
-
-	if item.PublishedParsed != nil {
-		episode.PublishedDate = *item.PublishedParsed
-	}
-
-	now := time.Now()
-	episode.FetchedAt = &now
-
-	return s.db.Create(episode).Error
-}
-
 // createEnhancedPodcastFromOPML 从 PodcastIndex 和 OPML 创建播客
 // 策略：只保留 OPML 的核心字段（title, description, feed_url）
 //
