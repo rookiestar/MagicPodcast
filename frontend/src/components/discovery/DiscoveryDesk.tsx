@@ -388,7 +388,8 @@ export default function DiscoveryDesk({
     let known = saved.length > 0;
     let refill = false;
     for (const state of saved) {
-      const row = appliedCandidates.find((candidate) => candidate.episode_id === state.episode_id);
+      const row = previous?.[state.episode_id] ??
+        appliedCandidates.find((candidate) => candidate.episode_id === state.episode_id);
       if (!row) {
         known = false;
         break;

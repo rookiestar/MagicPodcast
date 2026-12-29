@@ -34,7 +34,7 @@ describe("recent updates from another tab", () => {
   it("publishes a local save to other readers without echoing to its sender", () => {
     const local = vi.fn();
     const other = vi.fn();
-    const sender = { current: undefined };
+    const sender: { current: BroadcastChannel | undefined } = { current: undefined };
     const leaveLocal = subscribeDiscoveryChanges(local, sender);
     const leaveOther = subscribeDiscoveryChanges(other);
     notifyDiscoveryChange(sender.current);
@@ -44,7 +44,12 @@ describe("recent updates from another tab", () => {
     notifyDiscoveryChange();
     vi.advanceTimersByTime(110);
     expect(local).toHaveBeenCalledTimes(1);
+    const closed = sender.current;
     leaveLocal();
+    Object.assign(closed!, { postMessage: () => { throw new DOMException("closed", "InvalidStateError"); } });
+    expect(() => notifyDiscoveryChange(closed)).not.toThrow();
+    vi.advanceTimersByTime(110);
+    expect(other).toHaveBeenCalledTimes(3);
     leaveOther();
     expect(sender.current).toBeUndefined();
   });

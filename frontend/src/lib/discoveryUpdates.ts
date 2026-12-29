@@ -16,13 +16,19 @@ function openChannel() {
 // sender also subscribes. Other tabs (and other views) still receive it.
 export function notifyDiscoveryChange(sender?: BroadcastChannel) {
   if (sender) {
-    sender.postMessage("changed");
-    return;
+    try {
+      sender.postMessage("changed");
+      return;
+    } catch {
+      // The view may have unmounted while the save was in flight.
+    }
   }
   const channel = openChannel();
   if (!channel) return;
   try {
     channel.postMessage("changed");
+  } catch {
+    // A failed broadcast must not turn a committed save into a failed save.
   } finally {
     channel.close();
   }

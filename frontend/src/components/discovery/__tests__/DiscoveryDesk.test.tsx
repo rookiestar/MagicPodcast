@@ -634,6 +634,39 @@ describe("DiscoveryDesk", () => {
     }
   });
 
+  it("uses the last confirmed state during an outstanding filtered refill", async () => {
+    window.history.replaceState({}, "", "/discovery?filter=uncollected&page=2");
+    const rows = makePagedCandidates(12);
+    const request = vi.fn(async (url: string) => {
+      if (url.includes("view=counts")) {
+        return Response.json({ counts: { all: 12, unread: 12, uncollected: 12 } });
+      }
+      if (url.includes("rows=")) return new Promise<Response>(() => {});
+      return Response.json({ success: true, data: rows.slice(4, 8) });
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      const cache = new Map();
+      const view = (state: "inbox" | null) => (
+        <SWRConfig value={{ provider: () => cache }}>
+          <DiscoveryDesk candidates={rows.slice(0, 4)} recentUntil={1711000100228}
+            changes={{ 104: { episode_id: 104, queue_state: state } }} />
+        </SWRConfig>
+      );
+      const desk = testingRender(view(null));
+      expect(await screen.findByText("分页单集 5")).toBeVisible();
+      expect(await screen.findByRole("button", { name: "未收集 12" })).toBeVisible();
+      request.mockClear();
+      for (const state of ["inbox", null, "inbox"] as const) {
+        desk.rerender(view(state));
+        expect(await screen.findByRole("button", { name: state ? "未收集 11" : "未收集 12" })).toBeVisible();
+      }
+      expect(request).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps newer saves when an earlier recalibration returns late", async () => {
     window.history.replaceState({}, "", "/discovery?page=2");
     const rows = makePagedCandidates(12);
