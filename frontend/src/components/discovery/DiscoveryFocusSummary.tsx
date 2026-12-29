@@ -22,11 +22,13 @@ const FOCUS_KEY = "/api/v1/consumption/queues/focus";
 const INBOX_KEY = "/api/v1/consumption/queues/inbox";
 
 interface DiscoveryFocusSummaryProps {
+  changeSender?: { current: BroadcastChannel | undefined };
   onQueueChange?: (item: ConsumptionItem) => void | Promise<void>;
 }
 
 export default function DiscoveryFocusSummary({
   onQueueChange,
+  changeSender,
 }: DiscoveryFocusSummaryProps) {
   const selectorId = useId();
   const titleId = useId();
@@ -152,6 +154,7 @@ export default function DiscoveryFocusSummary({
     try {
       const updated = await consumptionApi.setQueue(item.episode_id, "focus", {
         acknowledgeFocusLimit,
+        changeSender: changeSender?.current,
       });
       await refreshQueues(updated);
       closeSelector();

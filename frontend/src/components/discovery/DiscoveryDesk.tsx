@@ -8,6 +8,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -54,6 +55,8 @@ const RichText = dynamic(() => import("@/components/RichText"), {
 type RecentCounts = Record<RecentFilter, number> & { position?: number };
 
 async function readCounts(path: string): Promise<RecentCounts> {
+  // Let the page summary start first on the single database connection.
+  await Promise.resolve();
   const response = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(8000) });
   if (!response.ok) throw new Error("计数失败");
   const { counts, position } = await response.json();
@@ -78,6 +81,7 @@ interface DiscoveryDeskProps {
   reportContent?: ReactNode;
   focusContent?: ReactNode;
   noticeContent?: ReactNode;
+  previewFailed?: boolean;
   onDecision?: (
     episodeID: number,
     state: TriageDecisionState,
@@ -231,6 +235,7 @@ export default function DiscoveryDesk({
   reportContent,
   focusContent,
   noticeContent,
+  previewFailed = false,
   onDecision,
   onRead,
   onLoadCandidateDetails,
@@ -268,14 +273,12 @@ export default function DiscoveryDesk({
   const showNotesPaneRef = useRef<HTMLElement>(null);
   const touchStartX = useRef<number | null>(null);
   const [revision, refreshWindow] = useReducer((n: number) => n + 1, 0);
+  const [rowRevision, refreshRows] = useReducer((n: number) => n + 1, 0);
   const previousChanges = useRef(changes);
-  useEffect(() => {
-    if (recentUntil && previousChanges.current !== changes) refreshWindow();
-    previousChanges.current = changes;
-  }, [changes, recentUntil]);
   const { page: recentPage, pageSize: recentPageSize } = recentPagination;
   const fence = recentThroughID === undefined ? "" : `&through_id=${encodeURIComponent(recentThroughID)}`;
   const windowPath = `/api/v1/discovery/candidates?paged=1&until=${recentUntil}${fence}&v=${revision}`;
+  const rowsPath = rowRevision ? windowPath + "&rows=" + rowRevision : windowPath;
   const options = { revalidateOnFocus: false, shouldRetryOnError: false };
   const locate = selectedID ? `&focus_id=${selectedID}&filter=${activeFilter}` : "";
   const totals = useSWR(recentUntil ? windowPath + "&view=counts" + locate : null, readCounts, options);
@@ -306,12 +309,12 @@ export default function DiscoveryDesk({
   // A sync can remove rows already seen, leaving an extra page on this walk.
   const [resumePoint, setResumePoint] = useState<{ path: string; token: string; direction: "before" | "after" }>();
   const pagePath = (page: number, limit = recentPageSize) =>
-    `${windowPath}&view=summary&filter=${activeFilter}&offset=${page * recentPageSize}&limit=${limit}`;
+    `${rowsPath}&view=summary&filter=${activeFilter}&offset=${page * recentPageSize}&limit=${limit}`;
   const cursor = resumePoint?.path === pagePath(recentPage) ? resumePoint : undefined;
   const remotePage = count === undefined || cursor
     ? recentPage
     : Math.min(recentPage, Math.max(0, Math.ceil(count / recentPageSize) - 1));
-  const firstBatch = activeFilter === "all" && remotePage === 0 && revision === 0;
+  const firstBatch = activeFilter === "all" && remotePage === 0 && revision === 0 && rowRevision === 0;
   const setActiveFilter = (value: RecentFilter) => {
     if (candidatesIncomplete) onRequestFullCandidates?.();
     // A page-one preview is no longer authoritative after the user
@@ -343,6 +346,18 @@ export default function DiscoveryDesk({
     });
   }, [candidates, changes, path, pageRequest.data, recentPageSize]);
   const countsPending = candidatesIncomplete || Boolean(recentUntil && !totals.data);
+  const pageFailed = Boolean(path && pageRequest.error);
+  const countsFailed = Boolean(recentUntil && totals.error);
+  const failedReads = [
+    previewFailed && "预览",
+    pageFailed && "本页",
+    countsFailed && "总数",
+  ].filter(Boolean);
+  const retryReads = () => {
+    if (previewFailed) onRequestFullCandidates?.();
+    if (pageFailed && !pageRequest.isValidating) void pageRequest.mutate();
+    if (countsFailed && !totals.isValidating) void totals.mutate();
+  };
   // Keep the applied rows, page number and filter together. A URL change
   // starts a request, but only a usable response replaces the list.
   const [displayCandidates, setDisplayCandidates] = useState(currentCandidates ?? candidates);
@@ -358,6 +373,60 @@ export default function DiscoveryDesk({
   ));
   const shownFilter = changingPage ? appliedPage.filter : activeFilter;
   const shownCount = counts?.[shownFilter];
+  // Compare the acknowledged state with the last applied server rows,
+  // before the optimistic icon or a later request replaces them.
+  const { mutate: updateCounts } = totals;
+  // Commit the page clamp and row key together before SWR observes the
+  // new total. Otherwise removing a one-row tail reads its predecessor twice.
+  useLayoutEffect(() => {
+    const previous = previousChanges.current;
+    previousChanges.current = changes;
+    if (!recentUntil || previous === changes) return;
+
+    const saved = Object.values(changes ?? {}).filter((item) => previous?.[item.episode_id] !== item);
+    const delta = { all: 0, unread: 0, uncollected: 0 };
+    let known = saved.length > 0;
+    let refill = false;
+    for (const state of saved) {
+      const row = appliedCandidates.find((candidate) => candidate.episode_id === state.episode_id);
+      if (!row) {
+        known = false;
+        break;
+      }
+      const unread = Number(!state.read_at) - Number(!row.read_at);
+      const uncollected = Number(!state.queue_state && !state.dismissed_at)
+        - Number(!row.queue_state && !row.dismissed_at);
+      delta.unread += unread;
+      delta.uncollected += uncollected;
+      refill ||= (activeFilter === "unread" && unread !== 0) ||
+        (activeFilter === "uncollected" && uncollected !== 0);
+    }
+    // A cross-tab invalidation or an off-page action has no known before-state.
+    if (!known) {
+      setResumePoint(undefined);
+      refreshWindow();
+      return;
+    }
+    if (refill) {
+      setResumePoint(undefined);
+      if (count !== undefined && remotePage > 0 && count + delta[activeFilter] <= remotePage * recentPageSize) {
+        dispatchRecentPagination({ type: "set-page", page: remotePage - 1 });
+      }
+      refreshRows();
+    }
+    if (counts && !totals.error && !totals.isValidating) {
+      void updateCounts({
+        ...counts,
+        unread: counts.unread + delta.unread,
+        uncollected: counts.uncollected + delta.uncollected,
+        ...(refill && selectedID ? { position: 0 } : {}),
+      }, { revalidate: false });
+    } else {
+      void updateCounts();
+    }
+  }, [changes, recentUntil, appliedCandidates, counts, activeFilter, selectedID, totals.error,
+    totals.isValidating, updateCounts, count, remotePage, recentPageSize]);
+
   const visibleCandidatesRef = useRef<DiscoveryCandidate[]>([]);
   const selectedIDRef = useRef<number | null>(null);
   const recentPageSizeRef = useRef(DEFAULT_RECENT_PAGE_SIZE);
@@ -492,10 +561,12 @@ export default function DiscoveryDesk({
   // is final even when the old total still predicts another page.
   const forwardRows = cursor?.direction === "after" ? pageRequest.data : undefined;
   const walkedPages = appliedPage.page + 1;
+  const canProbeNext = countsPending && !candidatesIncomplete &&
+    (forwardRows ? forwardRows.length > recentPageSize : visibleCandidates.length >= recentPageSize);
   const recentPageCount = forwardRows && forwardRows.length <= recentPageSize
     ? walkedPages
     : Math.max(
-        recentUntil ? walkedPages + (cursor ? 1 : 0) : 1,
+        recentUntil ? walkedPages + (cursor || canProbeNext ? 1 : 0) : 1,
         Math.ceil((shownCount ?? visibleCandidates.length) / recentPageSize),
       );
   const safeRecentPage = recentUntil ? appliedPage.page : Math.min(
@@ -829,7 +900,7 @@ export default function DiscoveryDesk({
       const bound = anchor ? `&${anchor.direction}=${encodeURIComponent(anchor.token)}` : "";
       try {
         const [next] = await fetchDiscoveryCandidatesWithRetry(fetch, [], undefined, undefined,
-          `${windowPath}&view=summary&filter=${shownFilter}&offset=${target}&limit=1${bound}`);
+          `${rowsPath}&view=summary&filter=${shownFilter}&offset=${target}&limit=1${bound}`);
         if (selectedIDRef.current !== selectedID) return;
         if (!next || !updateQuery({ episode: String(next.episode_id), page: page ? String(page + 1) : null })) return;
         // Keep the same anchor for the page and preview. A fresh absolute
@@ -960,7 +1031,12 @@ export default function DiscoveryDesk({
             </div>
             <span>按工作流同步时间 · 最近 14 天</span>
           </header>
-          {noticeContent}
+          {failedReads.length && recentUntil ? (
+            <div className="discovery-refresh-notice is-stale" role="alert">
+              <span>{failedReads.join("、")}读取失败，保留已加载内容。</span>
+              <button type="button" onClick={retryReads}>重试</button>
+            </div>
+          ) : noticeContent}
 
           {adjacentError && <p role="alert">{adjacentError}</p>}
           {decisionError && !selected && (
@@ -973,17 +1049,13 @@ export default function DiscoveryDesk({
             className="discovery-candidate-viewport"
             data-testid="discovery-candidate-viewport"
           >
-            {path && pageRequest.error ? (
-              <p role="alert">
-                本页读取失败。<button type="button" onClick={() => void pageRequest.mutate()}>重试</button>
-              </p>
-            ) : changingPage ? (
+            {changingPage && !pageFailed ? (
               <p role="status">正在读取本页…</p>
             ) : null}
             {candidatesIncomplete && (requestedRecentPage > safeRecentPage ||
               (activeFilter !== "all" && visibleCandidates.length === 0)) ? (
               <p className="discovery-inline-empty" role="status">正在加载完整的最近更新…</p>
-            ) : changingPage && !visibleCandidates.length ? null : countsPending && !visibleCandidates.length ? (
+            ) : (changingPage || previewFailed) && !visibleCandidates.length ? null : countsPending && !visibleCandidates.length && !countsFailed ? (
               <p role="status">正在核对最近更新…</p>
             ) : (counts?.all ?? displayCandidates.length) === 0 ? (
               <div className="discovery-inline-empty" aria-live="polite">
@@ -1170,8 +1242,7 @@ export default function DiscoveryDesk({
           </div>
 
           <footer className="discovery-list-footer">
-            {recentUntil && totals.error ? <button type="button" onClick={() => void totals.mutate()}>总数读取失败，重试</button> :
-            <span>{countsPending ? "正在读取总数…" : `共 ${String(shownCount ?? visibleCandidates.length).padStart(2, "0")} 集`}</span>}
+            <span>{countsPending ? (countsFailed ? "总数未知" : "正在读取总数…") : `共 ${String(shownCount ?? visibleCandidates.length).padStart(2, "0")} 集`}</span>
             <div
               className="discovery-list-pagination"
               role="group"
@@ -1202,7 +1273,7 @@ export default function DiscoveryDesk({
                 className="editorial-quiet-action editorial-quiet-action--icon"
                 aria-label="下一页"
                 title="下一页"
-                disabled={changingPage || (countsPending ? !candidatesIncomplete || requestedRecentPage > safeRecentPage : safeRecentPage >= recentPageCount - 1)}
+                disabled={changingPage || (countsPending ? (!candidatesIncomplete && !canProbeNext) || requestedRecentPage > safeRecentPage : safeRecentPage >= recentPageCount - 1)}
                 onClick={() => setRecentPage(safeRecentPage + 1)}
               >
                 <IconChevronRight aria-hidden="true" />

@@ -12,7 +12,13 @@ function openChannel() {
   }
 }
 
-export function notifyDiscoveryChange() {
+// BroadcastChannel excludes the sending channel, including when the
+// sender also subscribes. Other tabs (and other views) still receive it.
+export function notifyDiscoveryChange(sender?: BroadcastChannel) {
+  if (sender) {
+    sender.postMessage("changed");
+    return;
+  }
   const channel = openChannel();
   if (!channel) return;
   try {
@@ -22,8 +28,12 @@ export function notifyDiscoveryChange() {
   }
 }
 
-export function subscribeDiscoveryChanges(refresh: () => void) {
+export function subscribeDiscoveryChanges(
+  refresh: () => void,
+  sender?: { current: BroadcastChannel | undefined },
+) {
   const channel = openChannel();
+  if (sender) sender.current = channel;
   let timer: number | undefined;
   let dirty = false;
   const flush = () => {
@@ -44,6 +54,7 @@ export function subscribeDiscoveryChanges(refresh: () => void) {
   window.addEventListener("pageshow", resume);
   return () => {
     window.clearTimeout(timer);
+    if (sender) sender.current = undefined;
     channel?.close();
     document.removeEventListener("visibilitychange", channel ? flush : schedule);
     window.removeEventListener("pageshow", resume);

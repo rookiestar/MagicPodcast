@@ -566,6 +566,153 @@ describe("DiscoveryDesk", () => {
     }
   });
 
+  it("keeps page four and adjusts known saved states without reloading its rows", async () => {
+    window.history.replaceState({}, "", "/discovery?page=4");
+    const rows = makePagedCandidates(20);
+    const request = vi.fn(async (url: string) => Response.json(url.includes("view=counts")
+      ? { success: true, counts: { all: 20, unread: 20, uncollected: 20 } }
+      : { success: true, data: rows.slice(12, 16) }));
+    vi.stubGlobal("fetch", request);
+    try {
+      const props = { candidates: rows.slice(0, 4), recentUntil: 1711000100223, recentThroughID: "201" };
+      const cache = new Map();
+      const view = (state: "inbox" | null, read_at?: string) => (
+        <SWRConfig value={{ provider: () => cache }}>
+          <DiscoveryDesk {...props} changes={{ 112: { episode_id: 112, queue_state: state, read_at } }} />
+        </SWRConfig>
+      );
+      const desk = testingRender(view(null));
+      expect(await screen.findByText("4 / 5")).toBeVisible();
+      expect(await screen.findByText("分页单集 13")).toBeVisible();
+      request.mockClear();
+      desk.rerender(view("inbox"));
+      expect(await screen.findByRole("button", { name: "未收集 19" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "从 Inbox 移除" })).toBeVisible();
+      desk.rerender(view(null));
+      expect(await screen.findByRole("button", { name: "未收集 20" })).toBeVisible();
+      desk.rerender(view(null, "2026-07-29T08:00:00Z"));
+      expect(await screen.findByRole("button", { name: "未读 19" })).toBeVisible();
+      expect(screen.getByText("4 / 5")).toBeVisible();
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([5, 10])("refills the uncollected page in one read after saving among %i rows", async (size) => {
+    window.history.replaceState({}, "", "/discovery?filter=uncollected&page=2");
+    let rows = makePagedCandidates(size);
+    const request = vi.fn(async (url: string) => {
+      const params = new URL(url, "http://local").searchParams;
+      const offset = Number(params.get("offset"));
+      return Response.json(params.get("view") === "counts"
+        ? { success: true, counts: { all: size, unread: size, uncollected: size } }
+        : { success: true, data: rows.slice(offset, offset + 4) });
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      const cache = new Map();
+      const view = (saved: boolean) => (
+        <SWRConfig value={{ provider: () => cache }}>
+          <DiscoveryDesk candidates={rows.slice(0, 4)} recentUntil={1711000100223}
+            recentThroughID="201" changes={saved ? { 104: { episode_id: 104, queue_state: "inbox" } } : {}} />
+        </SWRConfig>
+      );
+      const desk = testingRender(view(false));
+      expect(await screen.findByText("分页单集 5")).toBeVisible();
+      expect(await screen.findByRole("button", { name: "未收集 " + size })).toBeVisible();
+      request.mockClear();
+      rows = rows.filter(item => item.episode_id !== 104);
+      desk.rerender(view(true));
+      expect(await screen.findByText(size === 5 ? "1 / 1" : "2 / 3")).toBeVisible();
+      await waitFor(() => expect(screen.queryByText("分页单集 5")).toBeNull());
+      expect(screen.getByText(size === 5 ? "分页单集 1" : "分页单集 9")).toBeVisible();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0][0]).toContain("view=summary&filter=uncollected&offset=" + (size === 5 ? 0 : 4));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps newer saves when an earlier recalibration returns late", async () => {
+    window.history.replaceState({}, "", "/discovery?page=2");
+    const rows = makePagedCandidates(12);
+    let release!: (value: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { release = resolve; });
+    const request = vi.fn(async (url: string) => {
+      if (url.includes("view=counts")) {
+        if (!url.includes("v=0")) {
+          return Response.json({ counts: { all: 12, unread: 11, uncollected: 11 } });
+        }
+        return delayed;
+      }
+      return Response.json({ success: true, data: rows.slice(4, 8) });
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      const cache = new Map();
+      const view = (saved: boolean) => (
+        <SWRConfig value={{ provider: () => cache }}>
+          <DiscoveryDesk candidates={rows.slice(0,4)} recentUntil={1711000100223}
+            changes={saved ? { 104: { episode_id: 104, queue_state: "inbox" } } : {}} />
+        </SWRConfig>
+      );
+      const desk = testingRender(view(false));
+      expect(await screen.findByText("分页单集 5")).toBeVisible();
+      request.mockClear();
+      // Another tab invalidates the old count while the first read is pending.
+      desk.rerender(view(false));
+      expect(await screen.findByRole("button", { name: "未读 11" })).toBeVisible();
+      expect(request).toHaveBeenCalledTimes(2);
+      desk.rerender(view(true));
+      expect(await screen.findByRole("button", { name: "未收集 10" })).toBeVisible();
+      await act(async () => {
+        release(Response.json({ counts: { all: 12, unread: 12, uncollected: 12 } }));
+        await delayed;
+      });
+      expect(screen.getByRole("button", { name: "未读 11" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "未收集 10" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "从 Inbox 移除" })).toBeVisible();
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["counts", "summary", "both"])("retries only failed reads together (%s)", async (failure) => {
+    window.history.replaceState({}, "", "/discovery?page=2");
+    const rows = makePagedCandidates(12);
+    let failing = true;
+    const request = vi.fn(async (url: string) => {
+      const view = new URL(url, "http://local").searchParams.get("view");
+      if (failing && (failure === "both" || failure === view)) return new Response(null, { status: 500 });
+      return Response.json(view === "counts"
+        ? { success: true, counts: { all: 12, unread: 12, uncollected: 12 } }
+        : { success: true, data: rows.slice(4, 8) });
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      render(<DiscoveryDesk candidates={rows.slice(0,4)} recentUntil={1711000100223} recentThroughID="201" />);
+      expect(await screen.findByRole("alert")).toBeVisible();
+      expect(screen.getAllByRole("button", { name: "重试" })).toHaveLength(1);
+      if (failure === "counts") {
+        expect(await screen.findByText("分页单集 5")).toBeVisible();
+        expect(screen.getByRole("button", { name: "下一页" })).toBeEnabled();
+      } else {
+        expect(screen.getByText("分页单集 1")).toBeVisible();
+      }
+      failing = false;
+      request.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "重试" }));
+      expect(await screen.findByText("2 / 3")).toBeVisible();
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(request.mock.calls.map(([url]) => new URL(url,"http://local").searchParams.get("view")).sort())
+        .toEqual(failure === "both" ? ["counts", "summary"] : [failure]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("waits for a slow count instead of walking backward through every empty page", async () => {
     window.history.replaceState({}, "", "/discovery?page=251");
     const rows = makePagedCandidates(4);
