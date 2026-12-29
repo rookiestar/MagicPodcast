@@ -159,11 +159,11 @@ const SentenceDelimiters = "。！？\n；"
 
 var stanceRhetoricalMarkers = []string{"难道", "岂", "怎么能", "怎能", "怎么可以", "岂能"}
 
-var stanceQuestionReportMarkers = []string{"难道", "岂", "反问", "质问", "疑问", "能否", "是否", "吗", "呢", "怎么", "为什么"}
+var stanceQuestionReportMarkers = []string{"？", "?", "难道", "岂", "反问", "质问", "疑问", "能否", "是否", "吗", "呢", "怎么", "为什么"}
 
-var stanceConditionalMarkers = []string{"如果", "假如", "要是", "只要", "只有", "除非", "一旦", "万一", "倘若", "若"}
+var stanceConditionalMarkers = []string{"假定", "假设", "如果", "假如", "要是", "只要", "只有", "除非", "一旦", "万一", "倘若", "若"}
 
-var stanceConditionalKeep = []string{"如果", "假如", "要是", "只要", "只有", "除非", "一旦", "万一", "倘若", "才", "若"}
+var stanceConditionalKeep = []string{"假定", "假设", "如果", "假如", "要是", "只要", "只有", "除非", "一旦", "万一", "倘若", "才", "若"}
 
 var opinionReports = []string{"认为", "觉得"}
 var assertionReports = append(opinionReports, "表示", "说", "主张")
@@ -301,7 +301,9 @@ func quoteReportsOthers(utterance []rune, quoteStart int, quote []rune) bool {
 	if quoteStart > 0 {
 		switch utterance[quoteStart-1] {
 		case '”', '』', '」', '\'':
-			return true
+			// A closing quote immediately after a sentence boundary can start
+			// a new, independently voiced assertion.
+			return quoteStart < 2 || !strings.ContainsRune(SentenceDelimiters, utterance[quoteStart-2])
 		}
 	}
 	prefix := string(quote)
@@ -410,10 +412,20 @@ func utteranceQuestionAt(utterance []rune, quoteStart, quoteEnd int) bool {
 	if containsAny(sentence, stanceRhetoricalMarkers) {
 		return true
 	}
-	for _, trail := range []string{"吗", "呢"} {
-		if strings.HasSuffix(sentence, trail+"？") || strings.HasSuffix(sentence, trail+"?") {
+	if strings.HasSuffix(sentence, "？") || strings.HasSuffix(sentence, "?") {
+		if strings.HasSuffix(strings.TrimRight(sentence, "?？"), "吗") || strings.HasSuffix(strings.TrimRight(sentence, "?？"), "呢") {
 			return true
 		}
+		// A follow-up question after a comma need not turn the earlier assertion into a question.
+		stop := clauseEnd(utterance, quoteStart)
+		if stop >= len(utterance) || !strings.ContainsRune("?？", utterance[stop]) {
+			return false
+		}
+		end := sentenceEnd(utterance, last)
+		if end < len(utterance) && strings.HasPrefix(strings.TrimSpace(string(utterance[end:sentenceEnd(utterance, end)])), "因为") && strings.HasPrefix(sentence, "为什么我") {
+			return false
+		}
+		return containsAny(sentence, stanceStanceVerbs)
 	}
 	return false
 }
@@ -965,6 +977,43 @@ func orderedAdvice(speech, quote, claim string) bool {
 	return false
 }
 
+// Possession ("我的同事") and indirect objects ("他告诉我") do not
+// establish a first-person subject. Modifiers on the speaker's own
+// predicate, on the other hand, need not be repeated verbatim.
+var otherOwner = regexp.MustCompile(`^(?:的|们的|同事|同伴|朋友|同学|家人|老师|老板|团队|同僚|同仁|父亲|母亲|爸|妈|哥|姐|弟|妹|妻子|丈夫|爱人|孩子|儿子|女儿|邻居|同桌|组长|搭档|助理|们组|们班|们公司)`)
+
+func firstPersonOwner(subject string) bool {
+	if strings.HasPrefix(subject, "本人") {
+		return !strings.HasPrefix(subject, "本人的")
+	}
+	pos := strings.LastIndex(subject, "我")
+	return pos >= 0 && !otherOwner.MatchString(subject[pos+len("我"):])
+}
+
+var introducesOwnWords = regexp.MustCompile(`(?:^|[，,])\s*(?:我(?:自己|本人|亲口|当时)?|本人)(?:说|说过|写道|表示|回答|强调|的原话是)[：:]?$`)
+
+// Direct speech can be attributed on either side of the cited span.
+// Inspect the enclosing sentence, including any text outside the quotation.
+func losesQuotationFrame(source []rune, start, at, end int) bool {
+	head := strings.TrimSpace(string(source[start:at]))
+	if sep := strings.LastIndexAny(head, "：:"); sep >= 0 && containsAny(head[:sep], []string{"引用", "摘录", "转述", "复述", "留言", "来信", "原话"}) && !introducesOwnWords.MatchString(head) {
+		return true
+	}
+	for _, bounds := range [][2]string{{"“", "”"}, {"「", "」"}, {"『", "』"}, {"‘", "’"}} {
+		open := strings.LastIndex(head, bounds[0])
+		if open <= strings.LastIndex(head, bounds[1]) {
+			continue
+		}
+		if _, tail, closed := strings.Cut(string(source[at:end]), bounds[1]); closed {
+			return !ownsQuotation.MatchString(strings.TrimSpace(tail)) && !introducesOwnWords.MatchString(strings.TrimSpace(head[:open]))
+		}
+	}
+	return false
+}
+
+var ownsQuotation = regexp.MustCompile(`^(?:是|就是)我(?:自己|本人|亲口)?(?:说的|写的|的原话)`)
+var rejectsWording = regexp.MustCompile(`^(?:这(?:种|个|样的|句)|那(?:种|个|句))?(?:说法|表述|判断|解读|结论|话)(?:是|并)?(?:不准确|不对|不属实|不成立|有误|错误)`)
+
 // Compare the subject at the shared predicate. When the speaker names
 // someone else's position and then switches to their own response, the
 // first position must keep its owner. An interviewer asking about a
@@ -982,18 +1031,27 @@ func dropsStanceSubject(source []rune, answer string, anchor []rune, at int) boo
 		if strings.Contains(string(maskNonReportingPhrases([]rune(subject))), "问") && !containsAny(answer, stanceQuestionReportMarkers) {
 			return true
 		}
-		if subject == "" || strings.Contains(subject, "我") || strings.Contains(answer, subject) {
+		// 主语属于当前谓词；“我同事”“我的同伴”中的“我”不是作决定的人。
+		if subject == "" || strings.Contains(answer, subject) {
 			return false
 		}
-		if stop < len(source) && !strings.ContainsRune(SentenceDelimiters, source[stop]) {
-			response := strings.TrimSpace(string(source[stop+1 : clauseEnd(source, stop+1)]))
-			return strings.HasPrefix(response, "我")
-		}
+		return !firstPersonOwner(subject)
 	}
 	return false
 }
 
 func dropsCondition(sentence []rune, answer string, at int) bool {
+	// An introduction may precede the premise. Check it where it actually starts,
+	// not just at the beginning of the entire sentence.
+	for start := 0; start <= at; start = clauseEnd(sentence, start) + 1 {
+		if dropsLeadingCondition(sentence[start:], answer, at-start) {
+			return true
+		}
+	}
+	return false
+}
+
+func dropsLeadingCondition(sentence []rune, answer string, at int) bool {
 	first := clauseEnd(sentence, 0)
 	premise := strings.TrimSpace(string(sentence[:first]))
 	for _, marker := range stanceConditionalMarkers {
@@ -1004,10 +1062,9 @@ func dropsCondition(sentence []rune, answer string, at int) bool {
 		if at <= first {
 			// Without a comma the shared words may start at 才 or 就.
 			split := strings.IndexAny(rest, "才就")
-			if split <= 0 || at < utf8.RuneCountInString(marker+rest[:split]) {
-				return false
+			if split > 0 && at >= utf8.RuneCountInString(marker+rest[:split]) {
+				rest = rest[:split]
 			}
-			rest = rest[:split]
 		}
 		return !strings.Contains(answer, rest) || !containsAny(answer, stanceConditionalKeep)
 	}
@@ -1024,10 +1081,16 @@ func losesContext(source, claim, anchor []rune, at int) bool {
 	start := sentenceStart(source, at)
 	end := sentenceEnd(source, at+len(anchor)-1)
 	said, answer := string(source[start:end]), string(claim)
-	if strings.TrimRight(answer, "。！？!?") == strings.TrimRight(said, "。！？!?") {
+	if strings.TrimRight(answer, "。！!") == strings.TrimRight(said, "。！!") {
 		return false
 	}
 	if utteranceQuestionAt(source, at, at+len(anchor)) && !containsAny(answer, stanceQuestionReportMarkers) {
+		return true
+	}
+	if losesQuotationFrame(source, start, at, end) {
+		return true
+	}
+	if containsAny(string(anchor), stanceStanceVerbs) && rejectsWording.MatchString(strings.TrimSpace(string(source[at+len(anchor):end]))) {
 		return true
 	}
 	// Keep the actual prerequisite, not just a modal like 才. A claim may
