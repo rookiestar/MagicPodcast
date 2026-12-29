@@ -1034,7 +1034,7 @@ func dropsStanceSubject(source []rune, answer string, anchor []rune, at int) boo
 		// 主语属于当前谓词；“我同事”“我的同伴”中的“我”不是作决定的人。
 		// Without a comma the subject may include the entire premise.
 		// Only drop the connective when the owner and 才 remain together.
-		if rest, ok := strings.CutPrefix(subject, "只有"); ok && strings.HasSuffix(rest, "才") {
+		if rest, ok := strings.CutPrefix(subject, "只有"); ok && strings.HasSuffix(rest, "才") && strings.Contains(answer, rest+verb) {
 			subject = rest
 		}
 		if subject == "" || strings.Contains(answer, subject) {
@@ -1056,10 +1056,37 @@ func dropsCondition(sentence []rune, answer string, at int) bool {
 	return false
 }
 
+// Look for the result connective, skipping words in the premise like
+// 人才 and 就业. A subject and a negative predicate can surround 才.
+func resultBoundary(text string) int {
+	for i, r := range text {
+		switch r {
+		case '才':
+			if (strings.HasSuffix(text[:i], "人") && !strings.HasPrefix(text[i:], "才能")) || strings.HasPrefix(text[i:], "才华") {
+				continue
+			}
+			return i
+		case '就':
+			if !strings.HasPrefix(text[i:], "就业") {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func necessaryResult(tail string) bool {
+	result := strings.TrimLeft(tail, " ，,：:")
+	if stop := strings.IndexAny(result, stanceClauseDelimiters); stop >= 0 {
+		result = result[:stop]
+	}
+	i := resultBoundary(result)
+	return i >= 0 && strings.HasPrefix(result[i:], "才") &&
+		len(result[i:]) > len("才") && !containsAny(result[:i], stanceStanceVerbs)
+}
+
 // Bind the connective to the quoted premise. A prerequisite ("只有")
 // does not promise that meeting it will be enough ("只要").
-var necessaryResult = regexp.MustCompile(`^[ ，,：:]*(?:我|我们|他|她|他们|她们)?才(?:能|会|可|愿|肯|是|有|支持|赞成|同意|反对|接受|考虑|建议)`)
-
 func conditionPreserved(marker, premise, answer string) bool {
 	before, after, found := strings.Cut(answer, premise)
 	if !found || premise == "" {
@@ -1077,11 +1104,11 @@ func conditionPreserved(marker, premise, answer string) bool {
 	case marker == "除非" || connective == "除非":
 		return marker == connective
 	case marker == "只要":
-		return connective != "" && connective != "只有" && !necessaryResult.MatchString(after)
+		return connective != "" && connective != "只有" && !necessaryResult(after)
 	case marker == "只有":
-		return connective == "只有" || (connective != "只要" && necessaryResult.MatchString(after))
+		return connective == "只有" || (connective != "只要" && necessaryResult(after))
 	default:
-		return (connective != "" && connective != "只有") || necessaryResult.MatchString(after)
+		return (connective != "" && connective != "只有") || necessaryResult(after)
 	}
 }
 
@@ -1093,17 +1120,24 @@ func dropsLeadingCondition(sentence []rune, answer string, at int) bool {
 		if !ok {
 			continue
 		}
-		if at <= first {
-			// The shared words can include the premise and the result.
-			split := strings.IndexAny(rest, "才就")
-			if split > 0 && (at >= utf8.RuneCountInString(marker+rest[:split]) || strings.Contains(answer, rest)) {
+		if at <= first && !strings.Contains(answer, rest) {
+			// Only split before a separately matched result. An intact
+			// premise can itself contain 才 or 就, as in 人才 and 就业.
+			split := resultBoundary(rest)
+			if split > 0 && at >= utf8.RuneCountInString(marker+rest[:split]) {
 				rest = rest[:split]
 			}
+		}
+		// With no comma the answer may retain the entire phrase
+		// starting after 只有, including the original 才 clause.
+		if marker == "只有" && at <= first && necessaryResult(rest) && strings.Contains(answer, rest) {
+			before, _, _ := strings.Cut(answer, rest)
+			return strings.HasSuffix(before, "只要") || strings.HasSuffix(before, "除非")
 		}
 		return !conditionPreserved(marker, rest, answer)
 	}
 	// In "补齐人手，我才支持", do not turn 才 into a sufficient condition.
-	if first < len(sentence) && at >= first && necessaryResult.MatchString(string(sentence[first:])) {
+	if first < len(sentence) && at >= first && necessaryResult(string(sentence[first:])) {
 		before, _, found := strings.Cut(answer, premise)
 		return found && strings.HasSuffix(strings.TrimSpace(before), "只要")
 	}
