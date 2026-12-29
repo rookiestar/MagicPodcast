@@ -1,6 +1,7 @@
 "use client";
 
-import useSWR from "swr";
+import { flushSync } from "react-dom";
+import useSWR, { useSWRConfig } from "swr";
 import { fetchDiscoveryCandidatesWithRetry } from "@/lib/discoveryCandidates";
 import DiscoveryEpisodeCover from "./DiscoveryEpisodeCover";
 import EditorialTitle from "@/components/layout/EditorialTitle";
@@ -51,6 +52,8 @@ const RichText = dynamic(() => import("@/components/RichText"), {
     <p className="discovery-show-notes-loading">正在加载 Show Notes…</p>
   ),
 });
+
+type PreviewPage = { url: string; candidate: DiscoveryCandidate };
 
 type RecentCounts = Record<RecentFilter, number> & { position?: number };
 
@@ -284,7 +287,12 @@ export default function DiscoveryDesk({
   // The preview controls already know the adjacent row and its page.
   // Keep the same totals while stepping, so routing cannot start a rank
   // read before the read receipt is saved and then repeat it afterwards.
-  const [previewStep, setPreviewStep] = useState<{ target: string; source: string; index: number }>();
+  const [previewStep, setPreviewStep] = useState<{
+    target: string;
+    source: string;
+    index?: number;
+    page?: PreviewPage;
+  }>();
   const focusKey = recentUntil && selectedID ? windowPath + locate : null;
   const stepping = previewStep?.target === focusKey;
   const countsPath = stepping ? previewStep.source : locate;
@@ -296,7 +304,8 @@ export default function DiscoveryDesk({
   // is waiting for its state update to land.
   const restoringLocation = recentPagination.locationPage !== requestedRecentPage;
   const alignedFocus = useRef<string | null>(null);
-  const focusIndex = stepping ? previewStep.index : counts?.position ? counts.position - 1 : -1;
+  const focusIndex = stepping && previewStep.index !== undefined
+    ? previewStep.index : counts?.position ? counts.position - 1 : -1;
   // Reposition once per selection/window, without undoing later manual paging.
   useEffect(() => {
     if (!stepping && previewStep) setPreviewStep(undefined);
@@ -337,13 +346,18 @@ export default function DiscoveryDesk({
   };
   // Probe one extra row only in the forward direction. A reverse query
   // takes the closest rows before its anchor, so a larger limit would shift it.
-  const limit = cursor?.direction === "after" ? recentPageSize + 1 : recentPageSize;
-  const continuation = cursor ? `&${cursor.direction}=${encodeURIComponent(cursor.token)}` : "";
-  const path = recentUntil && (!firstBatch || cursor)
-    ? pagePath(remotePage, limit) + continuation
-    : null;
+  const summaryPath = (page: number, anchor: typeof resumePoint) => {
+    const limit = anchor?.direction === "after" ? recentPageSize + 1 : recentPageSize;
+    const bound = anchor ? `&${anchor.direction}=${encodeURIComponent(anchor.token)}` : "";
+    return pagePath(page, limit) + bound;
+  };
+  const path = recentUntil && (!firstBatch || cursor) ? summaryPath(remotePage, cursor) : null;
+  const { mutate: cachePage } = useSWRConfig();
   const pageRequest = useSWR(path, (url: string) =>
-    fetchDiscoveryCandidatesWithRetry(fetch, [], undefined, undefined, url), options);
+    fetchDiscoveryCandidatesWithRetry(fetch, [], undefined, undefined, url), {
+      ...options,
+      revalidateIfStale: !(stepping && previewStep.page?.url === path),
+    });
   const currentCandidates = useMemo(() => {
     if (!path) return candidates;
     if (!pageRequest.data) return null;
@@ -392,11 +406,14 @@ export default function DiscoveryDesk({
 
     const saved = Object.values(changes ?? {}).filter((item) => previous?.[item.episode_id] !== item);
     const delta = { all: 0, unread: 0, uncollected: 0 };
+    // A fast read save can arrive before the destination page is applied.
+    const adjacent = stepping ? previewStep.page?.candidate : undefined;
     let known = saved.length > 0;
     let refill = false;
     for (const state of saved) {
       const row = previous?.[state.episode_id] ??
-        appliedCandidates.find((candidate) => candidate.episode_id === state.episode_id);
+        appliedCandidates.find((candidate) => candidate.episode_id === state.episode_id) ??
+        (adjacent?.episode_id === state.episode_id ? adjacent : undefined);
       if (!row) {
         known = false;
         break;
@@ -432,7 +449,7 @@ export default function DiscoveryDesk({
     } else {
       void updateCounts();
     }
-  }, [changes, recentUntil, appliedCandidates, counts, activeFilter, selectedID, totals.error,
+  }, [changes, recentUntil, appliedCandidates, stepping, previewStep, counts, activeFilter, selectedID, totals.error,
     totals.isValidating, updateCounts, count, remotePage, recentPageSize]);
 
   const visibleCandidatesRef = useRef<DiscoveryCandidate[]>([]);
@@ -898,32 +915,44 @@ export default function DiscoveryDesk({
       : position < listSize - 1)
   );
   const [adjacentError, setAdjacentError] = useState("");
-  const retainPreviewPage = (id: number, index: number) => {
+  const retainPreviewPage = (id: number, index: number, page?: PreviewPage) => {
     if (!recentUntil) return;
-    const target = windowPath + focusQuery(id, activeFilter);
+    const query = focusQuery(id, activeFilter);
+    const target = windowPath + query;
     alignedFocus.current = target;
     // An anchored walk can end at row 9 on screen but rank 7 in the
     // window. Advance from the last known rank, never the page offset.
-    setPreviewStep({ target, source: countsPath, index: position + index - selectedIndex });
+    // If the previous episode has left the window, only the server
+    // knows the first surviving row's position.
+    setPreviewStep(focusIndex < 0
+      ? { target, source: query, page }
+      : { target, source: countsPath, index: position + index - selectedIndex, page });
   };
   const selectCandidateAt = async (index: number) => {
     setAdjacentError("");
     if (recentUntil && (index < 0 || index >= displayCandidates.length)) {
-      const target = recentPageStart + index;
       if (index < 0 ? position <= 0 : !canAdvance) return;
       const page = safeRecentPage + (index < 0 ? -1 : 1);
       const anchor = adjacentCursor(page);
-      const bound = anchor ? `&${anchor.direction}=${encodeURIComponent(anchor.token)}` : "";
+      const url = summaryPath(page, anchor);
       try {
-        const [next] = await fetchDiscoveryCandidatesWithRetry(fetch, [], undefined, undefined,
-          `${rowsPath}&view=summary&filter=${shownFilter}&offset=${target}&limit=1${bound}`);
+        // Read the destination once. A reverse slice ends with the nearest row.
+        const batch = await fetchDiscoveryCandidatesWithRetry(fetch, [], undefined, undefined, url);
+        const next = batch.at(index < 0 ? -1 : 0);
         if (selectedIDRef.current !== selectedID) return;
-        if (!next || !updateQuery({ episode: String(next.episode_id), page: page ? String(page + 1) : null })) return;
-        // Keep the same anchor for the page and preview. A fresh absolute
-        // rank may refer to another page after earlier rows have disappeared.
-        setResumePoint(anchor);
-        dispatchRecentPagination({ type: "set-page", page });
-        retainPreviewPage(next.episode_id, index);
+        if (!next) return;
+        // History subscribers are synchronous, even after an async read.
+        // Publish the target, page cache and cursor in the same commit.
+        let moved = false;
+        flushSync(() => {
+          moved = updateQuery({ episode: String(next.episode_id), page: page ? String(page + 1) : null });
+          if (!moved) return;
+          void cachePage(url, batch, { revalidate: false });
+          setResumePoint(anchor);
+          dispatchRecentPagination({ type: "set-page", page });
+          retainPreviewPage(next.episode_id, index, { url, candidate: next });
+        });
+        if (!moved) return;
         markCandidateRead(next);
       } catch {
         setAdjacentError("切换单集失败，请重试。");

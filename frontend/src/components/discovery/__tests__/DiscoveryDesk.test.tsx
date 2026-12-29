@@ -6,7 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { renderToString } from "react-dom/server";
 import { SWRConfig } from "swr";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +14,7 @@ import { navigate } from "@/lib/navigation";
 import DiscoveryDesk from "../DiscoveryDesk";
 import { availableTagCache } from "@/lib/tagAvailabilityCache";
 import type { Tag } from "@/types";
-import type { DiscoveryCandidate } from "@/types/discovery";
+import type { DiscoveryCandidate, DiscoveryConsumptionResponse } from "@/types/discovery";
 
 const apiMocks = vi.hoisted(() => ({
   episodeGetTags: vi.fn(),
@@ -896,6 +896,42 @@ describe("DiscoveryDesk", () => {
       desk.rerender(view(true));
       expect(await screen.findByRole("button", { name: "未读 3" })).toBeVisible();
       expect(request).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shares one summary with the next preview even when the read receipt arrives immediately", async () => {
+    const rows = makePagedCandidates(7).map((row, index) => ({
+      ...row, recent_after: `1711000100000:${7 - index}`,
+    }));
+    openPreview(103);
+    const request = vi.fn(async (url: string) => Response.json(url.includes("view=counts")
+      ? { success: true, position: 4, counts: { all: 7, unread: 7, uncollected: 7 } }
+      : { success: true, data: rows.slice(4) }));
+    vi.stubGlobal("fetch", request);
+    try {
+      function Preview() {
+        const [changes, setChanges] = useState<Record<number, DiscoveryConsumptionResponse>>({});
+        return <DiscoveryDesk candidates={rows.slice(0, 4)} recentUntil={1711000100229}
+          recentThroughID="9" changes={changes}
+          onRead={async (id) => {
+            const saved = { episode_id: id, queue_state: null, read_at: new Date().toISOString() };
+            setChanges({ [id]: saved });
+            return saved;
+          }} />;
+      }
+      render(<Preview />);
+      expect(await screen.findByRole("button", { name: "未读 7" })).toBeVisible();
+      request.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "下一项" }));
+      expect(await screen.findByRole("dialog", { name: "分页单集 5" })).toBeVisible();
+      expect(await screen.findByRole("button", { name: "未读 6" })).toBeVisible();
+      expect(await screen.findByText("分页单集 7")).toBeVisible();
+      expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
+      expect(request.mock.calls.map(([url]) => url)).toEqual([
+        expect.stringContaining("offset=4&limit=5&after="),
+      ]);
     } finally {
       vi.unstubAllGlobals();
     }
