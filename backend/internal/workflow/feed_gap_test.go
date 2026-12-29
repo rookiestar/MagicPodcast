@@ -10,6 +10,7 @@ import (
 	"magicpodcast/internal/models"
 	syncsvc "magicpodcast/internal/sync"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -422,8 +423,8 @@ func writeGapFixtureReport(t *testing.T, db *gorm.DB, report models.Report, show
 	t.Helper()
 	var ep models.Episode
 	require.NoError(t, db.First(&ep, episodeID).Error)
-	entries := models.ReportEpisodeList{{EpisodeID: episodeID, PodcastID: showID, EpisodeTitle: ep.Title}}
-	body := "#### 单集名称：" + ep.Title + "\n\n"
+	entries := models.ReportEpisodeList{{EpisodeID: episodeID, PodcastID: showID, PodcastTitle: "原节目", EpisodeTitle: ep.Title}}
+	body := "# 正式报告\n\n## 📝 单集详情\n\n### 节目名称：原节目\n\n**单集数量**: 1\n\n#### 单集名称：" + ep.Title + "\n\n"
 	require.NoError(t, db.Model(&report).Updates(map[string]any{"content": body, "structured_episodes": entries, "episodes_count": 1, "matched_count": 1}).Error)
 }
 func TestGapRejectsDisputedPublication(t *testing.T) {
@@ -465,10 +466,24 @@ func TestGapRejectsDisputedPublication(t *testing.T) {
 	require.Equal(t, 1, g.Pending)
 	require.NoError(t, db.Create(&models.ReportEpisodeInclusion{WorkflowID: w.ID, JobID: j.ID, EpisodeID: ep.ID, ReportID: r.ID, Trigger: "cron"}).Error)
 
-	mark := "#### 单集名称：" + ep.Title + "\n\n"
-	entries := models.ReportEpisodeList{{EpisodeID: ep.ID, PodcastID: p.ID, EpisodeTitle: ep.Title}}
+	mark := "# 正式报告\n\n## 📝 单集详情\n\n### 节目名称：原节目\n\n**单集数量**: 1\n\n#### 单集名称：" + ep.Title + "\n\n"
+	entries := models.ReportEpisodeList{{EpisodeID: ep.ID, PodcastID: p.ID, PodcastTitle: "原节目", EpisodeTitle: ep.Title}}
 	require.NoError(t, db.Model(&j).Update("episodes_matched", 1).Error)
 	require.NoError(t, db.Model(&r).Updates(map[string]any{"content": mark, "episodes_count": 1, "matched_count": 1, "structured_episodes": entries}).Error)
+	require.NoError(t, EvaluateGap(db, &g, now))
+	require.True(t, GapComplete(g))
+	other := entries[0]
+	other.PodcastID++
+	other.EpisodeID++
+	other.PodcastTitle = "共用音频的另一个节目"
+	joint := models.ReportEpisodeList{other, entries[0]}
+	twin := entries[0]
+	twin.EpisodeID++
+	ambiguous := models.ReportEpisodeList{entries[0], twin}
+	otherBlock := "### 节目名称：" + other.PodcastTitle + "\n\n**单集数量**: 1\n\n#### 单集名称：" + ep.Title + "\n\n"
+	// Older imports sometimes put shows in a different order. Use both
+	// headings from the saved snapshot instead of a global title lookup.
+	require.NoError(t, db.Model(&r).Updates(map[string]any{"content": mark + "---\n\n" + otherBlock, "structured_episodes": joint, "episodes_count": 2, "matched_count": 2}).Error)
 	require.NoError(t, EvaluateGap(db, &g, now))
 	require.True(t, GapComplete(g))
 	for _, tc := range []struct {
@@ -477,12 +492,20 @@ func TestGapRejectsDisputedPublication(t *testing.T) {
 		status models.JobStatus
 		list   models.ReportEpisodeList
 	}{
+		{"same title only under the other show", "# 正式报告\n\n## 📝 单集详情\n\n" + otherBlock, j.Status, joint},
+		{"wrong show heading", "# 正式报告\n\n## 📝 单集详情\n\n" + otherBlock, j.Status, entries},
+		{"same show twice", mark + "---\n\n#### 单集名称：" + ep.Title + "\n\n", j.Status, entries},
+		{"only in summary", "# 正式报告\n\n### 节目名称：原节目\n\n#### 单集名称：" + ep.Title + "\n\n## 📝 单集详情\n\n没有入选", j.Status, entries},
+		{"show notes are not a second listing", "# 正式报告\n\n## 📝 单集详情\n\n" + otherBlock +
+			"**节目详情**:\n\n### 节目名称：原节目\n\n#### 单集名称：" + ep.Title + "\n", j.Status, joint},
+		{"ambiguous IDs within one show", mark, j.Status, ambiguous},
+		{"only show title changed", strings.Replace(mark, "节目名称：原节目", "节目名称：转载节目", 1), j.Status, entries},
 		{"no body", "  ", j.Status, entries},
-		{"quoted heading", "正文提到了" + mark, j.Status, entries},
+		{"quoted heading", "# 正式报告\n\n## 📝 单集详情\n\n### 节目名称：原节目\n\n正文提到了#### 单集名称：" + ep.Title + "\n", j.Status, entries},
 		{"missing list", mark, j.Status, nil},
 		{"unrelated body", "#### 单集名称：另一集\n\n", j.Status, entries},
-		{"wrong episode", mark, j.Status, models.ReportEpisodeList{{EpisodeID: ep.ID + 1, PodcastID: p.ID, EpisodeTitle: ep.Title}}},
-		{"wrong show", mark, j.Status, models.ReportEpisodeList{{EpisodeID: ep.ID, PodcastID: p.ID + 1, EpisodeTitle: ep.Title}}},
+		{"wrong episode", mark, j.Status, models.ReportEpisodeList{{EpisodeID: ep.ID + 1, PodcastID: p.ID, PodcastTitle: "原节目", EpisodeTitle: ep.Title}}},
+		{"wrong show", mark, j.Status, models.ReportEpisodeList{{EpisodeID: ep.ID, PodcastID: p.ID + 1, PodcastTitle: "原节目", EpisodeTitle: ep.Title}}},
 		{"cancelled", mark, models.JobStatusCancelled, entries},
 		{"not final", mark, models.JobStatusFinalizing, entries},
 		{"duplicate", mark, j.Status, append(entries, entries[0])},
