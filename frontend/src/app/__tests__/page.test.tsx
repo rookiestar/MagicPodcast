@@ -69,7 +69,8 @@ function mockInitialDiscovery() {
   })));
 }
 
-vi.mock("swr", () => ({
+vi.mock("swr", async (importOriginal) => ({
+  ...await importOriginal<typeof import("swr")>(),
   default: (
     _key: string,
     _fetcher: unknown,
