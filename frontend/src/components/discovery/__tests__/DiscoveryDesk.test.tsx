@@ -292,6 +292,47 @@ describe("DiscoveryDesk", () => {
     }
   });
 
+  it("leaves IME and child-handled Escape alone before normal draft and preview dismissal", async () => {
+    const discard = vi.fn(() => false);
+    vi.stubGlobal("confirm", discard);
+    window.history.replaceState({}, "", "/discovery?episode=11");
+    render(<DiscoveryDesk candidates={candidates} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑标签与备注" }));
+    const panel = await screen.findByRole("complementary", { name: "标签与备注编辑" });
+    const editor = within(panel);
+    await waitFor(() => expect(editor.queryByText("正在加载标签与备注…")).not.toBeInTheDocument());
+    fireEvent.click(editor.queryByRole("button", { name: "编辑" }) ?? editor.getByRole("button", { name: "＋ 添加备注" }));
+    const input = editor.getByPlaceholderText("添加备注...");
+    input.focus();
+    fireEvent.change(input, { target: { value: "abcd 待确认" } });
+    fireEvent.compositionStart(input);
+    const ime = { key: "Escape", isComposing: true };
+    expect(fireEvent.keyDown(input, ime)).toBe(true);
+    fireEvent.compositionEnd(input, { data: "" });
+    // Some engines end composition before delivering the last IME key.
+    expect(fireEvent.keyDown(input, { key: "Escape", keyCode: 229 })).toBe(true);
+    input.addEventListener("keydown", (event) => event.preventDefault(), { once: true });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(discard).not.toHaveBeenCalled();
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("abcd 待确认");
+    expect(apiMocks.episodeUpdateNotes).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("abcd 待确认");
+    discard.mockReturnValueOnce(true);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(panel).not.toBeInTheDocument();
+    const trigger = screen.getByRole("button", { name: "编辑标签与备注" });
+    expect(fireEvent.keyDown(trigger, ime)).toBe(true);
+    expect(trigger).toBeInTheDocument();
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    await waitFor(() => expect(trigger).not.toBeInTheDocument());
+    expect(apiMocks.episodeUpdateNotes).not.toHaveBeenCalled();
+  });
+
   it("keeps preview focus and the draft through a failed save and retry", async () => {
     window.history.replaceState({}, "", "/discovery?episode=11");
     apiMocks.episodeUpdateNotes.mockRejectedValueOnce(new Error("连接中断"));

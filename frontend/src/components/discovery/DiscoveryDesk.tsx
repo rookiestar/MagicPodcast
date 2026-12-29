@@ -675,6 +675,8 @@ export default function DiscoveryDesk({
   useEffect(() => {
     if (selectedEpisodeID === undefined) return;
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      // Escape and Tab can belong to a candidate window or a nested control.
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.preventDefault();
         if (isMetadataEditorOpen) {
