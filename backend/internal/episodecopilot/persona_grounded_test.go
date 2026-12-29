@@ -620,3 +620,29 @@ func TestPersonaWithholdsAnAssumedPosition(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamingDoesNotPublishRetractedPosition(t *testing.T) {
+	const original = "我赞成将工具室改成共享办公室"
+	const replacement = "我反对将工具室改成共享办公室"
+	const speech = original + "。这句话我收回。" + replacement + "。"
+	for _, tc := range []struct {
+		claim string
+		want  bool
+	}{{original, false}, {replacement, true}} {
+		gate := newPersonaStanceGate([]contentsearch.Hit{confirmedUtterance(speech)})
+		answer := tc.claim + " [库内 S1]。"
+		var shown string
+		for _, r := range answer {
+			shown += gate.Write(string(r))
+			if !tc.want {
+				require.NotContains(t, shown, tc.claim)
+			}
+		}
+		shown += gate.Flush()
+		if tc.want {
+			require.Equal(t, answer, shown)
+		} else {
+			require.Equal(t, personaWithheldNotice, shown)
+		}
+	}
+}

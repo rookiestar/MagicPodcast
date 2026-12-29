@@ -3,6 +3,7 @@ package stance
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -800,12 +801,19 @@ func speakerConclusion(clause, conclusion string) bool {
 //
 // Without a shared span only the clause parity can decide.
 func claimPolarityMatches(utterance, claim, core []rune, coreStart int) bool {
-	clauseNegations := countNegations(string(utterance[clauseStart(utterance, coreStart):clauseEnd(utterance, coreStart)]))
+	clause := string(utterance[clauseStart(utterance, coreStart):clauseEnd(utterance, coreStart)])
+	clauseNegations := countNegations(clause)
+	verbatimSelf := strings.HasPrefix(clause, "我") && strings.TrimRight(string(claim), "。") == clause
 	claimTotal := countNegations(string(claim)) % 2
 	// Check that the conclusion has not promoted a negated neighbouring
 	// clause to an affirmative even if the model quoted a different clause.
 	for _, c := range strings.FieldsFunc(string(utterance), func(r rune) bool { return strings.ContainsRune("，,；。", r) }) {
 		if countNegations(c)%2 == 0 {
+			continue
+		}
+		// A separate question or a different speaker's negation of the
+		// same position cannot override a literal first-person answer.
+		if verbatimSelf && independentResponse(c, clause) {
 			continue
 		}
 		span := longestSharedSpan([]rune(c), claim)
@@ -1021,6 +1029,117 @@ func losesQuotationFrame(source []rune, start, at, end int) bool {
 var ownsQuotation = regexp.MustCompile(`^(?:是|就是)我(?:自己|本人|亲口)?(?:说的|写的|的原话)`)
 var rejectsWording = regexp.MustCompile(`^(?:这(?:种|个|样的|句)|那(?:种|个|句))?(?:说法|表述|判断|解读|结论|话)(?:是|并)?(?:不准确|不对|不属实|不成立|有误|错误)`)
 
+func independentResponse(line, clause string) bool {
+	for _, verb := range stanceStanceVerbs {
+		target, found := strings.CutPrefix(clause, "我"+verb)
+		if !found || target == "" {
+			continue
+		}
+		// Negating the opposite position is compatible with the original.
+		for _, pair := range stanceAntonyms {
+			if (pair[0] == verb && strings.HasSuffix(line, "不"+pair[1]+target)) || (pair[1] == verb && strings.HasSuffix(line, "不"+pair[0]+target)) {
+				return true
+			}
+		}
+		prefix, object, ok := strings.Cut(line, verb)
+		if !ok {
+			return false
+		}
+		if rest, _, asked := strings.Cut(object, "？"); asked && strings.TrimSuffix(rest, "吗") == target {
+			return true
+		}
+		if object != target {
+			return false
+		}
+		if label, _, named := strings.Cut(prefix, "："); named && slices.Contains(stanceOtherSpeaker, label) {
+			return true
+		}
+		return containsAny(prefix, stanceOtherSpeaker) && !firstPersonOwner(prefix)
+	}
+	return false
+}
+
+// A correction can only qualify the immediately preceding position. Require
+// an explicit reference or a first-person withdrawal, not another person's
+// disagreement or a general mention of speech earlier in the interview.
+const statementReference = `(?:这|上|前|刚才这|刚才那|前面这)(?:句(?:话)?|个说法|个观点|个判断|一说法|番话|个想法)`
+
+var explicitCorrection = regexp.MustCompile(`^(?:` + statementReference + `|这)?(?:` +
+	`我(?:要|得)?(?:收回|撤回)(?:(?:刚才|刚刚)?的?(?:这|那|上|前|上一|前一)句话?)?了?|` +
+	`(?:并)?不代表我(?:自己|本人)?的(?:个人)?(?:观点|立场|意见|想法)|` +
+	`(?:只|仅)?是我?(?:引用的(?:反面例子|反例)|转述(?:别人|他人)的(?:意见|原话|立场))|` +
+	`(?:纯属|完全是|是)(?:误传|误解|误读))$`)
+
+// Return the adjacent assertion only. Do not attach an answer to a
+// question, and do not cross a speaker label or an unrelated clause.
+func nextAssertion(text []rune, end int) (string, int) {
+	for end < len(text) && strings.ContainsRune("。！；，,;”」』 \n\t", text[end]) {
+		end++
+	}
+	stop := clauseEnd(text, end)
+	if stop < len(text) && strings.ContainsRune("？?", text[stop]) {
+		return "", stop
+	}
+	return strings.TrimSpace(string(text[end:stop])), stop
+}
+
+func dropsCorrection(source []rune, answer string, at int) bool {
+	end := clauseEnd(source, at)
+	reply, stop := nextAssertion(source, end)
+	if reply == "" || strings.Contains(answer, reply) {
+		return false
+	}
+	if explicitCorrection.MatchString(reply) {
+		return true
+	}
+
+	// A change of mind must concern the same speaker and object. Explicit
+	// dates on the original position remain available for historical recall.
+	first := strings.TrimSpace(string(source[clauseStart(source, at):end]))
+	target, ok := strings.CutPrefix(first, "我")
+	if !ok {
+		return false
+	}
+	if reply == "我不"+target || reply == "我不再"+target {
+		return true
+	}
+	if reply == "现在我改变主意了" || reply == "现在我改变了看法" {
+		reply, _ = nextAssertion(source, stop)
+		if reply == "" || strings.Contains(answer, reply) {
+			return false
+		}
+	} else if !strings.HasPrefix(reply, "现在我") && !strings.HasPrefix(reply, "我现在") {
+		return false
+	}
+	current, own := strings.CutPrefix(strings.TrimPrefix(reply, "现在"), "我")
+	if !own {
+		return false
+	}
+	current = strings.TrimPrefix(current, "现在")
+	if current == "不"+target || current == "不再"+target {
+		return true
+	}
+	if positive, negative := strings.CutPrefix(target, "不"); negative && current == positive {
+		return true
+	}
+	for _, pair := range stanceAntonyms {
+		for _, verb := range pair {
+			object, found := strings.CutPrefix(target, verb)
+			if !found || object == "" {
+				continue
+			}
+			opposite := pair[0]
+			if verb == opposite {
+				opposite = pair[1]
+			}
+			if current == opposite+object {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Compare the subject at the shared predicate. When the speaker names
 // someone else's position and then switches to their own response, the
 // first position must keep its owner. An interviewer asking about a
@@ -1234,6 +1353,16 @@ func losesContext(source, claim, anchor []rune, at, quoteStart, quoteEnd int) bo
 	start := sentenceStart(source, at)
 	end := sentenceEnd(source, at+len(anchor)-1)
 	said, answer := string(source[start:end]), string(claim)
+	if containsAny(string(anchor), stanceStanceVerbs) {
+		if dropsCorrection(source, answer, at) {
+			return true
+		}
+		// An explicit turn label owns the first-person statement after it.
+		head := strings.TrimRight(strings.TrimSpace(string(source[start:clauseStart(source, at)])), "“「『")
+		if label, ok := strings.CutSuffix(head, "："); ok && slices.Contains(stanceOtherSpeaker, label) && !strings.HasPrefix(answer, head) {
+			return true
+		}
+	}
 	if strings.TrimRight(answer, "。！!") == strings.TrimRight(said, "。！!") {
 		return false
 	}
