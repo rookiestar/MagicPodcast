@@ -353,23 +353,20 @@ func TestPublisherEvidenceForNumberedEpisode(t *testing.T) {
 	const site = "https://www.xiaoyuzhoufm.com/episode/"
 	prior := models.Episode{GUID: a}
 	item := &gofeed.Item{GUID: b}
-	got, ambiguous := numberedEpisodeMatch([]models.Episode{prior}, item, false)
+	got, ambiguous := numberedEpisodeMatch([]models.Episode{prior}, item)
 	require.NotNil(t, got, "an unrelated service may use 24-digit GUIDs")
-	require.False(t, ambiguous)
-	got, ambiguous = numberedEpisodeMatch([]models.Episode{prior}, item, true)
-	require.Nil(t, got)
 	require.False(t, ambiguous)
 	prior.Link = site + a
 	item.GUID = site + b
-	got, ambiguous = numberedEpisodeMatch([]models.Episode{prior}, item, false)
+	got, ambiguous = numberedEpisodeMatch([]models.Episode{prior}, item)
 	require.Nil(t, got)
 	require.False(t, ambiguous)
 	// A recognized URL is stronger than a source-specific GUID.
 	item.Link = site + a + "?tracking=remove"
-	got, ambiguous = numberedEpisodeMatch([]models.Episode{prior}, item, false)
+	got, ambiguous = numberedEpisodeMatch([]models.Episode{prior}, item)
 	require.NotNil(t, got)
 	require.False(t, ambiguous)
-	got, ambiguous = numberedEpisodeMatch([]models.Episode{prior, prior}, item, false)
+	got, ambiguous = numberedEpisodeMatch([]models.Episode{prior, prior}, item)
 	require.Nil(t, got)
 	require.True(t, ambiguous)
 }
@@ -385,4 +382,26 @@ func TestRecoveryRespectsDistinctPublicIDsDespiteReusedAudio(t *testing.T) {
 	require.False(t, existingRecoveryEpisode(entry, &next, []models.Episode{prior}))
 	entry.Link = prior.Link
 	require.True(t, existingRecoveryEpisode(entry, &next, []models.Episode{prior}))
+}
+
+func TestNumberedEpisodeFromAlternativeUsesActualSource(t *testing.T) {
+	db := setupTestDB(t)
+	svc := &Service{db: db}
+	const showID = "600000000000000000000001"
+	show := models.Podcast{Title: "原订阅", XYZID: showID, FeedURL: "https://feed.xyzfm.space/fixture", Link: "https://www.xiaoyuzhoufm.com/podcast/" + showID, IsSubscribed: true}
+	require.NoError(t, db.Create(&show).Error)
+	require.NotEmpty(t, xiaoyuzhouSubscribedPodcastID(&show))
+	at := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	const id = "690000000000000000000011"
+	prior := models.Episode{PodcastID: show.ID, GUID: id, Title: "第229期 访谈", Link: "https://www.xiaoyuzhoufm.com/episode/" + id, PublishedDate: at, Notes: "旧编号笔记"}
+	require.NoError(t, db.Create(&prior).Error)
+	other := &gofeed.Item{Title: prior.Title, GUID: "abc123000000000000000001", Link: "https://fixture.invalid/edition/229", PublishedParsed: &at, Enclosures: []*gofeed.Enclosure{{URL: "https://fixture.invalid/alt.mp3"}}}
+	result := EpisodeSyncResult{}
+	require.NoError(t, svc.syncEpisodeWindow(t.Context(), &show, []*gofeed.Item{other}, EpisodeSyncConfig{UsePublicEpisodeList: true}, &result))
+	require.Zero(t, result.Created)
+	require.Equal(t, 1, result.Skipped)
+	var episode models.Episode
+	require.NoError(t, db.First(&episode, prior.ID).Error)
+	require.Equal(t, id, episode.GUID)
+	require.Equal(t, prior.Notes, episode.Notes)
 }

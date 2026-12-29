@@ -166,7 +166,7 @@ func publicRecoveryCandidate(item *gofeed.Item) bool {
 }
 
 func existingRecoveryEpisode(item *gofeed.Item, episode *models.Episode, candidates []models.Episode) bool {
-	incomingID := xiaoyuzhouEpisodeID(item.Link, item.GUID)
+	incomingID := xiaoyuzhouEpisodeURLID(item.Link, item.GUID)
 	// Reused media (for instance a trailer) does not by itself prove that
 	// a different release was saved. Use the same title/date guard as import.
 	for i := range candidates {
@@ -178,7 +178,7 @@ func existingRecoveryEpisode(item *gofeed.Item, episode *models.Episode, candida
 			return true
 		}
 		if incomingID != "" {
-			if priorID := xiaoyuzhouEpisodeID(prior.Link, prior.GUID); priorID != "" && priorID != incomingID {
+			if priorID := xiaoyuzhouEpisodeURLID(prior.Link, prior.GUID); priorID != "" && priorID != incomingID {
 				continue
 			}
 		}

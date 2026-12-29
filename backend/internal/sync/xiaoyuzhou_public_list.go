@@ -187,7 +187,7 @@ func (s *Service) missingPublicEpisodes(ctx context.Context, podcast *models.Pod
 	missing := make([]*gofeed.Item, 0, len(items))
 	for _, item := range items {
 		candidate := s.convertGofeedItemToEpisode(podcast, item)
-		prior := matchPriorPublicEpisode(xiaoyuzhouEpisodeID(item.Link, item.GUID), candidate, existing)
+		prior := matchPriorPublicEpisode(xiaoyuzhouEpisodeURLID(item.Link, item.GUID), candidate, existing)
 		if prior == nil {
 			missing = append(missing, item)
 			continue

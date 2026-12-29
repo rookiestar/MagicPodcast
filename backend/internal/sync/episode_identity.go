@@ -28,21 +28,17 @@ func episodeIdentityKey(episode *models.Episode) (string, bool) {
 	return fmt.Sprintf("%d:%s:%d", episode.PodcastID, episodeNo, episode.PublishedDate.UTC().UnixNano()), true
 }
 
-// 同一期的上下集可能同时发布。先核对小宇宙单集编号；其他来源的裸
-// GUID 也可能恰好是 24 位十六进制数，不能把它当成平台编号。
+// 同一期上下集可以同时发布。主订阅和备选源混用时，旧行未保留 GUID 来源。
+// 只有当原链接或 GUID 是平台单集 URL，才用其编号否定跨源同一期匹配。
 // 无充分证据区分多个候选时返回歧义，不能让数据库行顺序决定归属。
-func numberedEpisodeMatch(candidates []models.Episode, item *gofeed.Item, native bool) (match *models.Episode, ambiguous bool) {
+func numberedEpisodeMatch(candidates []models.Episode, item *gofeed.Item) (match *models.Episode, ambiguous bool) {
 	if len(candidates) == 0 {
 		return nil, false
 	}
-	externalID := xiaoyuzhouEpisodeURLID
-	if native {
-		externalID = xiaoyuzhouEpisodeID
-	}
-	incoming := externalID(item.Link, item.GUID)
+	incoming := xiaoyuzhouEpisodeURLID(item.Link, item.GUID)
 	for i := range candidates {
 		row := &candidates[i]
-		id := externalID(row.Link, row.GUID)
+		id := xiaoyuzhouEpisodeURLID(row.Link, row.GUID)
 		if incoming != "" && id == incoming {
 			if match != nil {
 				return nil, true

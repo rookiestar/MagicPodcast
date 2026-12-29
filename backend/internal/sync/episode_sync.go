@@ -682,7 +682,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		ambiguousNumber := false
 		if !exists {
 			if key, ok := episodeIdentityKey(episode); ok {
-				prior, ambiguous := numberedEpisodeMatch(existingByIdentity[key], item, showID != "")
+				prior, ambiguous := numberedEpisodeMatch(existingByIdentity[key], item)
 				ambiguousNumber = ambiguous
 				if prior != nil {
 					existing, exists, matchedByIdentity = *prior, true, true
