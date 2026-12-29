@@ -14,7 +14,8 @@ const apiDeleteMock = vi.hoisted(() => vi.fn());
 const apiPostMock = vi.hoisted(() => vi.fn());
 const revalidateConsumptionSummaryMock = vi.hoisted(() => vi.fn());
 
-vi.mock("swr", () => ({
+vi.mock("swr", async (importOriginal) => ({
+  ...await importOriginal<typeof import("swr")>(),
   default: useSWRMock,
 }));
 
