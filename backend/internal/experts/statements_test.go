@@ -469,3 +469,111 @@ func TestStatementNamedConditionIsStillGrounded(t *testing.T) {
 	require.Equal(t, 2, ext.calls)
 	check()
 }
+
+func TestGroundMixedSpeakerPositions(t *testing.T) {
+	for _, tc := range []struct{ name, words, unsupported, snippet, claim, quote string }{
+		{"转述先出现", "隔壁学校的主任说：“我支持暂停课后答疑。”我本人反对暂停课后答疑。", "主任主张暂停课后答疑。", "隔壁学校的主任说：“我支持暂停课后答疑。”", "发言者反对暂停课后答疑。", "我本人反对暂停课后答疑。"},
+		{"现场提问", "我读一封来信：“你同意取消中午的轮值吗？”我不同意取消中午的轮值。", "提问是否同意中午取消轮值。", "你同意取消中午的轮值吗？", "不同意取消中午的轮值。", "我不同意取消中午的轮值。"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			env, ext := extractTestEnv(t)
+			env.setSpeech(2, 3, fact(4, 40000, tc.words))
+			bindChatSpeech(env, 2, 3)
+			master, err := env.svc.Create(ctx, CreateRequest{DisplayName: "虚构策划人", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}}})
+			require.NoError(t, err)
+			bad := statementOutput("混入的归纳", tc.unsupported, tc.snippet, []int{4})
+			good := statementOutput("独立回应", tc.claim, tc.quote, []int{4})
+			// A rejected conclusion cannot create an empty success.
+			ext.outputs = append(ext.outputs, bad)
+			_, err = env.svc.ExtractStatements(ctx, master.ID, 2)
+			require.ErrorIs(t, err, ErrStatementGrounding)
+			bad.Statements = append(bad.Statements, good.Statements...)
+			ext.outputs = append(ext.outputs, bad)
+			_, err = env.svc.ExtractStatements(ctx, master.ID, 2)
+			require.NoError(t, err)
+			view, err := env.svc.Timeline(ctx, master.ID)
+			require.NoError(t, err)
+			require.Len(t, view.Topics, 1)
+			require.Len(t, view.Topics[0].Statements, 1)
+			row := view.Topics[0].Statements[0]
+			require.True(t, row.Valid)
+			require.Equal(t, tc.claim, row.Statement)
+			require.Equal(t, tc.quote, row.Quote)
+			require.Equal(t, []int{4}, row.FragOrders)
+			require.Len(t, view.Extractions, 1)
+			require.Equal(t, models.ExpertExtractionCompleted, view.Extractions[0].Status)
+			require.Equal(t, int64(1), view.Extractions[0].StatementCount)
+			require.Contains(t, view.Extractions[0].LastError, "1 条")
+			require.NotContains(t, view.Extractions[0].LastError, tc.unsupported)
+			sources, err := env.svc.ChatSources(ctx, master.ID, "独立回应", "", 2, time.Time{})
+			require.NoError(t, err)
+			for _, x := range sources {
+				require.NotContains(t, x.Quote, tc.unsupported)
+			}
+			require.NotEmpty(t, sources)
+			_, err = env.svc.RebuildStatements(ctx, master.ID)
+			require.NoError(t, err)
+			require.Equal(t, 2, ext.calls)
+			current, err := env.svc.Timeline(ctx, master.ID)
+			require.NoError(t, err)
+			require.Equal(t, view.Extractions[0].LastError, current.Extractions[0].LastError)
+			require.Equal(t, row.ID, current.Topics[0].Statements[0].ID)
+			_, err = env.svc.WithdrawStatement(ctx, master.ID, row.ID, "已撤回")
+			require.NoError(t, err)
+			env.setSpeech(2, 3, fact(4, 40000, tc.words), fact(5, 65000, "下一场稍后开始。"))
+			bindChatSpeech(env, 2, 3)
+			ext.outputs = append(ext.outputs, bad)
+			_, err = env.svc.ExtractStatements(ctx, master.ID, 2)
+			require.ErrorIs(t, err, ErrStatementGrounding)
+			after, err := env.svc.Timeline(ctx, master.ID)
+			require.NoError(t, err)
+			require.Empty(t, after.Topics)
+		})
+	}
+}
+
+func TestGroundMixedPreservesHistoryAndRequiresLocatableQuotes(t *testing.T) {
+	const text = "我支持图书馆保留夜间席位。我反对暂停学校班车。我没同意关闭校门。"
+	ctx := t.Context()
+	env, ext := extractTestEnv(t)
+	env.setSpeech(2, 3, fact(4, 40000, text))
+	bindChatSpeech(env, 2, 3)
+	master, err := env.svc.Create(ctx, CreateRequest{DisplayName: "示例发言者", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}}})
+	require.NoError(t, err)
+	const earlier = "我支持图书馆保留夜间席位。"
+	const other = "我反对暂停学校班车。"
+	good := statementOutput("通学", other, other, []int{4})
+	wrong := statementOutput("校门", "同意关闭校门。", "同意关闭校门", []int{4})
+	missing := statementOutput("校门", "我同意晚一点关门。", "我同意晚一点关门。", []int{4})
+	trial := func(batch ExtractOutput, expected error) TimelineDetail {
+		ext.outputs = append(ext.outputs, batch)
+		_, err := env.svc.ExtractStatements(ctx, master.ID, 2)
+		require.ErrorIs(t, err, expected)
+		view, err := env.svc.Timeline(ctx, master.ID)
+		require.NoError(t, err)
+		return view
+	}
+	invalid := good
+	invalid.Statements = append(invalid.Statements, missing.Statements...)
+	require.Empty(t, trial(invalid, ErrStatementGrounding).Topics)
+	first := trial(statementOutput("阅览", earlier, earlier, []int{4}), nil)
+	require.Len(t, first.Topics, 1)
+	previous := first.Topics[0].Statements[0]
+	env.setSpeech(2, 3, fact(4, 40000, text), fact(5, 50000, "另一件事下次再谈。"))
+	bindChatSpeech(env, 2, 3)
+	mixed := good
+	mixed.Statements = append(mixed.Statements, wrong.Statements...)
+	after := trial(mixed, ErrStatementGrounding)
+	require.Len(t, after.Topics, 1)
+	require.Len(t, after.Topics[0].Statements, 1)
+	require.Equal(t, previous.ID, after.Topics[0].Statements[0].ID)
+	require.Equal(t, earlier, after.Topics[0].Statements[0].Quote)
+	require.Len(t, after.Extractions, 1)
+	require.Equal(t, models.ExpertExtractionFailed, after.Extractions[0].Status)
+	// A complete retry can still replace machine-generated rows.
+	good.Statements = append(good.Statements, statementOutput("阅览", earlier, earlier, []int{4}).Statements...)
+	again := trial(good, nil)
+	require.Len(t, again.Topics, 2)
+	require.Empty(t, again.Extractions[0].LastError)
+}
