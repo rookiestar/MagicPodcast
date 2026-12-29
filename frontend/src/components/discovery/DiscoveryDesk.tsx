@@ -281,18 +281,25 @@ export default function DiscoveryDesk({
   const rowsPath = rowRevision ? windowPath + "&rows=" + rowRevision : windowPath;
   const options = { revalidateOnFocus: false, shouldRetryOnError: false };
   const locate = selectedID ? `&focus_id=${selectedID}&filter=${activeFilter}` : "";
-  const totals = useSWR(recentUntil ? windowPath + "&view=counts" + locate : null, readCounts, options);
+  // The preview controls already know the adjacent row and its page.
+  // Keep the same totals while stepping, so routing cannot start a rank
+  // read before the read receipt is saved and then repeat it afterwards.
+  const [previewStep, setPreviewStep] = useState<{ target: string; source: string }>();
+  const focusKey = recentUntil && selectedID ? windowPath + locate : null;
+  const stepping = previewStep?.target === focusKey;
+  const countsPath = stepping ? previewStep.source : locate;
+  const totals = useSWR(recentUntil ? windowPath + "&view=counts" + countsPath : null, readCounts, options);
   const counts = recentUntil ? totals.data : undefined;
   const count = counts?.[activeFilter];
   const recentPageParamRef = useRef(requestedRecentPage);
   // Do not normalize the URL against the old page while a preview move
   // is waiting for its state update to land.
   const restoringLocation = recentPagination.locationPage !== requestedRecentPage;
-  const focusKey = recentUntil && selectedID ? windowPath + locate : null;
   const alignedFocus = useRef<string | null>(null);
-  const focusIndex = counts?.position ? counts.position - 1 : -1;
+  const focusIndex = !stepping && counts?.position ? counts.position - 1 : -1;
   // Reposition once per selection/window, without undoing later manual paging.
   useEffect(() => {
+    if (!stepping && previewStep) setPreviewStep(undefined);
     if (!focusKey) {
       alignedFocus.current = null;
       return;
@@ -304,7 +311,7 @@ export default function DiscoveryDesk({
     if (target !== recentPage) {
       dispatchRecentPagination({ type: "set-page", page: target });
     }
-  }, [counts, focusIndex, focusKey, recentPage, recentPageSize, restoringLocation]);
+  }, [counts, focusIndex, focusKey, recentPage, recentPageSize, restoringLocation, stepping, previewStep]);
   // Match the cursor to the requested page before applying the count clamp.
   // A sync can remove rows already seen, leaving an extra page on this walk.
   const [resumePoint, setResumePoint] = useState<{ path: string; token: string; direction: "before" | "after" }>();
@@ -891,6 +898,12 @@ export default function DiscoveryDesk({
       : position < listSize - 1)
   );
   const [adjacentError, setAdjacentError] = useState("");
+  const retainPreviewPage = (id: number) => {
+    if (!recentUntil) return;
+    const target = windowPath + focusQuery(id, activeFilter);
+    alignedFocus.current = target;
+    setPreviewStep({ target, source: countsPath });
+  };
   const selectCandidateAt = async (index: number) => {
     setAdjacentError("");
     if (recentUntil && (index < 0 || index >= displayCandidates.length)) {
@@ -908,7 +921,7 @@ export default function DiscoveryDesk({
         // rank may refer to another page after earlier rows have disappeared.
         setResumePoint(anchor);
         dispatchRecentPagination({ type: "set-page", page });
-        if (anchor) alignedFocus.current = windowPath + focusQuery(next.episode_id, activeFilter);
+        retainPreviewPage(next.episode_id);
         markCandidateRead(next);
       } catch {
         setAdjacentError("切换单集失败，请重试。");
@@ -917,7 +930,7 @@ export default function DiscoveryDesk({
     }
     const candidate = displayCandidates[index];
     if (!candidate || !setSelectedID(candidate.episode_id)) return;
-    if (cursor) alignedFocus.current = windowPath + focusQuery(candidate.episode_id, activeFilter);
+    retainPreviewPage(candidate.episode_id);
     const visibleIndex = visibleCandidates.findIndex(
       (item) => item.episode_id === candidate.episode_id,
     );
