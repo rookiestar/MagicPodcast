@@ -157,11 +157,12 @@ export default function DiscoveryPageClient({
   // include a batch which was inserted while the reader was inspecting it.
   const [recentWindow, setRecentWindow] = useState<{ until: number; throughID?: string } | null>();
   const windowUntil = recentWindow?.until;
+  const discoveryChannel = useRef<BroadcastChannel | undefined>(undefined);
   useEffect(() => {
     if (!windowUntil) return;
     // Drop local overrides before requesting fresh rows. A new object also
     // refreshes the desk when the other tab changed a different page.
-    return subscribeDiscoveryChanges(() => setConsumptionOverrides({}));
+    return subscribeDiscoveryChanges(() => setConsumptionOverrides({}), discoveryChannel);
   }, [windowUntil]);
   useEffect(() => {
     if (!recentWindow?.throughID) return;
@@ -273,7 +274,6 @@ export default function DiscoveryPageClient({
           await existing.promise.catch(() => undefined);
         }
         let response;
-        let revalidateDiscoveryContent = false;
         if (state === "shortlisted") {
           response = await apiClient.put<{
             success: boolean;
@@ -282,7 +282,6 @@ export default function DiscoveryPageClient({
             queue_state: "inbox",
           });
         } else if (state === "discarded") {
-          revalidateDiscoveryContent = true;
           response = await apiClient.put<{
             success: boolean;
             data: DiscoveryConsumptionResponse;
@@ -297,7 +296,6 @@ export default function DiscoveryPageClient({
             !removingReportFromInbox &&
             existing?.state !== "shortlisted" &&
             Boolean(candidateState?.dismissed_at);
-          revalidateDiscoveryContent = restoringDismissed;
           response = restoringDismissed
             ? await apiClient.put<{
                 success: boolean;
@@ -311,11 +309,11 @@ export default function DiscoveryPageClient({
               }>(`/api/v1/consumption/episodes/${episodeID}/queue`);
         }
         const consumption = response.data.data;
-        notifyDiscoveryChange();
+        notifyDiscoveryChange(discoveryChannel.current);
         void revalidateConsumptionSummary();
         setConsumptionOverrides((current) => ({
           ...current,
-          [episodeID]: consumption,
+          [episodeID]: { ...consumption, read_at: consumption.read_at ?? current[episodeID]?.read_at },
         }));
         await mutate(
           (current) =>
@@ -324,7 +322,7 @@ export default function DiscoveryPageClient({
                 ? applyConsumptionToCandidate(candidate, consumption)
                 : candidate,
             ),
-          { revalidate: revalidateDiscoveryContent },
+          { revalidate: false },
         );
         const decision: TriageDecisionResponse = {
           state: legacyStateFromConsumption(consumption),
@@ -350,6 +348,8 @@ export default function DiscoveryPageClient({
 
   const markRead = useCallback(
     async (episodeID: number) => {
+      // The read response contains the whole consumption state. A concurrent
+      // queue save must not be undone by an older read response.
       const response = await apiClient.post<{
         success: boolean;
         data: DiscoveryConsumptionResponse;
@@ -357,13 +357,13 @@ export default function DiscoveryPageClient({
       const consumption = response.data.data;
       setConsumptionOverrides((current) => ({
         ...current,
-        [episodeID]: consumption,
+        [episodeID]: { ...(current[episodeID] ?? consumption), read_at: consumption.read_at },
       }));
       await mutate(
         (current) =>
           current?.map((candidate) =>
             candidate.episode_id === episodeID
-              ? applyConsumptionToCandidate(candidate, consumption)
+              ? { ...candidate, read_at: consumption.read_at }
               : candidate,
           ),
         { revalidate: false },
@@ -454,7 +454,7 @@ export default function DiscoveryPageClient({
     ? <Suspense fallback={<HomepageReportLoading />}>{reports}</Suspense>
     : reports;
   const focusContent = (
-    <DiscoveryFocusSummary onQueueChange={applyQueueChange} />
+    <DiscoveryFocusSummary changeSender={discoveryChannel} onQueueChange={applyQueueChange} />
   );
   const noticeContent = refreshMessage ? (
     <div
@@ -502,6 +502,7 @@ export default function DiscoveryPageClient({
           reportContent={reportContent}
           focusContent={focusContent}
           noticeContent={noticeContent}
+          previewFailed={Boolean(error && !isValidating)}
           onDecision={saveDecision}
           onRead={markRead}
           onLoadCandidateDetails={fetchDiscoveryCandidateDetails}
