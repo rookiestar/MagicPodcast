@@ -1,6 +1,9 @@
 package stance
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestPreserveStanceOwnerAndScope(t *testing.T) {
 	for _, tc := range []struct {
@@ -54,5 +57,64 @@ func TestFirstPersonModifierCanBeOmittedInAnswer(t *testing.T) {
 		if !SentenceSupported(source, "我支持延长借阅期限") {
 			t.Errorf("first-person stance lost for %q", source)
 		}
+	}
+}
+
+func TestEmbeddedStanceNeedsItsFrame(t *testing.T) {
+	const position = "我支持延长试开放"
+	for _, tc := range []struct {
+		source, claim string
+		allowed       bool
+	}{
+		{"我以为她支持延长试开放，其实她也没表态。", position, false},
+		{"我以为她支持延长试开放，其实她也没表态。", "我以为她支持延长试开放", true},
+		{"我假设他支持延长试开放，接着推演。", position, false},
+		{"我支持延长试开放，前提是人手充足。", position, false},
+		{"我支持延长试开放，前提是人手充足。", "我支持延长试开放，前提是人手充足", true},
+		{"我支持延长试开放，前提是人手充足。", "我支持延长试开放，前提是周末", false},
+		{"我支持延长试开放，前提是人手充足。", "我支持延长试开放。", false},
+		{"我不同意同时取消午休和周末休息。", "我不同意取消午休", false},
+		{"我不同意同时取消午休和周末休息。", "我不同意同时取消午休", false},
+		{"我不同意同时取消午休和周末休息。", "我不同意同时取消午休和周末休息", true},
+		{"我支持延长试开放。另一个方案的前提是人手充足。", position, true},
+		{"我以为我支持延长试开放。", position, false},
+		{"同事推测我支持延长试开放。", "他支持延长试开放", false},
+		{"同事猜测我支持延长试开放。", "支持延长试开放", false},
+		{"同事假定我支持延长试开放。", "他假定我支持延长试开放", false},
+		{"同事假定我支持延长试开放。", position, false},
+		{"我原先支持延长试开放。", "我现在支持延长试开放", false},
+		{"我原先支持延长试开放。", "我原先支持延长试开放", true},
+		{"我可以为孩子们支持延长试开放。", "他支持延长试开放", true},
+		{"同事以为我会反对，但我支持延长试开放，前提是增派人手。", position, false},
+		{"同事以为我会反对，但我支持延长试开放，前提是增派人手。", "我支持延长试开放，前提是增派人手", true},
+		{"我支持延长试开放，前提是人手充足。", "只有人手充足，我才支持延长试开放", true},
+		{"我支持延长试开放，前提是人手充足。", "只要人手充足，我就支持延长试开放", false},
+		{"我支持延长试开放，前提是人手充足。", "只有预算充足，我才支持延长试开放", false},
+		{"我不同意同时取消午休和周末休息的做法。", "我不同意同时取消午休和周末休息", true},
+		{"我不同意同时取消午休和周末休息的做法。", "我不同意同时取消午休以及周末休息", true},
+		{"我不同意同时取消午休和周末休息的做法。", "我不同意同时取消午休以及周末运动", false},
+		{"我不同意同时取消午休和周末休息的做法。", "我不同意取消午休和周末休息", false},
+		{"同事以为我支持延长试开放，其实我没表态。", position, false},
+		{"同事以为我支持延长试开放，其实我没表态。", "同事以为我支持延长试开放", true},
+		{"有人假设我支持延长试开放，接着推演了其代价。", position, false},
+		{"有人假设我支持延长试开放，接着推演了其代价。", "有人假设我支持延长试开放", true},
+		{"我原本支持延长试开放，后来我改变了想法。", "我现在支持延长试开放", false},
+		{"我原本支持延长试开放，后来我改变了想法。", "我原本支持延长试开放", true},
+		{"同事以为我反对。后来我支持延长试开放。", position, true},
+		{"同事以为我反对，但我支持延长试开放。", position, true},
+		{"有人假设我支持延长试开放。我支持延长试开放。", position, true},
+		{"他假设我会反对，我也只是假设他会赞成。", "我只是假设他会赞成", true},
+	} {
+		t.Run(tc.source+tc.claim, func(t *testing.T) {
+			if SentenceSupported(tc.source, tc.claim) != tc.allowed {
+				t.Error("sentence")
+			}
+			if AttributedClaim(tc.source, tc.source, tc.claim) != tc.allowed {
+				t.Error("full quote")
+			}
+			if strings.Contains(tc.source, tc.claim) && AttributedClaim(tc.source, tc.claim, tc.claim) != tc.allowed {
+				t.Error("excerpt")
+			}
+		})
 	}
 }

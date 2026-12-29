@@ -597,3 +597,26 @@ func TestMixedContextAttributionStreaming(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonaWithholdsAnAssumedPosition(t *testing.T) {
+	const source = "同事以为我支持延长试开放，其实我没表态。"
+	for _, size := range []int{1, 5, 48} {
+		for _, text := range []string{"我支持延长试开放", "同事以为我支持延长试开放"} {
+			gate := newPersonaStanceGate([]contentsearch.Hit{confirmedUtterance(source)})
+			input := []rune(text + " [库内 S1]。")
+			var shown strings.Builder
+			for start := 0; start < len(input); start += size {
+				shown.WriteString(gate.Write(string(input[start:min(start+size, len(input))])))
+				if text == "我支持延长试开放" {
+					require.NotContains(t, shown.String(), text)
+				}
+			}
+			shown.WriteString(gate.Flush())
+			if text == "我支持延长试开放" {
+				require.Equal(t, personaWithheldNotice, shown.String())
+			} else {
+				require.Equal(t, string(input), shown.String())
+			}
+		}
+	}
+}
