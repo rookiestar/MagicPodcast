@@ -83,11 +83,7 @@ func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if selection.disputed > 0 {
-		row.State, row.Evidence = models.GapManual, fmt.Sprintf("有 %d 集的收录记录与正式报告不符，请核对任务和正文", selection.disputed)
-		return nil
-	}
-	if row.RecoveredAt == nil {
+	if row.RecoveredAt == nil && selection.disputed == 0 {
 		if row.Attempts >= 3 && row.DueAt == nil {
 			row.State = models.GapManual
 		}
@@ -97,6 +93,8 @@ func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
 		return nil
 	}
 	switch {
+	case selection.disputed > 0:
+		row.State, row.Evidence = models.GapManual, fmt.Sprintf("有 %d 集的收录记录与正式报告不符，请核对任务和正文", selection.disputed)
 	case selection.total == 0:
 		row.State, row.Evidence = models.GapCovered, "已核实原区间没有符合条件的新集"
 	case row.Pending == 0:
@@ -160,7 +158,7 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, 
 	rows, err := db.Table("episodes AS e").
 		Select(`e.id, CASE WHEN ? THEN COALESCE(e.title,'') ELSE '' END,
 			CASE WHEN ? THEN COALESCE(e.show_notes,'') ELSE '' END,
-			COALESCE(e.duration,0), i.report_id, i.job_id,
+			COALESCE(e.duration,0), i.report_id, COALESCE(i.job_id, 0),
    julianday(COALESCE(e.updated_date,e.published_date)) < julianday(?)`, needText, needText, windowStart).
 		Joins("LEFT JOIN report_episode_inclusions i ON i.episode_id=e.id AND i.workflow_id=? AND i.deleted_at IS NULL", row.WorkflowID).
 		Where("e.podcast_id=? AND +e.deleted_at IS NULL AND e.collection_only=0 AND COALESCE(e.history_import,0)=0", row.PodcastID).
@@ -174,7 +172,8 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, 
 	selected := 0
 	for rows.Next() {
 		var ep models.Episode
-		var reportID, jobID *uint
+		var reportID *uint
+		var jobID uint
 		var expired bool
 		if err := rows.Scan(&ep.ID, &ep.Title, &ep.ShowNotes, &ep.Duration, &reportID, &jobID, &expired); err != nil {
 			return stats, err
@@ -182,7 +181,7 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, 
 		// Report and official claims are saved in one transaction. Job IDs
 		// order starts, not publication, when runs finish out of order.
 		if reportID != nil && *reportID < row.ReportID {
-			claims[*reportID] = append(claims[*reportID], gapClaim{jobID: *jobID, episodeID: ep.ID})
+			claims[*reportID] = append(claims[*reportID], gapClaim{jobID: jobID, episodeID: ep.ID})
 			stats.total++
 			continue
 		}
@@ -198,7 +197,7 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, 
 				stats.expired++
 			}
 		} else {
-			claims[*reportID] = append(claims[*reportID], gapClaim{jobID: *jobID, episodeID: ep.ID})
+			claims[*reportID] = append(claims[*reportID], gapClaim{jobID: jobID, episodeID: ep.ID})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -272,7 +271,7 @@ func verifyGapClaims(db *gorm.DB, gap *models.FeedGap, claims map[uint][]gapClai
 		}
 		for _, claim := range claims[rid] {
 			item := indexed[claim.episodeID]
-			if jid != claim.jobID || item.PodcastID != gap.PodcastID ||
+			if claim.jobID == 0 || jid != claim.jobID || item.PodcastID != gap.PodcastID ||
 				item.EpisodeID != claim.episodeID || strings.TrimSpace(item.EpisodeTitle) == "" {
 				continue
 			}

@@ -223,9 +223,19 @@ func TestPatrolReviewKeepsOriginalSelectionThroughCatchup(t *testing.T) {
 	catchup := models.Report{JobID: second.ID, TimeRangeStart: cut, TimeRangeEnd: now, GeneratedAt: now}
 	require.NoError(t, db.Create(&catchup).Error)
 	require.NoError(t, db.Create(&models.ReportEpisodeInclusion{EpisodeID: selectedID, WorkflowID: workflow.ID, JobID: second.ID, ReportID: catchup.ID, Trigger: "cron-catchup"}).Error)
+	// The claim is present but the episode is not visible in the report yet.
 	run(2)
-	read("included", false, 0, models.PatrolStatusArchived, catchup.ID)
+	read("disputed", true, 1, models.PatrolStatusOpen, 0)
+	var selected models.Episode
+	require.NoError(t, db.First(&selected, selectedID).Error)
+	entries := models.ReportEpisodeList{{EpisodeID: selected.ID, PodcastID: podcast.ID, EpisodeTitle: selected.Title}}
+	require.NoError(t, db.Model(&catchup).Updates(map[string]any{
+		"content":             "#### 单集名称：" + selected.Title + "\n\n",
+		"structured_episodes": entries, "episodes_count": 1, "matched_count": 1,
+	}).Error)
 	run(3)
+	read("included", false, 0, models.PatrolStatusArchived, catchup.ID)
+	run(4)
 	read("repeat", true, 0, models.PatrolStatusArchived, catchup.ID)
 }
 

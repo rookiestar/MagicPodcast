@@ -501,6 +501,24 @@ func TestGapRejectsDisputedPublication(t *testing.T) {
 		})
 	}
 
+	// SQLite allows an older claim to omit the job. Check the earlier-report
+	// exclusion and the later claim separately. Neither case releases the slot.
+	require.NoError(t, db.Model(&r).Updates(map[string]any{"content": mark, "structured_episodes": entries}).Error)
+	require.NoError(t, db.Model(&models.ReportEpisodeInclusion{}).Where("episode_id=?", ep.ID).Update("job_id", nil).Error)
+	for _, rid := range []uint{r.ID, r.ID + 1} {
+		clone := g
+		clone.Pending = 0
+		clone.IncludedReportID = 0
+		clone.ReportID = rid
+		_, err := evaluateGapSelection(db, &clone)
+		require.NoError(t, err)
+		require.Equal(t, 1, clone.Pending)
+		require.Zero(t, clone.IncludedReportID)
+	}
+	require.NoError(t, EvaluateGap(db, &g, now))
+	require.Equal(t, models.GapManual, g.State)
+	require.NoError(t, db.Model(&models.ReportEpisodeInclusion{}).Where("episode_id=?", ep.ID).Update("job_id", j.ID).Error)
+
 	// Bad historical JSON only affects the disputed gap, not the entire patrol.
 	require.NoError(t, db.Model(&r).Update("structured_episodes", "{").Error)
 	require.NoError(t, EvaluateGap(db, &g, now))
