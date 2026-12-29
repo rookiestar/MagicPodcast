@@ -432,3 +432,40 @@ func TestWithdrawalScopeAndLegacyLocation(t *testing.T) {
 	next.Quote = "验证需求之前不要急着扩招"
 	require.True(t, withdrawnClaim(removed, next))
 }
+
+func TestStatementNamedConditionIsStillGrounded(t *testing.T) {
+	const speech = "只有开齐三个窗口，我才支持延长办事时间。"
+	const claim = "支持延长办事时间的条件是开齐三个窗口。"
+	env, ext := extractTestEnv(t)
+	env.setSpeech(2, 3, fact(4, 40000, speech))
+	bindChatSpeech(env, 2, 3)
+	master, err := env.svc.Create(t.Context(), CreateRequest{DisplayName: "受访人", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}}})
+	require.NoError(t, err)
+	ext.outputs = append(ext.outputs, statementOutput("服务时间", claim, speech, []int{4}))
+	_, err = env.svc.ExtractStatements(t.Context(), master.ID, 2)
+	require.NoError(t, err)
+	check := func() {
+		view, e := env.svc.Timeline(t.Context(), master.ID)
+		require.NoError(t, e)
+		require.Len(t, view.Topics, 1)
+		require.Len(t, view.Topics[0].Statements, 1)
+		got := view.Topics[0].Statements[0]
+		require.True(t, got.Valid)
+		require.Equal(t, claim, got.Statement)
+		require.Equal(t, speech, got.Quote)
+		require.Equal(t, []int{4}, got.FragOrders)
+		require.Equal(t, int64(40000), got.StartMS)
+		require.NotEmpty(t, got.SourceVersion)
+		require.Equal(t, uint(2), got.EpisodeID)
+		require.Equal(t, uint(3), got.PersonID)
+	}
+	check()
+	// A second fragment triggers extraction with the same grounded quote.
+	env.setSpeech(2, 3, fact(4, 40000, speech), fact(6, 55000, "前台工作时间另行公布。"))
+	bindChatSpeech(env, 2, 3)
+	ext.outputs = append(ext.outputs, statementOutput("服务时间", "只要开齐三个窗口，就支持延长办事时间。", speech, []int{4}))
+	_, err = env.svc.ExtractStatements(t.Context(), master.ID, 2)
+	require.ErrorIs(t, err, ErrStatementGrounding)
+	require.Equal(t, 2, ext.calls)
+	check()
+}
