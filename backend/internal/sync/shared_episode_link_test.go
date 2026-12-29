@@ -405,3 +405,72 @@ func TestNumberedEpisodeFromAlternativeUsesActualSource(t *testing.T) {
 	require.Equal(t, id, episode.GUID)
 	require.Equal(t, prior.Notes, episode.Notes)
 }
+
+func TestDistinctPublicLinksWithoutFeedGUID(t *testing.T) {
+	for _, mode := range []string{"one batch", "separate batches", "old import", "same audio"} {
+		t.Run(mode, func(t *testing.T) {
+			db := setupTestDB(t)
+			svc := &Service{db: db}
+			show := models.Podcast{Title: "同名访谈", XYZID: "600000000000000000000001", FeedURL: "https://fixture.invalid/show", IsSubscribed: true}
+			require.NoError(t, db.Create(&show).Error)
+			at := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+			var items []*gofeed.Item
+			for i := 0; i < 2; i++ {
+				audio := fmt.Sprintf("https://media.fixture.invalid/%d.mp3", i)
+				if mode == "same audio" {
+					audio = "https://media.fixture.invalid/share.mp3"
+				}
+				items = append(items, &gofeed.Item{Title: "每周访谈", PublishedParsed: &at,
+					Link:       fmt.Sprintf("https://www.xiaoyuzhoufm.com/episode/69000000000000000000000%d", i),
+					Enclosures: []*gofeed.Enclosure{{URL: audio}}})
+			}
+			merged := mergePublicListWithAlternative(&feed.FetchResult{NewItems: items[:1]}, &feed.FetchResult{NewItems: items[1:]})
+			require.Len(t, merged.NewItems, 2)
+			var original uint
+			if mode == "old import" {
+				row := svc.convertGofeedItemToEpisode(&show, items[0])
+				row.GUID = generateHashID(fmt.Sprintf("feed:%d:%d:%s", show.ID, at.UnixNano(), row.Title))
+				row.Link = items[0].Link
+				row.Notes = "第一集的备注"
+				require.NoError(t, db.Create(row).Error)
+				original = row.ID
+			}
+			save := func(batch ...*gofeed.Item) {
+				t.Helper()
+				result, err := svc.syncPodcastEpisodeItems(&show, batch, EpisodeSyncConfig{Mode: SyncModeFull, UpdateExisting: true})
+				require.NoError(t, err)
+				require.Zero(t, result.Conflicts)
+			}
+			if mode == "separate batches" {
+				save(items[0])
+				save(items[1])
+			} else {
+				save(items[1], items[0])
+			}
+			for pass := 0; pass < 2; pass++ {
+				var rows []models.Episode
+				require.NoError(t, db.Order("link").Find(&rows).Error)
+				require.Len(t, rows, 2)
+				for i, row := range rows {
+					require.Equal(t, xiaoyuzhouEpisodePathSegment(items[i].Link), xiaoyuzhouEpisodePathSegment(row.Link))
+					require.Equal(t, items[i].Enclosures[0].URL, row.MediumURL)
+					if i == 0 && original != 0 {
+						require.Equal(t, original, row.ID)
+						require.Equal(t, "第一集的备注", row.Notes)
+					}
+					if pass == 0 {
+						require.NoError(t, db.Model(&row).Update("notes", xiaoyuzhouEpisodePathSegment(row.Link)).Error)
+					} else {
+						require.Equal(t, xiaoyuzhouEpisodePathSegment(row.Link), row.Notes)
+					}
+				}
+				if pass == 0 {
+					original = 0
+					items[0].Link += "?utm_source=retry"
+					items[1].Link += "?utm_source=retry"
+					save(items[0], items[1])
+				}
+			}
+		})
+	}
+}

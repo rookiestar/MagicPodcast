@@ -584,7 +584,14 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 	}
 
 	guidLookup := collectEpisodeGUIDs(episodes)
-	for _, item := range items {
+	// 同一批里可能有两集共用旧键。先查新键，旧行只留给原单集。
+	oldPublicKeys := make(map[int]string)
+	for i, item := range items {
+		if item.GUID == "" && xiaoyuzhouEpisodePathSegment(item.Link) != "" {
+			key := fallbackEpisodeGUID(podcast.ID, item)
+			oldPublicKeys[i] = key
+			guidLookup = append(guidLookup, key)
+		}
 		if key := legacyFallbackGUID(podcast.ID, item); key != "" {
 			guidLookup = append(guidLookup, key)
 		}
@@ -666,6 +673,15 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			continue
 		}
 		existing, exists := existingByGUID[episode.GUID]
+		if key, ok := oldPublicKeys[index]; !exists && ok {
+			if prior, found := existingByGUID[key]; found && prior.PodcastID == podcast.ID {
+				publicID := xiaoyuzhouEpisodePathSegment(prior.Link)
+				if publicID == "" || publicID == xiaoyuzhouEpisodePathSegment(item.Link) {
+					existing, exists = prior, true
+					episode.GUID = prior.GUID
+				}
+			}
+		}
 		if key := legacyFallbackGUID(podcast.ID, item); !exists && key != "" {
 			if prior, ok := existingByGUID[key]; ok && matchesLegacyFallback(&prior, episode) {
 				// Retain both the ID and the persisted GUID during metadata refresh.

@@ -186,6 +186,15 @@ func sourceEpisodeGUID(podcastID uint, item *gofeed.Item) string {
 	if item.GUID != "" {
 		return item.GUID
 	}
+	if id := xiaoyuzhouEpisodePathSegment(item.Link); id != "" {
+		return generateHashID(fmt.Sprintf("xyz:%d:%s", podcastID, id))
+	}
+	return fallbackEpisodeGUID(podcastID, item)
+}
+
+// Before public links supplied an identity, a title and timestamp could
+// stand for two releases. Reuse a stored key only for its original episode.
+func fallbackEpisodeGUID(podcastID uint, item *gofeed.Item) string {
 	var published int64
 	if item.PublishedParsed != nil {
 		published = item.PublishedParsed.UnixNano()
