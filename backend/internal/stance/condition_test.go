@@ -54,3 +54,47 @@ func TestConditionDirection(t *testing.T) {
 		})
 	}
 }
+
+func TestNamedPrerequisite(t *testing.T) {
+	const speech = "只有周末有两名救生员同时在岗，我才支持开放深水泳道。"
+	for _, tc := range []struct {
+		name, speech, claim string
+		want                bool
+	}{
+		{"保留完整前提", speech, "支持开放深水泳道的条件是周末有两名救生员同时在岗。", true},
+		{"明确必要", speech, "支持开放深水泳道的必要条件是周末有两名救生员同时在岗", true},
+		{"保留否定", "只有补齐人手，我才不反对延长开放时间。", "不反对延长开放时间的条件是补齐人手", true},
+		{"去掉否定", "只有补齐人手，我才不反对延长开放时间。", "反对延长开放时间的条件是补齐人手", false},
+		{"前提截短", speech, "支持开放深水泳道的条件是周末有两名救生员", false},
+		{"充分承诺", speech, "支持开放深水泳道的充分条件是周末有两名救生员同时在岗", false},
+		{"主张反过来", speech, "反对开放深水泳道的条件是周末有两名救生员同时在岗", false},
+		{"对象弄反", speech, "周末有两名救生员同时在岗的条件是支持开放深水泳道", false},
+		{"改说话人", "只有补齐人手，别人才能支持延长开放时间。", "支持延长开放时间的条件是补齐人手", false},
+		{"丢转述", "同事说：“只有补齐人手，我才支持延长开放时间。”", "支持延长开放时间的条件是补齐人手", false},
+		{"把反问写成结论", "只有补齐人手，我才支持延长开放时间吗？", "支持延长开放时间的条件是补齐人手", false},
+		{"改变前提", "只有仓库照明达标，我才同意增开装卸窗口。", "同意增开装卸窗口的条件是仓库照明达标", true},
+		{"无关条件", speech, "支持开放深水泳道的条件是周末有两名救生员同时在岗且天气晴朗", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AttributedClaim(tc.speech, tc.speech, tc.claim); got != tc.want {
+				t.Errorf("complete quote: got %v want %v", got, tc.want)
+			}
+			if got := SentenceSupported(tc.speech, tc.claim); got != tc.want {
+				t.Errorf("sentence: got %v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNamedPrerequisiteRequiresCompleteQuotation(t *testing.T) {
+	const text = "只有人才充足，我才支持延长开放时间。"
+	const answer = "支持延长开放时间的条件是人才充足。"
+	for _, part := range []string{"人才充足", "只有人才充足", "我才支持延长开放时间", "支持延长开放时间"} {
+		if AttributedClaim(text, part, answer) {
+			t.Errorf("partial quote: %s", part)
+		}
+	}
+	if !AttributedClaim(text, text[:len(text)-len("。")], answer) || !AttributedClaim(text, text, answer) {
+		t.Error("full citation lost")
+	}
+}

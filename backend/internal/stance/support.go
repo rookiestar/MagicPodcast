@@ -505,7 +505,7 @@ func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen 
 	if quoteReportsOthers(utterance, quoteStart, utterance[quoteStart:quoteEnd]) {
 		return false
 	}
-	if losesContext(utterance, claim, core, coreStart) {
+	if losesContext(utterance, claim, core, coreStart, quoteStart, quoteEnd) {
 		return false
 	}
 	sentence := string(utterance[sentenceStart(utterance, quoteStart):sentenceEnd(utterance, quoteEnd)])
@@ -911,7 +911,7 @@ func SentenceSupported(utterance, sentence string) bool {
 	sentenceNegations, sentenceTime := scanBack(sentenceRunes, shared.start)
 	boundToSpeaker := false
 	for at := indexRunes(utteranceRunes, core); at >= 0; at = nextAnchor(utteranceRunes, core, at) {
-		if losesContext(utteranceRunes, sentenceRunes, core, at) && !repeatedQuestionModal(utteranceRunes, sentenceRunes, at, shared.start, len(core)) {
+		if losesContext(utteranceRunes, sentenceRunes, core, at, 0, len(utteranceRunes)) && !repeatedQuestionModal(utteranceRunes, sentenceRunes, at, shared.start, len(core)) {
 			continue
 		}
 		boundToSpeaker = true
@@ -1045,6 +1045,27 @@ func dropsStanceSubject(source []rune, answer string, anchor []rune, at int) boo
 	return false
 }
 
+// "只有甲，我才支持乙" can also be quoted as "支持乙的条件是甲".
+// Match the entire predicate and premise. An overlap with just one of
+// them cannot establish who made the decision or which way it goes.
+func namesPrerequisite(sentence, answer string) bool {
+	rest, ok := strings.CutPrefix(strings.TrimSuffix(sentence, "。"), "只有")
+	if !ok {
+		return false
+	}
+	premise, result, ok := strings.Cut(rest, "，我才")
+	if !ok || premise == "" || strings.ContainsAny(premise+result, stanceClauseDelimiters) {
+		return false
+	}
+	verb := strings.TrimPrefix(result, "不")
+	if !strings.HasPrefix(verb, "支持") && !strings.HasPrefix(verb, "反对") &&
+		!strings.HasPrefix(verb, "同意") && !strings.HasPrefix(verb, "赞成") {
+		return false
+	}
+	claim := strings.TrimSuffix(answer, "。")
+	return claim == result+"的条件是"+premise || claim == result+"的必要条件是"+premise
+}
+
 func dropsCondition(sentence []rune, answer string, at int) bool {
 	// An introduction may precede the premise. Check it where it actually starts,
 	// not just at the beginning of the entire sentence.
@@ -1147,7 +1168,7 @@ func dropsLeadingCondition(sentence []rune, answer string, at int) bool {
 // The cited text can contain both a premise and a decision or an old
 // position and a revision. Check the clause that supplied the shared words,
 // even when the extractor quoted the entire sentence.
-func losesContext(source, claim, anchor []rune, at int) bool {
+func losesContext(source, claim, anchor []rune, at, quoteStart, quoteEnd int) bool {
 	if len(anchor) == 0 {
 		return false
 	}
@@ -1169,7 +1190,14 @@ func losesContext(source, claim, anchor []rune, at int) bool {
 	// Keep the actual prerequisite, not just a modal like 才. A claim may
 	// move the condition or restate 如果…就… as …才….
 	if dropsCondition(source[start:end], answer, at-start) {
-		return true
+		// The fragment must cover both halves, even when the longest
+		// shared span only overlaps the premise.
+		if source[end-1] == '。' {
+			end--
+		}
+		if quoteStart > start || quoteEnd < end || !namesPrerequisite(said, answer) {
+			return true
+		}
 	}
 	if dropsStanceSubject(source, answer, anchor, at) {
 		return true
