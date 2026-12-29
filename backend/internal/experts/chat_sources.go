@@ -38,9 +38,10 @@ type ChatSource struct {
 }
 
 type chatEvidence struct {
-	sources    []ChatSource
-	valid      map[ChatSource]bool
-	incomplete bool
+	sources      []ChatSource
+	valid        map[ChatSource]bool
+	supplemental map[ChatSource]bool
+	incomplete   bool
 }
 
 // Topic enrichment can arrive later; it is neither proof nor source identity.
@@ -74,7 +75,7 @@ type chatPair struct{ episode, person uint }
 // Re-read current attribution, transcript version and original text even when
 // there are no extracted statements yet. Never query a Cartesian set of IDs.
 func (s *Service) chatEvidence(ctx Ctx, id, onlyEpisode uint) (chatEvidence, error) {
-	e := chatEvidence{valid: make(map[ChatSource]bool)}
+	e := chatEvidence{valid: make(map[ChatSource]bool), supplemental: make(map[ChatSource]bool)}
 	if err := s.ensureExpert(id); err != nil {
 		return e, err
 	}
@@ -171,11 +172,14 @@ func (s *Service) chatEvidence(ctx Ctx, id, onlyEpisode uint) (chatEvidence, err
 			}
 			active := matched[f.FragmentOrder]
 			if revoked := removed[f.FragmentOrder]; len(revoked) > 0 {
-				if len(active) == 0 {
-					for _, sentence := range independentSentences(src, f.Text, revoked) {
-						src.Quote = sentence
-						e.add(src)
+				// A fragment may be only partly extracted. Keep the original
+				// sentences outside both the withdrawal and the existing hints.
+				for _, sentence := range independentSentences(src, f.Text, revoked, active) {
+					src.Quote = sentence
+					if len(active) > 0 {
+						e.supplemental[src.key()] = true
 					}
+					e.add(src)
 				}
 				for _, hint := range active {
 					if hint.Status != models.ExpertStatementActive {
@@ -216,7 +220,7 @@ func (s *Service) chatEvidence(ctx Ctx, id, onlyEpisode uint) (chatEvidence, err
 // A withdrawal can precede extraction of other claims in the same fragment.
 // Only reuse complete sentences outside an unambiguous original quotation.
 // Never guess the boundaries after renumbering or an ambiguous transcription.
-func independentSentences(src ChatSource, speech string, revoked []models.ExpertStatement) []string {
+func independentSentences(src ChatSource, speech string, revoked, hints []models.ExpertStatement) []string {
 	if len(revoked) == 0 || strings.ContainsAny(speech, "“”「」『』\"") {
 		return nil
 	}
@@ -227,6 +231,18 @@ func independentSentences(src ChatSource, speech string, revoked []models.Expert
 			return nil
 		}
 	}
+	// A hint can span part of two sentences. Exclude every touched
+	// sentence, including when the hint itself fails attribution checks.
+	type span struct{ start, end int }
+	covered := make([]span, 0, len(hints))
+	for _, hint := range hints {
+		quote := strings.TrimSpace(hint.Quote)
+		at := strings.Index(speech, quote)
+		if quote == "" || at < 0 || at != strings.LastIndex(speech, quote) {
+			return nil
+		}
+		covered = append(covered, span{at, at + len(quote)})
+	}
 	var result []string
 	start := 0
 	for i, r := range speech {
@@ -234,8 +250,14 @@ func independentSentences(src ChatSource, speech string, revoked []models.Expert
 			continue
 		}
 		end := i + len(string(r))
-		sentence := strings.TrimSpace(speech[start:end])
+		from := start
 		start = end
+		if slices.ContainsFunc(covered, func(c span) bool {
+			return c.start < end && from < c.end
+		}) {
+			continue
+		}
+		sentence := strings.TrimSpace(speech[from:end])
 		if !stance.AttributedClaim(speech, sentence, sentence) {
 			continue
 		}
@@ -329,16 +351,23 @@ func (e *chatEvidence) selectWindow(question, topic string, after, before time.T
 			continue
 		}
 		body := strings.ToLower(src.Quote + " " + src.Topic)
+		matchedText := false
 		score := 0
 		if topic != "" && src.Topic == topic {
 			score += 8
 		}
 		for term := range terms {
 			if strings.Contains(body, term) {
+				matchedText = true
 				score += 3
 			} else if strings.Contains(strings.ToLower(src.Title), term) {
 				score++
 			}
+		}
+		// Extra raw sentences in partially extracted fragments need a
+		// match in the sentence itself. A title match alone is insufficient.
+		if !matchedText && len(e.supplemental) > 0 && e.supplemental[src.key()] {
+			continue
 		}
 		hits = append(hits, hit{src, score, date})
 	}
