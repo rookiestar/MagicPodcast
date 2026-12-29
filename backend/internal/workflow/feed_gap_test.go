@@ -447,7 +447,7 @@ func TestGapRejectsDisputedPublication(t *testing.T) {
 	g.RecoveredAt = &now
 	require.NoError(t, EvaluateGap(db, &g, now))
 	require.Equal(t, models.GapCovered, g.State)
-	ep := models.Episode{PodcastID: p.ID, Title: "same boundary", GUID: "episode", PublishedDate: g.Until}
+	ep := models.Episode{PodcastID: p.ID, Title: "上半场\n下半场", GUID: "episode", PublishedDate: g.Until}
 	require.NoError(t, db.Create(&ep).Error)
 
 	// Legacy registration has no recorded filter. The date alone is not a claim.
@@ -475,7 +475,7 @@ func TestGapRejectsDisputedPublication(t *testing.T) {
 	other := entries[0]
 	other.PodcastID++
 	other.EpisodeID++
-	other.PodcastTitle = "共用音频的另一个节目"
+	other.PodcastTitle = "共用音频的\n另一个节目"
 	joint := models.ReportEpisodeList{other, entries[0]}
 	twin := entries[0]
 	twin.EpisodeID++

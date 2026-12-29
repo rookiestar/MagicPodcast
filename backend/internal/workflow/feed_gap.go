@@ -248,18 +248,20 @@ func verifiedGapHeadings(body string, entries []gapReportItem) map[gapHeading]bo
 	// after the show count or the preceding episode separator. A free-standing
 	// heading in show notes is not an additional publication.
 	var show, previous string
-	for line := range strings.Lines(details) {
-		line = strings.TrimSuffix(line, "\n")
-		if line == "" {
+	// Titles are written verbatim. Read the whole heading paragraph so a line
+	// break inside a feed title is not confused with the end of its heading.
+	for block := range strings.SplitSeq(details, "\n\n") {
+		block = strings.TrimLeft(block, "\n")
+		if block == "" {
 			continue
 		}
-		split := previous == "---"
-		if name, ok := strings.CutPrefix(line, "### 节目名称："); ok && (previous == "" || split) {
+		afterBreak := previous == "---"
+		if name, ok := strings.CutPrefix(block, "### 节目名称："); ok && (previous == "" || afterBreak) {
 			show = name
-		} else if title, ok := strings.CutPrefix(line, "#### 单集名称："); ok && show != "" && (split || strings.HasPrefix(previous, "**单集数量**: ")) {
+		} else if title, ok := strings.CutPrefix(block, "#### 单集名称："); ok && show != "" && (afterBreak || strings.HasPrefix(previous, "**单集数量**: ")) {
 			counts[gapHeading{show, title}]++
 		}
-		previous = line
+		previous = block
 	}
 	verified := make(map[gapHeading]bool, len(entries))
 	for _, item := range entries {
