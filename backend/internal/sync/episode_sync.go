@@ -198,6 +198,14 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 	publicDuplicates := 0
 	usingFallback := result.FeedAccess != nil && result.FeedAccess.SourceType == feed.AccessSourceAlternative
 	config.verifiedAlternative = usingFallback
+	// 主订阅恢复后，热缓存、并发合并和进程重启后的新鲜本地副本都可能重放同一批来条。
+	// 不能只在第一轮核验。失败后的过期兜底和公开页补集不据此推断来源。
+	if s.feedReviewsEnabled && !publicList && result.FeedAccess != nil {
+		switch result.FeedAccess.SourceType {
+		case feed.AccessSourcePrimary, feed.AccessSourceSharedCache, feed.AccessSourceLocalCache:
+			config.priorAlternate = sync.OnceValue(func() capturedMirror { return s.priorMirror(ctx, &podcast) })
+		}
+	}
 	if usingFallback && s.feedReviewsEnabled {
 		config.UpdateExisting = false
 		config.DeleteMissing = false
@@ -620,7 +628,17 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		result.Errors += len(episodes)
 		return fmt.Errorf("查询已有单集失败: %w", err)
 	}
-	existingByIdentity, err := s.loadExistingEpisodesByIdentity(podcast.ID, episodes, config.verifiedAlternative)
+	var mirror capturedMirror
+	if config.priorAlternate != nil {
+		for i, ep := range episodes {
+			// 已经按原 GUID 命中和普通 RSS 更新不必读取备用正文。
+			if _, found := existingByGUID[ep.GUID]; !found && ep.Duration > 0 && xiaoyuzhouEpisodeID(items[i].Link, items[i].GUID) != "" {
+				mirror = config.priorAlternate()
+				break
+			}
+		}
+	}
+	existingByIdentity, err := s.loadExistingEpisodesByIdentity(podcast.ID, episodes, config.verifiedAlternative, mirror)
 	if err != nil {
 		logger.Infof("   ❌ 查询已有单集身份失败: %v", err)
 		result.Errors += len(episodes)
@@ -770,10 +788,16 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			}
 		}
 
-		if !exists && config.verifiedAlternative {
+		if !exists && (config.verifiedAlternative || len(mirror) > 0) {
 			key := alternativeReviewKey(episode)
-			if prior := alternativeReviewCandidate(existingByIdentity[key], episode, incomingLinks[index]); prior != nil {
-				logger.Infof("节目 %d 的备用来源与已收录单集 %d 时间、标题、时长和简介重合，身份编号不同，待核实", podcast.ID, prior.ID)
+			var prior *models.Episode
+			if config.verifiedAlternative {
+				prior = alternativeReviewCandidate(existingByIdentity[key], episode, incomingLinks[index])
+			} else {
+				prior = recoveredMirrorCandidate(existingByIdentity[key], episode, incomingLinks[index])
+			}
+			if prior != nil {
+				logger.Infof("单集跨源冲突：任务=%d 节目=%d 保留原集=%d 来条时间=%s 备用先到=%t，标题、时间、时长及正文或完整音频地址重合，待核实", config.WorkflowJobID, podcast.ID, prior.ID, episode.PublishedDate.UTC().Format(time.RFC3339Nano), !config.verifiedAlternative)
 				result.Conflicts++
 				continue
 			}
@@ -1068,7 +1092,7 @@ func (s *Service) loadExistingEpisodesByGUID(guids []string) (map[string]models.
 	return existingByGUID, nil
 }
 
-func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*models.Episode, verifiedAlternative bool) (map[string][]models.Episode, error) {
+func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*models.Episode, verifiedAlternative bool, recovered capturedMirror) (map[string][]models.Episode, error) {
 	existingByIdentity := make(map[string][]models.Episode)
 	publishedDates := make([]time.Time, 0, len(episodes))
 	seenDates := make(map[int64]struct{}, len(episodes))
@@ -1077,8 +1101,8 @@ func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*mod
 		if episode == nil || episode.PublishedDate.IsZero() {
 			continue
 		}
-		// 正文过短时只能适用原有精确时间判断，避免全量扫同长度的片头、预告。
-		if verifiedAlternative && episode.Duration > 0 && len(episode.ShowNotes) >= alternativeExcerpt*driftEvidence {
+		// 备用来源需要长简介；主源恢复还可用快照中的完整媒体地址核查。
+		if (verifiedAlternative || len(recovered) != 0) && needsMirrorCheck(episode, len(recovered) != 0) {
 			durations[episode.Duration] = struct{}{}
 		}
 		published := episode.PublishedDate.UTC()
@@ -1109,6 +1133,11 @@ func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*mod
 		return nil, err
 	}
 	for _, episode := range existingEpisodes {
+		if recovered.matches(&episode) {
+			if k := alternativeReviewKey(&episode); k != "" {
+				existingByIdentity[k] = append(existingByIdentity[k], episode)
+			}
+		}
 		for _, identityKey := range episodeLookupKeys(&episode, verifiedAlternative) {
 			existingByIdentity[identityKey] = append(existingByIdentity[identityKey], episode)
 		}
