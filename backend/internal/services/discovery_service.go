@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"log"
 	"slices"
 	"strconv"
 	"time"
@@ -122,7 +123,14 @@ func (s *DiscoveryService) RecentBoundary() int64 {
 }
 
 func (s *DiscoveryService) RecentPage(window RecentWindow, limit int) ([]DiscoveryCandidate, error) {
-	episodes, err := s.listRecentCandidateEpisodes(limit, false, window)
+	var episodes []models.Episode
+	err := s.recentRead("page", func(db *gorm.DB) error {
+		scoped := *s
+		scoped.db = db
+		var err error
+		episodes, err = scoped.listRecentCandidateEpisodes(limit, false, window)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -288,6 +296,25 @@ func buildDiscoveryCandidateMetadata(episode models.Episode) DiscoveryCandidate 
 	return candidate
 }
 
+// Time connection acquisition separately so a queued read is not mistaken
+// for slow SQL. A canceled waiter never reaches the callback.
+func (s *DiscoveryService) recentRead(view string, read func(*gorm.DB) error) error {
+	start := time.Now()
+	var acquired time.Time
+	err := s.db.Connection(func(db *gorm.DB) error {
+		acquired = time.Now()
+		return read(db.Session(&gorm.Session{NewDB: true}))
+	})
+	end := time.Now()
+	if err != nil || end.Sub(start) >= 100*time.Millisecond {
+		if acquired.IsZero() {
+			acquired = end
+		}
+		log.Printf("recent view=%s wait=%s query=%s canceled=%t failed=%t", view, acquired.Sub(start), end.Sub(acquired), s.db.Statement.Context.Err() != nil, err != nil)
+	}
+	return err
+}
+
 func (s *DiscoveryService) recentScope(query *gorm.DB, w RecentWindow) *gorm.DB {
 	until := w.Until
 	if until == 0 {
@@ -331,23 +358,33 @@ func (s *DiscoveryService) RecentCountsWithFocus(window RecentWindow, focus int6
 		RecentCounts `gorm:"embedded"`
 		Position     int64
 	}
-	totals := s.db.Model(&models.Episode{}).Joins("CROSS JOIN podcasts ON podcasts.id=episodes.podcast_id").Joins(recentDecisionJoin)
-	totals = s.recentScope(totals, RecentWindow{Until: window.Until, ThroughID: window.ThroughID})
-	columns := "COUNT(*) AS 'all', COUNT(*) FILTER(WHERE d.read_at IS NULL) AS unread, COUNT(*) FILTER(WHERE d.queue_state IS NULL AND d.dismissed_at IS NULL) AS uncollected"
-	if focus > 0 {
-		eligible := func() *gorm.DB {
-			rows := s.db.Model(&models.Episode{}).Joins("CROSS JOIN podcasts ON podcasts.id=episodes.podcast_id")
-			if window.Filter != "" && window.Filter != "all" {
-				rows = rows.Joins(recentDecisionJoin)
+	err := s.recentRead("counts", func(db *gorm.DB) error {
+		// Pin the two range scans to the recent index. The focus lookup
+		// can use the primary key even in a large window.
+		base := func(scanWindow bool) *gorm.DB {
+			rows := db.Model(&models.Episode{})
+			if scanWindow {
+				rows = db.Table("episodes INDEXED BY " + models.EpisodeDiscoveryRecentIndexName).Where("episodes.deleted_at IS NULL")
 			}
-			return s.recentScope(rows, window)
+			return rows.Joins("CROSS JOIN podcasts ON podcasts.id=episodes.podcast_id")
 		}
-		selected := eligible().Where("episodes.id=?", focus).Select("episodes.discovery_recent_ms,episodes.id")
-		rank := eligible().Where("(episodes.discovery_recent_ms,episodes.id) >= (?)", selected).Select("COUNT(*)")
-		totals = totals.Select(columns+", (?) AS position", rank)
-	} else {
-		totals = totals.Select(columns)
-	}
-	err := totals.Scan(&result).Error
+		totals := base(true).Joins(recentDecisionJoin)
+		totals = s.recentScope(totals, RecentWindow{Until: window.Until, ThroughID: window.ThroughID})
+		columns := "COUNT(*) AS 'all', COUNT(*) FILTER(WHERE d.read_at IS NULL) AS unread, COUNT(*) FILTER(WHERE d.queue_state IS NULL AND d.dismissed_at IS NULL) AS uncollected"
+		if focus > 0 {
+			eligible := func(rows *gorm.DB) *gorm.DB {
+				if window.Filter != "" && window.Filter != "all" {
+					rows = rows.Joins(recentDecisionJoin)
+				}
+				return s.recentScope(rows, window)
+			}
+			selected := eligible(base(false)).Where("episodes.id=?", focus).Select("episodes.discovery_recent_ms,episodes.id")
+			rank := eligible(base(true)).Where("(episodes.discovery_recent_ms,episodes.id) >= (?)", selected).Select("COUNT(*)")
+			totals = totals.Select(columns+", (?) AS position", rank)
+		} else {
+			totals = totals.Select(columns)
+		}
+		return totals.Scan(&result).Error
+	})
 	return result.RecentCounts, result.Position, err
 }
