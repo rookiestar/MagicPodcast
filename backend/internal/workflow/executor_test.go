@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -190,6 +191,14 @@ func TestFetchCustomPodcasts_EmptyURLs(t *testing.T) {
 }
 
 func TestSyncPodcastMarksExecutionFailedWhenSummaryWritebackFails(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("deadline=%t", interrupted), func(t *testing.T) {
+			checkStoreFailure(t, interrupted)
+		})
+	}
+}
+
+func checkStoreFailure(t *testing.T, interrupted bool) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveRobotsNotFoundWorkflow(w, r) {
 			return
@@ -215,13 +224,15 @@ func TestSyncPodcastMarksExecutionFailedWhenSummaryWritebackFails(t *testing.T) 
 		IsSubscribed: true,
 	}
 	require.NoError(t, db.Create(podcast).Error)
-	require.NoError(t, db.Exec(`
+	if !interrupted {
+		require.NoError(t, db.Exec(`
 		CREATE TRIGGER reject_workflow_summary_write
 		BEFORE UPDATE OF episode_count, newest_episode_date ON podcasts
 		BEGIN
 			SELECT RAISE(ABORT, 'workflow summary writeback blocked');
 		END`).Error)
 
+	}
 	workflow := &models.Workflow{
 		Name:        "Summary Writeback Failure Workflow",
 		Schedule:    "0 0 * * *",
@@ -234,14 +245,37 @@ func TestSyncPodcastMarksExecutionFailedWhenSummaryWritebackFails(t *testing.T) 
 	require.NoError(t, db.Create(job).Error)
 
 	executor := NewExecutor(db, service, nil, nil)
-	execution := executor.syncPodcast(context.Background(), workflow, job.ID, *podcast)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	if interrupted {
+		require.NoError(t, db.Callback().Create().After("gorm:commit_or_rollback_transaction").Register("test:interrupt_after_insert", func(tx *gorm.DB) {
+			if tx.Statement.Table == "episodes" && tx.Error == nil {
+				cancel(context.DeadlineExceeded)
+			}
+		}))
+	}
+	execution := executor.syncPodcast(ctx, workflow, job.ID, *podcast)
 
 	assert.Equal(t, models.ExecutionStatusFailed, execution.Status)
-	assert.Contains(t, execution.ErrorMessage, "写回播客汇总失败")
+	if interrupted {
+		require.ErrorIs(t, context.Cause(ctx), context.DeadlineExceeded)
+		assert.Contains(t, execution.ErrorMessage, context.Canceled.Error())
+	} else {
+		assert.Contains(t, execution.ErrorMessage, "写回播客汇总失败")
+	}
 
 	var persisted models.JobExecution
 	require.NoError(t, db.First(&persisted, execution.ID).Error)
 	assert.Equal(t, models.ExecutionStatusFailed, persisted.Status)
+	var count int64
+	require.NoError(t, db.Model(&models.Episode{}).Where("podcast_id = ?", podcast.ID).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+	assert.Equal(t, 1, persisted.EpisodesCreated)
+	assert.Equal(t, 1, persisted.EpisodesFound)
+	assert.Zero(t, persisted.EpisodesMatched)
+	assert.Equal(t, string(feed.ErrorCategoryNone), persisted.FeedErrorCategory)
+	require.NotNil(t, persisted.FeedHTTPStatus)
+	assert.Equal(t, http.StatusOK, *persisted.FeedHTTPStatus)
 }
 
 func TestExecutePersistsFeedAccessObservation(t *testing.T) {

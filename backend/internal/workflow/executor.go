@@ -915,13 +915,20 @@ func (e *Executor) syncPodcastWithAttempts(
 		execution.StoreMs = result.StoreMs
 	}
 	observed := collector.Observations()
+	// 写入阶段中断时，已提交的单集和成功抓取的凭据仍有效。
+	// 分项仍按失败处理，不能把部分写入视为已匹配或已收录。
+	storeStarted := result != nil && result.StoreMs != nil
+	if storeStarted {
+		execution.EpisodesFound = result.Created + result.Updated
+		execution.EpisodesCreated = result.Created
+	}
 	if result != nil || len(observed) > 0 || err != nil {
-		if err != nil && ctx.Err() != nil {
+		if err != nil && ctx.Err() != nil && !storeStarted {
 			access = &feed.AccessOutcome{ErrorCategory: feed.ErrorCategoryCancelled, FailurePhase: feed.FailurePhaseNotObserved, SourceType: feed.AccessSourceUnknown}
 			if context.Cause(ctx) == context.DeadlineExceeded {
 				access.ErrorCategory = feed.ErrorCategoryUnattempted
 			}
-		} else if err != nil && (access == nil || access.ErrorCategory != feed.ErrorCategoryNone) {
+		} else if err != nil && !storeStarted && (access == nil || access.ErrorCategory != feed.ErrorCategoryNone) {
 			access = actionableFailure(access, observed)
 			if access != nil && (result == nil || access != result.FeedAccess) {
 				err = fmt.Errorf("备用来源 %s 抓取失败（%s）", access.TargetDomain, access.ErrorCategory)
@@ -943,8 +950,6 @@ func (e *Executor) syncPodcastWithAttempts(
 		logger.Infof("❌ [%s] 同步失败: %s - %v", workflow.Name, podcast.Title, err)
 	} else {
 		execution.Status = models.ExecutionStatusSuccess
-		execution.EpisodesFound = result.Created + result.Updated
-		execution.EpisodesCreated = result.Created
 		execution.EpisodesMatched = result.Created + result.Updated // 先设置为同步结果
 
 		days := workflow.RulesConfig.TimeRange
