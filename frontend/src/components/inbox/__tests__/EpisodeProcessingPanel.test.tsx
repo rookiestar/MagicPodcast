@@ -908,6 +908,34 @@ describe("EpisodeProcessingPanel", () => {
     ).toBeVisible();
   });
 
+  it.each([
+    ["drive", "飞书云空间"],
+    ["minutes", "飞书妙记"],
+    ["unknown", "飞书云空间和妙记"],
+  ] as const)("保留新转写并提示早前上传待核对，不能从阅读入口重发（%s）", async (stage, place) => {
+    const current: ProcessingRun = {
+      ...failedRun,
+      pipeline_version: "focus-processing-v2",
+      status: "completed",
+      current_step: "",
+      error_code: undefined,
+      error_message: undefined,
+    };
+    apiMocks.listEpisodeRuns.mockResolvedValue([current]);
+    apiMocks.getRun.mockResolvedValue({
+      ...detail(current),
+      earlier_unconfirmed_upload: { run_id: 97, stage },
+    });
+    render(<EpisodeProcessingPanel item={item} />);
+
+    expect(await screen.findByText("# 旧版纪要")).toBeVisible();
+    expect(screen.getByText(/任务 #97/)).toBeVisible();
+    expect(screen.getByText(new RegExp(place))).toBeVisible();
+    expect(screen.queryByText("核对飞书并继续")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(重新转写|重试|确认未创建，继续)$/ })).toBeNull();
+    expect(apiMocks.retry).not.toHaveBeenCalled();
+  });
+
   it("keeps a completed legacy header compact while retaining its upgrade action", async () => {
     const completedLegacyRun: ProcessingRun = {
       ...failedRun,

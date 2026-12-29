@@ -71,6 +71,10 @@ export interface ProcessingRunDetail {
   current_artifact?: EpisodeArtifactSet;
   deliveries: KnowledgeDelivery[];
   external_result_unresolved?: boolean;
+  earlier_unconfirmed_upload?: {
+    run_id: number;
+    stage: "drive" | "minutes" | "unknown";
+  };
   feishu_retry_step?: "drive_upload_intent" | "minutes_upload_intent";
   action_suggestion?: string;
 }

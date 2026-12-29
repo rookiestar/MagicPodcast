@@ -732,7 +732,12 @@ function EpisodeProcessingPanel({
     detail?.external_result_unresolved ??
     (typeof run?.error_code === "string" &&
       unresolvedExternalResultCodes.has(run.error_code.trim().toLowerCase()));
+  const earlierUpload =
+    run?.status === "completed" && !routeState?.hasReference
+      ? detail?.earlier_unconfirmed_upload
+      : undefined;
   const canReprocessLegacy =
+    !earlierUpload &&
     manualTranscriptionAllowed &&
     run?.pipeline_version === legacyProcessingPipelineVersion &&
     (run.status === "completed" ||
@@ -1547,6 +1552,21 @@ function EpisodeProcessingPanel({
   const toolsArea = (
     <div className={styles.processingControls}>
       {standaloneState && processingStateCard}
+      {currentArtifact && earlierUpload && (
+        <div className={styles.processingRunNotice} role="status">
+          <span>
+            <strong>早前任务 #{earlierUpload.run_id} 的上传结果待核对</strong>
+            <small>
+              {earlierUpload.stage === "drive"
+                ? "请在飞书云空间查找这集的音频。"
+                : earlierUpload.stage === "minutes"
+                  ? "请在飞书妙记查找这集的转写。"
+                  : "请在飞书云空间和妙记核对这集。"}
+              当前转写可正常阅读。核实前请勿重复上传。
+            </small>
+          </span>
+        </div>
+      )}
       {currentArtifact && runTerminalUnsuccessful && (
         <div className={styles.processingRunNotice} role="status">
           <span>
