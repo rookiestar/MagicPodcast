@@ -189,7 +189,7 @@ var stanceNonReportingPhrases = []string{
 	"问题", "学问", "顾问",
 }
 
-var stanceTimeQualifiers = []string{"几年前", "几个月前", "年前", "去年", "前年", "上个月", "过去", "以前", "此前", "之前", "先前", "早先", "曾经", "当初", "当时", "那时候", "那会儿", "现在", "如今", "目前", "而今", "当下"}
+var stanceTimeQualifiers = []string{"几年前", "几个月前", "年前", "去年", "前年", "上个月", "过去", "以前", "此前", "之前", "先前", "早先", "曾经", "原本", "原先", "当初", "当时", "那时候", "那会儿", "现在", "如今", "目前", "而今", "当下"}
 
 var stanceStanceVerbs = []string{"赞成", "反对", "支持", "同意", "觉得", "认为", "喜欢"}
 
@@ -480,27 +480,26 @@ func QuoteSupported(utterance, quote, claim string) bool {
 			return false
 		}
 		quoteStart := offset + at
-		if quoteStanceSupportedAt(utteranceRunes, claimRunes, core, quoteStart, len(quoteRunes)) {
-			return true
+		quoteEnd := quoteStart + len(quoteRunes)
+		// The same words can occur in a hypothetical and then in the
+		// speaker's own answer. Stay strictly inside the cited fragment.
+		if len(core) == 0 {
+			if quoteStanceSupportedAt(utteranceRunes, claimRunes, core, quoteStart, quoteEnd, quoteStart) {
+				return true
+			}
+		} else {
+			for pos := indexRunes(quoteRunes, core); pos >= 0; pos = nextAnchor(quoteRunes, core, pos) {
+				if quoteStanceSupportedAt(utteranceRunes, claimRunes, core, quoteStart, quoteEnd, quoteStart+pos) {
+					return true
+				}
+			}
 		}
 		offset = quoteStart + 1
 	}
 	return false
 }
 
-func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteLen int) bool {
-	if quoteStart+quoteLen > len(utterance) {
-		return false
-	}
-	quoteEnd := quoteStart + quoteLen
-	coreStart := quoteStart
-	if len(core) > 0 {
-		coreAt := indexRunes(utterance[quoteStart:quoteEnd], core)
-		if coreAt < 0 {
-			return false
-		}
-		coreStart = quoteStart + coreAt
-	}
+func quoteStanceSupportedAt(utterance, claim, core []rune, quoteStart, quoteEnd, coreStart int) bool {
 	if utteranceQuestionAt(utterance, quoteStart, quoteEnd) &&
 		!containsAny(string(claim), stanceQuestionReportMarkers) {
 		return false
@@ -985,6 +984,11 @@ func orderedAdvice(speech, quote, claim string) bool {
 // predicate, on the other hand, need not be repeated verbatim.
 var otherOwner = regexp.MustCompile(`^(?:的|们的|同事|同伴|朋友|同学|家人|老师|老板|团队|同僚|同仁|父亲|母亲|爸|妈|哥|姐|弟|妹|妻子|丈夫|爱人|孩子|儿子|女儿|邻居|同桌|组长|搭档|助理|们组|们班|们公司)`)
 
+// “同事以为我支持”中的“我”处在假设内。仅检查当前分句，
+// 同一人后续的明确表态仍可作为独立证据。
+// 可以为某人做事 does not introduce a belief.
+var assumedPosition = regexp.MustCompile(`(?:^|[^可])以为|假设|假定|猜测|推测`)
+
 func firstPersonOwner(subject string) bool {
 	if strings.HasPrefix(subject, "本人") {
 		return !strings.HasPrefix(subject, "本人的")
@@ -1021,10 +1025,25 @@ var rejectsWording = regexp.MustCompile(`^(?:这(?:种|个|样的|句)|那(?:种
 // someone else's position and then switches to their own response, the
 // first position must keep its owner. An interviewer asking about a
 // decision is not evidence that the speaker made that decision.
+// Objecting to two changes together does not establish an objection
+// to either change independently. Preserve the scope of the joint action.
+func dropsJointDecision(clause, answer string) bool {
+	for _, verb := range stanceStanceVerbs {
+		_, both, ok := strings.Cut(clause, verb+"同时")
+		if ok && strings.Contains(answer, verb) && containsAny(both, []string{"和", "与", "以及"}) {
+			return !strings.Contains(answer, verb+"同时"+both)
+		}
+	}
+	return false
+}
+
 func dropsStanceSubject(source []rune, answer string, anchor []rune, at int) bool {
 	begin := clauseStart(source, at)
 	stop := clauseEnd(source, at)
 	clause := string(source[begin:stop])
+	if dropsJointDecision(clause, answer) {
+		return true
+	}
 	for _, verb := range stanceStanceVerbs {
 		offset := strings.Index(clause, verb)
 		if offset < 0 || !strings.Contains(string(anchor), verb) {
@@ -1043,7 +1062,11 @@ func dropsStanceSubject(source []rune, answer string, anchor []rune, at int) boo
 		if subject == "" || strings.Contains(answer, subject) {
 			return false
 		}
-		return !firstPersonOwner(subject)
+		// Keep the framing speaker even when an additive 也 is omitted.
+		if rest, ok := strings.CutPrefix(subject, "我也"); ok && strings.Contains(answer, "我"+rest+verb) {
+			return false
+		}
+		return assumedPosition.MatchString(subject) || !firstPersonOwner(subject)
 	}
 	return false
 }
@@ -1069,7 +1092,23 @@ func namesPrerequisite(sentence, answer string) bool {
 	return claim == result+"的条件是"+premise || claim == result+"的必要条件是"+premise
 }
 
+// A decision may be qualified after it is stated. Bind only the
+// immediately following premise, not an unrelated later sentence.
+func dropsTrailingPremise(sentence []rune, answer string, at int) bool {
+	end := clauseEnd(sentence, at)
+	if end >= len(sentence) || !strings.ContainsRune("，,", sentence[end]) {
+		return false
+	}
+	tail := strings.TrimSpace(string(sentence[end+1 : clauseEnd(sentence, end+1)]))
+	premise, ok := strings.CutPrefix(tail, "前提是")
+	return ok && premise != "" && !strings.Contains(answer, tail)
+}
+
 func dropsCondition(sentence []rune, answer string, at int) bool {
+	if dropsTrailingPremise(sentence, answer, at) {
+		return true
+	}
+
 	// An introduction may precede the premise. Check it where it actually starts,
 	// not just at the beginning of the entire sentence.
 	for start := 0; start <= at; start = clauseEnd(sentence, start) + 1 {
