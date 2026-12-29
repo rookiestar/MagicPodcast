@@ -96,11 +96,9 @@ func TestAlternativeReviewRespectsDistinctEpisodes(t *testing.T) {
 	require.NotNil(t, alternativeReviewCandidate([]models.Episode{prior}, &next, next.Link))
 	for name, modify := range map[string]func(*models.Episode){
 		"different podcast":  func(v *models.Episode) { v.PodcastID++ },
-		"different day":      func(v *models.Episode) { v.PublishedDate = v.PublishedDate.Add(24 * time.Hour) },
 		"missing date":       func(v *models.Episode) { v.PublishedDate = time.Time{} },
 		"missing duration":   func(v *models.Episode) { v.Duration = 0 },
 		"different duration": func(v *models.Episode) { v.Duration++ },
-		"different title":    func(v *models.Episode) { v.Title += "下篇" },
 	} {
 		item := next
 		modify(&item)
@@ -113,4 +111,56 @@ func TestAlternativeReviewRespectsDistinctEpisodes(t *testing.T) {
 	require.Nil(t, alternativeReviewCandidate([]models.Episode{prior}, &next, next.Link))
 	next.ShowNotes = strings.Repeat("内容不同", 24)
 	require.Nil(t, alternativeReviewCandidate([]models.Episode{prior}, &next, next.Link))
+}
+
+func TestAlternativeReviewPublicationSkew(t *testing.T) {
+	// 不同平台换号，移除标题前缀，来源前后各带自己的说明。
+	body := strings.Repeat("林", 64) + strings.Repeat("海", 64) + strings.Repeat("路", 64)
+	old := models.Episode{
+		PodcastID: 24, GUID: "old", Title: "219. 远行记录", Duration: 2701,
+		PublishedDate: time.Date(2026, 4, 7, 17, 0, 0, 0, time.UTC),
+		Link:          "https://www.xiaoyuzhoufm.com/episode/6a0b0f8f1b7bd50295623a91",
+		ShowNotes:     body + "平台声明",
+	}
+	incoming := old
+	incoming.Title = "远行记录"
+	incoming.GUID = "new"
+	incoming.Link = ""
+	incoming.PublishedDate = old.PublishedDate.Add(-245 * time.Second)
+	incoming.ShowNotes = "<span>渠道寄语</span>" + body
+	prior := []models.Episode{old}
+	require.Contains(t, episodeLookupKeys(&old, true), alternativeReviewKey(&old))
+	require.NotContains(t, episodeLookupKeys(&old, false), alternativeReviewKey(&old))
+	require.True(t, alternativeReviewTitle(old.Title, incoming.Title))
+	require.True(t, alternativeReviewTitle(incoming.Title, old.Title))
+	require.False(t, alternativeReviewTitle(old.Title, "220. 远行记录"))
+	candidate := func(v models.Episode) bool {
+		if alternativeReviewKey(&old) != alternativeReviewKey(&v) {
+			return false
+		}
+		return alternativeReviewCandidate(prior, &v, v.Link) != nil
+	}
+	require.True(t, candidate(incoming))
+	incoming.PublishedDate = old.PublishedDate.Add(time.Hour)
+	require.True(t, candidate(incoming))
+	for name, modify := range map[string]func(*models.Episode){
+		"later edition":    func(v *models.Episode) { v.PublishedDate = v.PublishedDate.Add(time.Second) },
+		"earlier edition":  func(v *models.Episode) { v.PublishedDate = old.PublishedDate.Add(-time.Hour - time.Second) },
+		"different number": func(v *models.Episode) { v.Title = "220. 远行记录" },
+		"different part":   func(v *models.Episode) { v.Title += "下集" },
+		"unrelated prefix": func(v *models.Episode) { v.Title = "重制版 远行记录" },
+		"no date":          func(v *models.Episode) { v.PublishedDate = time.Time{} },
+		"different title":  func(v *models.Episode) { v.Title = "另一段旅程" },
+		"stable link":      func(v *models.Episode) { v.Link = "https://www.xiaoyuzhoufm.com/episode/6a0b0f8f1b7bd50295623a92" },
+		"public id":        func(v *models.Episode) { v.GUID = "6a0b0f8f1b7bd50295623a92" },
+		"shared footer":    func(v *models.Episode) { v.ShowNotes = strings.Repeat("海", 192) },
+		"two excerpts":     func(v *models.Episode) { v.ShowNotes = body[:len(body)*2/3] },
+		"different order": func(v *models.Episode) {
+			v.ShowNotes = strings.Repeat("路", 64) + strings.Repeat("海", 64) + strings.Repeat("林", 64)
+		},
+	} {
+		item := incoming
+		modify(&item)
+		require.False(t, candidate(item), name)
+	}
 }

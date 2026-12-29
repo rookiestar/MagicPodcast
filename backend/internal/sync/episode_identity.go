@@ -223,38 +223,100 @@ func alternativeReviewKey(row *models.Episode) string {
 	if row.PodcastID == 0 || row.Duration <= 0 || row.PublishedDate.IsZero() || strings.TrimSpace(row.Title) == "" {
 		return ""
 	}
-	return fmt.Sprintf("alternative:%d:%s:%d:%s", row.PodcastID, row.PublishedDate.UTC().Format(time.RFC3339Nano), row.Duration, strings.TrimSpace(row.Title))
+	return fmt.Sprintf("alternative:%d:%d", row.PodcastID, row.Duration)
 }
 
-// 只在没有公开单集编号时查找跨平台重发。两条明确的单集链接仍各自独立。
-// 标题、时长和发布时间重合不足以拦截另一集，还要有一段足够长的共同正文。
+// 备用平台可能只保留正文标题，原平台在前面附加期号。
+// 两边都有不同编号时，不用共同标题或节目片尾把两次发行当成同一集。
+func alternativeReviewTitle(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == b {
+		return true
+	}
+	if len(a) < len(b) {
+		a, b = b, a
+	}
+	prefix, ends := strings.CutSuffix(a, b)
+	if !ends || episodelabel.FromTitle(b) != "" {
+		return false
+	}
+	n := episodelabel.FromTitle(a)
+	return n != "" && strings.TrimLeft(string(alternativeReviewLetters(prefix)), "0") == n
+}
+
+// 疑似镜像只计入冲突。它的公开链接、来源编号和用户资料不能自动并入另一集。
 func alternativeReviewCandidate(rows []models.Episode, incoming *models.Episode, incomingLink string) *models.Episode {
 	if len(rows) == 0 || xiaoyuzhouEpisodeID(incomingLink, incoming.GUID) != "" {
 		return nil
 	}
-	text := alternativeReviewText(incoming.ShowNotes)
-	// 过滤平台前后缀。比较固定长度的正文片段，限制长简介的采样次数。
-	const excerpt = 64
-	if len(text) < excerpt {
-		return nil
-	}
+	var text []rune
 	for i := range rows {
-		if rows[i].GUID == incoming.GUID {
+		prior := &rows[i]
+		if prior.GUID == incoming.GUID || !alternativeReviewTitle(prior.Title, incoming.Title) {
 			continue
 		}
-		original := string(alternativeReviewText(rows[i].ShowNotes))
-		for start := 0; start+excerpt <= len(text); start += max(16, len(text)/64) {
-			if strings.Contains(original, string(text[start:start+excerpt])) {
-				return &rows[i]
-			}
+		delta := prior.PublishedDate.Sub(incoming.PublishedDate).Abs()
+		if delta > alternativeClockTolerance {
+			continue
+		}
+		if text == nil {
+			text = alternativeReviewText(incoming.ShowNotes)
+		}
+		if len(text) < alternativeExcerpt {
+			return nil
+		}
+		original := alternativeReviewText(prior.ShowNotes)
+		needed := driftEvidence
+		if delta == 0 && strings.TrimSpace(prior.Title) == strings.TrimSpace(incoming.Title) {
+			needed = 1
+		}
+		if alternativeReviewOverlap(text, original, needed) {
+			return prior
 		}
 	}
 	return nil
 }
 
+const (
+	alternativeExcerpt        = 64
+	driftEvidence             = 3
+	alternativeClockTolerance = time.Hour
+)
+
+// 同名、同时、同长也要有正文支持。时间或期号前缀变化时，单段公用说明
+// 不足以拦下新集，要求三段互不重叠的不同正文，两个来源中顺序一致。
+func alternativeReviewOverlap(text, old []rune, needed int) bool {
+	const excerpt = alternativeExcerpt
+	if min(len(text), len(old)) < excerpt*needed {
+		return false
+	}
+	source := string(old)
+	hits := make(map[string]bool)
+	// 限制长简介的取样次数。
+	for start := 0; start+excerpt <= len(text); {
+		block := string(text[start : start+excerpt])
+		at := strings.Index(source, block)
+		if at < 0 || hits[block] {
+			start += max(1, len(text)/128)
+			continue
+		}
+		hits[block] = true
+		if len(hits) == needed {
+			return true
+		}
+		source = source[at+len(block):]
+		start += excerpt
+	}
+	return false
+}
+
 func alternativeReviewText(notes string) []rune {
+	return alternativeReviewLetters(utils.ShowNotesPlainText(notes))
+}
+
+func alternativeReviewLetters(s string) []rune {
 	var result []rune
-	for _, r := range utils.ShowNotesPlainText(notes) {
+	for _, r := range s {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			result = append(result, unicode.ToLower(r))
 		}
