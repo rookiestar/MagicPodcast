@@ -28,15 +28,45 @@ func episodeIdentityKey(episode *models.Episode) (string, bool) {
 	return fmt.Sprintf("%d:%s:%d", episode.PodcastID, episodeNo, episode.PublishedDate.UTC().UnixNano()), true
 }
 
-// removeEpisodeFromLinkIndex 维护批内链接索引：行被更新/换链接后保持索引准确。
-func removeEpisodeFromLinkIndex(existingByLink map[string][]models.Episode, link string, episodeID uint) {
-	if link == "" {
+// 同一期上下集可以同时发布。主订阅和备选源混用时，旧行未保留 GUID 来源。
+// 只有当原链接或 GUID 是平台单集 URL，才用其编号否定跨源同一期匹配。
+// 无充分证据区分多个候选时返回歧义，不能让数据库行顺序决定归属。
+func numberedEpisodeMatch(candidates []models.Episode, item *gofeed.Item) (match *models.Episode, ambiguous bool) {
+	if len(candidates) == 0 {
+		return nil, false
+	}
+	incoming := xiaoyuzhouEpisodeURLID(item.Link, item.GUID)
+	for i := range candidates {
+		row := &candidates[i]
+		id := xiaoyuzhouEpisodeURLID(row.Link, row.GUID)
+		if incoming != "" && id == incoming {
+			if match != nil {
+				return nil, true
+			}
+			match = row
+		}
+		if incoming == "" || id == "" {
+			if len(candidates) == 1 {
+				return row, false
+			}
+			ambiguous = true
+		}
+	}
+	if match != nil {
+		return match, false
+	}
+	return nil, ambiguous
+}
+
+// removeEpisodeFromIndex 维护批内链接及期号索引：行被更新后先移除旧记录。
+func removeEpisodeFromIndex(index map[string][]models.Episode, key string, episodeID uint) {
+	if key == "" {
 		return
 	}
-	entries := existingByLink[link]
+	entries := index[key]
 	for i, candidate := range entries {
 		if candidate.ID == episodeID {
-			existingByLink[link] = append(entries[:i], entries[i+1:]...)
+			index[key] = append(entries[:i], entries[i+1:]...)
 			break
 		}
 	}

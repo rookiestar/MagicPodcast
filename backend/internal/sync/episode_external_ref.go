@@ -52,6 +52,25 @@ func isXiaoyuzhouEpisodeID(value string) bool {
 	return true
 }
 
+// Prefer the platform's exact episode URL, then its GUID representation.
+// Do not infer an ID from a show homepage or an unrelated URL path.
+func xiaoyuzhouEpisodeID(link, guid string) string {
+	if id := xiaoyuzhouEpisodeURLID(link, guid); id != "" {
+		return id
+	}
+	if id := strings.TrimSpace(guid); isXiaoyuzhouEpisodeID(id) {
+		return id
+	}
+	return ""
+}
+
+func xiaoyuzhouEpisodeURLID(link, guid string) string {
+	if id := xiaoyuzhouEpisodePathSegment(link); id != "" {
+		return id
+	}
+	return xiaoyuzhouEpisodePathSegment(guid)
+}
+
 // findExistingEpisodeByExternalRef 在创建前复用清单收录留下的外部身份映射：
 // RSS 条目链接指向同一小宇宙单集且映射归属同一节目时，复用同一本地单集。
 // 命中归属其他节目的映射时返回冲突，保持既有跨节目拒绝行为。
@@ -59,15 +78,7 @@ func (s *Service) findExistingEpisodeByExternalRef(podcast *models.Podcast, item
 	if item == nil {
 		return nil, nil
 	}
-	externalID := ""
-	for _, candidate := range []string{item.Link, item.GUID} {
-		if externalID = xiaoyuzhouEpisodePathSegment(candidate); externalID != "" {
-			break
-		}
-	}
-	if externalID == "" && isXiaoyuzhouEpisodeID(strings.TrimSpace(item.GUID)) {
-		externalID = strings.TrimSpace(item.GUID)
-	}
+	externalID := xiaoyuzhouEpisodeID(item.Link, item.GUID)
 	if externalID == "" {
 		return nil, nil
 	}

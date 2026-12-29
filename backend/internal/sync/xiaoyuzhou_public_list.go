@@ -187,7 +187,7 @@ func (s *Service) missingPublicEpisodes(ctx context.Context, podcast *models.Pod
 	missing := make([]*gofeed.Item, 0, len(items))
 	for _, item := range items {
 		candidate := s.convertGofeedItemToEpisode(podcast, item)
-		prior := matchPriorPublicEpisode(xiaoyuzhouEpisodePathSegment(item.Link), candidate, existing)
+		prior := matchPriorPublicEpisode(xiaoyuzhouEpisodeURLID(item.Link, item.GUID), candidate, existing)
 		if prior == nil {
 			missing = append(missing, item)
 			continue
@@ -213,10 +213,7 @@ func (s *Service) previousXiaoyuzhouBackfills(ctx context.Context, podcastID uin
 		if _, exists := known[episode.GUID]; exists || episode.PublishedDate.IsZero() {
 			continue
 		}
-		id := xiaoyuzhouEpisodePathSegment(items[index].Link)
-		if id == "" && isXiaoyuzhouEpisodeID(items[index].GUID) {
-			id = items[index].GUID
-		}
+		id := xiaoyuzhouEpisodeID(items[index].Link, items[index].GUID)
 		pending = append(pending, pendingEpisode{index: index, id: id})
 		date := episode.PublishedDate
 		if oldest.IsZero() || date.Before(oldest) {
@@ -258,10 +255,7 @@ func matchPriorPublicEpisode(id string, candidate *models.Episode, existing []mo
 	matchingDurations := 0
 	for index := range existing {
 		prior := &existing[index]
-		priorID := xiaoyuzhouEpisodePathSegment(prior.Link)
-		if priorID == "" && isXiaoyuzhouEpisodeID(prior.GUID) {
-			priorID = prior.GUID
-		}
+		priorID := xiaoyuzhouEpisodeID(prior.Link, prior.GUID)
 		if (priorID == "" && id == "") || (priorID != "" && id != "" && priorID != id) {
 			continue
 		}
