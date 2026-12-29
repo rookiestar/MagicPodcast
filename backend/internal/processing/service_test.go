@@ -546,6 +546,37 @@ func TestServiceRetryCopiesSafeCheckpointAndBlocksUnknownResult(t *testing.T) {
 	require.Equal(t, ExternalProgressCompleted, safeCopied.Status)
 }
 
+func TestStoredResultRetryRejectsBrokenMinuteEvidence(t *testing.T) {
+	run := models.EpisodeProcessingRun{AudioDigest: strings.Repeat("a", 64), PipelineVersion: NativeMinutesPipelineVersion, ErrorCode: "stored_transcript_unavailable"}
+	valid := feishuCheckpoint{Version: feishuCheckpointVersion, Phase: feishuPhaseTranscriptStored, AudioDigest: run.AudioDigest, MinuteToken: "obcn_cached", FileToken: "boxcn_cached"}
+	for _, reason := range []string{"hash", "audio", "token", "phase", "adapterVersion"} {
+		t.Run(reason, func(t *testing.T) {
+			state := valid
+			switch reason {
+			case "audio":
+				state.AudioDigest = strings.Repeat("b", 64)
+			case "token":
+				state.MinuteToken = ""
+			case "phase":
+				state.Phase = feishuPhaseDriveUploaded
+			}
+			blob, err := encodeFeishuCheckpoint(state)
+			require.NoError(t, err)
+			sum := sha256.Sum256(blob)
+			cp := models.ProcessingCheckpoint{Adapter: feishuMinutesAdapterName, AdapterVersion: feishuMinutesAdapterVersion, Status: ExternalProgressCompleted, StateJSON: string(blob), StateHash: hex.EncodeToString(sum[:])}
+			if reason == "adapterVersion" {
+				cp.AdapterVersion = "future-version"
+			}
+			if reason == "hash" {
+				cp.StateHash = strings.Repeat("0", 64)
+			}
+			restart, err := shouldRestartTranscriptionOnRetry(run, cp)
+			require.ErrorIs(t, err, ErrRetryUnsafe)
+			require.False(t, restart)
+		})
+	}
+}
+
 func TestServiceRetryNativeMinutesCheckpointPolicy(t *testing.T) {
 	testCases := []struct {
 		name                 string

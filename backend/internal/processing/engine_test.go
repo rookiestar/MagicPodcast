@@ -389,6 +389,118 @@ func (r *recordingLibraryIndexer) RemoveIndexedEpisode(context.Context, uint) er
 	return nil
 }
 
+func TestRetryUnavailableLocalResultReadsExistingMinute(t *testing.T) {
+	for _, code := range []string{"stored_transcript_unavailable", "stored_summary_unavailable"} {
+		t.Run(code, func(t *testing.T) {
+			db := openProcessingTestDB(t)
+			now := time.Date(2026, 8, 29, 13, 30, 0, 0, time.UTC)
+			service, resolver := newProcessingServiceWithResolver(
+				db,
+				WithClock(func() time.Time { return now }),
+			)
+			digest := strings.Repeat("9", 64)
+			resolver.Set(ProcessingInput{
+				AudioDigest:     digest,
+				PipelineVersion: NativeMinutesPipelineVersion,
+			})
+			episode := createProcessingEpisode(t, db, true, "lost-local-copy")
+			run := startProcessingRun(t, service, episode.ID)
+			workRoot := t.TempDir()
+			audio := filepath.Join(mustCanonicalPath(t, t.TempDir()), "episode.mp3")
+			require.NoError(t, os.WriteFile(audio, []byte("sample"), 0o600))
+			// 模拟旧路径确实具备上传条件。重试如果回到音频准备，会留下写命令。
+			audioChecks := 0
+			runner := &scriptedLarkRunner{steps: []scriptedLarkStep{
+				{
+					output: []byte(`{"minutes":[{"minute_token":"obcn_audit_123","artifacts":{"summary":"完整纪要","transcript_file":"detail/transcript.txt"}}]}`),
+					beforeReturn: func(cwd string) {
+						require.NoError(t, os.WriteFile(
+							filepath.Join(cwd, "detail", "transcript.txt"),
+							[]byte("2026-08-30 08:13:51 CST|1h 7s\n\nSpeaker 1 00:00:01.890\n开场"),
+							0o600,
+						))
+					},
+				},
+			}}
+			adapter, err := newFeishuMinutesAdapterWithRunner(
+				runner,
+				workRoot,
+				func(context.Context, uint) (string, string, error) {
+					audioChecks++
+					runner.steps = []scriptedLarkStep{
+						{output: []byte(verifiedFeishuDriveUser)},
+						{output: []byte(`{"file_token":"boxcn_audit_456"}`)},
+					}
+					return audio, digest, nil
+				},
+			)
+			require.NoError(t, err)
+			store, err := NewDiskArtifactStore(t.TempDir())
+			require.NoError(t, err)
+			engine, err := NewEngine(service, adapter, &fakeRuntime{}, store, nil)
+			require.NoError(t, err)
+			checkpoint, err := encodeFeishuCheckpoint(feishuCheckpoint{
+				Version:                feishuCheckpointVersion,
+				Phase:                  feishuPhaseTranscriptStored,
+				TranscriptRelativePath: "old/detail/transcript.txt",
+				DetailRelativePath:     "old/detail/minutes.json",
+				AudioDigest:            digest,
+				FileToken:              "boxcn_audit_123",
+				MinuteToken:            "obcn_audit_123",
+				MinuteURL:              "https://example.feishu.cn/minutes/obcn_audit_123",
+			})
+			require.NoError(t, err)
+			require.NoError(t, engine.saveCheckpoint(
+				context.Background(),
+				run.ID,
+				StepTranscription,
+				adapter.Name(),
+				adapter.Version(),
+				ExternalProgressCompleted,
+				checkpoint,
+			))
+			require.NoError(t, db.Model(&models.EpisodeProcessingRun{}).
+				Where("id = ?", run.ID).
+				Updates(map[string]any{
+					"status":       models.ProcessingRunStatusWaitingExternal,
+					"current_step": StepTranscription,
+					"updated_at":   now,
+				}).Error)
+
+			if code == "stored_summary_unavailable" {
+				require.NoError(t, os.MkdirAll(filepath.Join(workRoot, "old", "detail"), 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(workRoot, "old", "detail", "transcript.txt"), []byte("Speaker 1 00:00:01.890\n开场"), 0o600))
+				require.NoError(t, os.WriteFile(filepath.Join(workRoot, "old", "detail", "minutes.json"), []byte(`{"minutes":[{"minute_token":"obcn_audit_123","artifacts":{}}]}`), 0o600))
+			}
+			failed, err := engine.Advance(context.Background(), run.ID)
+			require.NoError(t, err)
+			require.Equal(t, models.ProcessingRunStatusFailed, failed.Status)
+			require.Equal(t, code, failed.ErrorCode)
+			require.Empty(t, runner.calls)
+			retry, err := service.RetryProcessingRun(context.Background(), run.ID)
+			require.NoError(t, err)
+			again, err := service.RetryProcessingRun(context.Background(), run.ID)
+			require.NoError(t, err)
+			require.Equal(t, retry.Run.ID, again.Run.ID)
+			after, err := engine.Advance(context.Background(), retry.Run.ID)
+			require.NoError(t, err)
+			assertNoFeishuWriteCommands(t, runner.calls)
+			require.Zero(t, audioChecks)
+			require.Equal(t, models.ProcessingRunStatusWaitingExternal, after.Status)
+			require.Len(t, runner.calls, 1)
+			require.Contains(t, runner.calls[0].args, "obcn_audit_123")
+			copied, err := engine.loadCheckpoint(context.Background(), retry.Run.ID, StepTranscription)
+			require.NoError(t, err)
+			reused := mustDecodeFeishuCheckpoint(t, json.RawMessage(copied.StateJSON))
+			require.Equal(t, "obcn_audit_123", reused.MinuteToken)
+			require.Equal(t, digest, reused.AudioDigest)
+			original, err := engine.loadCheckpoint(context.Background(), run.ID, StepTranscription)
+			require.NoError(t, err)
+			require.JSONEq(t, string(checkpoint), original.StateJSON)
+		})
+	}
+}
+
 func TestEngineRetriesStoredMinutesAfterTimelineValidationFails(t *testing.T) {
 	db := openProcessingTestDB(t)
 	now := time.Date(2026, 8, 29, 13, 30, 0, 0, time.UTC)
