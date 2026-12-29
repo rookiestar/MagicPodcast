@@ -113,11 +113,9 @@ func updateObservedEpisode(ctx context.Context, db *gorm.DB, o episodesource.Obs
 		}
 		// Write only the classified columns. Never save a stale copy of user-owned fields.
 		values := map[string]any{"updated_at": now, "fetched_at": now, "source_observed_ns": next.SourceObservedNS}
-		if old.MediumURL != next.MediumURL || old.Link != next.Link || old.GUID != next.GUID {
-			values["video_availability"] = ""
-		} else {
-			next.VideoAvailability = old.VideoAvailability
-		}
+		// A publisher can add or remove video without changing the playback
+		// URL. Preserve the original reprobe contract on every source edit.
+		values["video_availability"] = ""
 		if len(triggers) > 0 {
 			values["discovery_recent_ms"] = *next.DiscoveryRecentMS
 			values["discovery_basis"] = reason

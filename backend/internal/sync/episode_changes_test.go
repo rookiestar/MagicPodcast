@@ -53,19 +53,21 @@ func TestRecentSourceObservation(t *testing.T) {
 	require.Equal(t, "show_notes,image_url", changes[1].Fields)
 	require.Empty(t, changes[1].Triggers)
 	require.Equal(t, changes[1].BeforeMS, changes[1].AfterMS)
+	require.NoError(t, db.Table("episodes").Where("id=?", meta.ID).UpdateColumn("video_availability", models.VideoAvailabilityAvailable).Error)
 	oldRequest := cfg
 	oldRequest.startObservation(now, nil)
 	now = now.Add(time.Second)
 	item.Title = "A!"
-	item.Image.URL = "https://example.invalid/updated"
+
 	item.Description = "a & b + 补充"
 	changed := run(cfg)
 	require.Equal(t, now.UnixMilli(), *changed.DiscoveryRecentMS)
 	require.Equal(t, "content_changed", changed.DiscoveryBasis)
+	require.Equal(t, models.VideoAvailabilityUnknown, models.NormalizeVideoAvailability(changed.VideoAvailability))
 	require.Equal(t, now, changed.FetchedAt.UTC())
 	require.NoError(t, db.Order("id").Find(&changes).Error)
 	require.Len(t, changes, 3)
-	require.Equal(t, "title,show_notes,image_url", changes[2].Fields)
+	require.Equal(t, "title,show_notes", changes[2].Fields)
 	require.Equal(t, "title,show_notes", changes[2].Triggers)
 	require.Equal(t, meta.DiscoveryRecentMS, changes[2].BeforeMS)
 	require.Equal(t, changed.DiscoveryRecentMS, changes[2].AfterMS)
