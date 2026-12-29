@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
+	"unicode"
 
 	episodelabel "magicpodcast/internal/episode"
 	"magicpodcast/internal/models"
+	"magicpodcast/internal/utils"
 
 	"github.com/mmcdole/gofeed"
 )
@@ -198,15 +201,65 @@ func publicLinkGUID(podcastID uint, id string) string {
 
 // A later feed may omit a previously verified link. Keep this alias in
 // the window index, not in the unique GUID column: two rows may share it.
-func episodeLookupKeys(row *models.Episode) []string {
+func episodeLookupKeys(row *models.Episode, verifiedAlternative bool) []string {
 	var keys []string
+	id := xiaoyuzhouEpisodePathSegment(row.Link)
+	if verifiedAlternative && id != "" {
+		if key := alternativeReviewKey(row); key != "" {
+			keys = append(keys, key)
+		}
+	}
 	if k, ok := episodeIdentityKey(row); ok {
 		keys = append(keys, k)
 	}
-	if id := xiaoyuzhouEpisodePathSegment(row.Link); id != "" && row.GUID == publicLinkGUID(row.PodcastID, id) {
+	if id != "" && row.GUID == publicLinkGUID(row.PodcastID, id) {
 		keys = append(keys, fallbackEpisodeGUID(row.PodcastID, &gofeed.Item{Title: row.Title, PublishedParsed: &row.PublishedDate}))
 	}
 	return keys
+}
+
+// 备用源的编号和音频可能同时换掉。此键只查待核实候选，绝不据此复用原行。
+func alternativeReviewKey(row *models.Episode) string {
+	if row.PodcastID == 0 || row.Duration <= 0 || row.PublishedDate.IsZero() || strings.TrimSpace(row.Title) == "" {
+		return ""
+	}
+	return fmt.Sprintf("alternative:%d:%s:%d:%s", row.PodcastID, row.PublishedDate.UTC().Format(time.RFC3339Nano), row.Duration, strings.TrimSpace(row.Title))
+}
+
+// 只在没有公开单集编号时查找跨平台重发。两条明确的单集链接仍各自独立。
+// 标题、时长和发布时间重合不足以拦截另一集，还要有一段足够长的共同正文。
+func alternativeReviewCandidate(rows []models.Episode, incoming *models.Episode) *models.Episode {
+	if len(rows) == 0 || xiaoyuzhouEpisodeID(incoming.Link, incoming.GUID) != "" {
+		return nil
+	}
+	text := alternativeReviewText(incoming.ShowNotes)
+	// 过滤平台前后缀。比较固定长度的正文片段，限制长简介的采样次数。
+	const excerpt = 64
+	if len(text) < excerpt {
+		return nil
+	}
+	for i := range rows {
+		if rows[i].GUID == incoming.GUID {
+			continue
+		}
+		original := string(alternativeReviewText(rows[i].ShowNotes))
+		for start := 0; start+excerpt <= len(text); start += max(16, len(text)/64) {
+			if strings.Contains(original, string(text[start:start+excerpt])) {
+				return &rows[i]
+			}
+		}
+	}
+	return nil
+}
+
+func alternativeReviewText(notes string) []rune {
+	var result []rune
+	for _, r := range utils.ShowNotesPlainText(notes) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			result = append(result, unicode.ToLower(r))
+		}
+	}
+	return result
 }
 
 // Before public links supplied an identity, a title and timestamp could

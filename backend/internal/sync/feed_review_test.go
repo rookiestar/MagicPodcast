@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -294,4 +295,63 @@ func TestRejectedBindingIsSuspendedUntilEpisodeIdentityMatchesAgain(t *testing.T
 	require.Equal(t, models.AlternativeCacheVerified, current.Status)
 	_, ok = s.fetchVerifiedAlternative(t.Context(), &show, now, false, nil)
 	require.True(t, ok)
+}
+func TestVerifiedAlternativeHistoryWithoutNumber(t *testing.T) {
+	const common = "这是一段只属于当前单集的节目介绍，用来验证两个来源对同一次录音的描述。主持人先聊起凌晨出发穿过山谷的经历，接着回忆傍晚回到营地搭帐篷的过程，最后谈到如何在雨天准备下一次远行。"
+	body := `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>稳定节目</title><description>archive</description>
+ <item><title>山谷访谈</title><guid>mirror-key</guid><pubDate>Mon, 18 May 2026 23:00:00 GMT</pubDate><itunes:duration>01:00:00</itunes:duration><description>渠道说明：` + common + `</description><enclosure url="https://example.org/other.aac" type="audio/aac" length="12345"/></item>
+ <item><title>山谷访谈</title><guid>new-recording</guid><pubDate>Mon, 18 May 2026 23:00:00 GMT</pubDate><itunes:duration>01:01:00</itunes:duration><description>另一场访谈</description><enclosure url="https://example.org/next.aac" type="audio/aac" length="23456"/></item>
+ </channel></rss>`
+	source, err := gofeed.NewParser().Parse(strings.NewReader(body))
+	require.NoError(t, err)
+	primary := newImportTestServer(t, http.StatusForbidden, nil)
+	db := setupTestDB(t)
+	require.NoError(t, db.AutoMigrate(&models.PodcastFeedReview{}))
+	service, err := NewServiceWithFeedCoordinator(db, "", newAlternativeCoordinator(primary.URL))
+	require.NoError(t, err)
+	defer service.Close()
+	podcast := &models.Podcast{XYZID: "archive-fixture", Title: "稳定节目", FeedURL: primary.URL + "/rss", ITunesID: "654"}
+	require.NoError(t, db.Create(podcast).Error)
+	const mirror = "https://publisher.example.com/verified.xml"
+	require.NoError(t, saveAlternative(db, podcast, alternativeIdentity{itunesID: 654}, models.AlternativeCacheVerified,
+		mirror, feed.IdentityVerificationVerifiedMetadata, ""))
+	service.fetchPublicAlternative = func(_ context.Context, address string) (*feed.FetchResult, error) {
+		require.Equal(t, mirror, address)
+		return &feed.FetchResult{Feed: source}, nil
+	}
+	prior := models.Episode{
+		PodcastID:     podcast.ID,
+		GUID:          "6a0b0f8f1b7bd50295623a91",
+		Link:          "https://www.xiaoyuzhoufm.com/episode/6a0b0f8f1b7bd50295623a91",
+		Title:         "山谷访谈",
+		MediumURL:     "https://example.org/original.mp3",
+		PublishedDate: time.Date(2026, 5, 18, 23, 0, 0, 0, time.UTC),
+		Duration:      3600,
+		Notes:         "原备注",
+		ShowNotes:     "<p>" + common + "</p>节目主页",
+	}
+	require.NoError(t, db.Create(&prior).Error)
+	for round, want := range []int{1, 0} {
+		cfg := DefaultEpisodeSyncConfig
+		cfg.Mode = SyncModeFull
+		cfg.historyImport = true
+		cfg.UpdateExisting = true
+		result, err := service.SyncPodcastEpisodesWithContext(t.Context(), podcast.ID, &progressReporter{}, cfg)
+		require.NoError(t, err)
+		require.Equal(t, feed.AccessSourceAlternative, result.FeedAccess.SourceType)
+		require.Equal(t, want, result.Created, "round %d", round)
+		require.Equal(t, 1, result.Conflicts)
+		require.Zero(t, result.Errors)
+		var episodes []models.Episode
+		require.NoError(t, db.Order("id").Find(&episodes).Error)
+		require.Len(t, episodes, 2)
+		require.Equal(t, prior.ID, episodes[0].ID)
+		require.Equal(t, prior.ShowNotes, episodes[0].ShowNotes)
+		require.Equal(t, prior.Notes, episodes[0].Notes)
+		require.Equal(t, prior.GUID, episodes[0].GUID)
+		require.Equal(t, prior.ShowNotes, episodes[0].ShowNotes)
+		require.Equal(t, prior.Notes, episodes[0].Notes)
+		require.Equal(t, prior.MediumURL, episodes[0].MediumURL)
+		require.Equal(t, "new-recording", episodes[1].GUID)
+	}
 }

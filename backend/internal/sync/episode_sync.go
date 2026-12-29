@@ -197,6 +197,7 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 	writeStarted := time.Now()
 	publicDuplicates := 0
 	usingFallback := result.FeedAccess != nil && result.FeedAccess.SourceType == feed.AccessSourceAlternative
+	config.verifiedAlternative = usingFallback
 	if usingFallback && s.feedReviewsEnabled {
 		config.UpdateExisting = false
 		config.DeleteMissing = false
@@ -619,7 +620,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 		result.Errors += len(episodes)
 		return fmt.Errorf("查询已有单集失败: %w", err)
 	}
-	existingByIdentity, err := s.loadExistingEpisodesByIdentity(podcast.ID, episodes)
+	existingByIdentity, err := s.loadExistingEpisodesByIdentity(podcast.ID, episodes, config.verifiedAlternative)
 	if err != nil {
 		logger.Infof("   ❌ 查询已有单集身份失败: %v", err)
 		result.Errors += len(episodes)
@@ -769,6 +770,15 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			}
 		}
 
+		if !exists && config.verifiedAlternative {
+			key := alternativeReviewKey(episode)
+			if prior := alternativeReviewCandidate(existingByIdentity[key], episode); prior != nil {
+				logger.Infof("节目 %d 的备用来源与已收录单集 %d 时间、标题、时长和简介重合，身份编号不同，待核实", podcast.ID, prior.ID)
+				result.Conflicts++
+				continue
+			}
+		}
+
 		if exists && existing.PodcastID != podcast.ID {
 			logger.Infof("   ❌ 跳过episode: %s - GUID已属于其他播客", item.Title)
 			result.Errors++
@@ -845,7 +855,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 				result.Created++
 				s.yieldAfterWrite(s.db, &writesSinceYield)
 				existingByGUID[episode.GUID] = *episode
-				for _, identityKey := range episodeLookupKeys(episode) {
+				for _, identityKey := range episodeLookupKeys(episode, config.verifiedAlternative) {
 					existingByIdentity[identityKey] = append(existingByIdentity[identityKey], *episode)
 				}
 				if episode.Link != "" {
@@ -913,10 +923,10 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 					result.Updated++
 					s.yieldAfterWrite(s.db, &writesSinceYield)
 					existingByGUID[episode.GUID] = *episode
-					for _, oldKey := range episodeLookupKeys(&existing) {
+					for _, oldKey := range episodeLookupKeys(&existing, config.verifiedAlternative) {
 						removeEpisodeFromIndex(existingByIdentity, oldKey, existing.ID)
 					}
-					for _, identityKey := range episodeLookupKeys(episode) {
+					for _, identityKey := range episodeLookupKeys(episode, config.verifiedAlternative) {
 						existingByIdentity[identityKey] = append(existingByIdentity[identityKey], *episode)
 					}
 					// 链接索引跟随最新行内容，后续批内条目按最新链接核对。
@@ -1058,7 +1068,7 @@ func (s *Service) loadExistingEpisodesByGUID(guids []string) (map[string]models.
 	return existingByGUID, nil
 }
 
-func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*models.Episode) (map[string][]models.Episode, error) {
+func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*models.Episode, verifiedAlternative bool) (map[string][]models.Episode, error) {
 	existingByIdentity := make(map[string][]models.Episode)
 	publishedDates := make([]time.Time, 0, len(episodes))
 	seenDates := make(map[int64]struct{}, len(episodes))
@@ -1083,7 +1093,7 @@ func (s *Service) loadExistingEpisodesByIdentity(podcastID uint, episodes []*mod
 		return nil, err
 	}
 	for _, episode := range existingEpisodes {
-		for _, identityKey := range episodeLookupKeys(&episode) {
+		for _, identityKey := range episodeLookupKeys(&episode, verifiedAlternative) {
 			existingByIdentity[identityKey] = append(existingByIdentity[identityKey], episode)
 		}
 	}
