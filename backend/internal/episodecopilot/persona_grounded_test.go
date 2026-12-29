@@ -575,3 +575,25 @@ func TestPersonaPreservesDecisionTimeAcrossOutputs(t *testing.T) {
 		})
 	}
 }
+
+func TestMixedContextAttributionStreaming(t *testing.T) {
+	const original = "我念一位同学的问题：“您支持取消周四的晚自习吗？”我不支持取消周四的晚自习。"
+	for _, size := range []int{1, 3, 20, 100} {
+		for _, claim := range []string{"我支持取消周四的晚自习", "我不支持取消周四的晚自习"} {
+			gate := newPersonaStanceGate([]contentsearch.Hit{confirmedUtterance(original)})
+			var shown strings.Builder
+			input := claim + " [库内 S1]。"
+			runes := []rune(input)
+			for at := 0; at < len(runes); at += size {
+				shown.WriteString(gate.Write(string(runes[at:min(len(runes), at+size)])))
+				require.NotContains(t, shown.String(), "我支持取消周四的晚自习")
+			}
+			shown.WriteString(gate.Flush())
+			if strings.Contains(claim, "不支持") {
+				require.Equal(t, input, shown.String())
+			} else {
+				require.Equal(t, personaWithheldNotice, shown.String())
+			}
+		}
+	}
+}

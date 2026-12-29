@@ -102,32 +102,39 @@ func dropsDecisionTime(source, claim, verb []rune) bool {
 	return false
 }
 
-// stanceVerbClauseAgrees reports whether some clause of the utterance states a
-// stance verb of the sentence with the same polarity and time qualifier. It
-// lets a paraphrase bind to the clause it actually restates ("以前赞成，现在
-// 不赞成了") without letting negations in unrelated clauses cancel a reversal.
-func stanceVerbClauseAgrees(utterance, sentence []rune) bool {
-	for _, verb := range stanceStanceVerbs {
-		verbRunes := []rune(verb)
-		at := indexRunes(sentence, verbRunes)
-		if at < 0 {
+// A speaker can change their mind without repeating the object, as in
+// "以前赞成自由投稿，现在不赞成了". Only the immediately following
+// clause can inherit that object. A verb about a different subject, a
+// reader's question or another speaker's claim cannot rescue a mismatch.
+func restatesDecision(source, claim, anchor []rune, at, claimStart int) bool {
+	end := clauseEnd(source, at)
+	if end >= len(source) || !strings.ContainsRune("，,；;", source[end]) {
+		return false
+	}
+	start := end + 1
+	next := source[start:clauseEnd(source, start)]
+	for _, word := range stanceStanceVerbs {
+		verb := []rune(word)
+		offset := indexRunes(anchor, verb)
+		if offset < 0 || offset+len(verb) >= len(anchor) {
 			continue
 		}
-		sentenceNegations, sentenceTime := scanBack(sentence, at)
-		for from := 0; from < len(utterance); {
-			next := indexRunes(utterance[from:], verbRunes)
-			if next < 0 {
-				break
-			}
-			pos := from + next
-			negations, timeMarker := scanBack(utterance, pos)
-			if stanceNegatedAfter(utterance, pos+len(verbRunes)) {
-				negations++
-			}
-			if negations%2 == sentenceNegations%2 && (timeMarker == "" || timeMarker == sentenceTime) {
-				return true
-			}
-			from = pos + 1
+		position := indexRunes(next, verb)
+		if position < 0 {
+			continue
+		}
+		rest := strings.TrimSpace(string(next[position+len(verb):]))
+		if rest != "" && rest != "了" {
+			continue
+		}
+		pos := start + position
+		neg, marker := scanBack(source, pos)
+		expected, when := scanBack(claim, claimStart+offset)
+		if marker == "" || marker != when || neg%2 != expected%2 {
+			continue
+		}
+		if !stanceNegatedAfter(source, pos+len(verb)) && !losesContext(source, claim, verb, pos, 0, len(source)) {
+			return true
 		}
 	}
 	return false
@@ -182,7 +189,7 @@ var stanceNonReportingPhrases = []string{
 	"问题", "学问", "顾问",
 }
 
-var stanceTimeQualifiers = []string{"几年前", "几个月前", "年前", "去年", "前年", "上个月", "过去", "以前", "此前", "之前", "先前", "曾经", "当初", "当时", "那时候", "那会儿", "现在", "如今", "目前", "而今", "当下"}
+var stanceTimeQualifiers = []string{"几年前", "几个月前", "年前", "去年", "前年", "上个月", "过去", "以前", "此前", "之前", "先前", "早先", "曾经", "当初", "当时", "那时候", "那会儿", "现在", "如今", "目前", "而今", "当下"}
 
 var stanceStanceVerbs = []string{"赞成", "反对", "支持", "同意", "觉得", "认为", "喜欢"}
 
@@ -909,12 +916,10 @@ func SentenceSupported(utterance, sentence string) bool {
 		}
 	}
 	sentenceNegations, sentenceTime := scanBack(sentenceRunes, shared.start)
-	boundToSpeaker := false
 	for at := indexRunes(utteranceRunes, core); at >= 0; at = nextAnchor(utteranceRunes, core, at) {
 		if losesContext(utteranceRunes, sentenceRunes, core, at, 0, len(utteranceRunes)) && !repeatedQuestionModal(utteranceRunes, sentenceRunes, at, shared.start, len(core)) {
 			continue
 		}
-		boundToSpeaker = true
 		utteranceNegations, utteranceTime := scanBack(utteranceRunes, at)
 		if stanceNegatedAfter(utteranceRunes, at+len(core)) {
 			utteranceNegations++
@@ -925,13 +930,11 @@ func SentenceSupported(utterance, sentence string) bool {
 		}
 		droppedTime := utteranceTime != "" && sentenceTime != utteranceTime &&
 			containsAny(string(core), stanceStanceVerbs)
-		if polarity && !droppedTime {
+		if (polarity && !droppedTime) || restatesDecision(utteranceRunes, sentenceRunes, core, at, shared.start) {
 			return true
 		}
 	}
-	// The anchor bound to one clause, but a paraphrase may restate another
-	// clause of the same utterance ("…以前赞成，现在不赞成了").
-	return boundToSpeaker && stanceVerbClauseAgrees(utteranceRunes, sentenceRunes)
+	return false
 }
 
 func containsString(runs []string, run string) bool {
