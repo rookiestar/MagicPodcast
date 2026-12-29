@@ -284,7 +284,7 @@ export default function DiscoveryDesk({
   // The preview controls already know the adjacent row and its page.
   // Keep the same totals while stepping, so routing cannot start a rank
   // read before the read receipt is saved and then repeat it afterwards.
-  const [previewStep, setPreviewStep] = useState<{ target: string; source: string }>();
+  const [previewStep, setPreviewStep] = useState<{ target: string; source: string; index: number }>();
   const focusKey = recentUntil && selectedID ? windowPath + locate : null;
   const stepping = previewStep?.target === focusKey;
   const countsPath = stepping ? previewStep.source : locate;
@@ -296,7 +296,7 @@ export default function DiscoveryDesk({
   // is waiting for its state update to land.
   const restoringLocation = recentPagination.locationPage !== requestedRecentPage;
   const alignedFocus = useRef<string | null>(null);
-  const focusIndex = !stepping && counts?.position ? counts.position - 1 : -1;
+  const focusIndex = stepping ? previewStep.index : counts?.position ? counts.position - 1 : -1;
   // Reposition once per selection/window, without undoing later manual paging.
   useEffect(() => {
     if (!stepping && previewStep) setPreviewStep(undefined);
@@ -898,11 +898,13 @@ export default function DiscoveryDesk({
       : position < listSize - 1)
   );
   const [adjacentError, setAdjacentError] = useState("");
-  const retainPreviewPage = (id: number) => {
+  const retainPreviewPage = (id: number, index: number) => {
     if (!recentUntil) return;
     const target = windowPath + focusQuery(id, activeFilter);
     alignedFocus.current = target;
-    setPreviewStep({ target, source: countsPath });
+    // An anchored walk can end at row 9 on screen but rank 7 in the
+    // window. Advance from the last known rank, never the page offset.
+    setPreviewStep({ target, source: countsPath, index: position + index - selectedIndex });
   };
   const selectCandidateAt = async (index: number) => {
     setAdjacentError("");
@@ -921,7 +923,7 @@ export default function DiscoveryDesk({
         // rank may refer to another page after earlier rows have disappeared.
         setResumePoint(anchor);
         dispatchRecentPagination({ type: "set-page", page });
-        retainPreviewPage(next.episode_id);
+        retainPreviewPage(next.episode_id, index);
         markCandidateRead(next);
       } catch {
         setAdjacentError("切换单集失败，请重试。");
@@ -930,7 +932,7 @@ export default function DiscoveryDesk({
     }
     const candidate = displayCandidates[index];
     if (!candidate || !setSelectedID(candidate.episode_id)) return;
-    retainPreviewPage(candidate.episode_id);
+    retainPreviewPage(candidate.episode_id, index);
     const visibleIndex = visibleCandidates.findIndex(
       (item) => item.episode_id === candidate.episode_id,
     );

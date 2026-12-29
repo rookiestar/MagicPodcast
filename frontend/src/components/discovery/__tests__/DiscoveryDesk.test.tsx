@@ -915,6 +915,7 @@ describe("DiscoveryDesk", () => {
       }
       expect(next()).toBeDisabled();
       expect(await screen.findByText("7 / 7")).toBeVisible();
+      expect(within(screen.getByRole("dialog")).getByText("7 / 7")).toBeInTheDocument();
       for (const n of [8, 7, 6, 5, 3, 2]) {
         fireEvent.click(back());
         expect(await screen.findByRole("dialog", { name: "分页单集 " + n })).toBeVisible();
