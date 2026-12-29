@@ -538,17 +538,20 @@ func sameExcerpt(a, b string) bool {
 // Corrections to emphasis can break both literal containment and the
 // suffix/prefix overlap. Keep the negative instruction and its object intact.
 // This comparison is for withdrawal checks only, never for verifying citations.
-var withdrawalWording = strings.NewReplacer(
-	"千万不要", "别", "千万别", "别", "不要那么", "别", "别那么", "别",
-	"不要过于", "别", "不要太", "别", "不要", "别",
-	"别过于", "别", "别太", "别",
-)
+// Normalize the prohibition before its modifier so “千万不要太”
+// and “别太” retain the same negative predicate and object.
+var withdrawalProhibition = strings.NewReplacer("千万不要", "别", "千万别", "别", "不要", "别")
+var withdrawalEmphasis = strings.NewReplacer("别那么", "别", "别过于", "别", "别太", "别")
+
+func withdrawalWording(text string) string {
+	return withdrawalEmphasis.Replace(withdrawalProhibition.Replace(text))
+}
 
 func sameWithdrawnExcerpt(a, b string) bool {
 	if sameExcerpt(a, b) {
 		return true
 	}
-	left, right := withdrawalWording.Replace(a), withdrawalWording.Replace(b)
+	left, right := withdrawalWording(a), withdrawalWording(b)
 	return len([]rune(left)) >= 8 && len([]rune(right)) >= 8 && sameExcerpt(left, right)
 }
 
