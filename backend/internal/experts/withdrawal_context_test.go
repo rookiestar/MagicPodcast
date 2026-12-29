@@ -15,7 +15,7 @@ func TestWithdrawalMixedSpeechAcrossTimelineAndAnswers(t *testing.T) {
 	const original = "在需求验证之前不要急着扩招。"
 	const second = "第二轮试验只测试渠道。"
 	const third = "每个月审查现金流。"
-	for _, stage := range []string{"added emphasis", "combined emphasis", "punctuation changed", "order changed", "full passage", "same quote twice"} {
+	for _, stage := range []string{"added emphasis", "combined emphasis", "punctuation changed", "order changed", "full passage", "same quote twice", "partial extraction"} {
 		t.Run(stage, func(t *testing.T) {
 			env, ext := extractTestEnv(t)
 			expert, err := env.svc.Create(t.Context(), CreateRequest{DisplayName: "李四", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}}})
@@ -46,6 +46,14 @@ func TestWithdrawalMixedSpeechAcrossTimelineAndAnswers(t *testing.T) {
 			case "order changed":
 				require.NoError(t, env.db.Model(&record).Update("source_version", "prior").Error)
 				env.setSpeech(2, 3, fact(12, 40000, "我认为在需求验证之前不要急着扩招！"))
+			case "partial extraction":
+				ext.outputs = append(ext.outputs, statementOutput("渠道", second, second, []int{4}))
+				env.setSpeech(2, 3, fact(4, 40000, speech+"另有说明。"))
+				current, e := env.svc.RebuildStatements(t.Context(), expert.ID)
+				require.NoError(t, e)
+				require.Len(t, current.Topics, 1)
+				require.Len(t, current.Topics[0].Statements, 1)
+				require.Equal(t, second, current.Topics[0].Statements[0].Quote)
 			case "full passage", "same quote twice":
 				out := statementOutput("用工", "在需求验证之前不要急着扩招。", speech, []int{4})
 				for _, independent := range []string{second, third} {
@@ -77,7 +85,28 @@ func TestWithdrawalMixedSpeechAcrossTimelineAndAnswers(t *testing.T) {
 					require.Equal(t, uint(2), x.EpisodeID)
 					quotes = append(quotes, x.Quote)
 				}
-				if stage == "full passage" || stage == "same quote twice" {
+				if stage == "partial extraction" {
+					require.True(t, env.svc.ChatSourcesCurrent(t.Context(), expert.ID, sources))
+					env.svc.WithChatGenerator(chatGeneratorFunc(func(_ context.Context, prompt string) (string, error) {
+						require.NotContains(t, prompt, "扩招")
+						require.Contains(t, prompt, third)
+						return third + " [1]。", nil
+					}))
+					answer, refs, e := env.svc.AnswerPersona(t.Context(), expert.ID, "现金流", scope)
+					require.NoError(t, e)
+					require.Contains(t, answer, "现金流")
+					require.NotEmpty(t, refs)
+					require.Equal(t, third, refs[0].Quote)
+					for _, ref := range sources {
+						require.Contains(t, ref.URL, "fragment=4")
+						if ref.Quote == second {
+							require.Equal(t, "渠道", ref.Topic)
+						} else {
+							require.Empty(t, ref.Topic)
+						}
+					}
+				}
+				if stage == "full passage" || stage == "same quote twice" || stage == "partial extraction" {
 					require.ElementsMatch(t, []string{second, third}, quotes)
 				} else {
 					require.Empty(t, quotes)
@@ -383,4 +412,49 @@ func TestWithdrawalSurvivesMinorTranscriptCorrection(t *testing.T) {
 		row.StartMS = 90000
 		require.False(t, withdrawnClaim(removed, row))
 	}
+}
+
+func TestWithdrawalKeepsLaterReversalAndNamesake(t *testing.T) {
+	ctx := t.Context()
+	env, ext := extractTestEnv(t)
+	const earlier = "验证需求之前不要急着扩招。"
+	const later = "现在情况改变了，我支持扩大招募范围。"
+	env.setSpeech(2, 3, fact(4, 40000, earlier), fact(5, 50000, later))
+	bindChatSpeech(env, 2, 3)
+	id := prepareExtractedExpert(t, env, ext)
+	var row models.ExpertStatement
+	require.NoError(t, env.db.Where("expert_id=?", id).First(&row).Error)
+	_, err := env.svc.WithdrawStatement(ctx, id, row.ID, "归纳不当")
+	require.NoError(t, err)
+	refs, err := env.svc.PersonaSources(ctx, id, "招募", 2)
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	require.Equal(t, later, refs[0].Quote)
+	require.Equal(t, 5, refs[0].FragmentOrder)
+
+	env.seedEpisode(t, 7, "artifact-1", personView(8, "李四", personidentity.StatusConfirmed, 2, 0))
+	env.setSpeech(7, 8, fact(4, 40000, earlier))
+	bindChatSpeech(env, 7, 8)
+	other, err := env.svc.Create(ctx, CreateRequest{DisplayName: "李四", Appearances: []AppearanceSeed{{EpisodeID: 7, PersonID: 8}}})
+	require.NoError(t, err)
+	require.NotEqual(t, id, other.ID)
+	otherRefs, err := env.svc.PersonaSources(ctx, other.ID, "扩招", 0)
+	require.NoError(t, err)
+	require.Len(t, otherRefs, 1)
+	require.Equal(t, earlier, otherRefs[0].Quote)
+	require.Equal(t, uint(8), otherRefs[0].PersonID)
+	require.False(t, env.svc.ChatSourcesCurrent(ctx, id, otherRefs))
+}
+
+func TestWithdrawalDoesNotRetryPartialHintsAsRawSpeech(t *testing.T) {
+	const old = "在需求验证之前不要急着扩招。"
+	const topic = "我认为每月应该复核预算。"
+	const cash = "现金流需要单独检查。"
+	const safe = "客服排班必须提前公布。"
+	src := ChatSource{SourceVersion: "current", FragmentOrder: 4, EpisodeID: 2, PersonID: 3}
+	removed := []models.ExpertStatement{{ExpertID: 1, EpisodeID: 2, PersonID: 3, Quote: old, Statement: old, SourceVersion: "current", FragmentOrders: "[4]"}}
+	speech := old + topic + cash + safe
+	hints := []models.ExpertStatement{{Quote: "每月应该复核预算。现金流需要单独"}}
+	require.Equal(t, []string{safe}, independentSentences(src, speech, removed, hints))
+	require.Empty(t, independentSentences(src, speech+topic+cash, removed, hints))
 }
