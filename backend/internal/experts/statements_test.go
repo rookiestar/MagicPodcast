@@ -577,3 +577,26 @@ func TestGroundMixedPreservesHistoryAndRequiresLocatableQuotes(t *testing.T) {
 	require.Len(t, again.Topics, 2)
 	require.Empty(t, again.Extractions[0].LastError)
 }
+
+func TestCorrectionOutsideExcerptSurvivesAttributionChecks(t *testing.T) {
+	const excerpt = "我支持取消夜班车"
+	const speech = excerpt + "。这句话我收回。"
+	ctx := t.Context()
+	env, ext := extractTestEnv(t)
+	env.setSpeech(2, 3, fact(4, 40000, speech))
+	bindChatSpeech(env, 2, 3)
+	expert, err := env.svc.Create(ctx, CreateRequest{DisplayName: "虚构嘉宾", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}}})
+	require.NoError(t, err)
+	ext.outputs = append(ext.outputs, statementOutput("公交", excerpt+"。", excerpt+"。", []int{4}))
+	_, err = env.svc.ExtractStatements(ctx, expert.ID, 2)
+	require.ErrorIs(t, err, ErrStatementGrounding)
+	env.svc.WithChatGenerator(chatGeneratorFunc(func(context.Context, string) (string, error) { return excerpt + " [1]。", nil }))
+	for _, scope := range []uint{0, 2} {
+		answer, refs, err := env.svc.AnswerPersona(ctx, expert.ID, "他支持取消夜班车吗？", scope)
+		require.NoError(t, err)
+		require.NotContains(t, answer, excerpt+" [1]")
+		require.Contains(t, answer, speech)
+		require.Len(t, refs, 1)
+		require.Equal(t, speech, refs[0].Quote)
+	}
+}
