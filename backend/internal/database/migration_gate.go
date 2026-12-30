@@ -543,7 +543,7 @@ func migrationValueSatisfies(encoded string, condition DataChangeCondition) bool
 		return encoded != "null" && encoded != "string:" && encoded != "bytes:"
 	case DataConditionAllowedValues:
 		for _, value := range condition.Values {
-			if encoded == "string:"+value {
+			if encoded == migrationComparisonValue("string:"+value) {
 				return true
 			}
 		}
