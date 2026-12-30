@@ -21,7 +21,7 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
-const MigrationReportVersion = "migration_report.v1"
+const MigrationReportVersion = "migration_report.v2"
 
 type PendingMigrationReport struct {
 	Version     int               `json:"version"`

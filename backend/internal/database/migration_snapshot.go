@@ -149,12 +149,12 @@ func captureMigrationTable(db *gorm.DB, tableName string) (migrationTableSnapsho
 	if err != nil {
 		return migrationTableSnapshot{}, fmt.Errorf("read table %s column names: %w", tableName, err)
 	}
+	values := make([]any, len(columnNames))
+	destinations := make([]any, len(columnNames))
+	for i := range values {
+		destinations[i] = &values[i]
+	}
 	for rows.Next() {
-		values := make([]any, len(columnNames))
-		destinations := make([]any, len(columnNames))
-		for i := range values {
-			destinations[i] = &values[i]
-		}
 		if err := rows.Scan(destinations...); err != nil {
 			return migrationTableSnapshot{}, fmt.Errorf("scan table %s migration snapshot: %w", tableName, err)
 		}
@@ -180,6 +180,11 @@ func captureMigrationTable(db *gorm.DB, tableName string) (migrationTableSnapsho
 		identity := hashMigrationStrings(identityParts)
 		if _, exists := table.Rows[identity]; exists {
 			return migrationTableSnapshot{}, fmt.Errorf("table %s has duplicate migration identity", tableName)
+		}
+		// Keep identity derivation unchanged. Comparisons need typed equality,
+		// empty values and allowed literals, never the full episode or FTS body.
+		for column, value := range encoded {
+			encoded[column] = migrationComparisonValue(value)
 		}
 		table.Rows[identity] = migrationRow{Values: encoded}
 	}
@@ -211,16 +216,27 @@ func inspectMigrationForeignKeys(db *gorm.DB, child string) ([]ForeignKeyEdge, e
 	return edges, nil
 }
 
+// The tag is disjoint from every type prefix in encodeMigrationValue.
+func migrationComparisonValue(encoded string) string {
+	if len(encoded) <= 96 {
+		return encoded
+	}
+	sum := sha256.Sum256([]byte(encoded))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 func summarizeMigrationTable(name string, table migrationTableSnapshot) TableDataSummary {
 	identities := make([]string, 0, len(table.Rows))
 	contents := make([]string, 0, len(table.Rows))
 	for identity, row := range table.Rows {
 		identities = append(identities, identity)
-		parts := []string{identity}
+		// Length-frame each field before sorting, including names and identity.
+		parts := make([]string, 1, 1+2*len(table.Columns))
+		parts[0] = identity
 		for _, column := range table.Columns {
-			parts = append(parts, column.Name+"="+row.Values[column.Name])
+			parts = append(parts, column.Name, row.Values[column.Name])
 		}
-		contents = append(contents, strings.Join(parts, "\x1f"))
+		contents = append(contents, hashMigrationStrings(parts))
 	}
 	sort.Strings(identities)
 	sort.Strings(contents)

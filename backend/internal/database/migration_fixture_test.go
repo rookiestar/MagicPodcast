@@ -1048,3 +1048,44 @@ func TestOriginalSelectionMigrationKeepsUnknownHistoricalRules(t *testing.T) {
 	require.NoError(t, db.Raw("SELECT COUNT(*) FROM jobs WHERE id=12345 AND selection IS NULL").Scan(&n).Error)
 	require.Equal(t, 1, n)
 }
+
+func TestMigrationSnapshotBoundsPayloadAndDetectsLateChanges(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	require.NoError(t, db.Exec("CREATE TABLE payloads (id INTEGER PRIMARY KEY, body TEXT, fragment BLOB)").Error)
+	body := strings.Repeat("中文", 65536)
+	blob := []byte(body)
+	require.NoError(t, db.Exec("INSERT INTO payloads VALUES(1, ?, ?)", body, blob).Error)
+	read := func() migrationTableSnapshot {
+		snapshot, err := captureMigrationTable(db, "payloads")
+		require.NoError(t, err)
+		return snapshot
+	}
+	first := read()
+	require.Equal(t, first.Summary, read().Summary)
+	for _, row := range first.Rows {
+		for _, column := range []string{"body", "fragment"} {
+			require.LessOrEqual(t, len(row.Values[column]), 96)
+			require.False(t, migrationValueIsEmpty(row.Values[column]))
+		}
+		require.True(t, migrationRowSatisfies(row, []string{"body"}, DataChangeCondition{Type: DataConditionAllowedValues, Values: []string{body}}))
+		require.False(t, migrationRowSatisfies(row, []string{"fragment"}, DataChangeCondition{Type: DataConditionAllowedValues, Values: []string{body}}))
+	}
+	require.NoError(t, db.Exec("UPDATE payloads SET body=?", body+"!").Error)
+	second := read()
+	blob[len(blob)-1] ^= 1
+	require.NoError(t, db.Exec("UPDATE payloads SET fragment=?", blob).Error)
+	third := read()
+	for _, pair := range [][2]migrationTableSnapshot{{first, second}, {second, third}} {
+		a, b := pair[0], pair[1]
+		require.Equal(t, a.Summary.IdentitySHA256, b.Summary.IdentitySHA256)
+		require.NotEqual(t, a.Summary.ContentSHA256, b.Summary.ContentSHA256)
+		require.NotEmpty(t, validateMigrationTableData("payloads", a, b, nil))
+		ids, content := migrationExistingRowsKept(a, b, nil)
+		require.True(t, ids)
+		require.False(t, content)
+	}
+}
