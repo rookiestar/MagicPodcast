@@ -925,7 +925,10 @@ func (e *Executor) syncPodcastWithAttempts(
 	if result != nil || len(observed) > 0 || err != nil {
 		if err != nil && ctx.Err() != nil && !storeStarted {
 			access = &feed.AccessOutcome{ErrorCategory: feed.ErrorCategoryCancelled, FailurePhase: feed.FailurePhaseNotObserved, SourceType: feed.AccessSourceUnknown}
-			if context.Cause(ctx) == context.DeadlineExceeded {
+			// 已记录的中断与尚未开始的批次分项必须分开统计。
+			if len(observed) > 0 && observed[len(observed)-1].Outcome.ErrorCategory == feed.ErrorCategoryCancelled {
+				access = &observed[len(observed)-1].Outcome
+			} else if context.Cause(ctx) == context.DeadlineExceeded {
 				access.ErrorCategory = feed.ErrorCategoryUnattempted
 			}
 		} else if err != nil && !storeStarted && (access == nil || access.ErrorCategory != feed.ErrorCategoryNone) {

@@ -235,3 +235,37 @@ func batchRSS(title, guid string) string {
 		`</title><item><title>Ep</title><guid>` + guid +
 		`</guid><pubDate>Tue, 14 Jul 2026 08:00:00 GMT</pubDate><description>d</description></item></channel></rss>`
 }
+
+func TestBatchDeadlineAfterPrimaryStarted(t *testing.T) {
+	ctx, stop := context.WithCancelCause(context.Background())
+	defer stop(context.Canceled)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		stop(context.DeadlineExceeded)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+	db := setupBatchTestDB(t)
+	executor := newBatchExecutor(t, db, feed.NewCoordinator(feed.CoordinatorConfig{}))
+	podcast := models.Podcast{XYZID: "deadline", Title: "Deadline", FeedURL: server.URL + "/feed.xml"}
+	require.NoError(t, db.Create(&podcast).Error)
+	job := models.Job{TriggeredBy: "cron"}
+	require.NoError(t, db.Create(&job).Error)
+	execution, observations := executor.syncPodcastWithAttempts(ctx, &models.Workflow{Name: "source deadline"}, job.ID, podcast)
+	require.NotEmpty(t, observations, execution.ErrorMessage)
+	last := observations[len(observations)-1].Outcome
+	require.Equal(t, feed.ErrorCategoryCancelled, last.ErrorCategory)
+	require.Equal(t, string(last.ErrorCategory), execution.FeedErrorCategory)
+	require.Equal(t, string(last.SourceType), execution.FeedSourceType)
+	require.NoError(t, db.AutoMigrate(&models.JobFeedAttempt{}))
+	executor.recordObservedFeedAttempts(job.ID, &podcast, execution, observations, "non_retryable")
+	var final models.JobFeedAttempt
+	require.NoError(t, db.Where("job_id = ? AND is_final_result = ?", job.ID, true).First(&final).Error)
+	var stored models.JobExecution
+	require.NoError(t, db.First(&stored, execution.ID).Error)
+	require.Equal(t, final.ErrorCategory, stored.FeedErrorCategory)
+	require.Equal(t, final.SourceType, stored.FeedSourceType)
+}
