@@ -3439,6 +3439,13 @@
     white-space: nowrap;
   }
 
+  .workflow-report-history-coverage {
+    grid-column: 2 / -1;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .workflow-report-history-list,
   .workflow-report-history-filter-options {
     list-style: none;

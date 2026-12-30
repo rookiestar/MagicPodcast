@@ -1,5 +1,6 @@
 "use client";
 
+import ReportCoverage, { isOlderPublication } from "@/components/reports/ReportCoverage";
 import DiscoveryEpisodeCover from "./DiscoveryEpisodeCover";
 import EditorialTitle from "@/components/layout/EditorialTitle";
 import {
@@ -143,7 +144,7 @@ function reportMetadataLine(report: HomepageReport, timezone?: string): string {
       stats.ai_status === "incomplete" ||
       stats.ai_status === "not_generated"
     ) {
-      parts.push(stats.ai_status_label);
+      if (!["pending", "uncertain", "failed"].includes(report.coverage?.summary ?? "")) parts.push(stats.ai_status_label);
     }
   }
   return parts.join(" · ");
@@ -275,7 +276,7 @@ export default function WorkflowReportWorkbench({
     fetchHomepageReports,
     { revalidateOnFocus: false, shouldRetryOnError: false },
   );
-  const historyReports = loadHistory ? history?.history ?? noReports : initialHistory;
+  const historyRows = loadHistory ? history?.history ?? noReports : initialHistory;
   const [requestedDetails, setRequestedDetails] = useState<Record<number, HomepageReport>>({});
   const [reportRetry, setReportRetry] = useState(0);
   const [historyDayDetails, setHistoryDayDetails] = useState<
@@ -325,6 +326,14 @@ export default function WorkflowReportWorkbench({
   const defaultReportBeforeHistory = useRef<number | null>(null);
   const historyTriggerRef = useRef<HTMLButtonElement>(null);
 
+  const [refreshed, setRefreshed] = useState<Record<number, HomepageReport>>({});
+  const historyReports = useMemo(() => historyRows.map((row) => {
+    const candidates = [refreshed[row.id], requestedDetails[row.job_id], historyDayDetails[row.id],
+      initialRequestedReport?.report, todayReports.find((report) => report.id === row.id)];
+    return candidates.reduce<HomepageReport>((latest, candidate) =>
+      candidate?.id === row.id && candidate.job_id === row.job_id && isOlderPublication(latest.coverage, candidate.coverage)
+        ? candidate : latest, row);
+  }), [historyRows, refreshed, requestedDetails, historyDayDetails, initialRequestedReport, todayReports]);
   const hasToday = todayReports.length > 0;
   const workflowFilterOptions = useMemo(
     () => buildWorkflowFilterOptions(historyReports),
@@ -359,13 +368,45 @@ export default function WorkflowReportWorkbench({
   const initialSelection = initialRequestedReport?.jobID === requestedJob
     ? initialRequestedReport
     : undefined;
-  const requestedReport = requestedJob
+  const cachedReport = requestedJob
     ? requestedDetails[requestedJob] ?? initialSelection?.report ?? knownReport
     : undefined;
+  const requestedReport = knownReport && isOlderPublication(cachedReport?.coverage, knownReport.coverage)
+    ? knownReport : cachedReport;
   const activeIndex = requestedJob ? defaultReports.findIndex((report) => report.job_id === requestedJob) : 0;
   const historySelection = requestedJob && activeIndex < 0 ? requestedReport ?? null : null;
   const safeIndex = Math.max(activeIndex, 0);
-  const activeReport = query.has("report") ? requestedReport ?? null : defaultReports[safeIndex] ?? null;
+  const selectedReport = query.has("report") ? requestedReport ?? null : defaultReports[safeIndex] ?? null;
+  const reportId = selectedReport?.id;
+  const refreshedReport = reportId ? refreshed[reportId] : undefined;
+  const activeReport = refreshedReport && !isOlderPublication(refreshedReport.coverage, selectedReport?.coverage)
+    ? refreshedReport : selectedReport;
+  const trackRevision = Boolean(selectedReport?.coverage);
+  useEffect(() => {
+    if (!reportId || !trackRevision) return;
+    const controller = new AbortController();
+    const refresh = async () => {
+      if (document.hidden) return;
+      try {
+        const next = await fetchHomepageReportDetail(reportId, { signal: controller.signal });
+        if (controller.signal.aborted || next.id !== reportId || next.job_id !== selectedReport?.job_id || next.metadata_only || next.opening_only) return;
+        setRefreshed((current) => {
+          const prior = current[reportId] ?? selectedReport;
+          if (isOlderPublication(next.coverage, prior?.coverage)) return current;
+          return { ...current, [reportId]: next };
+        });
+      } catch {
+        // Keep the last complete body and its matching header together.
+      }
+    };
+    const timer = window.setInterval(refresh, 30000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [reportId, trackRevision, selectedReport]);
   const canSwitch = !historySelection && activeIndex >= 0 && defaultReports.length > 1;
   const knownReportId = requestedReport?.id;
   const needsRequestedDetail = Boolean(
@@ -612,7 +653,7 @@ export default function WorkflowReportWorkbench({
   const hasAvailableReport = defaultReports.length > 0;
   const [openedReportId, setOpenedReportId] = useState<number>();
   const initialOpening = initialDefaultReports.find(
-    (report) => report.id === activeReport?.id && report.opening_only,
+    (report) => report.id === activeReport?.id && report.opening_only && !isOlderPublication(report.coverage, activeReport.coverage),
   );
   const stagedOpening = useMemo(
     () => activeReport && openedReportId !== activeReport.id
@@ -849,6 +890,7 @@ export default function WorkflowReportWorkbench({
             </EditorialTitle>
           )}
           <p className="workflow-report-heading-meta">{reportMeta}</p>
+              <ReportCoverage value={previewReport.coverage} />
         </div>
 
         {requestedReportError && (
@@ -1420,6 +1462,11 @@ export function HistoryDrawer({
                               )}
                               {report.episode_count} 集
                             </span>
+                            {report.coverage && (
+                              <span className="workflow-report-history-coverage">
+                                <ReportCoverage value={report.coverage} compact />
+                              </span>
+                            )}
                           </button>
                         </li>
                       );

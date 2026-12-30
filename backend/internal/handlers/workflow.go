@@ -3,6 +3,7 @@ package handlers
 import (
 	"errors"
 	"fmt"
+	"magicpodcast/internal/services"
 	"net/http"
 	"time"
 
@@ -609,9 +610,15 @@ func (h *WorkflowHandler) ListJobs(c *gin.Context) {
 	reportMap := h.getBatchReports(jobIDs, !isSummaryView)
 
 	// 转换为响应格式
+	coverage, err := services.ReportCoverageByJob(db, jobIDs)
+	if err != nil {
+		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "读取报告进度失败")
+		return
+	}
 	response := make([]dto.JobResponse, len(jobs))
 	for i, job := range jobs {
 		response[i] = h.toJobResponseWithReport(&job, reportMap[job.ID])
+		response[i].Coverage = coverage[job.ID]
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -648,6 +655,12 @@ func (h *WorkflowHandler) GetJob(c *gin.Context) {
 	}
 
 	response := h.toJobResponse(&job)
+	coverage, err := services.ReportCoverageByJob(db, []uint{job.ID})
+	if err != nil {
+		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "读取报告进度失败")
+		return
+	}
+	response.Coverage = coverage[job.ID]
 
 	middleware.SuccessResponse(c, response)
 }
@@ -737,17 +750,29 @@ func (h *WorkflowHandler) GetJobReport(c *gin.Context) {
 
 	// 查找报告
 	var report models.Report
-	if err := db.Where("job_id = ?", id).First(&report).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			middleware.NotFoundResponse(c, "REPORT_NOT_FOUND", "报告不存在或尚未生成")
-			return
+	var output gin.H
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("job_id=?", id).First(&report).Error; err != nil {
+			return err
 		}
-
-		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "Failed to fetch report")
+		coverage, err := services.ReportCoverageByJob(tx, []uint{report.JobID})
+		if err != nil {
+			return err
+		}
+		output = workflowReportResponse(&report)
+		output["coverage"] = coverage[report.JobID]
+		return nil
+	})
+	if err == gorm.ErrRecordNotFound {
+		middleware.NotFoundResponse(c, "REPORT_NOT_FOUND", "报告不存在或尚未生成")
 		return
 	}
-
-	middleware.SuccessResponse(c, workflowReportResponse(&report))
+	if err != nil {
+		middleware.InternalErrorResponseWithCode(c, "INTERNAL_ERROR", "读取报告失败")
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	middleware.SuccessResponse(c, output)
 }
 
 // RegenerateLLMSummary 重新生成LLM摘要
@@ -825,6 +850,17 @@ func (h *WorkflowHandler) RegenerateLLMSummary(c *gin.Context) {
 		return
 	}
 
+	if db.Migrator().HasTable(&models.ReportRevision{}) {
+		var head models.ReportRevision
+		if err := db.Select("summary_state").Where("report_id=?", report.ID).Order("version desc").Limit(1).Find(&head).Error; err != nil {
+			middleware.InternalErrorResponseWithCode(c, "DATABASE_ERROR", "无法核对本版摘要")
+			return
+		}
+		if head.SummaryState == "pending" || head.SummaryState == "uncertain" {
+			c.JSON(http.StatusConflict, gin.H{"success": false, "error": gin.H{"code": "SUMMARY_UNRESOLVED", "message": "本版摘要尚待核实，请先确认处理结果"}})
+			return
+		}
+	}
 	owner := fmt.Sprintf("%s-%d", workflow.GenerationInstanceID(), time.Now().UnixNano())
 	claimed, claimErr := workflow.ClaimReportVersion(db, report.ID, report.UpdatedAt, owner)
 	if claimErr != nil {

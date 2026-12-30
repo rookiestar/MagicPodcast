@@ -201,30 +201,24 @@ var persistentUserAgentGateRuntime = struct {
 	locks map[string]chan struct{}
 }{locks: make(map[string]chan struct{})}
 
-func acquirePersistentUserAgentGate(ctx context.Context, domain, userAgentFingerprint string) (func(), bool) {
+func acquirePersistentUserAgentGate(ctx context.Context, domain, userAgentFingerprint string, timing *AdmissionTiming) (func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	domain, userAgentFingerprint, err := normalizeUserAgentGateKey(domain, userAgentFingerprint)
 	if err != nil {
-		return func() {}, true
+		return func() {}, nil
 	}
 	key := domain + "|" + userAgentFingerprint
 	persistentUserAgentGateRuntime.Lock()
 	lock := persistentUserAgentGateRuntime.locks[key]
 	if lock == nil {
 		lock = make(chan struct{}, 1)
-		lock <- struct{}{}
 		persistentUserAgentGateRuntime.locks[key] = lock
 	}
 	persistentUserAgentGateRuntime.Unlock()
 
-	select {
-	case <-ctx.Done():
-		return nil, false
-	case <-lock:
-		return func() { lock <- struct{}{} }, true
-	}
+	return acquireWorkerPermit(ctx, lock, timing, FailurePhaseAccessGate)
 }
 
 // UserAgentGateFetchMode identifies the persistent admission used for one

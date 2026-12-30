@@ -81,6 +81,8 @@ func TestSchema24FixtureIsHistoricalSanitizedAndComplete(t *testing.T) {
 		"54:grant-budget-percent",
 		"55:feed-gap-selection",
 		"56:episode-source-changes",
+		"57:job-selection",
+		"58:report-revisions",
 	}, migrationNames(status.Pending))
 
 	for table, want := range map[string]int64{
@@ -1013,8 +1015,10 @@ func TestGrantBudgetUpgrade(t *testing.T) {
 	require.NoError(t, db.Exec(`INSERT INTO ai_attempts(id,grant_id,step,model,fast,pilot,price_version,reserved,created,state) VALUES('pending','current','pending','model',0,1,'v',600150,2,'unknown')`).Error)
 	reports, err := newProductionMigrationRunner().run(db)
 	require.NoError(t, err)
-	require.Len(t, reports, 3)
-	require.Empty(t, reports[2].Violations)
+	require.Len(t, reports, CurrentSchemaVersion-53)
+	for _, report := range reports {
+		require.Empty(t, report.Violations)
+	}
 	require.Equal(t, 54, reports[0].Version)
 	require.Empty(t, reports[0].Violations)
 	require.Equal(t, 55, reports[1].Version)
@@ -1024,4 +1028,23 @@ func TestGrantBudgetUpgrade(t *testing.T) {
 	require.EqualValues(t, 1, count)
 	require.NoError(t, db.Raw("SELECT COUNT(*) FROM ai_attempts WHERE state='unknown' AND reserved=600150").Scan(&count).Error)
 	require.EqualValues(t, 1, count)
+}
+
+func TestOriginalSelectionMigrationKeepsUnknownHistoricalRules(t *testing.T) {
+	db := openSchema24MigrationFixture(t)
+	require.NoError(t, applyMigrationSet(db, migrationRegistry()[:56]))
+	require.False(t, db.Migrator().HasColumn("jobs", "selection"))
+	require.NoError(t, db.Exec("INSERT INTO workflows(id,name,schedule,scope_type,is_enabled) VALUES(12345,'fixture','0 0 * * *','all_subscribed',1)").Error)
+	require.NoError(t, db.Exec("INSERT INTO jobs(id,workflow_id,status) VALUES (12345,12345,'partial')").Error)
+	result, err := newProductionMigrationRunner().run(db)
+	require.NoError(t, err)
+	require.Len(t, result, CurrentSchemaVersion-56)
+	require.Equal(t, 57, result[0].Version)
+	require.Equal(t, 58, result[1].Version)
+	require.Empty(t, result[1].Violations)
+	require.True(t, db.Migrator().HasTable(&models.ReportRevision{}))
+	require.Empty(t, result[0].Violations)
+	var n int
+	require.NoError(t, db.Raw("SELECT COUNT(*) FROM jobs WHERE id=12345 AND selection IS NULL").Scan(&n).Error)
+	require.Equal(t, 1, n)
 }

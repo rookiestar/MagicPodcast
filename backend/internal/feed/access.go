@@ -99,9 +99,12 @@ type FailurePhase string
 
 const (
 	FailurePhaseNotObserved    FailurePhase = "not_observed"
+	FailurePhasePodcastSlot    FailurePhase = "podcast_slot"
+	FailurePhaseAccessGate     FailurePhase = "access_gate"
 	FailurePhaseQueue          FailurePhase = "domain_queue"
 	FailurePhaseSpacing        FailurePhase = "rate_wait"
 	FailurePhaseRequest        FailurePhase = "request_started"
+	FailurePhaseSent           FailurePhase = "request_sent"
 	FailurePhaseDNS            FailurePhase = "dns"
 	FailurePhaseConnect        FailurePhase = "connect"
 	FailurePhaseTLS            FailurePhase = "tls"

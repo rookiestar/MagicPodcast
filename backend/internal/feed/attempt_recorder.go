@@ -44,8 +44,9 @@ type AttemptCollector struct {
 // result was observed. It prevents later PodcastIndex/episode processing from
 // rewriting the attempt timestamp.
 type AttemptObservation struct {
-	Outcome    AccessOutcome
-	ObservedAt time.Time
+	ActiveDeadline bool
+	Outcome        AccessOutcome
+	ObservedAt     time.Time
 }
 
 func (c *AttemptCollector) Record(outcome AccessOutcome) {

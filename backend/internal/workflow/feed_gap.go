@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"magicpodcast/internal/database"
 	"magicpodcast/internal/models"
 	syncsvc "magicpodcast/internal/sync"
 )
@@ -14,7 +15,23 @@ import (
 func registerReportGaps(tx *gorm.DB, job *models.Job, report *models.Report) error {
 	var rows []models.JobExecution
 	partial := tx.Model(&models.FeedGap{}).Select("podcast_id").Where("job_id=? AND report_id=0", job.ID)
-	if err := tx.Where("job_id=? AND (status=? OR podcast_id IN (?)) AND podcast_id IS NOT NULL", job.ID, models.ExecutionStatusFailed, partial).Find(&rows).Error; err != nil {
+	query := tx.Where("job_id=? AND podcast_id IS NOT NULL", job.ID)
+	if job.Selection == nil {
+		query = query.Where("status=? OR podcast_id IN (?)", models.ExecutionStatusFailed, partial)
+	} else {
+		valid, err := matchingTargets(tx, job.Selection)
+		if err != nil {
+			return err
+		}
+		var changed []uint
+		for id := range job.Selection.Targets {
+			if !valid[id] {
+				changed = append(changed, id)
+			}
+		}
+		query = query.Where("status=? OR podcast_id IN (?) OR podcast_id IN ?", models.ExecutionStatusFailed, partial, database.IDList(changed))
+	}
+	if err := query.Find(&rows).Error; err != nil {
 		return err
 	}
 	for _, row := range rows {
@@ -34,6 +51,29 @@ func gapIdentity(key string) (uint, uint, bool) {
 // Admission and report inclusion are independent. A successful fetch may
 // have returned only the newest few episodes.
 func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
+	return reviewGap(db, row, now, nil)
+}
+
+// The report and patrol share the same evaluator. Only callers that need to
+// display or apply a difference retain individual decisions.
+type GapEntry struct {
+	JobID     uint   `json:"job_id,omitempty"`
+	EpisodeID uint   `json:"episode_id"`
+	ReportID  uint   `json:"report_id,omitempty"`
+	Reason    string `json:"reason"`
+	Candidate bool   `json:"candidate,omitempty"`
+	Verified  bool   `json:"verified,omitempty"`
+	Disputed  bool   `json:"disputed,omitempty"`
+}
+
+func GapDetails(db *gorm.DB, row *models.FeedGap, now time.Time) ([]GapEntry, error) {
+	var entries []GapEntry
+	err := reviewGap(db, row, now, &entries)
+	return entries, err
+}
+
+func reviewGap(db *gorm.DB, row *models.FeedGap, now time.Time, entries *[]GapEntry) error {
+	row.Pending, row.IncludedReportID = 0, 0
 	if !row.Until.IsZero() && row.Until.After(now) {
 		row.State, row.Evidence = models.GapUnknown, "原报告窗口尚未结束"
 		return nil
@@ -58,17 +98,22 @@ func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
 	if err := db.Select("reports.id,reports.time_range_start,reports.time_range_end").Joins("JOIN jobs j ON j.id=reports.job_id AND j.deleted_at IS NULL").Where("reports.id=? AND reports.job_id=? AND j.workflow_id=? AND j.triggered_by IN ?", row.ReportID, row.JobID, row.WorkflowID, []string{"cron", "cron-catchup"}).Limit(1).Find(&original).Error; err != nil {
 		return err
 	}
-	if original.ID == 0 || !original.TimeRangeStart.Equal(row.From) || !original.TimeRangeEnd.Equal(row.Until) {
+	validWindow, err := syncsvc.SameReportWindow(db, row, &original)
+	if err != nil {
+		return err
+	}
+	if !validWindow {
 		row.State, row.Evidence = models.GapManual, "原报告范围已变化"
 		return nil
 	}
 	if row.RecoveredAt == nil {
+		row.Evidence, _, _ = strings.Cut(row.Evidence, "；缺少原筛选条件")
 		row.Evidence, _, _ = strings.Cut(row.Evidence, "；已查到正式收录记录")
 		var success models.JobExecution
 		if err := db.Model(&models.JobExecution{}).Select("job_executions.id").Joins("JOIN jobs j ON j.id=job_executions.job_id AND j.deleted_at IS NULL").Where("j.workflow_id=? AND j.id>? AND job_executions.podcast_id=? AND job_executions.status=? AND job_executions.podcast_feed_url=?", row.WorkflowID, row.JobID, row.PodcastID, models.ExecutionStatusSuccess, p.FeedURL).Order("j.id DESC").Limit(1).Find(&success).Error; err != nil {
 			return err
 		}
-		if success.ID > 0 {
+		if success.ID > 0 && row.Attempts == 0 {
 			if row.DueAt == nil && row.State != models.GapManual {
 				row.State = models.GapUnknown
 			}
@@ -78,14 +123,27 @@ func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
 			}
 		}
 	}
-	row.Pending, row.IncludedReportID = 0, 0
-	selection, err := evaluateGapSelection(db, row)
+	originalRules, err := OriginalSelection(db, row.JobID, row.PodcastID)
+	if err != nil {
+		return err
+	}
+	if originalRules != nil {
+		if originalRules.Targets[row.PodcastID].Identity != row.Identity || !originalRules.From.Equal(original.TimeRangeStart) || !originalRules.ReportStart(row.PodcastID, original.TimeRangeStart).Equal(row.From) || !originalRules.Until.Equal(row.Until) {
+			row.State, row.Evidence = models.GapManual, "原期选集范围或来源身份不一致，请核实"
+			return nil
+		}
+		row.Selection = &originalRules.Rules
+	}
+	selection, err := selectGapEpisodes(db, row, originalRules, entries)
 	if err != nil {
 		return err
 	}
 	if row.RecoveredAt == nil && selection.disputed == 0 {
 		if row.Attempts >= 3 && row.DueAt == nil {
 			row.State = models.GapManual
+		}
+		if row.Selection == nil && row.Pending > 0 {
+			row.Evidence += "；缺少原筛选条件，候选待核实"
 		}
 		if row.IncludedReportID > 0 {
 			row.Evidence += fmt.Sprintf("；已查到正式收录记录 #%d，完整性仍待核实", row.IncludedReportID)
@@ -95,13 +153,12 @@ func EvaluateGap(db *gorm.DB, row *models.FeedGap, now time.Time) error {
 	switch {
 	case selection.disputed > 0:
 		row.State, row.Evidence = models.GapManual, fmt.Sprintf("有 %d 集的收录记录与正式报告不符，请核对任务和正文", selection.disputed)
+	case row.Selection == nil && row.Pending > 0:
+		row.State, row.Evidence = models.GapManual, fmt.Sprintf("缺少原筛选条件，%d 集未查到正式收录，请核对是否符合原规则", row.Pending)
 	case selection.total == 0:
 		row.State, row.Evidence = models.GapCovered, "已核实原区间没有符合条件的新集"
 	case row.Pending == 0:
 		row.State, row.Evidence = models.GapIncluded, "原区间应收单集均已正式收录"
-	case row.Selection == nil:
-		// Without the original filters, unmatched rows are candidates, not confirmed omissions.
-		row.State, row.Evidence = models.GapManual, fmt.Sprintf("缺少原筛选条件，%d 集未查到正式收录，请核对是否符合原规则", row.Pending)
 	default:
 		row.State, row.Evidence = models.GapAwaitReport, fmt.Sprintf("已有 %d 集入库，等待正式收录", row.Pending)
 		if selection.expired > 0 {
@@ -139,9 +196,13 @@ type gapSelectionStats struct {
 // claims before applying its limit. A later report can satisfy a selected slot
 // but must not make another, lower-ranked episode eligible for the same slot.
 func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, error) {
+	return selectGapEpisodes(db, row, nil, nil)
+}
+
+func selectGapEpisodes(db *gorm.DB, row *models.FeedGap, snapshot *models.JobSelection, entries *[]GapEntry) (gapSelectionStats, error) {
 	var stats gapSelectionStats
 	windowStart := row.From
-	if row.RecoveredAt != nil && row.Selection != nil {
+	if row.RecoveredAt != nil && row.Selection != nil && snapshot == nil {
 		latest, err := latestGapWindowStart(db, row.WorkflowID)
 		if err != nil {
 			return stats, err
@@ -155,7 +216,7 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, 
 		rules = *row.Selection
 	}
 	needText := rules.Keywords != "" || rules.ExcludeWords != ""
-	rows, err := db.Table("episodes AS e").
+	query := db.Table("episodes AS e").
 		Select(`e.id, CASE WHEN ? THEN COALESCE(e.title,'') ELSE '' END,
 			CASE WHEN ? THEN COALESCE(e.show_notes,'') ELSE '' END,
 			COALESCE(e.duration,0), i.report_id, COALESCE(i.job_id, 0),
@@ -163,7 +224,13 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, 
 		Joins("LEFT JOIN report_episode_inclusions i ON i.episode_id=e.id AND i.workflow_id=? AND i.deleted_at IS NULL", row.WorkflowID).
 		Where("e.podcast_id=? AND +e.deleted_at IS NULL AND e.collection_only=0 AND COALESCE(e.history_import,0)=0", row.PodcastID).
 		Where("julianday(COALESCE(e.updated_date,e.published_date)) BETWEEN julianday(?) AND julianday(?)", row.From, row.Until).
-		Order("julianday(COALESCE(e.updated_date,e.published_date)) DESC, e.id DESC").Rows()
+		Order("julianday(COALESCE(e.updated_date,e.published_date)) DESC, e.id DESC")
+	if snapshot != nil && snapshot.Rules.SinceLastUpdate() {
+		if since := snapshot.Targets[row.PodcastID].Since; since != nil {
+			query = query.Where("julianday(COALESCE(e.updated_date,e.published_date)) > julianday(?)", *since)
+		}
+	}
+	rows, err := query.Rows()
 	if err != nil {
 		return stats, err
 	}
@@ -178,6 +245,16 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, 
 		if err := rows.Scan(&ep.ID, &ep.Title, &ep.ShowNotes, &ep.Duration, &reportID, &jobID, &expired); err != nil {
 			return stats, err
 		}
+		var detail *GapEntry
+		if entries != nil {
+			*entries = append(*entries, GapEntry{EpisodeID: ep.ID})
+			detail = &(*entries)[len(*entries)-1]
+			if reportID != nil {
+				detail.ReportID = *reportID
+				detail.Disputed = true
+				detail.Reason = "收录证据不符"
+			}
+		}
 		// Report and official claims are saved in one transaction. Job IDs
 		// order starts, not publication, when runs finish out of order.
 		if reportID != nil && *reportID < row.ReportID {
@@ -185,7 +262,19 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, 
 			stats.total++
 			continue
 		}
-		if (rules.MaxResults > 0 && selected >= rules.MaxResults) || !rules.MatchesEpisode(ep.Title, ep.ShowNotes, ep.Duration) {
+		if !rules.MatchesEpisode(ep.Title, ep.ShowNotes, ep.Duration) {
+			if detail != nil {
+				detail.Disputed = false
+				detail.Reason = "原规则排除"
+			}
+			stats.excluded++
+			continue
+		}
+		if rules.MaxResults > 0 && selected >= rules.MaxResults {
+			if detail != nil {
+				detail.Disputed = false
+				detail.Reason = "超过原期数量上限"
+			}
 			stats.excluded++
 			continue
 		}
@@ -193,6 +282,17 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, 
 		stats.total++
 		if reportID == nil {
 			row.Pending++
+			if detail != nil {
+				switch {
+				case row.Selection == nil:
+					detail.Reason = "缺少原筛选条件"
+				case row.RecoveredAt == nil:
+					detail.Reason = "来源待核实"
+				default:
+					detail.Candidate = true
+					detail.Reason = "待补入原报告"
+				}
+			}
 			if expired {
 				stats.expired++
 			}
@@ -207,7 +307,7 @@ func evaluateGapSelection(db *gorm.DB, row *models.FeedGap) (gapSelectionStats, 
 		return stats, err
 	}
 	if len(claims) > 0 {
-		disputed, err := verifyGapClaims(db, row, claims)
+		disputed, err := verifyGapClaims(db, row, claims, entries)
 		if err != nil {
 			return stats, err
 		}
@@ -276,7 +376,14 @@ func verifiedGapHeadings(body string, entries []gapReportItem) map[gapHeading]bo
 // A committed inclusion reserves the slot even if the report is disputed.
 // Group by report so a long issue is decoded once, after closing the selection
 // cursor on the shared SQLite connection. Never rewrite or release claims here.
-func verifyGapClaims(db *gorm.DB, gap *models.FeedGap, claims map[uint][]gapClaim) (int, error) {
+func verifyGapClaims(db *gorm.DB, gap *models.FeedGap, claims map[uint][]gapClaim, entries *[]GapEntry) (int, error) {
+	evidence := map[uint]*GapEntry{}
+	if entries != nil {
+		for i := range *entries {
+			d := &(*entries)[i]
+			evidence[d.EpisodeID] = d
+		}
+	}
 	ids := make([]uint, 0, len(claims))
 	pending := 0
 	for id, group := range claims {
@@ -325,6 +432,12 @@ func verifyGapClaims(db *gorm.DB, gap *models.FeedGap, claims map[uint][]gapClai
 				continue
 			}
 
+			if entry := evidence[claim.episodeID]; entry != nil {
+				entry.Reason = "已核对正式报告"
+				entry.JobID = jid
+				entry.Verified = true
+				entry.Disputed = false
+			}
 			pending--
 			if rid > gap.IncludedReportID {
 				gap.IncludedReportID = rid

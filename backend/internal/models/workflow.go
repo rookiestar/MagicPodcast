@@ -255,9 +255,26 @@ type JobTiming struct {
 	Summary    *int64     `json:"summary,omitempty"`
 	Mail       *int64     `json:"mail,omitempty"`
 }
+type SelectionTarget struct {
+	Identity string     `json:"identity"`
+	Since    *time.Time `json:"since"`
+}
+
+// A nil selection means this job predates the snapshot. An empty Rules
+// object explicitly permits all episodes within the recorded window.
+type JobSelection struct {
+	Rules   RulesConfig              `json:"rules"`
+	Mode    string                   `json:"mode"`
+	From    time.Time                `json:"from"`
+	Until   time.Time                `json:"until"`
+	Order   string                   `json:"order"`
+	Targets map[uint]SelectionTarget `json:"targets"`
+}
+
 type Job struct {
-	Timing    *JobTiming `gorm:"serializer:json;type:text" json:"timing,omitempty"`
-	PlannedAt *time.Time `json:"planned_at,omitempty"`
+	Selection *JobSelection `gorm:"serializer:json;type:text" json:"-"`
+	Timing    *JobTiming    `gorm:"serializer:json;type:text" json:"timing,omitempty"`
+	PlannedAt *time.Time    `json:"planned_at,omitempty"`
 	BaseModel
 	gorm.DeletedAt `gorm:"index" json:"-"`
 

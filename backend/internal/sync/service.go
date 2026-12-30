@@ -47,6 +47,7 @@ type Service struct {
 	retryPolicy feed.RetryPolicy
 
 	feedReviewsEnabled       bool
+	reviewReportGap          func(*gorm.DB, *models.FeedGap, time.Time) error
 	publicAlternativeFetcher *feed.Fetcher
 	fetchPublicAlternative   func(context.Context, string) (*feed.FetchResult, error)
 	// fetchPublicListFn 可注入的公开页单集列表抓取（测试与来源回放复用）。
@@ -58,8 +59,9 @@ type Service struct {
 	// alternativePrewarm limits best-effort PodcastIndex verification work so a
 	// successful bulk refresh never blocks on fallback preparation or opens an
 	// unbounded goroutine/query fan-out.
-	alternativePrewarmMu     sync.Mutex
-	alternativePrewarmSem    chan struct{}
+	alternativePrewarmMu  sync.Mutex
+	alternativePrewarmSem chan struct{}
+
 	alternativePrewarmWG     sync.WaitGroup
 	alternativePrewarmClosed bool
 
@@ -68,7 +70,10 @@ type Service struct {
 	// GUID 唯一索引上互相造成虚假失败（#462）。条目数以节目库为上界。
 	episodeSyncSlots sync.Map
 
-	videoProber *xyzvideo.Prober
+	videoProber  *xyzvideo.Prober
+	videoSlots   chan struct{}
+	videoContext context.Context
+	stopVideo    context.CancelFunc
 }
 
 func (s *Service) podcastEpisodeSyncSlot(podcastID uint) chan struct{} {
@@ -193,6 +198,8 @@ func ParseEpisodeSyncMode(mode string) EpisodeSyncMode {
 
 // EpisodeSyncResult Episode同步结果
 type EpisodeSyncResult struct {
+	pendingVideo []videoProbeCandidate
+
 	ChangeBatch  string `json:"change_batch,omitempty"`
 	StoreMs      *int64 `json:"-"`
 	PodcastID    uint   `json:"podcast_id"`
@@ -277,6 +284,7 @@ func NewServiceWithFeedCoordinator(db *gorm.DB, podcastIndexPath string, coordin
 
 	httpConfig := feed.SharedHTTPConfig()
 	publicAlternative := feed.NewPublicAlternativeFetcher(coordinator)
+	videoCtx, stopVideo := context.WithCancel(context.Background())
 	return &Service{
 		db:                       db,
 		feedReviewsEnabled:       db != nil && db.Migrator().HasTable(&models.PodcastFeedReview{}),
@@ -289,6 +297,9 @@ func NewServiceWithFeedCoordinator(db *gorm.DB, podcastIndexPath string, coordin
 		scraper:                  scraper.NewScraper(),
 		retryPolicy:              feed.SharedRetryPolicy(),
 		alternativePrewarmSem:    make(chan struct{}, 2),
+		videoSlots:               make(chan struct{}, 2),
+		videoContext:             videoCtx,
+		stopVideo:                stopVideo,
 		videoProber: xyzvideo.NewProber(xyzvideo.ProberConfig{
 			Slotter:   coordinator,
 			UserAgent: httpConfig.UserAgent,
@@ -327,6 +338,9 @@ func (s *Service) Close() error {
 	}
 	s.alternativePrewarmMu.Lock()
 	s.alternativePrewarmClosed = true
+	if s.stopVideo != nil {
+		s.stopVideo()
+	}
 	if s.stopFeedReviews != nil {
 		s.stopFeedReviews()
 	}

@@ -239,6 +239,10 @@ func (e *Executor) Execute(ctx context.Context, workflow *models.Workflow, trigg
 		return job, err
 	}
 
+	if err := freezeSelection(e.db, job, workflow, podcasts); err != nil {
+		e.updateJobStatus(job, models.JobStatusFailed, "固定原期选集依据失败")
+		return job, err
+	}
 	logger.Infof("📊 获取到 %d 个目标播客", len(podcasts))
 
 	if len(podcasts) == 0 {
@@ -432,8 +436,8 @@ func (e *Executor) executeSync(
 	for {
 		now := e.clockNow()
 		if !now.Before(deadline) || batchCtx.Err() != nil {
-			logger.Infof("⏱️  批次截止，停止网络重试 [JobID=%d]", job.ID)
-			e.finalizeOpenRetryDecisions(job.ID, states, "batch_deadline")
+			logger.Infof("⏱️  停止网络重试 [JobID=%d]", job.ID)
+			e.finalizeOpenRetryDecisions(job.ID, states, batchExitReason(batchCtx))
 			break
 		}
 
@@ -471,7 +475,7 @@ func (e *Executor) executeSync(
 	for _, state := range states {
 		if state.execution == nil {
 			// First-pass never ran (deadline before admission).
-			state.execution = e.recordSkippedBatchDeadline(job.ID, state.podcast)
+			state.execution = e.recordSkippedBatchDeadline(job.ID, state.podcast, batchExitReason(batchCtx))
 		}
 		results = append(results, state.execution)
 	}
@@ -697,14 +701,27 @@ func (e *Executor) runBatchPass(
 				state.lastRetryDecision = "not_needed"
 				state.done = true
 			} else if state.execution != nil {
-				// Retry decision is patched by collectDueRetries after this pass.
-				e.recordObservedFeedAttempts(job.ID, &state.podcast, state.execution, observed, "")
+				// Batch expiry and cancellation are stamped by executeSync.
+				// A local deadline after actual work has begun is independent
+				// of both the batch deadline and the origin timeout.
+				if len(observed) > 0 && observed[len(observed)-1].ActiveDeadline {
+					state.done = true
+					state.lastRetryDecision = "active_deadline"
+				}
+				e.recordObservedFeedAttempts(job.ID, &state.podcast, state.execution, observed, state.lastRetryDecision)
 			}
 		}()
 	}
 }
 
-func (e *Executor) recordSkippedBatchDeadline(jobID uint, podcast models.Podcast) *models.JobExecution {
+func batchExitReason(ctx context.Context) string {
+	if ctx.Err() != nil && !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		return "caller_cancelled"
+	}
+	return "batch_deadline"
+}
+
+func (e *Executor) recordSkippedBatchDeadline(jobID uint, podcast models.Podcast, reason string) *models.JobExecution {
 	execution := &models.JobExecution{
 		JobID:             jobID,
 		PodcastID:         &podcast.ID,
@@ -717,6 +734,9 @@ func (e *Executor) recordSkippedBatchDeadline(jobID uint, podcast models.Podcast
 		FeedSourceType:    string(feed.AccessSourceUnknown),
 		FeedSourceURL:     feed.SanitizeFeedURL(podcast.FeedURL),
 		FeedFailurePhase:  string(feed.FailurePhaseNotObserved),
+	}
+	if reason == "caller_cancelled" {
+		execution.ErrorMessage = "caller cancelled before first-pass attempt"
 	}
 	if err := e.db.Create(execution).Error; err != nil {
 		logger.Infof("❌ 创建批次截止 JobExecution 失败 [PodcastID=%d]: %v", podcast.ID, err)
@@ -732,7 +752,7 @@ func (e *Executor) recordSkippedBatchDeadline(jobID uint, podcast models.Podcast
 			AttemptedAt:   e.clockNow(),
 			ErrorCategory: string(feed.ErrorCategoryUnattempted),
 			FailurePhase:  string(feed.FailurePhaseNotObserved),
-			RetryDecision: "batch_deadline",
+			RetryDecision: reason,
 			TargetDomain:  feed.TargetDomain(podcast.FeedURL),
 			SourceURL:     feed.SanitizeFeedURL(podcast.FeedURL),
 			IsFinalResult: true,
@@ -769,6 +789,15 @@ func actionableFailure(primary *feed.AccessOutcome, attempts []feed.AttemptObser
 		}
 	}
 	return primary
+}
+
+func workflowObservations(collector *feed.AttemptCollector, active, batch context.Context) []feed.AttemptObservation {
+	observed := collector.Observations()
+	if len(observed) > 0 && errors.Is(context.Cause(active), context.DeadlineExceeded) && batch.Err() == nil {
+		last := &observed[len(observed)-1]
+		last.ActiveDeadline = last.Outcome.ErrorCategory == feed.ErrorCategoryCancelled || last.Outcome.FailurePhase == feed.FailurePhasePodcastSlot
+	}
+	return observed
 }
 
 func (e *Executor) syncPodcastWithAttempts(
@@ -840,7 +869,7 @@ func (e *Executor) syncPodcastWithAttempts(
 
 	// 应用规则配置 - 支持三种时间范围模式
 	if rules.SinceLastUpdate() {
-		start, err := deliveryStart(e.db, &job, podcast.ID, podcast.LastEpisodeSyncAt, execution.LogInfo)
+		start, err := originalStart(e.db, &job, podcast.ID, podcast.LastEpisodeSyncAt, execution.LogInfo)
 		if err == nil && execution.LogInfo == "" {
 			var from time.Time
 			if start != nil {
@@ -881,7 +910,8 @@ func (e *Executor) syncPodcastWithAttempts(
 	// 执行同步。同节目并发边界（#462）：等待历史同步任务释放该节目的
 	// 单集同步槽后再执行，避免并发写单集在 GUID 唯一索引上互相造成虚假
 	// 失败。单档实际处理与来源准入分开计时，均服从批次截止。
-	ctx, cancelFeed := feed.WithActiveBudget(ctx, syncsvc.WorkflowFeedBudget, workerYield(ctx))
+	batchCtx := ctx
+	ctx, cancelFeed := feed.WithActiveBudget(batchCtx, syncsvc.WorkflowFeedBudget, workerYield(ctx))
 	defer cancelFeed()
 	slotStarted := time.Now()
 	releaseEpisodeSync, err := e.syncSvc.AcquirePodcastEpisodeSync(ctx, podcast.ID)
@@ -891,20 +921,23 @@ func (e *Executor) syncPodcastWithAttempts(
 		execution.Status = models.ExecutionStatusFailed
 		execution.ErrorMessage = fmt.Sprintf("等待节目同步槽失败: %v", err)
 		execution.ProcessingTime = int(time.Since(startTime).Milliseconds())
-		applyFeedAccessOutcome(&execution, &feed.AccessOutcome{
-			ErrorCategory: feed.ErrorCategoryUnattempted, FailurePhase: feed.FailurePhaseNotObserved, SourceType: feed.AccessSourceUnknown,
-		})
+		slot := feed.AccessOutcome{
+			ErrorCategory: feed.ErrorCategoryUnattempted, FailurePhase: feed.FailurePhasePodcastSlot, SourceType: feed.AccessSourceUnknown,
+			Admission: feed.AdmissionTiming{Phase: feed.FailurePhasePodcastSlot, Queue: time.Since(slotStarted)},
+		}
+		applyFeedAccessOutcome(&execution, &slot)
+		collector.Record(slot)
 		// The admission context already expired. Persist the terminal projection
 		// on the executor's independent DB handle so retries can find it.
 		if saveErr := e.db.Save(&execution).Error; saveErr != nil {
 			logger.Errorf("同步等待超时后无法写入分项终态 job=%d podcast=%d: %v", jobID, podcast.ID, saveErr)
 		}
-		return &execution, collector.Observations()
+		return &execution, workflowObservations(collector, ctx, batchCtx)
 	}
 	defer releaseEpisodeSync()
 
-	result, err := e.syncSvc.SyncPodcastEpisodesWithContext(
-		ctx,
+	result, err := e.syncSvc.SyncWorkflowEpisodes(
+		batchCtx, ctx,
 		podcast.ID,
 		&silentReporter{}, // 不输出详细日志
 		syncConfig,
@@ -914,7 +947,7 @@ func (e *Executor) syncPodcastWithAttempts(
 		access = result.FeedAccess
 		execution.StoreMs = result.StoreMs
 	}
-	observed := collector.Observations()
+	observed := workflowObservations(collector, ctx, batchCtx)
 	// 写入阶段中断时，已提交的单集和成功抓取的凭据仍有效。
 	// 分项仍按失败处理，不能把部分写入视为已匹配或已收录。
 	storeStarted := result != nil && result.StoreMs != nil
@@ -926,10 +959,15 @@ func (e *Executor) syncPodcastWithAttempts(
 		if err != nil && ctx.Err() != nil && !storeStarted {
 			access = &feed.AccessOutcome{ErrorCategory: feed.ErrorCategoryCancelled, FailurePhase: feed.FailurePhaseNotObserved, SourceType: feed.AccessSourceUnknown}
 			// 已记录的中断与尚未开始的批次分项必须分开统计。
-			if len(observed) > 0 && observed[len(observed)-1].Outcome.ErrorCategory == feed.ErrorCategoryCancelled {
-				access = &observed[len(observed)-1].Outcome
-			} else if context.Cause(ctx) == context.DeadlineExceeded {
+			if context.Cause(ctx) == context.DeadlineExceeded {
 				access.ErrorCategory = feed.ErrorCategoryUnattempted
+			}
+			if len(observed) > 0 {
+				last := &observed[len(observed)-1].Outcome
+				switch last.ErrorCategory {
+				case feed.ErrorCategoryCancelled, feed.ErrorCategoryUnattempted, feed.ErrorCategoryAdmission:
+					access = last
+				}
 			}
 		} else if err != nil && !storeStarted && (access == nil || access.ErrorCategory != feed.ErrorCategoryNone) {
 			access = actionableFailure(access, observed)
@@ -1071,7 +1109,7 @@ func (e *Executor) recordObservedFeedAttempts(
 			queue, spacing := outcome.Admission.Queue.Milliseconds(), outcome.Admission.Spacing.Milliseconds()
 			attempt.QueueMs, attempt.SpacingMs = &queue, &spacing
 		}
-		if outcome.Admission.Phase == "" && (outcome.ResponseTimeMs > 0 || outcome.HTTPStatus != nil) {
+		if outcome.Admission.Phase == "" && (outcome.ResponseTimeMs > 0 || outcome.HTTPStatus != nil || outcome.FailurePhase == feed.FailurePhaseRequest || outcome.FailurePhase == feed.FailurePhaseSent) {
 			ms := int64(outcome.ResponseTimeMs)
 			attempt.RequestMs = &ms
 		}
@@ -1205,6 +1243,7 @@ func (e *Executor) finalizeJob(ctx context.Context, job *models.Job, executions 
 		return
 	}
 
+	terminal = reportTerminal(job, terminal, report.MatchedCount)
 	job.Status = terminal
 	job.EndTime = &report.GeneratedAt
 	job.EpisodesMatched = report.MatchedCount

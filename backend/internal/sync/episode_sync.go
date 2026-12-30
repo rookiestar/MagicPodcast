@@ -19,6 +19,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const workflowStoreBudget = 45 * time.Second
+
 const episodeGUIDLookupBatchSize = 500
 
 // maxEpisodeSyncWindows 单次调用内的续批防御上限（#603 T5）：1,201 集乱序
@@ -65,6 +67,13 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	return s.SyncWorkflowEpisodes(ctx, ctx, podcastID, reporter, config)
+}
+
+// SyncWorkflowEpisodes accepts the batch cancellation separately from the
+// active request budget started before podcast admission. Saving a valid
+// response must not race the request timer.
+func (s *Service) SyncWorkflowEpisodes(ctx, fetchCtx context.Context, podcastID uint, reporter ProgressReporter, config EpisodeSyncConfig) (*EpisodeSyncResult, error) {
 	// 1. 获取podcast信息
 	var podcast models.Podcast
 	if err := s.db.First(&podcast, podcastID).Error; err != nil {
@@ -73,6 +82,7 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 
 	if config.WorkflowJobID != 0 {
 		ctx = context.WithValue(ctx, workflowWindowKey{}, config.WorkflowJobID)
+		fetchCtx = context.WithValue(fetchCtx, workflowWindowKey{}, config.WorkflowJobID)
 	}
 	s.queueMissedEpisodeWindow(ctx, &podcast)
 
@@ -115,10 +125,9 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 	var fetchResult *feed.FetchResult
 	var err error
 	// Keep the batch cancellation and the budget installed before episode admission.
-	fetchCtx := ctx
-	if config.WorkflowJobID != 0 && !feed.HasActiveBudget(ctx) {
+	if config.WorkflowJobID != 0 && !feed.HasActiveBudget(fetchCtx) {
 		var cancel context.CancelFunc
-		fetchCtx, cancel = feed.WithActiveBudget(ctx, WorkflowFeedBudget, nil)
+		fetchCtx, cancel = feed.WithActiveBudget(fetchCtx, WorkflowFeedBudget, nil)
 		defer cancel()
 	}
 	trackPrimary := s.feedReviewsEnabled && (scheduledFeedCycle(ctx) != 0 || config.WorkflowJobID != 0)
@@ -163,10 +172,10 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		// 优先级；未通过时本轮按原地址失败处理并保持升级复查节奏（#756 §03）。
 		if err == nil && repeatedlyDenied && !s.verifyPrimaryRecovery(&podcast, fetchResult) {
 			logger.Infof("   ⚠️  [%s] 原地址恢复核对未通过（身份或近期重叠不一致）", podcast.Title)
-			s.observePrimaryRecoveryRejected(ctx, podcast.ID)
+			s.observePrimaryRecoveryRejected(fetchCtx, podcast.ID)
 			fetchResult, err = nil, fmt.Errorf("原订阅地址恢复核对未通过（身份或近期重叠不一致）")
 		} else {
-			s.observePrimary(ctx, podcast.ID, fetchResult, err)
+			s.observePrimary(fetchCtx, podcast.ID, fetchResult, err)
 		}
 	}
 	var publicList bool
@@ -190,12 +199,22 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		}
 		return result, fmt.Errorf("全量抓取失败: %w", err)
 	}
+	if config.WorkflowJobID != 0 {
+		var cancelStore context.CancelFunc
+		ctx, cancelStore = context.WithTimeout(ctx, workflowStoreBudget)
+		defer cancelStore()
+	}
 	selectedFeed := fetchResult.Feed
 	items := selectedFeed.Items
 	if useIncremental || publicList {
 		items = fetchResult.NewItems
 	}
 	writeStarted := time.Now()
+	if err := ctx.Err(); err != nil {
+		result.Incomplete = true
+		result.StoreMs = new(int64)
+		return result, fmt.Errorf("保存前任务已取消: %w", err)
+	}
 	publicDuplicates := 0
 	usingFallback := result.FeedAccess != nil && result.FeedAccess.SourceType == feed.AccessSourceAlternative
 	config.verifiedAlternative = usingFallback
@@ -220,6 +239,9 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 		listedCount := len(items)
 		items, err = s.missingPublicEpisodes(ctx, &podcast, items)
 		if err != nil {
+			result.Incomplete = true
+			elapsed := time.Since(writeStarted).Milliseconds()
+			result.StoreMs = &elapsed
 			return result, fmt.Errorf("核对小宇宙已收录单集: %w", err)
 		}
 		publicDuplicates = listedCount - len(items)
@@ -260,6 +282,9 @@ func (s *Service) SyncPodcastEpisodesWithContext(ctx context.Context, podcastID 
 			config.WorkflowJobID, podcast.ID, time.Since(writeStarted).Milliseconds(), result.Created, result.Updated, result.Skipped, err == nil)
 	}
 	if err != nil {
+		if config.WorkflowJobID != 0 {
+			return result, fmt.Errorf("来源已返回，保存未完成（新增 %d 集，更新 %d 集）: %w", result.Created, result.Updated, err)
+		}
 		return result, fmt.Errorf("同步单集并写回播客汇总失败: %w", err)
 	}
 
@@ -420,7 +445,7 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 	// 让超过单窗上限的历史尾部能在后续同步中补齐，而不是永远卡在头部。
 	// 空抓取结果（如合法空 RSS 或增量无新条目）同样视为覆盖完成并推进游标。
 	if len(items) == 0 {
-		if err := s.refreshPodcastEpisodeSyncFieldsWithCursor(podcast, result, updateLastFetchedAt, cursor); err != nil {
+		if err := s.refreshPodcastEpisodeSyncFields(ctx, podcast, updateLastFetchedAt, cursor); err != nil {
 			result.Incomplete = true
 			return result, err
 		}
@@ -436,7 +461,8 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 
 		if ctx.Err() != nil {
 			result.Incomplete = true
-			return result, fmt.Errorf("单集同步被取消: %w", ctx.Err())
+			firstWriteErr = fmt.Errorf("单集同步被取消: %w", ctx.Err())
+			break
 		}
 
 		windowErr := s.syncEpisodeWindow(ctx, podcast, window, config, result)
@@ -458,12 +484,19 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 				firstWriteErr = err
 				break
 			}
+			if err := ctx.Err(); err != nil {
+				result.Incomplete = true
+				firstWriteErr = err
+				break
+			}
 			// 全部条目成功提交：以本次同步开始时间为游标推进点。
 			result.RemainingItems = 0
-			if err := s.refreshPodcastEpisodeSyncFieldsWithCursor(podcast, result, updateLastFetchedAt, cursor); err != nil {
+			if err := s.refreshPodcastEpisodeSyncFields(ctx, podcast, updateLastFetchedAt, cursor); err != nil {
 				result.Incomplete = true
 				return result, err
 			}
+			s.scheduleVideoChecks(result.pendingVideo)
+			result.pendingVideo = nil
 			return result, nil
 		}
 		// #603 T5：窗口有写入也继续续批（乱序 1,201 集等超窗来源在同一
@@ -479,9 +512,15 @@ func (s *Service) syncPodcastEpisodeItemsWithContext(ctx context.Context, podcas
 		}
 	}
 
-	if err := s.refreshPodcastEpisodeSyncFields(podcast, result); err != nil {
+	// Summarize committed rows even after cancellation, with no cursor advance.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := s.refreshPodcastEpisodeSyncFields(cleanup, podcast, false, nil); err != nil {
 		result.Incomplete = true
-		return result, err
+		return result, errors.Join(firstWriteErr, err)
+	}
+	if firstWriteErr == nil && config.WorkflowJobID != 0 {
+		firstWriteErr = fmt.Errorf("单集保存未完成，剩余 %d 条待复查", result.RemainingItems)
 	}
 	return result, firstWriteErr
 }
@@ -995,7 +1034,13 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 	if err := observeCheck(0); err != nil {
 		return err
 	}
-	s.probeEpisodeVideoAvailability(ctx, videoCandidates)
+	if config.WorkflowJobID == 0 {
+		s.probeEpisodeVideoAvailability(ctx, videoCandidates)
+	} else {
+		// Each podcast shares a single probe limit across all write windows.
+		remaining := maxVideoProbesPerPodcast - len(result.pendingVideo)
+		result.pendingVideo = append(result.pendingVideo, videoCandidates[:min(len(videoCandidates), remaining)]...)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1161,14 +1206,10 @@ func (s *Service) loadExistingEpisodesByLink(podcastID uint, links []string) (ma
 	return existingByLink, nil
 }
 
-func (s *Service) refreshPodcastEpisodeSyncFields(podcast *models.Podcast, result *EpisodeSyncResult) error {
-	return s.refreshPodcastEpisodeSyncFieldsWithCursor(podcast, result, false, nil)
-}
-
-// refreshPodcastEpisodeSyncFieldsWithCursor 重算播客单集汇总。仅当
+// refreshPodcastEpisodeSyncFields 重算播客单集汇总。仅当
 // cursor 非空（全部所选单集成功提交）时推进单集同步游标；资料检查时间
 // 只在完整成功的同步中一并刷新，失败与部分完成不伪装成已检查（#399）。
-func (s *Service) refreshPodcastEpisodeSyncFieldsWithCursor(podcast *models.Podcast, result *EpisodeSyncResult, updateLastFetchedAt bool, cursor *time.Time) error {
+func (s *Service) refreshPodcastEpisodeSyncFields(ctx context.Context, podcast *models.Podcast, updateLastFetchedAt bool, cursor *time.Time) error {
 	now := time.Now()
 	updates := map[string]interface{}{}
 	if updateLastFetchedAt {
@@ -1176,13 +1217,12 @@ func (s *Service) refreshPodcastEpisodeSyncFieldsWithCursor(podcast *models.Podc
 	}
 	if cursor != nil {
 		updates["last_episode_sync_at"] = *cursor
-		podcast.LastEpisodeSyncAt = cursor
 	}
 
 	// 每次同步都从实际单集重新计算汇总，避免 feed 抓取时间或 RSS
 	// updated 字段污染播客列表“最新单集”的发布时间语义。
 	var newestEpisode models.Episode
-	newestErr := s.db.Where("podcast_id = ?", podcast.ID).
+	newestErr := s.db.WithContext(ctx).Where("podcast_id = ?", podcast.ID).
 		Select("published_date").
 		Order("published_date DESC, id DESC").
 		First(&newestEpisode).Error
@@ -1199,7 +1239,7 @@ func (s *Service) refreshPodcastEpisodeSyncFieldsWithCursor(podcast *models.Podc
 	}
 
 	var actualEpisodeCount int64
-	if err := s.db.Model(&models.Episode{}).Where("podcast_id = ?", podcast.ID).Count(&actualEpisodeCount).Error; err == nil {
+	if err := s.db.WithContext(ctx).Model(&models.Episode{}).Where("podcast_id = ?", podcast.ID).Count(&actualEpisodeCount).Error; err == nil {
 		oldEpisodeCount := podcast.EpisodeCount
 		podcast.EpisodeCount = int(actualEpisodeCount)
 		updates["episode_count"] = podcast.EpisodeCount
@@ -1210,8 +1250,11 @@ func (s *Service) refreshPodcastEpisodeSyncFieldsWithCursor(podcast *models.Podc
 		return fmt.Errorf("统计单集数量失败: %w", err)
 	}
 
-	if err := s.db.Model(&models.Podcast{}).Where("id = ?", podcast.ID).Updates(updates).Error; err != nil {
+	if err := s.db.WithContext(ctx).Model(&models.Podcast{}).Where("id = ?", podcast.ID).Updates(updates).Error; err != nil {
 		return fmt.Errorf("写回播客汇总失败: %w", err)
+	}
+	if cursor != nil {
+		podcast.LastEpisodeSyncAt = cursor
 	}
 	cache.InvalidatePodcastDetail(podcast.ID)
 	return nil

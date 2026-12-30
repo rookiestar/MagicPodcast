@@ -89,12 +89,23 @@ func publicNetworkReady(ctx context.Context) {
 }
 
 type publicCall struct {
-	admitted chan struct{}
-	done     chan struct{}
-	cancel   context.CancelFunc
-	waiting  int
-	response *publicResponse
+	admitted   chan struct{}
+	admittedAt time.Time
+	done       chan struct{}
+	cancel     context.CancelFunc
+	waiting    int
+	response   *publicResponse
 }
+
+// A subscriber can leave before the shared HTTP call finishes. Snapshot
+// only the admission signal, never a concurrently populated FetchResult.
+type publicRequestInterrupted struct {
+	cause      error
+	admittedAt time.Time
+}
+
+func (e *publicRequestInterrupted) Error() string { return e.cause.Error() }
+func (e *publicRequestInterrupted) Unwrap() error { return e.cause }
 
 // All subscribers use the same verified page identity and recent-list shape.
 // Cancellation is local until the final subscriber leaves.
@@ -110,7 +121,10 @@ func (g *publicRequestGroup) read(ctx context.Context, id string, fetch func(con
 	if c == nil {
 		run, cancel := context.WithCancel(WithRequestPriority(context.Background(), priorityFrom(ctx)))
 		c = &publicCall{done: make(chan struct{}), cancel: cancel, admitted: make(chan struct{})}
-		run = context.WithValue(run, publicNetworkKey{}, func() { close(c.admitted) })
+		run = context.WithValue(run, publicNetworkKey{}, func() {
+			c.admittedAt = time.Now()
+			close(c.admitted)
+		})
 		g.calls[id] = c
 		go func() {
 			defer cancel()
@@ -146,7 +160,12 @@ func (g *publicRequestGroup) read(ctx context.Context, id string, fetch func(con
 			c.cancel()
 		}
 		g.mu.Unlock()
-		return nil, ctx.Err()
+		select {
+		case <-c.admitted:
+			return nil, &publicRequestInterrupted{cause: ctx.Err(), admittedAt: c.admittedAt}
+		default:
+			return nil, ctx.Err()
+		}
 	case <-c.done:
 		return c.response, c.response.err
 	}
@@ -236,13 +255,47 @@ func (c *Coordinator) enterDomain(ctx context.Context, domain string, limit int)
 	if limit == 1 && domain == XiaoyuzhouFeedDomain {
 		return c.sharedQueue.enter(ctx)
 	}
-	state := c.domainSemaphore(domain, limit)
+	return acquireWorkerPermit(ctx, c.domainSemaphore(domain, limit), nil, FailurePhaseQueue)
+}
+
+// A holder waiting for rate or domain admission must be able to reacquire
+// its worker. A contended permit never pins a worker or spends active time.
+// Leave the fast path in place for serial batches where the next podcast
+// must observe any domain-wide denial received by its predecessor.
+func acquireWorkerPermit(ctx context.Context, state chan struct{}, timing *AdmissionTiming, phase FailurePhase) (func(), error) {
+	release := func() { <-state }
+	select {
+	case <-ctx.Done():
+		if timing != nil {
+			timing.Phase = phase
+		}
+		return nil, ctx.Err()
+	case state <- struct{}{}:
+		return release, nil
+	default:
+	}
+	start := time.Now()
+	resume := pauseAdmission(ctx)
+	acquired := false
 	select {
 	case state <- struct{}{}:
-		return func() { <-state }, nil
+		acquired = true
 	case <-ctx.Done():
-		return nil, ctx.Err()
 	}
+	wait := AdmissionTiming{Queue: time.Since(start)}
+	if timing != nil {
+		timing.Queue = wait.Queue
+	}
+	if err := resume(wait); err != nil {
+		if timing != nil {
+			timing.Phase = phase
+		}
+		if acquired {
+			release()
+		}
+		return nil, err
+	}
+	return release, nil
 }
 
 // A locally expired slot is returned to the tail of the line. Only the batch

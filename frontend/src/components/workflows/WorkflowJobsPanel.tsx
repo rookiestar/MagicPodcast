@@ -3,6 +3,7 @@
 // 列表抽屉共用。执行历史从新到旧，逐条可展开 JobExecutionDetails、打开报告、
 // 仅重试失败来源；报告地址与展开地址由调用方决定（页模式为路由段/查询参数，
 // 抽屉模式为列表查询参数），本组件不持有 URL 语义。
+import ReportCoverage from "@/components/reports/ReportCoverage";
 import { IconFileText, IconChevronDown, IconRefresh } from "@tabler/icons-react";
 import dynamic from "next/dynamic";
 import styles from "@/app/workflows/[id]/WorkflowDetail.module.css";
@@ -21,6 +22,11 @@ const ReportModal = dynamic(
   () => import("./ReportModal"),
   { ssr: false }
 );
+
+function hasReadableReport(job: Job) {
+  return job.status === "completed" || job.status === "partial" ||
+    (job.status === "failed" && job.coverage != null && job.episodes_matched === 0);
+}
 
 function triggerLabel(trigger: Job["triggered_by"]) {
   switch (trigger) {
@@ -212,6 +218,7 @@ export default function WorkflowJobsPanel({
                   <span className={styles.metadata}>
                     <time dateTime={job.created_at}>{new Date(job.created_at).toLocaleString("zh-CN")}</time>
                     <JobStatusBadge status={job.status} />
+                    <ReportCoverage value={job.coverage} compact />
                     {receipt && <span id={receiptId} data-mail-status className={receipt.className}>{receipt.label}</span>}
                     <span>{triggerLabel(job.triggered_by)}</span>
                     {job.duration != null && <span>耗时 {Math.floor(job.duration / 1000)}秒</span>}
@@ -240,12 +247,12 @@ export default function WorkflowJobsPanel({
                       openedFromRow.current = job.id;
                       setReportJobId(job.id);
                     }}
-                    title={job.status === "completed" || job.status === "partial" ? "查看报告" : "暂无可查看的报告"}
-                    disabled={job.status !== "completed" && job.status !== "partial"}
+                    title={hasReadableReport(job) ? "查看报告" : "暂无可查看的报告"}
+                    disabled={!hasReadableReport(job)}
                     className="editorial-quiet-action"
                   >
                     <IconFileText size={16} aria-hidden="true" />
-                    <span className={styles.actionLabel}>{job.status === "completed" || job.status === "partial" ? "报告" : job.status === "running" || job.status === "finalizing" ? "生成中" : job.status === "pending" ? "等待执行" : job.status === "unknown" ? "状态待确认" : "无报告"}</span>
+                    <span className={styles.actionLabel}>{hasReadableReport(job) ? "报告" : job.status === "running" || job.status === "finalizing" ? "生成中" : job.status === "pending" ? "等待执行" : job.status === "unknown" ? "状态待确认" : "无报告"}</span>
                   </button>
                   <button
                     type="button"
@@ -326,8 +333,8 @@ export default function WorkflowJobsPanel({
       )}
 
       {/* 报告模态：状态不满足时以状态条说明，满足时复用既有 ReportModal */}
-      {reportJobId !== null && selectedJob && !["completed", "partial"].includes(selectedJob.status) && <div role="status">该执行尚无可读报告。<JobStatusBadge status={selectedJob.status} /><button onClick={retryRead}>刷新执行状态</button><button onClick={() => setReportJobId(null)}>返回执行历史</button></div>}
-      {reportJobId !== null && selectedJob?.workflow_id === workflowId && ["completed", "partial"].includes(selectedJob.status) && !jobReadError && (
+      {reportJobId !== null && selectedJob && !hasReadableReport(selectedJob) && <div role="status">该执行尚无可读报告。<JobStatusBadge status={selectedJob.status} /><button onClick={retryRead}>刷新执行状态</button><button onClick={() => setReportJobId(null)}>返回执行历史</button></div>}
+      {reportJobId !== null && selectedJob?.workflow_id === workflowId && hasReadableReport(selectedJob) && !jobReadError && (
         <ReportModal
           isOpen={reportJobId !== null}
           onClose={() => setReportJobId(null)}

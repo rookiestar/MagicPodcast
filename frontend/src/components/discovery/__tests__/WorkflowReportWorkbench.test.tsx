@@ -78,6 +78,34 @@ describe("WorkflowReportWorkbench", () => {
     vi.unstubAllGlobals();
   });
 
+  it("往期目录跟随正文补入和回退，迟到的同版请求不能重置已完成摘要", async () => {
+    window.history.replaceState({}, "", "/discovery?report=922&report_history=1");
+    const first = makeReport({
+      id: 922, workflow_name: "健康周报", content: "原期正文",
+      coverage: { total: 3, verified: 2, version: 1, pending: 1, added: 0 },
+    });
+    const revised = {
+      ...first, content: "补入后的正文", episode_count: 2,
+      coverage: { total: 3, verified: 3, version: 2, pending: 0, added: 1, summary: "ready" },
+    };
+    const restored = { ...first, coverage: { ...first.coverage!, version: 3, rolled_back: true } };
+    const history = [{ ...first, metadata_only: true, content: "", episodes: [] }];
+    fetchDetailMock.mockResolvedValueOnce(revised).mockResolvedValueOnce({
+      ...revised, coverage: { ...revised.coverage, summary: "pending" },
+    });
+    const { rerender } = render(<WorkflowReportWorkbench todayReports={[first]} historyReports={history} />);
+    const refresh = () => act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    const row = () => document.querySelector(".workflow-report-history-item");
+    await refresh();
+    expect(await screen.findByText("补入后的正文")).toBeTruthy();
+    expect(row()).toHaveTextContent(/2 集.*已核实 3.*摘要已更新/);
+    await refresh();
+    expect(screen.queryByText(/摘要更新中/)).toBeNull();
+    rerender(<WorkflowReportWorkbench todayReports={[restored]} historyReports={history} />);
+    expect(await screen.findByText("原期正文")).toBeTruthy();
+    expect(row()).toHaveTextContent(/1 集.*已恢复前版/);
+  });
+
   it("omits redundant titles in both the opening and full report", async () => {
     const overview = "## 总体概览\n\n开篇正文";
     const content = `# 长报告\n\n## 🤖 AI智能摘要\n\n# 播客内容分析报告\n\n${overview}`;
@@ -2096,4 +2124,27 @@ describe("WorkflowReportWorkbench", () => {
       }
     },
   );
+});
+
+it("失联保留完整正文，切回页面刷新补入和回退的同一地址", async () => {
+  const report = makeReport({
+    id: 1261, workflow_name: "游戏与动漫", content: "原来可读的正文",
+    coverage: { total: 28, verified: 27, version: 1, pending: 1, reason: "来源列表不完整", added: 0 },
+  });
+  const revision = { ...report, content: "405游局的完整正文", coverage: { total: 28, verified: 28, version: 2, pending: 0, added: 1, summary: "pending" } };
+  fetchDetailMock.mockRejectedValueOnce(new Error("中断")).mockResolvedValueOnce(revision)
+    .mockResolvedValueOnce(report)
+    .mockResolvedValueOnce({ ...report, coverage: { ...revision.coverage, verified: 27, version: 3, rolled_back: true, added: 0, summary: "restored" } });
+  render(<WorkflowReportWorkbench todayReports={[report]} />);
+  expect(await screen.findByText(/已核实 27.*来源列表不完整/)).toBeTruthy();
+  const refresh = () => act(async () => {document.dispatchEvent(new Event("visibilitychange"));});
+  await refresh();
+  expect(screen.getByText("原来可读的正文")).toBeTruthy();
+  await refresh();
+  expect(await screen.findByText(/已核实 28.*补入 1 集.*摘要更新中/)).toBeTruthy();
+  await refresh();
+  expect(screen.getByText("405游局的完整正文")).toBeTruthy();
+  await refresh();
+  expect(await screen.findByText(/已恢复前版/)).toBeTruthy();
+  expect(screen.getByText("原来可读的正文")).toBeTruthy();
 });

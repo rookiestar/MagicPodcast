@@ -85,8 +85,12 @@ func (f *Fetcher) FetchXiaoyuzhouPublicList(ctx context.Context, podcastID strin
 	timing := observation.Access.Admission
 	if shared == nil {
 		timing.Queue = time.Since(start)
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			timing.Queue = 0
+		timing.Phase = FailurePhaseQueue
+		var interrupted *publicRequestInterrupted
+		if errors.As(err, &interrupted) {
+			timing.Phase = ""
+			timing.Queue = max(0, interrupted.admittedAt.Sub(start))
+			observation.Access.ResponseTimeMs = int((time.Since(start) - timing.Queue).Milliseconds())
 			observation.Access.FailurePhase = FailurePhaseRequest
 		}
 	}
@@ -99,8 +103,11 @@ func (f *Fetcher) FetchXiaoyuzhouPublicList(ctx context.Context, podcastID strin
 	if err != nil {
 		if shared == nil {
 			observation.Access.Admission = timing
+			if timing.Phase != "" {
+				observation.Access.FailurePhase = timing.Phase
+			}
 			observation.Access.ErrorCategory = publicListRequestCategory(err)
-			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() != nil {
+			if timing.Phase != "" && errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 				observation.Access.ErrorCategory = ErrorCategoryUnattempted
 			}
 		}

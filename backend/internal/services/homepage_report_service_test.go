@@ -455,3 +455,35 @@ func TestHomepageReportRefreshUsesOneEpisodeQuery(t *testing.T) {
 	require.Equal(t, second.ID, after.Episodes[1].EpisodeID)
 	require.Equal(t, original, after.Episodes[1].Link)
 }
+
+func TestReportCoverageThroughHistoryAndDetail(t *testing.T) {
+	db := openHomepageReportTestDB(t)
+	require.NoError(t, db.AutoMigrate(&models.FeedGap{}, &models.JobExecution{}, &models.ReportRevision{}))
+	svc := NewHomepageReportService(db)
+	e := seedLiveEpisode(t, db, "405游局")
+	r := seedPublishedReport(t, db, "游戏与动漫", "weekly", true, models.JobStatusPartial, time.Now().AddDate(0, 0, -7), models.ReportEpisodeList{{EpisodeID: e.ID, EpisodeTitle: e.Title, PodcastTitle: "405游局"}})
+	for i := uint(1); i <= 2; i++ {
+		require.NoError(t, db.Create(&models.JobExecution{JobID: r.JobID, PodcastID: &i}).Error)
+	}
+	gap := models.FeedGap{JobID: r.JobID, ReportID: r.ID, PodcastID: e.PodcastID, State: models.GapManual, Evidence: "等待核实收录", Pending: 1}
+	require.NoError(t, db.Create(&gap).Error)
+	require.NoError(t, db.Create(&models.ReportRevision{ReportID: r.ID, Version: 1, Kind: "initial"}).Error)
+	first, err := svc.ListHistoryDirectory(10)
+	require.NoError(t, err)
+	require.Len(t, first.History, 1)
+	require.Equal(t, 1, first.History[0].Coverage.Verified)
+	require.Equal(t, 2, first.History[0].Coverage.Total)
+	require.Equal(t, gap.Evidence, first.History[0].Coverage.Reason)
+	require.NoError(t, db.Model(&gap).Update("state", models.GapIncluded).Error)
+	require.NoError(t, db.Create(&models.ReportRevision{ReportID: r.ID, Version: 2, Kind: "append", Added: 1, SummaryState: "pending", Previous: []byte("private")}).Error)
+	detail, err := svc.GetPublishedReport(r.ID)
+	require.NoError(t, err)
+	require.Equal(t, 2, detail.Coverage.Verified)
+	require.Equal(t, 1, detail.Coverage.Added)
+	require.Equal(t, "pending", detail.Coverage.Summary)
+	require.Empty(t, detail.Coverage.Reason)
+	require.Equal(t, e.ID, detail.Episodes[0].EpisodeID)
+	again, err := svc.ListHistoryDirectory(10)
+	require.NoError(t, err)
+	require.Equal(t, detail.Coverage, again.History[0].Coverage)
+}

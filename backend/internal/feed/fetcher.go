@@ -322,14 +322,17 @@ func (f *Fetcher) fetchFeedWithContextDetailed(ctx context.Context, feedURL stri
 	var recoveryAdmission bool
 	var releasePersistentGate func()
 	if source == AccessSourcePrimary && userAgentGateStore != nil {
-		var acquired bool
-		releasePersistentGate, acquired = acquirePersistentUserAgentGate(ctx, TargetDomain(feedURL), uaFingerprint)
-		if !acquired {
-			result = f.userAgentGateCanceledResult(feedURL, ctx.Err())
-			err = result.Error
-			return result, err
+		var wait AdmissionTiming
+		releasePersistentGate, err = acquirePersistentUserAgentGate(ctx, TargetDomain(feedURL), uaFingerprint, &wait)
+		if err != nil {
+			return skippedAdmission(ctx, feedURL, wait, err), err
 		}
 		defer releasePersistentGate()
+		defer func() {
+			if result != nil {
+				result.Access.Admission.Queue += wait.Queue
+			}
+		}()
 		if candidate, ok := userAgentGateStore.(UserAgentGateRecoveryStore); ok {
 			recoveryStore = candidate
 			decision, gateErr := recoveryStore.PreparePrimaryFetchForFeed(ctx, TargetDomain(feedURL), uaFingerprint, UserAgentGateFeedFingerprint(feedURL), f.now())
@@ -483,9 +486,16 @@ func applyUserAgentGateMetadata(outcome *AccessOutcome, record UserAgentGateReco
 	outcome.UserAgentLastProbeAt = record.LastProbeAt
 }
 
-func (f *Fetcher) userAgentGateCanceledResult(feedURL string, err error) *FetchResult {
-	access := newPrimaryAccessOutcome(feedURL)
-	access.ErrorCategory = ErrorCategoryCancelled
+func skippedAdmission(ctx context.Context, rawURL string, timing AdmissionTiming, err error) *FetchResult {
+	access := newPrimaryAccessOutcome(rawURL)
+	access.ErrorCategory = ErrorCategoryAdmission
+	if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		access.ErrorCategory = ErrorCategoryUnattempted
+	} else if ctx.Err() != nil {
+		access.ErrorCategory = ErrorCategoryCancelled
+	}
+	access.FailurePhase = timing.Phase
+	access.Admission = timing
 	return &FetchResult{Error: err, Access: access}
 }
 
@@ -591,6 +601,7 @@ func (f *Fetcher) fetchFeedWithContextDirect(ctx context.Context, feedURL string
 		return requestErr
 	}
 
+	phase = FailurePhaseRequest
 	trace, finishTrace := traceStages(time.Now(), &phase)
 	tracedCtx := httptrace.WithClientTrace(requestCtx, trace)
 	req, requestErr := http.NewRequestWithContext(tracedCtx, http.MethodGet, feedURL, nil)

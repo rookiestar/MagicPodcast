@@ -308,6 +308,7 @@ func (h *DiscoveryHandler) GetHomepageReport(c *gin.Context) {
 		return
 	}
 
+	c.Header("Cache-Control", "no-store")
 	report, err := h.homepageReportService.GetPublishedReport(uint(reportID))
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) || report == nil {

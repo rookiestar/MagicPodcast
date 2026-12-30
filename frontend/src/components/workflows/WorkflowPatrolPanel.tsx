@@ -34,6 +34,7 @@ interface PatrolFinding {
   report_id?: number;
   included_report_id?: number;
   included_job_id?: number;
+  entries?: {episode_id: number; job_id?: number; verified?: boolean; reason: string}[];
   evidence?: string;
   preview?: { action: string; evidence: string };
   category?: string;
@@ -250,6 +251,17 @@ function Period({ item }: { item: PatrolFinding }) {
         </p>
       )}
       {!item.preview && item.evidence && <p className="patrol-panel__action">{item.evidence}</p>}
+      {item.entries?.length ? (
+        <ul className="patrol-panel__action">
+          {item.entries.map((entry) => (
+            <li key={entry.episode_id}>
+              <Link prefetch={false} href={`/episodes/${entry.episode_id}`}>单集 #{entry.episode_id}</Link>
+              {" · "}{entry.reason}
+              {entry.verified && entry.job_id && <Link prefetch={false} href={`/workflows/${item.workflow_id}/reports/${entry.job_id}`}> · 查看收录期次 #{entry.job_id}</Link>}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {item.reviews != null && (
         <p className="patrol-panel__time">
           已复查 {item.reviews} 次{item.checked_at && <> · 上次 {formatDateTime(item.checked_at)}</>}
