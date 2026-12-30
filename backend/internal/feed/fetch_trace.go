@@ -44,6 +44,13 @@ func traceStages(start time.Time, phase *FailurePhase) (*httptrace.ClientTrace, 
 			ready = time.Now()
 		}
 	}
+	trace.WroteRequest = func(info httptrace.WroteRequestInfo) {
+		mu.Lock()
+		defer mu.Unlock()
+		if info.Err == nil && first.IsZero() {
+			networkPhase = FailurePhaseSent
+		}
+	}
 	trace.GotFirstResponseByte = func() {
 		mu.Lock()
 		defer mu.Unlock()

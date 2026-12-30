@@ -43,7 +43,9 @@ const SanitizerVersion = "v15"
 // v51–53 retain numeric elapsed times. Identity digests, scheduling and recovery evidence stay local.
 // v54 only adds the share on ai_grants, which is removed in full.
 // v55 original selection keywords are removed with the entire feed_gaps row.
-const sanitizerSchemaFingerprint = "c4b406e395c89e948158b3aa61907a9a3dc1914bf5586af99080660617a77213"
+// v57 frozen filters include private keywords. v58 contains complete
+// unredacted report backups and fingerprints. Remove both before export.
+const sanitizerSchemaFingerprint = "33ff295aa826dd6809849a80d0aa1fda69594a1d9edc79dc991622b35afee5ac"
 
 // v38 adds the reviewed partial ordering index for recent updates. It
 // indexes existing episode timestamps. v39 adds the event lookup index and
@@ -108,6 +110,8 @@ func SanitizeSnapshot(db *sql.DB) error {
 		"DELETE FROM workflow_patrol_findings",
 		"DELETE FROM episode_changes",
 		"DELETE FROM feed_gaps",
+		"UPDATE jobs SET selection=NULL",
+		"DELETE FROM report_revisions",
 		`UPDATE job_executions
 		 SET error_message = '',
 		     log_info = '',
@@ -231,6 +235,8 @@ func VerifySanitizedSnapshot(db *sql.DB) error {
 		{"SELECT COUNT(*) FROM reports WHERE llm_error <> '' OR llm_error_kind <> '' OR llm_attempt_started_at IS NOT NULL OR llm_attempt_instance <> ''", "report LLM errors"},
 		{"SELECT COUNT(*) FROM workflow_patrol_findings", "workflow patrol diagnostics"},
 		{"SELECT COUNT(*) FROM episode_changes", "episode change history"},
+		{"SELECT COUNT(*) FROM jobs WHERE selection IS NOT NULL", "original selection"},
+		{"SELECT COUNT(*) FROM report_revisions", "report recovery snapshots"},
 		{"SELECT COUNT(*) FROM feed_gaps", "workflow recovery evidence"},
 		{"SELECT COUNT(*) FROM podcast_feed_reviews", "feed recovery queue"},
 		{`SELECT COUNT(*) FROM job_executions

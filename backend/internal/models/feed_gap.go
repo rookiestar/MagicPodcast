@@ -32,3 +32,14 @@ const (
 	GapIncluded    = "included"
 	GapAwaitReport = "await_report"
 )
+
+// ReportStart recovers the lower bound actually used by one subscription.
+// The published report keeps its shared range even for incremental schedules.
+func (s *JobSelection) ReportStart(podcastID uint, common time.Time) time.Time {
+	if s != nil && s.Rules.SinceLastUpdate() {
+		if bound := s.Targets[podcastID].Since; bound != nil && bound.After(common) {
+			return bound.UTC()
+		}
+	}
+	return common
+}

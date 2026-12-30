@@ -27,6 +27,7 @@ func patrolReview(db *gorm.DB, after string, limit int, preview bool) (gin.H, er
 	failures := 0
 	hasGaps := db.Migrator().HasTable(&models.FeedGap{})
 	observations := map[uint]models.WorkflowPatrolFinding{}
+	details := map[uint]models.FeedGap{}
 	var last uint
 	var maxID uint
 	if err := db.Model(&models.WorkflowPatrolFinding{}).Select("COALESCE(MAX(id),0)").Scan(&maxID).Error; err != nil {
@@ -123,6 +124,9 @@ func patrolReview(db *gorm.DB, after string, limit int, preview bool) (gin.H, er
 				if g.IncludedReportID != 0 && reports[g.IncludedReportID] != 0 {
 					item["included_report_id"], item["included_job_id"] = g.IncludedReportID, reports[g.IncludedReportID]
 				}
+				if !preview && g.RecoveredAt != nil && g.ReportID > 0 && reports[g.ReportID] == g.JobID {
+					details[r.ID] = g
+				}
 				item["from"], item["until"], item["pending"] = g.From, g.Until, g.Pending
 				switch {
 				case g.State == models.GapManual || g.Identity == "" || g.ReportID == 0 || reports[g.ReportID] != g.JobID:
@@ -195,6 +199,15 @@ func patrolReview(db *gorm.DB, after string, limit int, preview bool) (gin.H, er
 			return a["id"].(uint) > b["id"].(uint)
 		})
 		for _, period := range g.rows {
+			if gap, ok := details[period["id"].(uint)]; ok {
+				entries, err := workflow.GapDetails(db, &gap, time.Now().UTC())
+				if err != nil {
+					return nil, err
+				}
+				period["entries"] = entries
+				period["evidence"] = gap.Evidence
+				period["pending"] = gap.Pending
+			}
 			if row, ok := observations[period["id"].(uint)]; ok {
 				if err := db.Statement.Context.Err(); err != nil {
 					return nil, err

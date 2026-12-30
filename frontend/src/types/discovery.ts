@@ -97,6 +97,7 @@ export interface HomepageReportEpisode {
 }
 
 export interface HomepageReport {
+  coverage?: import("@/components/reports/ReportCoverage").Coverage;
   id: number;
   job_id: number;
   workflow_id: number;

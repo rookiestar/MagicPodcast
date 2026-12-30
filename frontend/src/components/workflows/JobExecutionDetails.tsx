@@ -46,9 +46,13 @@ const categoryLabels: Readonly<Record<string, string>> = {
 };
 
 const phaseLabels: Readonly<Record<string, string>> = {
+  access_gate: "等待同源访问许可",
+  podcast_slot: "等待同一节目同步完成",
   domain_queue: "等待访问名额",
   rate_wait: "等待限速放行",
   request_started: "已开始请求",
+  request_sent: "已发出请求",
+  not_observed: "阶段未知",
   dns: "域名解析",
   connect: "连接",
   tls: "安全连接",
@@ -69,6 +73,8 @@ const retryLabels: Readonly<Record<string, string>> = {
   transient_past_deadline: "剩余时间不足以重试",
   queue_budget_exhausted: "排队时间已用完",
   combined_budget_exhausted: "已达重试上限",
+  caller_cancelled: "已主动取消任务",
+  active_deadline: "单档实际处理时间已用完",
   batch_deadline: "已到任务截止时间",
   user_agent_denied_no_retry: "未安排重试",
   user_agent_blocked_no_retry: "未安排重试",
@@ -91,9 +97,12 @@ function feedCategory(execution: Execution, finalAttempt?: Attempt) {
     : execution.feed_error_category;
 }
 
+const localWaitPhases = new Set(["access_gate", "domain_queue", "rate_wait", "podcast_slot"]);
+
 function classifyExecution(execution: Execution, finalAttempt?: Attempt): Outcome {
   const category = feedCategory(execution, finalAttempt);
-  if (category === "unattempted" || category === "queue_timeout") return "unattempted";
+  if (category === "unattempted" || category === "queue_timeout" ||
+    (category === "cancelled" && localWaitPhases.has(finalAttempt?.failure_phase ?? ""))) return "unattempted";
 
   switch (execution.status) {
     case "failed":
@@ -124,14 +133,34 @@ function describeFailure(execution: Execution, finalAttempt?: Attempt) {
   if (category === "not_observed" && execution.error_message?.includes("context deadline exceeded")) {
     return "抓取超时";
   }
+  if (category === "unattempted" && finalAttempt) return attemptMessage(finalAttempt);
+  if (finalAttempt?.retry_decision === "active_deadline") return retryLabels.active_deadline;
+  if (category === "cancelled" && finalAttempt?.retry_decision === "caller_cancelled") return retryLabels.caller_cancelled;
   if (categoryLabels[category]) {
     return categoryLabels[category];
   }
   return execution.error_message ? "展开查看失败原因" : "未记录失败原因";
 }
 
+function requestEvidence(attempt: Attempt) {
+  if (attempt.http_status != null || attempt.first_byte_ms != null || attempt.failure_phase === "request_sent") {
+    return "已发出请求";
+  }
+  if (attempt.error_category === "unattempted" && attempt.attempt_no === -1) return "未发出请求";
+  if (attempt.derived_policy || attempt.error_category === "queue_timeout" ||
+    localWaitPhases.has(attempt.failure_phase ?? "")) {
+    return "未发出请求";
+  }
+  return "发出情况未知";
+}
+
 function attemptMessage(attempt: Attempt) {
-  if (attempt.error_category === "unattempted") return categoryLabels.unattempted;
+  if (attempt.error_category === "unattempted") {
+    if (attempt.retry_decision === "batch_deadline" || attempt.retry_decision === "caller_cancelled") {
+      return retryLabels[attempt.retry_decision];
+    }
+    return "未观察到请求";
+  }
   if (attempt.source_type === "primary" && deniedCategories.has(attempt.error_category)) {
     return "原地址被拒绝";
   }
@@ -242,7 +271,7 @@ function PodcastLog({ execution, attempts, outcome, syncFailed }: {
     .filter(Boolean).join(" · ");
   const statusDetail = outcome === "failed"
     ? describeFailure(execution, finalAttempt)
-    : outcome === "unattempted" ? categoryLabels[feedCategory(execution, finalAttempt)] : detail;
+    : outcome === "unattempted" ? describeFailure(execution, finalAttempt) : detail;
   const technicalFields = [
     ["订阅地址", execution.podcast_feed_url],
     ["本次来源地址", execution.feed_source_url],
@@ -286,10 +315,7 @@ function PodcastLog({ execution, attempts, outcome, syncFailed }: {
                 : "";
               const sourceDetails = [
                 attempt.target_domain,
-                attempt.http_status != null || attempt.first_byte_ms != null
-                  ? "已发出请求"
-                  : attempt.error_category === "queue_timeout" || attempt.error_category === "unattempted" || attempt.derived_policy
-                    ? "未发出请求" : "发出情况未知",
+                requestEvidence(attempt),
                 attempt.identity_verification?.startsWith("verified_") ? "来源已核验" :
                   attempt.identity_verification?.startsWith("rejected_") ? "来源身份不符" : "",
                 attempt.connect_ms != null ? `连接 ${attempt.connect_ms} 毫秒` : "",
@@ -299,7 +325,7 @@ function PodcastLog({ execution, attempts, outcome, syncFailed }: {
                 attempt.request_ms != null ? `请求 ${attempt.request_ms} 毫秒` : "",
                 attempt.retry_wait_ms != null ? `计划等待 ${attempt.retry_wait_ms} 毫秒后重试` : "",
                 attempt.http_status != null ? `HTTP ${attempt.http_status}` : "",
-                attempt.failure_phase ? phaseLabels[attempt.failure_phase] || attempt.failure_phase : "",
+                attempt.failure_phase && attempt.failure_phase !== "request_sent" ? phaseLabels[attempt.failure_phase] || attempt.failure_phase : "",
                 retry,
                 attempts.length > 1 && attempt.is_final_result ? "最终结果" : "",
               ].filter(Boolean).join(" · ");

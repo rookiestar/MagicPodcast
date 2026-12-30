@@ -1,5 +1,6 @@
 'use client'
 
+import ReportCoverage, { isOlderPublication } from "@/components/reports/ReportCoverage";
 import { useState, useEffect, useCallback, useRef, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { acquireDocumentScrollLock } from '@/lib/documentScrollLock'
@@ -22,6 +23,8 @@ interface ReportModalProps {
 }
 
 interface Report {
+  structured_episodes?: {episode_id: number; episode_title: string}[]
+  coverage?: import("@/components/reports/ReportCoverage").Coverage;
   id: number
   job_id: number
   title: string
@@ -70,6 +73,31 @@ export default function ReportModal({ isOpen, onClose, jobId, jobStatus, returnF
     const sequence=requestSequence
     return ()=>{sequence.current++}
   }, [fetchReport, isOpen, jobId])
+  const trackUpdates = Boolean(report?.coverage)
+  useEffect(() => {
+    if (!isOpen || !jobId || !trackUpdates) return
+    const refresh = async () => {
+      if (document.hidden) return
+      const sequence = ++requestSequence.current
+      try {
+        const { data } = await api.get<{ success: boolean; data: Report }>(`/api/v1/jobs/${jobId}/report`)
+        if (sequence !== requestSequence.current || !data.success || data.data.job_id !== jobId) return
+        setReport(previous => {
+          if (previous?.id !== data.data.id || isOlderPublication(data.data.coverage, previous.coverage)) return previous
+          return data.data
+        })
+      } catch {
+        // A background failure must leave the readable version in place.
+      }
+    }
+    const timer = window.setInterval(refresh, 30000)
+    document.addEventListener("visibilitychange", refresh)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", refresh)
+    }
+  }, [isOpen, jobId, trackUpdates])
+
   useEffect(() => {
     if (!isOpen) return
     const unlock = acquireDocumentScrollLock({ lockDocumentElement: true })
@@ -148,7 +176,10 @@ export default function ReportModal({ isOpen, onClose, jobId, jobStatus, returnF
                 <p className="report-modal-generated-at">
                   {new Date(report.generated_at).toLocaleString('zh-CN')}
                 </p>
-                <ReportStatsLine stats={report.report_stats} />
+                {!["pending","uncertain","review","failed"].includes(report.coverage?.summary ?? "") && (
+                  <ReportStatsLine stats={report.report_stats} />
+                )}
+              <ReportCoverage value={report.coverage} />
               </>
             )}
           </div>
@@ -194,6 +225,7 @@ export default function ReportModal({ isOpen, onClose, jobId, jobStatus, returnF
           ) : report ? (
             <>
               {report.llm_error &&
+                report.coverage?.summary !== "uncertain" && report.coverage?.summary !== "pending" &&
                 report.report_stats?.ai_status !== "disabled" &&
                 report.report_stats?.ai_status !== "not_needed" && (
                 <div className="mb-4 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">
@@ -236,6 +268,14 @@ export default function ReportModal({ isOpen, onClose, jobId, jobStatus, returnF
                   </div>
                 </div>
               )}
+              {report.coverage && report.structured_episodes?.length ? (
+                <details className="mb-4 text-sm">
+                  <summary className="cursor-pointer">查看收录的 {report.structured_episodes.length} 集</summary>
+                  <ul>{report.structured_episodes.map((ep) => (
+                    <li key={ep.episode_id} className="py-1"><a className="underline" href={`/episodes/${ep.episode_id}`}>{ep.episode_title}</a></li>
+                  ))}</ul>
+                </details>
+              ) : null}
               <ReportReadingContent key={report.id} id={report.id} content={stripReportSystemMetadata(report.content)} />
             </>
           ) : null}

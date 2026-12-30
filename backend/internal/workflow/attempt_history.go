@@ -23,6 +23,8 @@ func ErrorCategoryUserLabel(category string) string {
 		return "User-Agent 已被同域策略阻断"
 	case feed.ErrorCategoryAdmission:
 		return "等待来源访问名额超时"
+	case feed.ErrorCategoryCancelled:
+		return "抓取中断"
 	case feed.ErrorCategoryTimeout:
 		return "超时"
 	case feed.ErrorCategoryNetwork:
@@ -96,6 +98,17 @@ type RootCauseSummary struct {
 	UserLabels           map[string]string `json:"user_labels"`
 }
 
+func cancelledBeforeAccess(a models.JobFeedAttempt) bool {
+	if a.ErrorCategory != string(feed.ErrorCategoryCancelled) {
+		return false
+	}
+	switch feed.FailurePhase(a.FailurePhase) {
+	case feed.FailurePhasePodcastSlot, feed.FailurePhaseAccessGate, feed.FailurePhaseQueue, feed.FailurePhaseSpacing:
+		return true
+	}
+	return false
+}
+
 // BuildRootCauseSummary inspects attempt history for a job.
 func BuildRootCauseSummary(attempts []models.JobFeedAttempt) RootCauseSummary {
 	summary := RootCauseSummary{
@@ -122,7 +135,7 @@ func BuildRootCauseSummary(attempts []models.JobFeedAttempt) RootCauseSummary {
 			summary.UserLabels[a.ErrorCategory] = ErrorCategoryUserLabel(a.ErrorCategory)
 			continue
 		}
-		if a.ErrorCategory == string(feed.ErrorCategoryUnattempted) {
+		if a.ErrorCategory == string(feed.ErrorCategoryUnattempted) || a.ErrorCategory == string(feed.ErrorCategoryCancelled) {
 			summary.UserLabels[a.ErrorCategory] = ErrorCategoryUserLabel(a.ErrorCategory)
 			continue
 		}
@@ -141,7 +154,7 @@ func BuildRootCauseSummary(attempts []models.JobFeedAttempt) RootCauseSummary {
 	}
 	for _, final := range finalByPodcast {
 		summary.TotalFeeds++
-		if final.ErrorCategory == string(feed.ErrorCategoryUnattempted) || final.ErrorCategory == string(feed.ErrorCategoryAdmission) {
+		if final.ErrorCategory == string(feed.ErrorCategoryUnattempted) || final.ErrorCategory == string(feed.ErrorCategoryAdmission) || cancelledBeforeAccess(final) {
 			summary.UnattemptedFeeds++
 			continue
 		}

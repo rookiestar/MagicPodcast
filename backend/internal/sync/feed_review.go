@@ -47,6 +47,7 @@ func (s *Service) StartFeedReviews() {
 			}
 			s.runPrimaryProbes(ctx, s.feedFetcher.FetchFeedWithContextDetailed)
 			if s.db.Migrator().HasTable(&models.FeedGap{}) {
+				s.reconcileRecoveredGaps(ctx, time.Now().UTC())
 				s.runDueFeedGaps(ctx, time.Now().UTC())
 			}
 			s.runEpisodeRecoveries(ctx)

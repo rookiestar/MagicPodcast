@@ -347,8 +347,7 @@ func (c *Coordinator) Do(ctx context.Context, rawURL string, fetch func(context.
 	}
 	// Record exactly one access outcome per Do call — shared-cache hits, fresh
 	// local results, coalesced in-flight waits, and live fetches are all
-	// distinguishable by their Access.SourceType label. result is nil on the
-	// cancelled in-flight path, which records nothing.
+	// distinguishable by their Access.SourceType label.
 	defer func() {
 		if result != nil {
 			c.metrics.RecordFetch(result.Access)
@@ -381,30 +380,28 @@ func (c *Coordinator) Do(ctx context.Context, rawURL string, fetch func(context.
 	c.mu.Lock()
 	if call, ok := c.inFlight[key]; ok {
 		c.mu.Unlock()
-		if domain == XiaoyuzhouFeedDomain {
-			start := time.Now()
-			resume := pauseAdmission(ctx)
-			defer func() {
-				if resumeErr := resume(AdmissionTiming{Queue: time.Since(start)}); resumeErr != nil {
-					result = nil
-					err = resumeErr
-				}
-			}()
-		}
+		// Return the worker before joining a leader which may itself need
+		// to resume. Restore it before retrying a cancelled leader.
+		start := time.Now()
+		resume := pauseAdmission(ctx)
 		select {
-		case <-call.done:
-			result := cloneFetchResult(call.result)
-			if call.err != nil && ctx.Err() == nil && (errors.Is(call.err, context.Canceled) || errors.Is(call.err, context.DeadlineExceeded) && call.result == nil) {
-				// A cancelled leader cannot determine a live subscriber's result.
-				return c.Do(ctx, rawURL, fetch)
-			}
-			if call.err != nil {
-				return result, call.err
-			}
-			return markSharedResult(result), nil
 		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-call.done:
 		}
+		wait := AdmissionTiming{Queue: time.Since(start)}
+		if resumeErr := resume(wait); resumeErr != nil {
+			wait.Phase = FailurePhaseQueue
+			return skippedAdmission(ctx, rawURL, wait, resumeErr), resumeErr
+		}
+		result = cloneFetchResult(call.result)
+		if call.err != nil && ctx.Err() == nil && (errors.Is(call.err, context.Canceled) || errors.Is(call.err, context.DeadlineExceeded) && (call.result == nil || call.result.Access.ErrorCategory == ErrorCategoryUnattempted)) {
+			// A cancelled leader cannot determine a live subscriber's result.
+			return c.Do(ctx, rawURL, fetch)
+		}
+		if call.err != nil {
+			return result, call.err
+		}
+		return markSharedResult(result), nil
 	}
 	call := &inFlightFetch{done: make(chan struct{})}
 	c.inFlight[key] = call
@@ -913,7 +910,7 @@ func (c *Coordinator) run(ctx context.Context, rawURL string, policy DomainPolic
 
 	var timing AdmissionTiming
 	resume := func(AdmissionTiming) error { return ctx.Err() }
-	if domain == XiaoyuzhouFeedDomain {
+	if domain == XiaoyuzhouFeedDomain || policy.SoftRateEnabled {
 		resume = pauseAdmission(ctx)
 	}
 	var release func()
@@ -925,18 +922,15 @@ func (c *Coordinator) run(ctx context.Context, rawURL string, policy DomainPolic
 	}
 	activeErr := resume(timing)
 	if admitErr != nil {
-		if timing.Phase != "" && errors.Is(admitErr, context.DeadlineExceeded) {
-			skipped := newPrimaryAccessOutcome(rawURL)
-			skipped.Admission = timing
-			skipped.ErrorCategory = ErrorCategoryAdmission
-			skipped.FailurePhase = timing.Phase
-			return &FetchResult{Access: skipped}, admitErr
+		if timing.Phase == "" {
+			timing.Phase = FailurePhaseQueue
 		}
-		return nil, admitErr
+		return skippedAdmission(ctx, rawURL, timing, admitErr), admitErr
 	}
 	defer release()
 	if activeErr != nil {
-		return nil, activeErr
+		timing.Phase = FailurePhaseQueue
+		return skippedAdmission(ctx, rawURL, timing, activeErr), activeErr
 	}
 	if limit, ok := ctx.Value(originTimeKey{}).(time.Duration); ok {
 		var cancel context.CancelFunc

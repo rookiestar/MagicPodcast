@@ -81,3 +81,32 @@ it("按最终抓取记录区分历史未尝试、抓取中断和抓取后同步�
   expect(result("缺少观测样本")).toContain("未尝试");
   expect(container.textContent).toContain("4 个未尝试");
 });
+
+it("按访问证据显示取消阶段，缺少分段时间的旧记录保留未知", () => {
+  const attempts = [
+    { source_type: "primary", error_category: "cancelled" },
+    { source_type: "unknown", error_category: "unattempted", failure_phase: "not_observed", retry_decision: "non_retryable" },
+    { source_type: "primary", error_category: "cancelled", failure_phase: "access_gate", queue_ms: 271, retry_decision: "caller_cancelled" },
+    { source_type: "primary", error_category: "unattempted", failure_phase: "access_gate", queue_ms: 920, retry_decision: "batch_deadline" },
+    { source_type: "primary", error_category: "cancelled", failure_phase: "request_sent" },
+  ];
+  const job = {
+    id: 1276,
+    executions: attempts.map((a, i) => ({
+      id: i + 1, podcast_id: i + 1, podcast_title: "等待样本" + i,
+      status: "failed", feed_error_category: a.error_category,
+    })),
+    feed_attempts: attempts.map((attempt, i) => ({
+      ...attempt, id: i + 1, podcast_id: i + 1, attempt_no: 1, is_final_result: true,
+    })),
+  } as unknown as Job;
+  render(<JobExecutionDetails job={job} />);
+  const line = (i: number) => screen.getByText("等待样本" + i).closest("details")?.textContent;
+  expect(line(0)).toContain("发出情况未知");
+  expect(line(1)).toContain("发出情况未知");
+  expect(line(1)).not.toContain("任务截止前未开始");
+  expect(line(2)).toContain("未尝试");
+  expect(line(2)).toMatch(/未发出请求.*排队 271 毫秒.*等待同源访问许可.*已主动取消任务/);
+  expect(line(3)).toMatch(/已到任务截止时间.*未发出请求.*等待同源访问许可/);
+  expect(line(4)).toContain("已发出请求");
+});

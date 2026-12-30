@@ -57,6 +57,7 @@ type HomepageReportEpisode struct {
 // HomepageReport is a publishable workflow report for the discovery homepage.
 // When MetadataOnly is true, Content is omitted from JSON for bounded history lists (#95).
 type HomepageReport struct {
+	Coverage     *ReportCoverage         `json:"coverage,omitempty"`
 	ID           uint                    `json:"id"`
 	JobID        uint                    `json:"job_id"`
 	WorkflowID   uint                    `json:"workflow_id"`
@@ -134,6 +135,19 @@ func (s *HomepageReportService) listHistory(before time.Time, limit int, view ho
 
 // GetPublishedReport returns one report with full body for on-demand history reading (#95).
 func (s *HomepageReportService) GetPublishedReport(reportID uint) (*HomepageReport, error) {
+	// A publication or rollback may commit between the body and progress queries.
+	var result *HomepageReport
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		reader := *s
+		reader.db = tx
+		var err error
+		result, err = reader.GetPublishedReportSnapshot(reportID)
+		return err
+	})
+	return result, err
+}
+
+func (s *HomepageReportService) GetPublishedReportSnapshot(reportID uint) (*HomepageReport, error) {
 	if reportID == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
@@ -156,7 +170,15 @@ func (s *HomepageReportService) GetPublishedReport(reportID uint) (*HomepageRepo
 		return nil, err
 	}
 	row.Report.ReportType = resolveHomepageReportType(row.Report, row.WorkflowSchedule)
-	return s.toHomepageReport(row.Report, row.WorkflowID, row.JobEndTime, false), nil
+	report := s.toHomepageReport(row.Report, row.WorkflowID, row.JobEndTime, false)
+	if report != nil {
+		coverage, err := ReportCoverageByJob(s.db, []uint{row.JobID})
+		if err != nil {
+			return nil, err
+		}
+		report.Coverage = coverage[row.JobID]
+	}
+	return report, nil
 }
 
 // ListTodayAndHistory is the homepage combined payload.
@@ -210,6 +232,19 @@ func (s *HomepageReportService) todayBounds() (time.Time, time.Time) {
 }
 
 func (s *HomepageReportService) listPublished(from, to time.Time, limit int, view homepageReportView) ([]HomepageReport, error) {
+	// A publication or rollback may commit between the body and progress queries.
+	var result []HomepageReport
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		reader := *s
+		reader.db = tx
+		var err error
+		result, err = reader.listPublishedSnapshot(from, to, limit, view)
+		return err
+	})
+	return result, err
+}
+
+func (s *HomepageReportService) listPublishedSnapshot(from, to time.Time, limit int, view homepageReportView) ([]HomepageReport, error) {
 	type reportRow struct {
 		models.Report
 		WorkflowID       uint       `gorm:"column:workflow_id"`
@@ -264,6 +299,14 @@ func (s *HomepageReportService) listPublished(from, to time.Time, limit int, vie
 				candidateIDs = append(candidateIDs, item.EpisodeID)
 			}
 		}
+		jobs := make([]uint, len(rows))
+		for i, row := range rows {
+			jobs[i] = row.JobID
+		}
+		coverage, err := ReportCoverageByJob(s.db, jobs)
+		if err != nil {
+			return nil, err
+		}
 		liveLinks, err := s.liveEpisodeLinks(candidateIDs)
 		if err != nil {
 			return nil, err
@@ -283,6 +326,7 @@ func (s *HomepageReportService) listPublished(from, to time.Time, limit int, vie
 			if directoryOnly {
 				report.Episodes = []HomepageReportEpisode{}
 			}
+			report.Coverage = coverage[row.JobID]
 			out = append(out, *report)
 			if limit > 0 && len(out) >= limit {
 				return out[:limit], nil

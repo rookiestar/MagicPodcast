@@ -235,6 +235,7 @@ export interface ReportEpisode {
 }
 
 export interface Report {
+  coverage?: import("@/components/reports/ReportCoverage").Coverage;
   id: number;
   job_id: number;
   title: string;
@@ -299,6 +300,7 @@ interface WorkflowStats {
 }
 
 export interface Job {
+  coverage?: import("@/components/reports/ReportCoverage").Coverage;
   timing?: Partial<Record<"fetch" | "store" | "report" | "summary" | "mail", number>> & {
     mail_status?: "unconfirmed" | "accepted" | "rejected" | "not_sent";
   };

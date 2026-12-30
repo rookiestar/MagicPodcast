@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion = 56
+const CurrentSchemaVersion = 58
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -739,6 +739,23 @@ func migrationRegistry() []Migration {
 				{Operation: SchemaChangeCreateIndex, Table: "episode_changes", Object: "idx_episode_changes_batch"},
 				{Operation: SchemaChangeCreateIndex, Table: "episode_changes", Object: "idx_episode_changes_changed_ms"},
 			}},
+		},
+		{
+			Version: 57, Name: "job-selection",
+			Description: "Freeze scheduled episode selection and per-show lower bounds before fetching (#925).",
+			Apply: func(db *gorm.DB) error {
+				if !db.Migrator().HasTable(&models.Job{}) {
+					return nil
+				}
+				return addColumnIfMissing(db, &models.Job{}, "selection", "TEXT")
+			},
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{{Operation: SchemaChangeAddColumn, Table: "jobs", Object: "selection"}}},
+		},
+		{
+			Version: 58, Name: "report-revisions",
+			Description: "Seal official reports and retain each pre-repair publication for rollback (#927).",
+			Apply:       func(db *gorm.DB) error { return db.AutoMigrate(&models.ReportRevision{}) },
+			Contract:    MigrationContract{SchemaChanges: []SchemaChangeRule{{Operation: SchemaChangeCreateTable, Table: "report_revisions"}}},
 		},
 	}
 }
@@ -1772,7 +1789,7 @@ func autoMigrateModels(db *gorm.DB) error {
 		// them out of the baseline path preserves the explicit DDL, including
 		// the foreign-key actions that GORM cannot infer from scalar IDs.
 		switch model.(type) {
-		case models.EpisodeCollection, models.EpisodeCollectionItem,
+		case models.ReportRevision, models.EpisodeCollection, models.EpisodeCollectionItem,
 			models.EpisodeExternalRef, models.EpisodeCollectionAdoption:
 			continue
 		}

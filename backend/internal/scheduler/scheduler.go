@@ -113,6 +113,13 @@ func (s *Scheduler) startDailyPatrol() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.patrolCancel = cancel
+	if s.executor != nil {
+		s.patrolWG.Add(1)
+		go func() {
+			defer s.patrolWG.Done()
+			s.executor.RunReportRevisions(ctx)
+		}()
+	}
 	s.patrolWG.Add(1)
 	go func() {
 		defer s.patrolWG.Done()

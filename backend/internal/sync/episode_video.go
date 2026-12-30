@@ -16,6 +16,7 @@ var maxVideoProbeBatchDuration = 15 * time.Second
 type videoProbeCandidate struct {
 	rowID     uint
 	episodeID string
+	link      string
 }
 
 func enqueueVideoProbe(candidates []videoProbeCandidate, episode models.Episode, isNew, identityChanged bool) []videoProbeCandidate {
@@ -26,7 +27,7 @@ func enqueueVideoProbe(candidates []videoProbeCandidate, episode models.Episode,
 	if !ok || episode.ID == 0 {
 		return candidates
 	}
-	return append(candidates, videoProbeCandidate{rowID: episode.ID, episodeID: episodeID})
+	return append(candidates, videoProbeCandidate{rowID: episode.ID, episodeID: episodeID, link: episode.Link})
 }
 
 func (s *Service) probeEpisodeVideoAvailability(ctx context.Context, candidates []videoProbeCandidate) {
@@ -53,8 +54,8 @@ func (s *Service) probeEpisodeVideoAvailability(ctx context.Context, candidates 
 		probed++
 		outcome := s.videoProber.Probe(probeCtx, candidate.episodeID)
 		if outcome.Availability == models.VideoAvailabilityAvailable || outcome.Availability == models.VideoAvailabilityUnavailable {
-			if err := s.db.Model(&models.Episode{}).
-				Where("id = ?", candidate.rowID).
+			if err := s.db.WithContext(probeCtx).Model(&models.Episode{}).
+				Where("id = ? AND link = ? AND COALESCE(video_availability,'') IN ?", candidate.rowID, candidate.link, []string{"", models.VideoAvailabilityUnknown}).
 				Update("video_availability", outcome.Availability).Error; err != nil {
 				logger.Infof("   ⚠️ 写入单集视频三态失败: %v", err)
 			}
@@ -62,5 +63,29 @@ func (s *Service) probeEpisodeVideoAvailability(ctx context.Context, candidates 
 		if outcome.HaltBatch {
 			return
 		}
+	}
+}
+
+// scheduleVideoChecks runs only after the workflow has saved the episode
+// summary. Saturated workers leave the status unknown for a future refresh.
+func (s *Service) scheduleVideoChecks(candidates []videoProbeCandidate) {
+	if len(candidates) == 0 || s.videoProber == nil {
+		return
+	}
+	s.alternativePrewarmMu.Lock()
+	defer s.alternativePrewarmMu.Unlock()
+	if s.alternativePrewarmClosed {
+		return
+	}
+	select {
+	case s.videoSlots <- struct{}{}:
+		s.alternativePrewarmWG.Add(1)
+		go func() {
+			defer s.alternativePrewarmWG.Done()
+			defer func() { <-s.videoSlots }()
+			s.probeEpisodeVideoAvailability(s.videoContext, candidates)
+		}()
+	default:
+		return
 	}
 }

@@ -161,6 +161,7 @@ func TestCancelledBatchRecordsUnattemptedFeeds(t *testing.T) {
 	require.Equal(t, string(feed.ErrorCategoryUnattempted), execution.FeedErrorCategory)
 	var attempt models.JobFeedAttempt
 	require.NoError(t, db.Where("job_id = ?", job.ID).First(&attempt).Error)
+	require.Equal(t, "caller_cancelled", attempt.RetryDecision)
 	require.Equal(t, -1, attempt.AttemptNo)
 	require.Equal(t, string(feed.ErrorCategoryUnattempted), attempt.ErrorCategory)
 }
@@ -232,4 +233,53 @@ func TestAttemptQueueEvidenceRoundTrip(t *testing.T) {
 	require.EqualValues(t, 2000, *got.SpacingMs)
 	require.EqualValues(t, 153, *got.RequestMs)
 	require.EqualValues(t, 6000, *got.RetryWaitMs)
+}
+
+func TestLocalCancellationIsNotAnUpstreamCause(t *testing.T) {
+	for _, phase := range []feed.FailurePhase{feed.FailurePhaseAccessGate, feed.FailurePhaseQueue, feed.FailurePhaseSpacing, feed.FailurePhaseSent, ""} {
+		a := models.JobFeedAttempt{IsFinalResult: true, ErrorCategory: string(feed.ErrorCategoryCancelled), FailurePhase: string(phase)}
+		got := BuildRootCauseSummary([]models.JobFeedAttempt{a})
+		require.Empty(t, got.UpstreamRootCauses)
+		if phase == "" || phase == feed.FailurePhaseSent {
+			require.Zero(t, got.UnattemptedFeeds)
+		} else {
+			require.Equal(t, 1, got.UnattemptedFeeds)
+		}
+	}
+}
+
+func TestActiveDeadlineDoesNotReplaceBatchOrSourceTimeout(t *testing.T) {
+	require.Equal(t, 10*time.Minute, (&Executor{}).batchWindow())
+	require.Equal(t, 45*time.Second, syncsvc.WorkflowFeedBudget)
+	for _, tc := range []struct {
+		name     string
+		parent   error
+		category feed.ErrorCategory
+		active   bool
+	}{
+		{"active", nil, feed.ErrorCategoryCancelled, true},
+		{"caller", context.Canceled, feed.ErrorCategoryCancelled, false},
+		{"batch", context.DeadlineExceeded, feed.ErrorCategoryCancelled, false},
+		{"upstream", nil, feed.ErrorCategoryTimeout, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			batch, stop := context.WithCancelCause(t.Context())
+			defer stop(context.Canceled)
+			ctx, cancel := feed.WithActiveBudget(batch, 10*time.Millisecond, nil)
+			defer cancel()
+			collector := &feed.AttemptCollector{}
+			collector.Record(feed.AccessOutcome{ErrorCategory: tc.category, FailurePhase: feed.FailurePhaseSent})
+			if tc.parent != nil {
+				stop(tc.parent)
+			}
+			<-ctx.Done()
+			require.Equal(t, tc.active, workflowObservations(collector, ctx, batch)[0].ActiveDeadline)
+			if tc.parent == context.Canceled {
+				require.Equal(t, "caller_cancelled", batchExitReason(batch))
+			}
+			if tc.parent == context.DeadlineExceeded {
+				require.Equal(t, "batch_deadline", batchExitReason(batch))
+			}
+		})
+	}
 }

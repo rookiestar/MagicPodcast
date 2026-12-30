@@ -162,8 +162,14 @@ func (rg *ReportGenerator) generateForJob(ctx context.Context, job *models.Job, 
 
 	// A concurrent edit should only affect selection in the next run.
 	// Keep model and delivery settings current, even when rules are frozen.
+	hasOriginalRules := job.Selection != nil || run != nil
 	if run == nil {
 		run = &workflow
+	}
+	if job.Selection != nil {
+		frozen := *run
+		frozen.RulesConfig = job.Selection.Rules
+		run = &frozen
 	}
 	timeRangeMode, timeRangeStart, timeRangeEnd, err := jobEpisodeWindow(job, run, run.RulesConfig.TimeRange)
 	if err != nil {
@@ -273,7 +279,36 @@ func (rg *ReportGenerator) generateForJob(ctx context.Context, job *models.Job, 
 			*report = existing
 			return nil
 		}
-		// 创建Report记录
+		// Another period may have published while this report was awaiting
+		// its summary. Refill freed slots using this run's frozen rules in the
+		// same transaction. Never deliver or re-request the obsolete summary.
+		if official && job.Selection != nil && matchedCount > 0 {
+			var conflict int64
+			if err := tx.Model(&models.ReportEpisodeInclusion{}).Where("workflow_id=? AND episode_id IN ?", job.WorkflowID, database.IDList(storedReportEpisodeIDs(report))).Count(&conflict).Error; err != nil {
+				return err
+			}
+			if conflict > 0 {
+				locked := NewReportGenerator(tx, nil)
+				selectedAt = time.Now()
+				reportData, err = locked.collectMatchedEpisodes(job, run, timeRangeMode, timeRangeStart, timeRangeEnd)
+				if err != nil {
+					return err
+				}
+				matchedCount = locked.countEpisodes(reportData)
+				report.StructuredEpisodes = locked.buildStructuredEpisodes(reportData)
+				report.EpisodesCount, report.MatchedCount, report.PodcastsCount = matchedCount, matchedCount, len(reportData)
+				report.Content = locked.generateMarkdown(job, reportData, timeRangeStart, timeRangeEnd, string(timeRangeMode), workflow.Name, 0, "", coverage)
+				report.Summary = locked.generateSummary(job, reportData)
+				report.FileSize = len(report.Content)
+				report.LLMSummary, report.LLMModelUsed, report.LLMErrorKind, report.LLMCoverageLimited = "", "", "", ""
+				report.LLMSummaryTotal, report.LLMSummaryCovered, report.LLMTokensUsed = 0, 0, 0
+				if workflow.RulesConfig.LLMEnabled && matchedCount > 0 {
+					report.LLMError = "跨期收录已变化，原摘要已隐藏，需复核"
+				} else {
+					report.LLMError = models.LLMErrorDisabled
+				}
+			}
+		}
 		if err := tx.Create(report).Error; err != nil {
 			return fmt.Errorf("保存报告失败: %w", err)
 		}
@@ -285,8 +320,10 @@ func (rg *ReportGenerator) generateForJob(ctx context.Context, job *models.Job, 
 			// Freeze only selection criteria, never prompts or delivery settings.
 			rules := run.RulesConfig
 			selection := models.RulesConfig{MinDuration: rules.MinDuration, Keywords: rules.Keywords, ExcludeWords: rules.ExcludeWords, MaxResults: rules.MaxResults}
-			if err := tx.Model(&models.FeedGap{}).Where("job_id=? AND report_id=? AND selection IS NULL", job.ID, report.ID).Update("selection", selection).Error; err != nil {
-				return err
+			if hasOriginalRules {
+				if err := tx.Model(&models.FeedGap{}).Where("job_id=? AND report_id=? AND selection IS NULL", job.ID, report.ID).Update("selection", selection).Error; err != nil {
+					return err
+				}
 			}
 		}
 
@@ -297,15 +334,12 @@ func (rg *ReportGenerator) generateForJob(ctx context.Context, job *models.Job, 
 			}
 		}
 
-		// 执行历史的每节目匹配数与报告最终选集保持一致（含晚到单集）。
-		if err := tx.Model(&models.JobExecution{}).Where("job_id=? AND status=?", job.ID, models.ExecutionStatusSuccess).Update("episodes_matched", 0).Error; err != nil {
+		if err := saveMatchedCounts(tx, job.ID, reportData); err != nil {
 			return err
 		}
-		for _, podcast := range reportData {
-			if err := tx.Model(&models.JobExecution{}).
-				Where("job_id = ? AND podcast_id = ? AND status = ?", job.ID, podcast.PodcastID, models.ExecutionStatusSuccess).
-				Update("episodes_matched", len(podcast.Episodes)).Error; err != nil {
-				return fmt.Errorf("更新执行历史匹配数失败: %w", err)
+		if official && job.Selection != nil && tx.Migrator().HasTable(&models.ReportRevision{}) {
+			if err := sealOriginalReport(tx, report); err != nil {
+				return err
 			}
 		}
 
@@ -327,7 +361,7 @@ func (rg *ReportGenerator) generateForJob(ctx context.Context, job *models.Job, 
 				}
 				fields["timing"] = string(pending)
 			}
-			fields["status"] = terminal
+			fields["status"] = reportTerminal(job, terminal, matchedCount)
 			fields["end_time"] = report.GeneratedAt
 		}
 		result := update.Updates(fields)
@@ -418,6 +452,13 @@ func workflowEpisodesInWindow(db *gorm.DB, start, end time.Time) *gorm.DB {
 // jobEpisodeWindow 计算报告的时间窗口。定时轮次以计划截止时刻为锚；漏跑
 // 追赶固定到错过的 NextRunAt（原计划截止），不随实际补跑时刻漂移（#756 §01）。
 func jobEpisodeWindow(job *models.Job, workflow *models.Workflow, days int) (utils.TimeRangeMode, time.Time, time.Time, error) {
+	if job.Selection != nil {
+		s := job.Selection
+		if s.Order != episodeOrder || !s.Until.After(s.From) {
+			return "", time.Time{}, time.Time{}, fmt.Errorf("原期选集依据无效")
+		}
+		return utils.TimeRangeMode(s.Mode), s.From, s.Until, nil
+	}
 	mode := utils.TimeRangeModeManual
 	triggeredAt := job.CreatedAt
 	if job.TriggeredBy == "cron" || job.TriggeredBy == "cron-catchup" {
@@ -490,9 +531,8 @@ func (rg *ReportGenerator) lateArrivalSelectionIDs(job *models.Job, workflow *mo
 }
 
 func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *gorm.DB, selection ...models.RulesConfig) ([]EpisodeReportData, error) {
-	// 从JobExecution中获取成功处理的podcast IDs
-	var executions []models.JobExecution
-	if err := rg.db.Where("job_id = ? AND status = ?", job.ID, models.ExecutionStatusSuccess).Find(&executions).Error; err != nil {
+	executions, err := rg.selectionExecutions(job)
+	if err != nil {
 		return nil, err
 	}
 
@@ -523,13 +563,16 @@ func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *
 	}
 	// Keep each show's selection in one batch. A single OR over the entire
 	// subscription list can exceed SQLite's expression depth (1000).
+	if job.Selection != nil {
+		episodeQuery = episodeQuery.Where("COALESCE(episodes.history_import,0)=0")
+	}
 	episodesByPodcast := make(map[uint][]models.Episode)
 	for batch := range slices.Chunk(podcastIDs, 128) {
 		query := episodeQuery.Session(&gorm.Session{}).Where("episodes.podcast_id IN ?", batch)
 		if rules.SinceLastUpdate() {
 			bounds := rg.db.Session(&gorm.Session{NewDB: true}).Where("1=0")
 			for _, id := range batch {
-				from, err := deliveryStart(rg.db, job, id, nil, executionMap[id].LogInfo)
+				from, err := originalStart(rg.db, job, id, nil, executionMap[id].LogInfo)
 				if err != nil {
 					return nil, err
 				}
@@ -543,7 +586,7 @@ func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *
 		}
 		var episodes []models.Episode
 		err := query.Select("id,podcast_id,title,show_notes,published_date,updated_date,episode_no,duration,image_url,link").
-			Order("podcast_id, " + workflowEpisodeTime + " DESC, id DESC").Find(&episodes).Error
+			Order("podcast_id, " + episodeOrder).Find(&episodes).Error
 		if err != nil {
 			return nil, err
 		}
@@ -557,6 +600,10 @@ func (rg *ReportGenerator) collectReportEpisodes(job *models.Job, episodeQuery *
 		}
 	}
 
+	return rg.renderEpisodeGroups(executionMap, episodesByPodcast)
+}
+
+func (rg *ReportGenerator) renderEpisodeGroups(executionMap map[uint]models.JobExecution, episodesByPodcast map[uint][]models.Episode) ([]EpisodeReportData, error) {
 	// Stable podcast order: by newest matched episode, then podcast id.
 	sortedPodcastIDs := make([]uint, 0, len(executionMap))
 	for podcastID := range executionMap {
@@ -735,6 +782,9 @@ func (rg *ReportGenerator) generateMarkdown(job *models.Job, data []EpisodeRepor
 			coverage.Attempted, coverage.Total, coverage.Successes, coverage.Failures, coverage.Unattempted))
 	}
 
+	if job.Selection != nil && (coverage.Failures > 0 || coverage.Unattempted > 0) {
+		builder.WriteString("> 部分节目仍待核实，已收录符合条件的可用单集。\n\n")
+	}
 	builder.WriteString("---\n\n")
 
 	// 按播客分组
@@ -965,4 +1015,20 @@ func deliveryStart(db *gorm.DB, job *models.Job, podcastID uint, initial *time.T
 		return parseDeliveryStart(first.LogInfo)
 	}
 	return initial, nil
+}
+
+func saveMatchedCounts(tx *gorm.DB, jobID uint, reportData []EpisodeReportData) error {
+	// 执行历史的每节目匹配数与报告最终选集保持一致（含晚到单集）。
+	if err := tx.Model(&models.JobExecution{}).Where("job_id=?", jobID).Update("episodes_matched", 0).Error; err != nil {
+		return err
+	}
+	for _, podcast := range reportData {
+		if err := tx.Model(&models.JobExecution{}).
+			Where("job_id = ? AND podcast_id = ?", jobID, podcast.PodcastID).
+			Update("episodes_matched", len(podcast.Episodes)).Error; err != nil {
+			return fmt.Errorf("更新执行历史匹配数失败: %w", err)
+		}
+	}
+
+	return nil
 }

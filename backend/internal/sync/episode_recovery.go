@@ -82,7 +82,7 @@ func (s *Service) recoverBoundWindow(ctx context.Context, id uint, from, until t
 			result.Created += written.Created
 			result.Skipped += written.Skipped
 			if written.Created > 0 {
-				refreshErr := s.refreshPodcastEpisodeSyncFieldsWithCursor(&podcast, &written, false, nil)
+				refreshErr := s.refreshPodcastEpisodeSyncFields(context.Background(), &podcast, false, nil)
 				if saveErr == nil {
 					saveErr = refreshErr
 				}

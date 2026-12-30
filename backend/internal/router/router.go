@@ -483,6 +483,9 @@ func SetupRouter(options ...Option) *gin.Engine {
 			logger.Info("ℹ️  LLM功能未启用")
 		}
 
+		if syncService != nil {
+			syncService.SetReportGapReviewer(workflow.EvaluateGap)
+		}
 		workflowExecutor := workflow.NewExecutor(db, syncService, emailNotifier, summarizer)
 
 		// 创建全局scheduler实例

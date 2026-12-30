@@ -6,7 +6,7 @@
 
 ## 当前版本化迁移
 
-当前 schema 版本为 `56`（与源码 `backend/internal/database/migrate.go` 中 `CurrentSchemaVersion` 一致），版本记录保存在 `schema_migrations`。迁移注册表位于同一文件，每个版本包含名称、说明和事务内的执行函数。当前版本链为：
+当前 schema 版本为 `58`（与源码 `backend/internal/database/migrate.go` 中 `CurrentSchemaVersion` 一致），版本记录保存在 `schema_migrations`。迁移注册表位于同一文件，每个版本包含名称、说明和事务内的执行函数。当前版本链为：
 
 1. `1 baseline-current-model`：空数据库创建当前模型表和索引；已有且完整的数据库只记录 baseline。
 2. `2 feed-access-observability`：记录 Feed HTTP 状态、错误类别、耗时、缓存和出口等观测字段。
@@ -37,6 +37,10 @@
 27. `27 person-identity-and-speech-attribution`：新增人物、别名、单集出场关系、可纠正发言归属与人工确认记录；不改写原始逐字稿，生产 apply 与存量回填需单独授权（#326）。
 28. `28 content-search-fragments`：新增独立于 Copilot 的库内片段索引与覆盖状态，仅索引逐字稿与 Show Notes；生产 apply 需单独授权（#327）。
 29. `29 person-preparation-evidence-version`：新增人物准备版本与独立本集人工角色/排除决定；节目及单集身份元数据变化使自动身份待复核。保留原始转写和已有人工记录，旧自动结果在重新准备前不作为可靠人物依据。生产迁移及指定清单重建分别授权（#335）。
+
+57 `job-selection` 在 jobs.selection 记录定时和追赶任务同步前的原期范围、筛选与逐档依据。历史任务留空，按当期已保存的证据核实。
+
+58 `report-revisions` 新建 report_revisions，记录首次发布依据及每次补入前的可恢复版本。旧报告保留历史依据，原始依据不足时仅供核对。
 
 30–55 的中间版本以迁移注册表为准。56 `episode-source-changes` 将抓取时间与首页排序时间分开，并原子记录来源字段变化。升级保留历史排序，检查与恢复见[单集变更核对](../EPISODE_CHANGES.md)。
 
