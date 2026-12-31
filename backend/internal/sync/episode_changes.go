@@ -87,7 +87,7 @@ func mergeSourceFields(old, next *models.Episode, cleared map[string]bool) {
 	}
 }
 
-func updateObservedEpisode(ctx context.Context, db *gorm.DB, o episodesource.Observation, old, next *models.Episode, fields, triggers []string) error {
+func updateObservedEpisode(ctx context.Context, db *gorm.DB, o episodesource.Observation, old, next *models.Episode, fields, triggers []string, progress workflowProgress) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -131,7 +131,10 @@ func updateObservedEpisode(ctx context.Context, db *gorm.DB, o episodesource.Obs
 		if updated.RowsAffected != 1 {
 			return fmt.Errorf("单集 %d 已变化，请重新同步", old.ID)
 		}
-		return o.Record(tx, next, old.DiscoveryRecentMS, reason, fields, triggers, now)
+		if err := o.Record(tx, next, old.DiscoveryRecentMS, reason, fields, triggers, now); err != nil {
+			return err
+		}
+		return progress.record(tx, old.PodcastID, false)
 	})
 }
 

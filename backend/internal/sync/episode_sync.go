@@ -632,9 +632,38 @@ func feedSelectionTime(item *gofeed.Item) time.Time {
 	return time.Time{}
 }
 
+// Keep each committed write visible even when process exit skips cleanup.
+// The source cursor and report inclusion are finalized separately.
+type workflowProgress struct {
+	executionID uint
+	result      *EpisodeSyncResult
+}
+
+func (p workflowProgress) record(tx *gorm.DB, podcastID uint, created bool) error {
+	if p.executionID == 0 {
+		return nil
+	}
+	added := p.result.Created
+	if created {
+		added++
+	}
+
+	history := tx.Model(&models.JobExecution{}).
+		Where("id = ? AND podcast_id = ? AND status = ?", p.executionID, podcastID, models.ExecutionStatusRunning).
+		UpdateColumns(map[string]any{"episodes_created": added, "episodes_found": p.result.Created + p.result.Updated + 1})
+	if history.Error != nil {
+		return history.Error
+	}
+	if history.RowsAffected != 1 {
+		return fmt.Errorf("任务执行记录 %d 已失效，停止保存", p.executionID)
+	}
+	return nil
+}
+
 // syncEpisodeWindow 处理一个上限窗口内的单集写入，返回首个写入错误。
 func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast, items []*gofeed.Item, config EpisodeSyncConfig, result *EpisodeSyncResult) error {
 	config.startObservation(s.db.NowFunc(), nil)
+	progress := workflowProgress{executionID: config.WorkflowExecutionID, result: result}
 	obs := config.observation
 	writtenHere := make(map[uint]bool)
 	result.ChangeBatch = obs.Batch
@@ -938,7 +967,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 			}
 			// 新增
 			episode.HistoryImport = config.historyImport
-			if err := s.insertObservedEpisode(ctx, podcast, episode, obs); err != nil {
+			if err := s.insertObservedEpisode(ctx, podcast, episode, obs, progress); err != nil {
 				logger.Infof("   ❌ 创建episode失败: %s - %v", item.Title, err)
 				result.Errors++
 				if firstWriteErr == nil {
@@ -991,7 +1020,7 @@ func (s *Service) syncEpisodeWindow(ctx context.Context, podcast *models.Podcast
 					videoCandidates = enqueueVideoProbe(videoCandidates, existing, false, false)
 					continue
 				}
-				err := updateObservedEpisode(ctx, s.db, obs, &existing, episode, fields, triggers)
+				err := updateObservedEpisode(ctx, s.db, obs, &existing, episode, fields, triggers, progress)
 				if err != nil {
 					logger.Infof("   ❌ 更新episode失败: %s - %v", item.Title, err)
 					result.Errors++
