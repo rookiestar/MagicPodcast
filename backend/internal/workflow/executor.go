@@ -843,6 +843,7 @@ func (e *Executor) syncPodcastWithAttempts(
 	// 构建同步配置
 	syncConfig := syncsvc.DefaultEpisodeSyncConfig
 	syncConfig.WorkflowJobID = jobID
+	syncConfig.WorkflowExecutionID = execution.ID
 	rules := workflow.RulesConfig
 	syncConfig.UsePublicEpisodeList = true
 

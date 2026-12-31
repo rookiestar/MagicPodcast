@@ -55,10 +55,10 @@ func linkKey(pid, id uint) string { return fmt.Sprintf("%s%d:%d", linkPrefix, pi
 func (s *Service) createEpisodeWithLinkTask(p *models.Podcast, ep *models.Episode) error {
 	var cfg EpisodeSyncConfig
 	cfg.startObservation(s.db.NowFunc(), nil)
-	return s.insertObservedEpisode(context.Background(), p, ep, cfg.observation)
+	return s.insertObservedEpisode(context.Background(), p, ep, cfg.observation, workflowProgress{})
 }
 
-func (s *Service) insertObservedEpisode(ctx context.Context, p *models.Podcast, ep *models.Episode, obs episodesource.Observation) error {
+func (s *Service) insertObservedEpisode(ctx context.Context, p *models.Podcast, ep *models.Episode, obs episodesource.Observation, progress workflowProgress) error {
 	// Once the episode write starts, finish its observation and change log
 	// together. The caller checks cancellation again before cursor advancement.
 	if err := ctx.Err(); err != nil {
@@ -66,6 +66,9 @@ func (s *Service) insertObservedEpisode(ctx context.Context, p *models.Podcast, 
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		if err := obs.Insert(tx, ep); err != nil {
+			return err
+		}
+		if err := progress.record(tx, ep.PodcastID, true); err != nil {
 			return err
 		}
 		if s.links == nil || !p.IsSubscribed || strings.TrimSpace(ep.Link) != "" || ep.CollectionOnly {

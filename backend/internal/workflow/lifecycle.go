@@ -126,6 +126,22 @@ func interruptedJobStatus(tx *gorm.DB, job *models.Job) (models.JobStatus, error
 	return finalJobStatus(int(succeeded), int(failed), int(succeeded+failed)), nil
 }
 
+// Rebuild the summary only for interrupted writes. Leave the subscription
+// cursor untouched so the next sync can revisit the entire unfinished range.
+func restoreInterruptedPodcastSummaries(tx *gorm.DB, jobID uint) error {
+	var ids []uint
+	err := tx.Model(&models.JobExecution{}).
+		Where("job_id = ? AND status = ? AND podcast_id IS NOT NULL AND episodes_found > 0", jobID, models.ExecutionStatusRunning).
+		Distinct("podcast_id").Pluck("podcast_id", &ids).Error
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	return tx.Model(&models.Podcast{}).Where("id IN ?", ids).UpdateColumns(map[string]any{
+		"episode_count":       gorm.Expr("(SELECT COUNT(*) FROM episodes WHERE podcast_id = podcasts.id AND deleted_at IS NULL)"),
+		"newest_episode_date": gorm.Expr("(SELECT published_date FROM episodes WHERE podcast_id = podcasts.id AND deleted_at IS NULL ORDER BY published_date DESC, id DESC LIMIT 1)"),
+	}).Error
+}
+
 // SettleInterruptedJobs reconciles leftover jobs and marks interrupted
 // executions failed before retry scheduling. It must run on
 // process start before any compensation scheduling (#38).
@@ -143,6 +159,9 @@ func SettleInterruptedJobs(db *gorm.DB) (jobsSettled, executionsSettled int, err
 		}
 		for i := range leftover {
 			job := &leftover[i]
+			if err := restoreInterruptedPodcastSummaries(tx, job.ID); err != nil {
+				return err
+			}
 			res := tx.Model(&models.JobExecution{}).
 				Where("job_id = ? AND status IN ?", job.ID, []models.ExecutionStatus{
 					models.ExecutionStatusPending,
