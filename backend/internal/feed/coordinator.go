@@ -365,7 +365,7 @@ func (c *Coordinator) Do(ctx context.Context, rawURL string, fetch func(context.
 			if serveCachedRefreshHints(cached, policy.MinRefreshInterval, time.Now()) {
 				result := cloneFetchResult(cached.result)
 				c.mu.Unlock()
-				return markSharedResult(result), nil
+				return markSharedResult(result, AdmissionTiming{}), nil
 			}
 		}
 		c.mu.Unlock()
@@ -388,7 +388,7 @@ func (c *Coordinator) Do(ctx context.Context, rawURL string, fetch func(context.
 		case <-ctx.Done():
 		case <-call.done:
 		}
-		wait := AdmissionTiming{Queue: time.Since(start)}
+		wait := AdmissionTiming{Observed: true, Queue: time.Since(start)}
 		if resumeErr := resume(wait); resumeErr != nil {
 			wait.Phase = FailurePhaseQueue
 			return skippedAdmission(ctx, rawURL, wait, resumeErr), resumeErr
@@ -401,7 +401,7 @@ func (c *Coordinator) Do(ctx context.Context, rawURL string, fetch func(context.
 		if call.err != nil {
 			return result, call.err
 		}
-		return markSharedResult(result), nil
+		return markSharedResult(result, wait), nil
 	}
 	call := &inFlightFetch{done: make(chan struct{})}
 	c.inFlight[key] = call
@@ -1078,6 +1078,9 @@ func (c *Coordinator) acquireDomain(ctx context.Context, domain string, metrics 
 	if c == nil || domain == "" {
 		return func() {}, ctx.Err()
 	}
+	if metrics != nil {
+		metrics.Observed = true
+	}
 	policy := c.policyFor(domain)
 	release := func() {}
 	if policy.MaxConcurrency > 0 {
@@ -1427,10 +1430,13 @@ func serveCachedRefreshHints(cached cachedFetch, policyFloor time.Duration, now 
 	return now.Sub(cached.storedAt) < policyFloor
 }
 
-func markSharedResult(result *FetchResult) *FetchResult {
+func markSharedResult(result *FetchResult, wait AdmissionTiming) *FetchResult {
 	if result == nil {
 		return nil
 	}
+	// A subscriber did not perform the upstream request or wait for its permits.
+	result.Access.Admission = wait
+	result.Access.ConnectMs, result.Access.FirstByteMs = nil, nil
 	result.Access.SourceType = AccessSourceSharedCache
 	result.Access.CacheStatus = CacheStatusHit
 	result.Access.Freshness = FreshnessFresh

@@ -215,6 +215,44 @@ func TestPublicFailureDrivesBatchRetry(t *testing.T) {
 	}
 }
 
+func TestAttemptImmediateAdmissionPreservesZeroAndUnknown(t *testing.T) {
+	db := testdb.Open(t)
+	require.NoError(t, db.AutoMigrate(&models.JobFeedAttempt{}))
+	executor := &Executor{db: db}
+	podcast := &models.Podcast{BaseModel: models.BaseModel{ID: 2}}
+	exec := &models.JobExecution{}
+	code := 200
+	live := feed.AccessOutcome{SourceType: feed.AccessSourcePrimary, HTTPStatus: &code, ResponseTimeMs: 557,
+		Admission: feed.AdmissionTiming{Observed: true}}
+	applyFeedAccessOutcome(exec, &live)
+	executor.recordObservedFeedAttempts(5, podcast, exec, []feed.AttemptObservation{{Outcome: live}}, "not_needed")
+	executor.recordFeedAttempt(6, podcast, exec, 1, "not_needed")
+	shared := feed.AccessOutcome{SourceType: feed.AccessSourceSharedCache, HTTPStatus: &code,
+		Admission: feed.AdmissionTiming{Queue: 60 * time.Millisecond}}
+	executor.recordObservedFeedAttempts(7, podcast, exec, []feed.AttemptObservation{{Outcome: shared}}, "not_needed")
+	read := func(id uint) models.JobFeedAttempt {
+		t.Helper()
+		rows, err := ListFeedAttempts(db, id)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		return rows[0]
+	}
+	first := read(5)
+	require.NotNil(t, first.QueueMs)
+	require.NotNil(t, first.SpacingMs)
+	require.Equal(t, int64(0), *first.QueueMs)
+	require.Equal(t, int64(0), *first.SpacingMs)
+	require.NotNil(t, first.RequestMs)
+	require.Equal(t, int64(557), *first.RequestMs)
+	old := read(6)
+	require.Nil(t, old.QueueMs)
+	require.Nil(t, old.SpacingMs)
+	other := read(7)
+	require.NotNil(t, other.QueueMs)
+	require.Equal(t, int64(60), *other.QueueMs)
+	require.Nil(t, other.RequestMs)
+}
+
 func TestAttemptQueueEvidenceRoundTrip(t *testing.T) {
 	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&models.JobFeedAttempt{}))

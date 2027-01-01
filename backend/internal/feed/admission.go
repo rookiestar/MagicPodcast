@@ -8,6 +8,8 @@ import (
 
 // AdmissionTiming separates local waits from time on the wire.
 type AdmissionTiming struct {
+	// Observed distinguishes immediate admission from an unobserved attempt.
+	Observed       bool
 	Queue, Spacing time.Duration
 	Phase          FailurePhase
 }
