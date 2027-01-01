@@ -358,7 +358,10 @@ it("翻页失败时保留上一页及选择，重试只请求目标页",async()=
   next.focus();
   fireEvent.click(next);
   fireEvent.click(next);
-  await screen.findByText(/仍显示第 1 页，第 2 页加载失败/);
+  const error = await screen.findByText(/仍显示第 1 页，第 2 页加载失败/);
+  const pager = screen.getByRole("navigation", { name: "翻页" });
+  expect(pager).toContainElement(error);
+  expect(pager).toContainElement(screen.getByRole("button", { name: "重试" }));
   expect(next).toHaveFocus();
   expect(screen.getByRole("checkbox",{name:"选择本集"})).toBeChecked();
   fireEvent.click(screen.getByRole("button",{name:"重试"}));
