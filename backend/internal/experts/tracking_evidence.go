@@ -69,6 +69,8 @@ type trackingDecision struct {
 	// Existing means that the speech belongs to a user-confirmed local
 	// person. Never substitute a system proposal for that source of truth.
 	Existing bool
+	// 移出后由用户主动重新选择的待办允许在档案内处理。
+	Reopened bool `json:",omitempty"`
 	// 用户留在档案中的待办不允许后台扫描替换为自动收录。
 	SelectedForReview bool `json:",omitempty"`
 }

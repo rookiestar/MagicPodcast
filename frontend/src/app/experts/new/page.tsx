@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import PageLayout from "@/components/layout/PageLayout";
 import ExpertCreateDialog from "@/components/experts/ExpertCreateDialog";
@@ -107,14 +107,24 @@ function Selection() {
     query: params.get("q") ?? "",
   });
   const [selected, setSelected] = useState<ExpertSeedPreview[]>([]);
+  const [needsAnchor, setNeedsAnchor] = useState(false);
   const [pending, setPending] = useState<string[]>([]);
   const [programs, setPrograms] = useState<DiscoveryEpisode[]>([]);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [checkingPrograms, setCheckingPrograms] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState<number[]>([]);
+  const [freshPrograms, setFreshPrograms] = useState(new Map<number, DiscoveryEpisode>());
+  const [missing, setMissing] = useState<number[]>([]);
   const [grouped, setGrouped] = useState(false);
   const [selectionError, setSelectionError] = useState("");
   const [ready, setReady] = useState(false);
   const [tags, setTags] = useState<Tag[]>([]);
   const [tagError, setTagError] = useState(false);
   const [retry, setRetry] = useState(0);
+  const pagination = useRef<HTMLElement>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const restorePageFocus = useRef(false);
+  const [shownOffset, setShownOffset] = useState<number | null>(null);
   const [items, setItems] = useState<DiscoveryEpisode[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -148,9 +158,12 @@ function Selection() {
       const draft = JSON.parse(saved);
       setQuery(draft.query);
       setSelected(draft.selected);
+      setNeedsAnchor(!!draft.needsAnchor);
       setPending(Array.isArray(draft.pending) ? draft.pending : []);
       setPrograms(draft.programs);
       setGrouped(draft.grouped);
+      setRefreshKey((value) => value + 1);
+      setCheckingPrograms(true);
     }
     const episode = Number(params.get("episode"));
     const person = Number(params.get("person"));
@@ -211,11 +224,11 @@ function Selection() {
   useEffect(() => {
     if (!ready) return;
     try {
-      sessionStorage.setItem(key, JSON.stringify({ query, selected, programs, grouped, pending }));
+      sessionStorage.setItem(key, JSON.stringify({ query, selected, programs, grouped, pending, needsAnchor }));
     } catch {
       setError("浏览器暂时无法保存选择，请在本页完成核对。");
     }
-  }, [ready, key, query, selected, programs, grouped, pending]);
+  }, [ready, key, query, selected, programs, grouped, pending, needsAnchor]);
 
   useEffect(() => {
     let cancelled = false;
@@ -245,6 +258,7 @@ function Selection() {
     if (query.mode === "content" && !query.query.trim()) {
       setItems([]);
       setTotal(0);
+      setShownOffset(null);
       setLoading(false);
       setError("");
       return;
@@ -261,7 +275,7 @@ function Selection() {
         const request = id
           ? { ...query, mode: "episode" as const, episodes: [id], query: "", offset: 0 }
           : query;
-        const result = await expertApi.discover(request, {
+        const result = await expertApi.discover(target ? { ...request, expert_id: target } : request, {
           signal: controller.signal,
           errorPresentation: "inline",
         });
@@ -270,6 +284,11 @@ function Selection() {
           setQuery((previous) => ({ ...previous, offset: 0 }));
           return;
         }
+        if (restorePageFocus.current && document.activeElement === document.body) {
+          pagination.current?.focus({preventScroll:true});
+        }
+        restorePageFocus.current = false;
+        setShownOffset(query.offset);
         setItems(result.items);
         setTotal(result.total);
       } catch (cause) {
@@ -282,34 +301,88 @@ function Selection() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, ready, retry, typing, grouped]);
+  }, [query, ready, retry, typing, grouped, target]);
 
-  const programIDs = programs.map((row) => row.id).join(",");
+  const refreshIDs = Array.from(new Set([
+    ...programs.map((row) => row.id),
+    ...selected.map((row) => row.episode_id),
+  ])).join(",");
   useEffect(() => {
-    if (!ready || !grouped || !programIDs) return;
-    const ids = programIDs.split(",").map(Number);
+    const refreshOnReturn = () => {
+      if (document.visibilityState === "visible" && refreshIDs) setRefreshKey((value) => value + 1);
+    };
+    window.addEventListener("pageshow", refreshOnReturn);
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => {
+      window.removeEventListener("pageshow", refreshOnReturn);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
+  }, [refreshIDs]);
+
+  useEffect(() => {
+    if (!ready || (!grouped && !refreshKey)) {
+      setCheckingPrograms(false);
+      return;
+    }
+    const ids = refreshIDs.split(",").filter(Boolean).map(Number);
+    if (!ids.length) {
+      setCheckingPrograms(false);
+      setMissing([]);
+      setFreshPrograms(new Map());
+      setRefreshFailed([]);
+      return;
+    }
     const controller = new AbortController();
+    setCheckingPrograms(true);
+    setPreview(null);
     async function refreshPrograms() {
-      try {
-        const refreshed = new Map<number, DiscoveryEpisode>();
-        for (let i = 0; i < ids.length; i += 12) {
+      const refreshed = new Map<number, DiscoveryEpisode>();
+      const failed: number[] = [];
+      for (let i = 0; i < ids.length; i += 12) {
+        const episodes = ids.slice(i, i + 12);
+        try {
           const result = await expertApi.discover(
-            { ...defaults, mode: "episode", episodes: ids.slice(i, i + 12) },
+            { ...defaults, mode: "episode", episodes, ...(target ? { expert_id: target } : {}) },
             { signal: controller.signal, errorPresentation: "inline" },
           );
-          if (controller.signal.aborted) return;
           for (const row of result.items) refreshed.set(row.id, row);
+        } catch {
+          failed.push(...episodes);
         }
-        setPrograms((current) => current.map((row) => refreshed.get(row.id) ?? row));
-      } catch {
-        /* 刷新失败时保留已选节目快照，不丢弃选择。 */
+        if (controller.signal.aborted) return;
       }
+      setPrograms((current) => current.map((row) => refreshed.get(row.id) ?? row));
+      setRefreshFailed(failed);
+      setMissing(ids.filter((id) => !failed.includes(id) && !refreshed.has(id)));
+      setFreshPrograms(refreshed);
+      setCheckingPrograms(false);
     }
     void refreshPrograms();
     return () => controller.abort();
-  }, [ready, grouped, programIDs, retry]);
+  }, [ready, grouped, refreshIDs, refreshKey, target]);
+
+  const expired = selected.filter((old) => {
+    const episode = freshPrograms.get(old.episode_id);
+    if (!episode) return false;
+    const current = episode.people?.find((row) => sameSeed(row, old));
+    return (
+      !current?.ok ||
+      current.reason === "rejected" ||
+      current.revision !== old.revision ||
+      current.holder?.id !== old.holder?.id
+    );
+  }).map((row) => row.episode_id);
+
+  function unavailable(id: number) {
+    return refreshFailed.includes(id) || missing.includes(id) || expired.includes(id);
+  }
 
   function filter(changes: Partial<DiscoveryQuery>) {
+    if (changes.offset === undefined) {
+      setItems([]);
+      setTotal(0);
+      setShownOffset(null);
+    }
     setGrouped(false);
     setSelectionError("");
     setQuery((current) => ({
@@ -324,6 +397,7 @@ function Selection() {
     setSelectionError("");
     if (selected.some((item) => sameSeed(item, person))) {
       const removedAnchor = !target && selected[0] && sameSeed(selected[0], person);
+      if (removedAnchor) setNeedsAnchor(selected.length > 1);
       setPending((values) => (removedAnchor ? [] : values.filter((id) => id !== person.revision)));
       setSelected(selected.filter((item) => !sameSeed(item, person)));
       return;
@@ -332,8 +406,9 @@ function Selection() {
       setSelectionError("同一集已选其他发言人，请先移除后再选择。");
       return;
     }
-    setSelected([...selected, person]);
-    if (!selected.length && !target && !grouped) {
+    if (needsAnchor) setNeedsAnchor(false);
+    setSelected(needsAnchor ? [person, ...selected] : [...selected, person]);
+    if ((!selected.length || needsAnchor) && !target && !grouped) {
       filter({ mode: "person", query: person.person_name, aliases: person.aliases });
     }
   }
@@ -342,6 +417,7 @@ function Selection() {
     if (programs.some((row) => row.id === item.id)) {
       const removed = selected.find((row) => row.episode_id === item.id);
       const removedAnchor = !target && selected[0]?.episode_id === item.id;
+      if (removedAnchor) setNeedsAnchor(selected.length > 1);
       setPending((values) => (removedAnchor ? [] : values.filter((id) => id !== removed?.revision)));
       setPrograms(programs.filter((row) => row.id !== item.id));
       setSelected(selected.filter((row) => row.episode_id !== item.id));
@@ -351,16 +427,19 @@ function Selection() {
     setPrograms([...programs, item]);
   }
 
-  const anchor = selected[0];
+  const anchor = needsAnchor ? undefined : selected[0];
   const groupedConflicts = new Set(selected.map((row) => row.episode_id)).size !== selected.length;
   const candidates = selected.filter((row) => !row.holder);
   const holder = selected.find((row) => row.holder)?.holder;
   const linkID = target ?? holder?.id;
   const conflicts = groupedConflicts || selected.some((row) => row.holder && row.holder.id !== linkID);
   const rows = grouped ? programs : items;
+  const offset = shownOffset ?? query.offset;
+  const turning = shownOffset !== null && offset !== query.offset;
   const speakerGroups = new Map<string, ExpertSeedPreview[]>();
   if (grouped) {
     for (const item of programs) {
+      if (missing.includes(item.id)) continue;
       for (const person of item.people ?? []) {
         if (anchor && !sameNameOrAlias(person, anchor)) continue;
         const id = person.person_id + ":" + person.person_name;
@@ -498,11 +577,13 @@ function Selection() {
             </button>
           )}
           {grouped ? (
-            <h2 className="type-section-title">选择一位发言人</h2>
+            <h2 className="type-section-title">
+              选择一位发言人 · {checkingPrograms ? "核对中" : programs.filter(row => !unavailable(row.id)).length + " 集可用"}
+            </h2>
           ) : error ? (
             <p role="alert">
-              {error}{" "}
-              <button className="editorial-quiet-action" onClick={() => setRetry(retry + 1)}>
+              {turning && `仍显示第 ${offset / 12 + 1} 页，第 ${query.offset / 12 + 1} 页加载失败。`}{error}{" "}
+              <button ref={retryButton} className="editorial-quiet-action" onClick={() => { restorePageFocus.current = turning && document.activeElement === retryButton.current; setRetry(retry + 1); }}>
                 重试
               </button>
             </p>
@@ -517,6 +598,15 @@ function Selection() {
                   : "未找到匹配的单集"}
             </p>
           )}
+          {checkingPrograms && <p role="status">正在刷新所选单集的人物与发言…</p>}
+          {refreshFailed.length > 0 && (
+            <p role="alert">
+              {refreshFailed.length} 集刷新失败，旧记录仅供查看。
+              <button className="editorial-quiet-action" disabled={checkingPrograms} onClick={() => setRefreshKey(value=>value+1)}>重试刷新</button>
+            </p>
+          )}
+          {missing.length > 0 && <p role="alert">{missing.length} 集已不可用，请从已选清单移除。</p>}
+          {expired.length > 0 && <p role="alert">已选发言人或来源已变化，请移除失效出场后重新选择。</p>}
           {grouped &&
             [...speakerGroups].map(([id, entries]) => (
               <article key={id} className="expert-result">
@@ -533,15 +623,17 @@ function Selection() {
                         {speakerRole(row.role)}
                         {row.identity_note && " · " + row.identity_note}
                       </p>
+                      {row.reason === "rejected" && <p>已人工排除，请在原档案追踪记录中撤销排除。</p>}
                       <p>{row.samples?.[0]?.text || "暂无可靠本人发言"}</p>
                     </div>
                     <button
                       type="button"
                       className="editorial-btn editorial-btn--ghost"
                       aria-pressed={selected.some((person) => sameSeed(person, row))}
+                      disabled={checkingPrograms || unavailable(row.episode_id) || row.reason === "rejected"}
                       onClick={() => pick(row)}
                     >
-                      {selected.some((person) => sameSeed(person, row)) ? "已选择" : "选择"}
+                      {checkingPrograms ? "正在核对" : unavailable(row.episode_id) ? "需重新核对" : selected.some((person) => sameSeed(person, row)) ? "已选择" : "选择"}
                     </button>
                   </div>
                 ))}
@@ -565,8 +657,7 @@ function Selection() {
           )}
           {grouped && speakerGroups.size === 0 && <p>所选单集尚无已确认人物，去单集核对后再试。</p>}
           {!grouped &&
-            !error &&
-            !loading &&
+            shownOffset !== null &&
             rows.map((item) => {
               const speaker = item.people?.find((row) => row.person_id === item.speaker);
               return (
@@ -625,6 +716,7 @@ function Selection() {
                     return (
                       <div key={person.person_id} className="expert-candidate">
                         <div>
+                          {person.reason === "rejected" && <p>已人工排除，请在原档案追踪记录中撤销排除。</p>}
                           <strong>{person.person_name}</strong> · {speakerRole(person.role)}
                           {person.identity_note && <span> · {person.identity_note}</span>}
                           {query.mode === "person" && query.query && (
@@ -650,6 +742,7 @@ function Selection() {
                           type="button"
                           aria-pressed={chosen}
                           className="editorial-btn editorial-btn--ghost"
+                          disabled={person.reason === "rejected" || checkingPrograms || unavailable(item.id)}
                           onClick={() => pick(person)}
                         >
                           {chosen ? "已选择" : anchor || target ? "加入核对" : "选定本人"}
@@ -660,22 +753,22 @@ function Selection() {
                 </article>
               );
             })}
-          {!grouped && !error && total > 12 && (
-            <nav className="expert-filters" aria-label="翻页">
+          {!grouped && total > 12 && (
+            <nav ref={pagination} tabIndex={-1} className="expert-filters" aria-label="翻页">
               <button
                 className="editorial-quiet-action"
-                disabled={!query.offset || loading}
-                onClick={() => filter({ offset: query.offset - 12 })}
+                aria-disabled={!offset || loading}
+                onClick={() => { if (offset && !loading) filter({ offset: offset - 12 }); }}
               >
                 上一页
               </button>
               <span>
-                {query.offset / 12 + 1} / {Math.ceil(total / 12)}
+                {offset / 12 + 1} / {Math.ceil(total / 12)}
               </span>
               <button
                 className="editorial-quiet-action"
-                disabled={query.offset + 12 >= total || loading}
-                onClick={() => filter({ offset: query.offset + 12 })}
+                aria-disabled={offset + 12 >= total || loading}
+                onClick={() => { if (offset + 12 < total && !loading) filter({ offset: offset + 12 }); }}
               >
                 下一页
               </button>
@@ -683,22 +776,36 @@ function Selection() {
           )}
         </section>
         <aside className="expert-picked" aria-label="已选出场" aria-live="polite">
-          <details>
+          {needsAnchor && (
+            <p role="alert">参照出场已移除，请从已选清单重新指定本人或选择新的出场。</p>
+          )}
+          <details open={needsAnchor || undefined}>
             <summary>
               {targetName || anchor?.person_name || "已选"} · {selected.length} 个出场
             </summary>
             {programs.map((row) => (
               <button className="editorial-quiet-action" key={row.id} onClick={() => toggleProgram(row)}>
-                移除单集 · {row.title}
+                移除单集 · {row.title}{missing.includes(row.id) ? " · 已失效" : refreshFailed.includes(row.id) ? " · 刷新失败" : ""}
               </button>
             ))}
             {selected.map((row) => (
               <div key={row.episode_id + ":" + row.person_id} className="expert-candidate">
                 <span>
-                  {row.person_name} · {row.episode_title}
+                  {row.person_name} · {row.episode_title}{unavailable(row.episode_id) && " · 需重新核对"}
                   {row.holder && " · 已关联" + row.holder.display_name}
                   {pending.includes(row.revision ?? "") && " · 留待核对"}
                 </span>
+                {needsAnchor && (
+                  <button
+                    className="editorial-quiet-action"
+                    onClick={() => {
+                      setSelected([row, ...selected.filter((item) => !sameSeed(item, row))]);
+                      setNeedsAnchor(false);
+                    }}
+                  >
+                    指定本人 · {row.episode_title}
+                  </button>
+                )}
                 <button
                   className="editorial-quiet-action"
                   aria-label={"移除" + row.episode_title + "的" + row.person_name}
@@ -729,7 +836,7 @@ function Selection() {
           {(count > 0 || !holder || conflicts) && (
             <button
               className="editorial-btn editorial-btn--primary"
-              disabled={!count || conflicts || (!!target && !targetName)}
+              disabled={checkingPrograms || selected.some(row=>unavailable(row.episode_id)) || needsAnchor || !count || conflicts || (!!target && !targetName)}
               onClick={() =>
                 setPreview(
                   candidates.map((row) => ({
@@ -752,6 +859,10 @@ function Selection() {
           isOpen
           entry="expert_list"
           initialSeeds={preview}
+          onRemoveReference={() => {
+            if (anchor) pick(anchor);
+            setPreview(null);
+          }}
           onDeferredChange={(revision, defer) => {
             setPending((values) =>
               defer

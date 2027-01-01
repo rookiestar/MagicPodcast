@@ -2,9 +2,12 @@ package experts
 
 import (
 	"context"
-	"github.com/stretchr/testify/require"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestReview766(t *testing.T) {
@@ -78,10 +81,44 @@ func TestRepostedExcerptIsNotAnIndependentComparison(t *testing.T) {
 func TestTopicSearchDropsReassignedSpeech(t *testing.T) {
 	env, ext := extractTestEnv(t)
 	id := prepareExtractedExpert(t, env, ext)
-	results, err := env.svc.List(t.Context(), ListQuery{Query: "扩张节奏"})
+	reads := 0
+	failRead := false
+	require.NoError(t, env.db.Callback().Query().After("gorm:query").Register("audit_topic_reads", func(db *gorm.DB) {
+		if db.Statement.Table == "expert_statements" && db.Statement.SQL.String() != "" && strings.Contains(db.Statement.SQL.String(), "published_at ASC") {
+			reads++
+			if failRead {
+				db.AddError(context.DeadlineExceeded)
+			}
+		}
+	}))
+	start := time.Now()
+	results, err := env.svc.List(t.Context(), ListQuery{Query: "扩张节奏", Topic: "扩张节奏"})
+	t.Logf("combined filter: %d timeline reads in %v", reads, time.Since(start))
+	require.Equal(t, 1, reads)
 	require.NoError(t, err)
 	require.Len(t, results.Items, 1)
 	require.Equal(t, id, results.Items[0].ID)
+	require.EqualValues(t, 1, results.Total)
+	require.Contains(t, results.Items[0].Topics, "扩张节奏")
+	reads = 0
+	next, err := env.svc.List(t.Context(), ListQuery{Topic: "扩张节奏", Offset: 1, Limit: 1})
+	require.NoError(t, err)
+	require.Empty(t, next.Items)
+	require.EqualValues(t, 1, next.Total)
+	require.Equal(t, 1, reads)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = env.svc.List(cancelled, ListQuery{Topic: "扩张节奏"})
+	require.ErrorIs(t, err, context.Canceled)
+	failRead = true
+	_, err = env.svc.List(t.Context(), ListQuery{Topic: "扩张节奏"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	failRead = false
+	reads = 0
+	res, err := env.svc.List(t.Context(), ListQuery{Topic: "扩张节奏"})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 1)
+	require.Equal(t, 1, reads)
 	env.setSpeech(2, 3, fact(9, 95000, "很多公司把工程效率误解为人数问题。"))
 	results, err = env.svc.List(t.Context(), ListQuery{Query: "扩张节奏"})
 	require.NoError(t, err)

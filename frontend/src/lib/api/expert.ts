@@ -185,6 +185,7 @@ export interface ExpertSplitPayload {
 }
 
 export interface DiscoveryQuery {
+  expert_id?: number;
   aliases?: string[];
   query: string;
   mode: "person" | "episode" | "content";
@@ -248,10 +249,10 @@ export const expertApi = {
     return handleResponse(response);
   },
 
-  previewSeeds: async (appearances: AppearanceSeed[], config?: ApiRequestConfig): Promise<{ previews: ExpertSeedPreview[] }> => {
+  previewSeeds: async (appearances: AppearanceSeed[], expertID?: number, config?: ApiRequestConfig): Promise<{ previews: ExpertSeedPreview[] }> => {
     const response = await api.post<ApiResponse<{ previews: ExpertSeedPreview[] }>>(
       "/api/v1/experts/preview-seeds",
-      { appearances },
+      { appearances, expert_id: expertID },
       config,
     );
     return handleResponse(response);

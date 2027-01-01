@@ -111,6 +111,9 @@ function ExpertsContent() {
   const router = useRouter();
   const [reloadKey, setReloadKey] = useState(0);
   const pageVersion = useRef(0);
+  const nextOffset = useRef(0);
+  const restoreFocusID = useRef(0);
+  const [failedMore, setFailedMore] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 外部地址变化（如浏览器返回）时同步输入框。
@@ -120,6 +123,9 @@ function ExpertsContent() {
 
   useEffect(() => {
     pageVersion.current++;
+    nextOffset.current = 0;
+    restoreFocusID.current = 0;
+    setFailedMore(false);
     setLoadingMore(false);
     let cancelled = false;
     setLoading(true);
@@ -132,6 +138,7 @@ function ExpertsContent() {
         if (saved && saved.query === query && saved.topic === topic) {
           cursor = Number(saved.index) || 0;
           focusID = Number(saved.id) || 0;
+          restoreFocusID.current = focusID;
         }
       } catch {
         // 禁用会话存储时，网址仍然保留检索条件。
@@ -153,6 +160,7 @@ function ExpertsContent() {
         setTotal(result.total);
         setError(null);
         offset += result.items.length;
+        nextOffset.current = offset;
         if (
           !result.items.length ||
           !focusID ||
@@ -163,22 +171,18 @@ function ExpertsContent() {
           break;
       }
       if (focusID) {
+        restoreFocusID.current = 0;
         frame = requestAnimationFrame(() => {
           if (cancelled) return;
-          const target = document.getElementById("expert-card-" + focusID);
-          target?.scrollIntoView?.({ block: "nearest" });
-          target?.focus({ preventScroll: true });
-          try {
-            sessionStorage.removeItem("expert-list-origin");
-          } catch {
-            /* 恢复位置不影响列表阅读。 */
-          }
+          restoreCard(focusID);
         });
       }
     }
     load()
       .catch((cause) => {
-        if (!cancelled) setError(getApiErrorMessage(cause));
+        if (cancelled) return;
+        if (nextOffset.current) setFailedMore(true);
+        else setError(getApiErrorMessage(cause));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -204,24 +208,46 @@ function ExpertsContent() {
     };
   }, []);
 
+  function restoreCard(id: number) {
+    const target = document.getElementById("expert-card-" + id);
+    target?.scrollIntoView?.({ block: "nearest" });
+    target?.focus({ preventScroll: true });
+    try {
+      sessionStorage.removeItem("expert-list-origin");
+    } catch {
+      /* 恢复位置不影响列表阅读。 */
+    }
+  }
+
   async function loadNext() {
+    if (loading || loadingMore) return;
     const version = pageVersion.current;
     setLoadingMore(true);
     try {
       const next = await expertApi.list({
         q: query || undefined,
         topic: topic || undefined,
-        offset: items.length,
+        offset: nextOffset.current,
         limit: 200,
       });
       if (version !== pageVersion.current) return;
       setItems((prev) =>
         Array.from(new Map([...prev, ...next.items].map((item) => [item.id, item])).values()),
       );
+      nextOffset.current += next.items.length;
+      setFailedMore(false);
+      const focusID = restoreFocusID.current;
+      if (focusID && next.items.some((row) => row.id === focusID)) {
+        restoreFocusID.current = 0;
+        requestAnimationFrame(() => {
+          if (version !== pageVersion.current) return;
+          restoreCard(focusID);
+        });
+      }
       setTotal(next.total);
       setError(null);
-    } catch (cause) {
-      if (version === pageVersion.current) setError(getApiErrorMessage(cause));
+    } catch {
+      if (version === pageVersion.current) setFailedMore(true);
     } finally {
       if (version === pageVersion.current) setLoadingMore(false);
     }
@@ -400,11 +426,11 @@ function ExpertsContent() {
       {!!total && items.length < total && (
         <button
           type="button"
-          disabled={loadingMore || loading}
+          aria-disabled={loadingMore || loading}
           className="editorial-quiet-action"
           onClick={() => void loadNext()}
         >
-          {loadingMore ? "加载中…" : "加载更多专家"}
+          {loadingMore ? "加载中…" : failedMore ? "加载失败，重试本页" : "加载更多专家"}
         </button>
       )}
     </div>

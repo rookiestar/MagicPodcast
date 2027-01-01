@@ -297,12 +297,12 @@ func TestAddAppearancesIdempotentAndConflict(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	detail, err = env.svc.AddAppearances(context.Background(), detail.ID, env.reviewed(t, AppearanceSeed{EpisodeID: 3, PersonID: 8}))
+	detail, err = env.svc.AddAppearances(context.Background(), detail.ID, env.reviewTarget(t, detail.ID, AppearanceSeed{EpisodeID: 3, PersonID: 8}))
 	require.NoError(t, err)
 	require.Len(t, detail.Appearances, 2)
 
 	// 幂等：重复添加同一配对无变化。
-	detailAgain, err := env.svc.AddAppearances(context.Background(), detail.ID, env.reviewed(t, AppearanceSeed{EpisodeID: 3, PersonID: 8}))
+	detailAgain, err := env.svc.AddAppearances(context.Background(), detail.ID, env.reviewTarget(t, detail.ID, AppearanceSeed{EpisodeID: 3, PersonID: 8}))
 	require.NoError(t, err)
 	require.Len(t, detailAgain.Appearances, 2)
 
@@ -881,7 +881,12 @@ func TestExpertForPersonPairPrecise(t *testing.T) {
 
 func (e *testEnv) reviewed(t *testing.T, seeds ...AppearanceSeed) []AppearanceSeed {
 	t.Helper()
-	rows, err := e.svc.PreviewSeeds(t.Context(), seeds)
+	return e.reviewTarget(t, 0, seeds...)
+}
+
+func (e *testEnv) reviewTarget(t *testing.T, id uint, seeds ...AppearanceSeed) []AppearanceSeed {
+	t.Helper()
+	rows, err := e.svc.previewSelections(t.Context(), seeds, id, true)
 	require.NoError(t, err)
 	for i, row := range rows {
 		seeds[i].Reviewed = row.Revision

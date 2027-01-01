@@ -235,7 +235,7 @@ func (s *Service) ExtractStatements(ctx Ctx, expertID, episodeID uint) (ExpertDe
 			continue
 		}
 		found = true
-		if err := s.runExtraction(ctx, expertID, &apcs[i]); err != nil {
+		if err := s.runExtraction(ctx, expertID, &apcs[i], false); err != nil {
 			return ExpertDetail{}, err
 		}
 	}
@@ -246,7 +246,7 @@ func (s *Service) ExtractStatements(ctx Ctx, expertID, episodeID uint) (ExpertDe
 }
 
 // runExtraction 执行一次整理：指纹幂等、失败记账、额度暂停可恢复。
-func (s *Service) runExtraction(ctx Ctx, expertID uint, target *models.ExpertAppearance) error {
+func (s *Service) runExtraction(ctx Ctx, expertID uint, target *models.ExpertAppearance, automatic bool) error {
 	pview := s.loadPeopleView(ctx, target.EpisodeID)
 	if !pview.available {
 		return fmt.Errorf("%w: 人物事实暂不可用", ErrInvalidExpertRequest)
@@ -279,15 +279,24 @@ func (s *Service) runExtraction(ctx Ctx, expertID uint, target *models.ExpertApp
 		return err
 	}
 	now := time.Now()
-	claim := s.db.Model(ledger).Where("status = ? AND attempts = ? AND (status <> ? OR started_at IS NULL OR started_at < ?)", ledger.Status, ledger.Attempts, models.ExpertExtractionRunning, now.Add(-30*time.Minute)).Updates(map[string]any{
-		"status": models.ExpertExtractionRunning, "attempts": ledger.Attempts + 1,
-		"started_at": now, "last_error": "", "finished_at": nil,
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		claim := tx.Model(ledger).Where("status = ? AND attempts = ? AND (status <> ? OR started_at IS NULL OR started_at < ?)", ledger.Status, ledger.Attempts, models.ExpertExtractionRunning, now.Add(-30*time.Minute)).Updates(map[string]any{
+			"status": models.ExpertExtractionRunning, "attempts": ledger.Attempts + 1,
+			"started_at": now, "last_error": "", "finished_at": nil,
+		})
+		if claim.Error != nil {
+			return claim.Error
+		}
+		if claim.RowsAffected != 1 {
+			return fmt.Errorf("%w: 正在整理，请稍后再试", ErrInvalidExpertRequest)
+		}
+		if automatic {
+			return s.checkTrackingReservation(ctx, tx)
+		}
+		return nil
 	})
-	if claim.Error != nil {
-		return claim.Error
-	}
-	if claim.RowsAffected != 1 {
-		return fmt.Errorf("%w: 正在整理，请稍后再试", ErrInvalidExpertRequest)
+	if err != nil {
+		return err
 	}
 	current := func() *gorm.DB {
 		return s.db.Model(&models.ExpertExtraction{}).Where("id=? AND attempts=? AND status=?", ledger.ID, ledger.Attempts, models.ExpertExtractionRunning)
@@ -1077,7 +1086,7 @@ func (s *Service) RebuildStatements(ctx Ctx, expertID uint) (TimelineDetail, err
 		return TimelineDetail{}, err
 	}
 	for i := range links {
-		if err := s.runExtraction(ctx, expertID, &links[i]); err != nil {
+		if err := s.runExtraction(ctx, expertID, &links[i], false); err != nil {
 			return TimelineDetail{}, err
 		}
 	}

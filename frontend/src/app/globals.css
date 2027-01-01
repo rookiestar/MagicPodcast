@@ -10809,3 +10809,25 @@ select.expert-create-input {
   }
   .expert-page .expert-card-count small { margin-top: 0; font: inherit; }
 }
+
+.expert-create-dialog button[data-tooltip] {
+  position: relative;
+  min-width: 44px;
+  min-height: 44px;
+}
+.expert-create-dialog button[data-tooltip]:is(:hover, :focus-visible)::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  inset-inline-end: 100%;
+  top: 0;
+  width: max-content;
+  max-width: min(16rem, 55vw);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 5px 8px;
+  color: var(--editorial-surface);
+  background: var(--editorial-ink);
+  font: 13px/1.5 var(--font-body);
+  pointer-events: none;
+  z-index: 1;
+}

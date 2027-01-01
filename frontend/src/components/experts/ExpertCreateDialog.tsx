@@ -4,6 +4,7 @@
 // 预览逐行给出单集信息、发言样本、已有档案与冲突；无有效归属时引导去逐字稿核对。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { IconX } from "@tabler/icons-react";
 import {
@@ -21,6 +22,7 @@ interface ExpertCreateDialogProps {
   onClose: () => void;
   /** 预置的出场（从单集「人物与发言」进入时携带）。 */
   initialSeeds?: AppearanceSeed[];
+  onRemoveReference?: () => void;
   onDeferredChange?: (revision: string, pending: boolean) => void;
   targetID?: number;
   /** 建档入口标注。 */
@@ -41,6 +43,8 @@ type PreviewState = {
 
 function reasonLabel(reason: string | undefined): string {
   switch (reason) {
+    case "rejected":
+      return "已人工排除，请在原档案的追踪记录中撤销排除";
     case "person_pending":
       return "该人物尚未确认归属，请先到逐字稿「人物与发言」核对";
     case "not_participant":
@@ -60,6 +64,7 @@ export default function ExpertCreateDialog({
   isOpen,
   onClose,
   initialSeeds,
+  onRemoveReference,
   onDeferredChange,
   targetID,
   entry = "single_episode",
@@ -101,16 +106,32 @@ export default function ExpertCreateDialog({
   const [checking, setChecking] = useState("");
   const checkRequest = useRef<AbortController | null>(null);
   const [reviewed, setReviewed] = useState<string[]>([]);
+  const [targetError, setTargetError] = useState("");
+  const [targetRetry, setTargetRetry] = useState(0);
   const [targetName, setTargetName] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
 
+  const errorRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    if (!isOpen) return;
-    setReviewed([]);
-    setTargetName("");
+    if (submitError && !submitting) errorRef.current?.focus();
+  }, [submitError, submitting]);
+
+  const [restoreDeferred, setRestoreDeferred] = useState(true);
+  const resetReview = useCallback(() => {
+    checkRequest.current?.abort();
+    checkRequest.current = null;
     setChecking("");
     setChecks({});
     setDeferred([]);
+    setReviewed([]);
+    setSubmitError(null);
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    resetReview();
+    setRestoreDeferred(true);
+    setTargetName("");
     setSeeds(initialSeeds ?? []);
     setEpisodePeople([]);
     setEpisodeError(null);
@@ -141,7 +162,7 @@ export default function ExpertCreateDialog({
       peopleCounter.current++;
       previous?.focus();
     };
-  }, [isOpen, initialSeeds, targetID]);
+  }, [isOpen, initialSeeds, targetID, resetReview]);
 
   useEffect(() => {
     if (!isOpen || targetID || !seeds.length) return;
@@ -181,66 +202,78 @@ export default function ExpertCreateDialog({
   useEffect(() => {
     if (!targetID || !isOpen) return;
     let cancelled = false;
+    setTargetName("");
+    setTargetError("");
     expertApi
       .get(targetID)
       .then((detail) => {
-        if (!cancelled) setTargetName(detail.display_name);
+        if (cancelled) return;
+        if (detail.id !== targetID || !detail.display_name) {
+          setTargetError("目标档案已变化，请返回专家库重新选择。");
+          return;
+        }
+        setTargetName(detail.display_name);
       })
       .catch((error) => {
-        if (!cancelled) setSubmitError(getApiErrorMessage(error));
+        if (!cancelled) setTargetError(getApiErrorMessage(error) || "无法读取目标档案，请重试或重新选择。");
       });
     return () => {
       cancelled = true;
     };
-  }, [targetID, isOpen]);
+  }, [targetID, isOpen, targetRetry]);
 
   const okSeeds = useMemo(() => preview.previews.filter((row) => row.ok), [preview.previews]);
 
-  const loadPreview = useCallback(async (current: AppearanceSeed[]) => {
-    const request = ++previewSequence.current;
-    if (current.length === 0) {
-      setPreview({ loading: false, previews: [], error: null });
-      return;
-    }
-    setPreview({ previews: [], loading: true, error: null });
-    try {
-      const data = await expertApi.previewSeeds(current);
-      if (request !== previewSequence.current) return;
-      if (
-        current.length !== data.previews.length ||
-        data.previews.some(
-          (row, index) =>
-            row.episode_id !== current[index].episode_id || row.person_id !== current[index].person_id,
-        )
-      ) {
-        setPreview({ loading: false, previews: [], error: "出场清单已变化，请重新选择。" });
+  const previewTarget = linkMode ? linkTarget : null;
+  const loadPreview = useCallback(
+    async (current: AppearanceSeed[]) => {
+      const request = ++previewSequence.current;
+      if (current.length === 0) {
+        setPreview({ loading: false, previews: [], error: null });
         return;
       }
-      // 刷新后只恢复仍匹配当前来源的待办意图。本人确认必须重新操作。
-      setDeferred(
-        data.previews.flatMap((row, i) =>
-          row.ok && row.revision && current[i].pending && current[i].reviewed === row.revision
-            ? [row.revision]
-            : [],
-        ),
-      );
-      setPreview({ loading: false, previews: data.previews, error: null });
-    } catch (error) {
-      if (request !== previewSequence.current) return;
-      setPreview({ loading: false, previews: [], error: getApiErrorMessage(error) });
-    }
-  }, []);
+      setPreview({ previews: [], loading: true, error: null });
+      try {
+        const data = previewTarget
+          ? await expertApi.previewSeeds(current, previewTarget)
+          : await expertApi.previewSeeds(current);
+        if (request !== previewSequence.current) return;
+        if (
+          current.length !== data.previews.length ||
+          data.previews.some(
+            (row, index) =>
+              row.episode_id !== current[index].episode_id || row.person_id !== current[index].person_id,
+          )
+        ) {
+          setPreview({ loading: false, previews: [], error: "出场清单已变化，请重新选择。" });
+          return;
+        }
+        // 刷新后只恢复仍匹配当前来源的待办意图。本人确认必须重新操作。
+        setDeferred(
+          data.previews.flatMap((row, i) =>
+            restoreDeferred &&
+            row.ok &&
+            row.revision &&
+            current[i].pending &&
+            current[i].reviewed === row.revision
+              ? [row.revision]
+              : [],
+          ),
+        );
+        setPreview({ loading: false, previews: data.previews, error: null });
+      } catch (error) {
+        if (request !== previewSequence.current) return;
+        setPreview({ loading: false, previews: [], error: getApiErrorMessage(error) || "读取出场失败，请重试。" });
+      }
+    },
+    [previewTarget, restoreDeferred],
+  );
 
   useEffect(() => {
     if (!isOpen) return;
-    checkRequest.current?.abort();
-    checkRequest.current = null;
-    setChecking("");
-    setDeferred([]);
-    setChecks({});
-    setReviewed([]);
+    resetReview();
     void loadPreview(seeds);
-  }, [isOpen, seeds, loadPreview]);
+  }, [isOpen, seeds, loadPreview, resetReview]);
 
   // 默认展示名：第一行可建档的人物名。
   useEffect(() => {
@@ -291,11 +324,27 @@ export default function ExpertCreateDialog({
     });
   }, []);
 
-  const removeSeed = useCallback((episodeID: number, personID: number) => {
-    setSeeds((current) =>
-      current.filter((seed) => !(seed.episode_id === episodeID && seed.person_id === personID)),
-    );
-  }, []);
+  const removeSeed = useCallback(
+    (episodeID: number, personID: number) => {
+      const first = okSeeds[0];
+      if (!targetID && first?.episode_id === episodeID && first.person_id === personID) {
+        resetReview();
+        setDisplayName("");
+        setNameEdited(false);
+        setAffiliation("");
+        setAliasesInput(null);
+        setNote(null);
+        if (onRemoveReference) {
+          onRemoveReference();
+          return;
+        }
+      }
+      setSeeds((current) =>
+        current.filter((seed) => !(seed.episode_id === episodeID && seed.person_id === personID)),
+      );
+    },
+    [targetID, okSeeds, resetReview, onRemoveReference],
+  );
 
   const target = linkMode ? linkTarget : okSeeds[0]?.holder?.id;
   const needsReview = (row: ExpertSeedPreview) => !row.holder && (linkMode || row !== okSeeds[0]);
@@ -305,7 +354,7 @@ export default function ExpertCreateDialog({
   const accepted = okSeeds.filter((row) => !waiting.includes(row));
   const approvedCount = accepted.filter((row) => !row.holder).length;
   const ready =
-    (!targetID || !!targetName) &&
+    (!targetID || (linkTarget === targetID && !!targetName)) &&
     !preview.loading &&
     !preview.error &&
     !duplicateEpisode &&
@@ -359,27 +408,44 @@ export default function ExpertCreateDialog({
     }
   }
 
+  const handleSaveFailure = (error: unknown) => {
+    const status = (error as { response?: { status?: number } })?.response?.status;
+    if (status && status < 500) {
+      resetReview();
+      void loadPreview(seeds);
+      if (targetID && status === 404) {
+        setTargetName("");
+        setTargetError("目标档案已不可用，请重新选择档案。");
+      }
+    }
+    setSubmitError(
+      getApiErrorMessage(error as Parameters<typeof getApiErrorMessage>[0]) || "保存失败，请重试。",
+    );
+  };
+
   async function linkSubmit() {
     if (!ready || submitting) return;
     if (!linkTarget || creatable.length === 0) {
       setSubmitError("请选择目标档案并至少保留一个可关联的出场");
       return;
     }
+    dialogRef.current?.focus();
     setSubmitting(true);
     setSubmitError(null);
     try {
       const detail = await expertApi.addAppearances(linkTarget, creatable);
+      if (detail.id !== linkTarget) {
+        resetReview();
+        setSubmitError("目标档案已变化，请重新选择档案并核实保存结果。");
+        return;
+      }
       onCreated?.(detail.id);
       if (redirectToDetail) {
         router.push(`/experts/${detail.id}`);
       }
       onClose();
     } catch (error) {
-      setSubmitError(getApiErrorMessage(error));
-      setReviewed([]);
-      setDeferred([]);
-      setChecks({});
-      void loadPreview(seeds);
+      handleSaveFailure(error);
     } finally {
       setSubmitting(false);
     }
@@ -395,6 +461,7 @@ export default function ExpertCreateDialog({
       setSubmitError("请填写展示名");
       return;
     }
+    dialogRef.current?.focus();
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -415,11 +482,7 @@ export default function ExpertCreateDialog({
       }
       onClose();
     } catch (error) {
-      setSubmitError(getApiErrorMessage(error));
-      setReviewed([]);
-      setDeferred([]);
-      setChecks({});
-      void loadPreview(seeds);
+      handleSaveFailure(error);
     } finally {
       setSubmitting(false);
     }
@@ -458,27 +521,35 @@ export default function ExpertCreateDialog({
       style={zIndex ? { zIndex } : undefined}
     >
       <div
+        tabIndex={-1}
         className="editorial-modal shadow-2xl w-full max-w-xl overflow-hidden flex flex-col expert-create-dialog"
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="expert-create-title"
         onKeyDown={(event) => {
+          event.stopPropagation();
+          if (submitting) {
+            event.preventDefault();
+            return;
+          }
           if (event.key === "Escape") {
             event.preventDefault();
-            event.stopPropagation();
-            if (!submitting) onClose();
+            onClose();
             return;
           }
           if (event.key === "Tab") {
             const controls = Array.from(
               event.currentTarget.querySelectorAll<HTMLElement>(
-                'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]',
+                'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], summary, [tabindex="0"]',
               ),
             ).filter((element) => element.getClientRects().length);
             const first = controls[0];
             const last = controls.at(-1);
-            if (event.shiftKey && document.activeElement === first) {
+            if (document.activeElement === dialogRef.current || document.activeElement === errorRef.current) {
+              event.preventDefault();
+              (event.shiftKey ? last : first)?.focus();
+            } else if (event.shiftKey && document.activeElement === first) {
               event.preventDefault();
               last?.focus();
             } else if (!event.shiftKey && document.activeElement === last) {
@@ -497,6 +568,7 @@ export default function ExpertCreateDialog({
           <button
             type="button"
             className="editorial-modal-close"
+            data-tooltip={linkMode ? "关闭补充弹窗" : "关闭建档弹窗"}
             aria-label="关闭"
             disabled={submitting}
             onClick={onClose}
@@ -512,6 +584,28 @@ export default function ExpertCreateDialog({
             node?.toggleAttribute("inert", submitting);
           }}
         >
+          {targetID &&
+            !targetName &&
+            (targetError ? (
+              <p role="alert">
+                {targetError}
+                <button
+                  type="button"
+                  className="editorial-quiet-action"
+                  onClick={() => {
+                    setTargetRetry((n) => n + 1);
+                    if (preview.error) void loadPreview(seeds);
+                  }}
+                >
+                  重试读取目标档案
+                </button>
+                <Link href="/experts" className="editorial-quiet-action">
+                  重新选择档案
+                </Link>
+              </p>
+            ) : (
+              <p role="status">正在读取目标档案…</p>
+            ))}
           {okSeeds.length <= 1 && (
             <p className="expert-create-hint">核对人物和本人发言，重复提交会打开已有档案。</p>
           )}
@@ -543,10 +637,7 @@ export default function ExpertCreateDialog({
                   className="editorial-quiet-action"
                   disabled={!!checking || !!blocked.length}
                   onClick={() => {
-                    setReviewed((values) => [
-                      ...values,
-                      ...canConfirmTogether.map((row) => row.revision!),
-                    ]);
+                    setReviewed((values) => [...values, ...canConfirmTogether.map((row) => row.revision!)]);
                   }}
                 >
                   确认同一人物记录的 {canConfirmTogether.length} 集
@@ -558,9 +649,7 @@ export default function ExpertCreateDialog({
                   const check = checks[row.revision ?? ""];
                   const later = waiting.includes(row);
                   const samples =
-                    check?.status === "conflict" || check?.samples?.length
-                      ? check?.samples
-                      : row.samples;
+                    check?.status === "conflict" || check?.samples?.length ? check?.samples : row.samples;
                   return (
                     <li key={key} className={`expert-seed-row${row.ok ? "" : " is-blocked"}`}>
                       <div className="expert-seed-main">
@@ -632,9 +721,7 @@ export default function ExpertCreateDialog({
                                   </a>
                                 )}
                                 {check.warning && <p>{check.warning}</p>}
-                                {check.requests > 0 && (
-                                  <small>本次发起 {check.requests} 次模型核验</small>
-                                )}
+                                {check.requests > 0 && <small>本次发起 {check.requests} 次模型核验</small>}
                               </div>
                             )}
                             {!check && (!linkMode || linkTarget) && (
@@ -700,6 +787,11 @@ export default function ExpertCreateDialog({
                             </button>
                           </>
                         )}
+                        {row.reason === "rejected" && target && (
+                          <a className="editorial-quiet-action" href={`/experts/${target}`}>
+                            回原档案查看追踪记录
+                          </a>
+                        )}
                         {row.holder && (
                           <span className="expert-seed-holder">
                             <a href={`/experts/${row.holder.id}`}>
@@ -711,7 +803,8 @@ export default function ExpertCreateDialog({
                       <button
                         type="button"
                         className="editorial-quiet-action editorial-quiet-action--icon"
-                        aria-label={`移除${row.episode_title}的${row.person_name}`}
+                        data-tooltip={`移除${row.episode_title || row.episode_id}的${row.person_name || row.person_id}`}
+                        aria-label={`移除${row.episode_title || row.episode_id}的${row.person_name || row.person_id}`}
                         onClick={() => removeSeed(row.episode_id, row.person_id)}
                       >
                         <IconX aria-hidden="true" stroke={1.8} />
@@ -849,7 +942,7 @@ export default function ExpertCreateDialog({
           )}
 
           {!targetID &&
-            okSeeds.length > 0 &&
+            (okSeeds.length > 0 || linkMode) &&
             (existingExperts.length > 0 || linkMode || !!pickerError) && (
               <section className="expert-create-section" aria-label="关联已有档案">
                 <div className="expert-radio-row" role="radiogroup" aria-label="建档方式">
@@ -859,10 +952,9 @@ export default function ExpertCreateDialog({
                       name="expert-link-mode"
                       checked={!linkMode}
                       onChange={() => {
-                        checkRequest.current?.abort();
-                        setReviewed([]);
-                        setChecks({});
-                        setDeferred([]);
+                        setRestoreDeferred(false);
+                        resetReview();
+                        setLinkTarget(null);
                         setLinkMode(false);
                       }}
                     />
@@ -874,10 +966,8 @@ export default function ExpertCreateDialog({
                       name="expert-link-mode"
                       checked={linkMode}
                       onChange={() => {
-                        checkRequest.current?.abort();
-                        setReviewed([]);
-                        setChecks({});
-                        setDeferred([]);
+                        setRestoreDeferred(false);
+                        resetReview();
                         setLinkMode(true);
                       }}
                     />
@@ -892,14 +982,12 @@ export default function ExpertCreateDialog({
                     className="expert-create-input"
                     value={expertQuery}
                     onChange={(event) => {
-                      checkRequest.current?.abort();
                       setExpertQuery(event.target.value);
                       setPickerTotal(0);
                       setPickerOffset(0);
                       setLinkTarget(null);
-                      setReviewed([]);
-                      setChecks({});
-                      setDeferred([]);
+                      setRestoreDeferred(false);
+                      resetReview();
                       setExistingExperts([]);
                     }}
                   />
@@ -910,10 +998,8 @@ export default function ExpertCreateDialog({
                     <select
                       value={linkTarget ?? ""}
                       onChange={(event) => {
-                        setReviewed([]);
-                        setChecks({});
-                        setDeferred([]);
-                        checkRequest.current?.abort();
+                        setRestoreDeferred(false);
+                        resetReview();
                         setLinkTarget(event.target.value ? Number(event.target.value) : null);
                       }}
                       className="expert-create-input"
@@ -955,15 +1041,15 @@ export default function ExpertCreateDialog({
                 )}
               </section>
             )}
-
-          {submitError && (
-            <p role="alert" className="expert-create-error">
-              {submitError}
-            </p>
-          )}
         </div>
 
+        {submitError && (
+          <p role="alert" tabIndex={-1} ref={errorRef} className="expert-create-error">
+            {submitError}
+          </p>
+        )}
         <div className="editorial-modal-footer">
+          {submitting && <span role="status">{linkMode ? "正在补充出场…" : "正在保存档案…"}</span>}
           {waiting.length > 0 && (
             <span className="type-secondary" role="status">
               {waiting.length} 集只进待核对

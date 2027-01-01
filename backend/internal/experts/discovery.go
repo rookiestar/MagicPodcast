@@ -10,6 +10,7 @@ import (
 )
 
 type DiscoveryQuery struct {
+	ExpertID    uint     `json:"expert_id"`
 	Aliases     []string `json:"aliases,omitempty"`
 	Mode        string   `json:"mode"`
 	Query       string   `json:"query"`
@@ -204,13 +205,13 @@ func (s *Service) Discover(ctx Ctx, q DiscoveryQuery) (DiscoveryResults, error) 
 			seeds = append(seeds, AppearanceSeed{EpisodeID: row.ID, PersonID: person.ID})
 		}
 	}
-	previews, err := s.PreviewSeeds(ctx, seeds)
+	previews, err := s.previewSelections(ctx, seeds, q.ExpertID, false)
 	if err != nil {
 		return result, err
 	}
 	participants := map[uint][]SeedPreview{}
 	for _, preview := range previews {
-		if preview.OK {
+		if preview.OK || preview.Reason == "rejected" {
 			participants[preview.EpisodeID] = append(participants[preview.EpisodeID], preview)
 		}
 	}

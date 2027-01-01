@@ -62,32 +62,15 @@ func (s *Service) reserveSeedCheck(ctx Ctx, snapshot string) (string, string, er
 			savedMatches = row.Matches
 			return nil
 		}
-		scoped := *s
-		scoped.db = tx
-		slots, err := scoped.trackingAllowance(ctx)
-		if err != nil {
+		if err := s.checkTrackingReservation(ctx, tx); err != nil {
 			return err
-		}
-		if slots == 0 {
-			// 本次预留已计入总数，再核对预留前是否仍有余额。
-			if err := tx.Delete(&row).Error; err != nil {
-				return err
-			}
-			slots, err = scoped.trackingAllowance(ctx)
-			if err != nil {
-				return err
-			}
-			if slots == 0 {
-				state = "waiting"
-				return nil
-			}
-			if err := tx.Create(&row).Error; err != nil {
-				return err
-			}
 		}
 		state = "reserved"
 		return nil
 	})
+	if errors.Is(err, errTrackingLimit) {
+		return "waiting", "", nil
+	}
 	return state, savedMatches, err
 }
 
@@ -121,11 +104,18 @@ func (s *Service) CheckSeed(ctx Ctx, req IdentityRequest) (IdentityResult, error
 	if seed.EpisodeID == 0 || seed.PersonID == 0 || seed.Reviewed == "" {
 		return out, ErrInvalidExpertRequest
 	}
-	previews, err := s.validateSeeds(ctx, []AppearanceSeed{seed})
+	input := []AppearanceSeed{seed}
+	if req.ExpertID == 0 {
+		if req.Reference.EpisodeID == 0 || req.Reference.PersonID == 0 || req.Reference.Reviewed == "" || req.Reference.EpisodeID == seed.EpisodeID {
+			return out, ErrInvalidExpertRequest
+		}
+		input = []AppearanceSeed{req.Reference, seed}
+	}
+	previews, err := s.validateSeeds(ctx, input, req.ExpertID)
 	if err != nil {
 		return out, err
 	}
-	row := previews[0]
+	row := previews[len(previews)-1]
 	out.Revision, out.Samples = row.Revision, row.Samples
 	if row.Holder != nil {
 		out.Reason = "出场已关联档案，请核对归属。"
@@ -147,13 +137,7 @@ func (s *Service) CheckSeed(ctx Ctx, req IdentityRequest) (IdentityResult, error
 		}
 	} else {
 		ref := req.Reference
-		if ref.EpisodeID == 0 || ref.PersonID == 0 || ref.Reviewed == "" || ref.EpisodeID == seed.EpisodeID {
-			return out, ErrInvalidExpertRequest
-		}
-		refs, err := s.validateSeeds(ctx, []AppearanceSeed{ref})
-		if err != nil {
-			return out, err
-		}
+		refs := previews
 		if refs[0].Holder != nil {
 			out.Reason = "参照出场已关联档案，请核对归属。"
 			return out, nil
@@ -242,7 +226,7 @@ func (s *Service) CheckSeed(ctx Ctx, req IdentityRequest) (IdentityResult, error
 			out.Reason = "缺少有明确归属的本人原话，请先去单集核实发言。"
 			return out, nil
 		}
-		key := trackingDigest([]any{seed.EpisodeID, view.SourceVersion, view.Revision, row.snapshot, seed.PersonID, input.Segments})
+		key := seedSnapshot(view, row, input)
 		reserved, cachedMatches, err := s.reserveSeedCheck(ctx, key)
 		if err != nil {
 			return out, err
@@ -287,8 +271,8 @@ func (s *Service) CheckSeed(ctx Ctx, req IdentityRequest) (IdentityResult, error
 			}
 		}
 	}
-	latest, err := s.validateSeeds(ctx, []AppearanceSeed{seed})
-	if err != nil || len(latest) != 1 || latest[0].Holder != nil {
+	latest, err := s.validateSeeds(ctx, input, req.ExpertID)
+	if err != nil || len(latest) != len(input) || latest[len(latest)-1].Holder != nil {
 		return out, ErrSourcesChanged
 	}
 	if req.ExpertID != 0 {
@@ -296,7 +280,7 @@ func (s *Service) CheckSeed(ctx Ctx, req IdentityRequest) (IdentityResult, error
 		if e != nil || trackingDigest(latestProfile) != trackingDigest(profile) {
 			return out, ErrSourcesChanged
 		}
-	} else if _, e := s.validateSeeds(ctx, []AppearanceSeed{req.Reference}); e != nil {
+	} else if latest[0].Holder != nil {
 		return out, ErrSourcesChanged
 	}
 	return compareSelection(profile, view, row, matches, out), nil
@@ -430,4 +414,8 @@ func validIntroduction(text, quote, name string) bool {
 		return false
 	}
 	return suffix == "" || strings.ContainsAny(string([]rune(suffix)[0]), " ，,．。！!？?、；;：:（(\n\t")
+}
+
+func seedSnapshot(view pi.EpisodePeople, row SeedPreview, input pi.EpisodeSources) string {
+	return trackingDigest([]any{row.EpisodeID, view.SourceVersion, view.Revision, row.snapshot, row.PersonID, input.Segments})
 }

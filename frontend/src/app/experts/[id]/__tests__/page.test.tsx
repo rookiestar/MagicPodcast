@@ -24,7 +24,7 @@ vi.mock("@/components/experts/ExpertChat", () => ({default:({children}: {childre
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: pushMock, back: vi.fn(), replace: vi.fn() }),
   usePathname: () => "/experts/1",
-  useParams: () => ({ id: "1" }),
+  useParams: () => ({ id: window.location.pathname.split("/")[2] }),
 }));
 
 vi.mock("@/components/layout/PageLayout", () => ({
@@ -491,4 +491,36 @@ describe("expert detail page (#768)", () => {
       expect(mergeMock).toHaveBeenCalledWith(1, 2);
     });
   });
+});
+
+it("首次加载可重试，回前台与更正后读取失败保留阅读状态并暂停引用",async()=>{
+ getMock.mockRejectedValueOnce(new Error("暂时离线"));
+ render(<ExpertDetailPage/>);
+ fireEvent.click(await screen.findByRole("button",{name:"重试"}));
+ const name=await screen.findByRole("heading",{name:"李四"});
+ const controls=screen.getByText("更多操作").closest("details")!;
+ controls.open=true;
+ for(const event of [new Event("focus"),new CustomEvent("episode-people-changed",{detail:detail().appearances[0].episode_id})]){
+   timelineGetMock.mockRejectedValueOnce(new Error("读取超时"));
+   fireEvent(window,event);
+   await screen.findByText(/已暂停引用和追问/);
+   expect(name).toBeVisible();
+   expect(controls.open).toBe(true);
+   expect(screen.getByTestId("expert-timeline").closest("[inert]")).toBeTruthy();
+   fireEvent.click(screen.getByRole("button",{name:"重试"}));
+   await waitFor(()=>expect(screen.queryByText(/已暂停引用和追问/)).toBeNull());
+ }
+});
+
+it("切换档案后丢弃上个档案晚到的刷新",async()=>{
+ const view = await renderExpertDetail();
+ const pending=Promise.withResolvers<ExpertDetail>();
+ getMock.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(detail({id:2,display_name:"王五"}));
+ fireEvent(window,new Event("focus"));
+ window.history.replaceState({}, "", "/experts/2");
+ view.rerender(<ExpertDetailPage/>);
+ expect(screen.queryByRole("heading",{name:"李四"})).toBeNull();
+ await screen.findByRole("heading",{name:"王五"});
+ await act(async()=>{ pending.resolve(detail()); await pending.promise; });
+ expect(screen.getByRole("heading",{name:"王五"})).toBeVisible();
 });

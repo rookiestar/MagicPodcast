@@ -24,6 +24,7 @@ func NewExpertHandler(module experts.Module) *ExpertHandler {
 }
 
 type expertSeedsRequest struct {
+	ExpertID    uint                     `json:"expert_id"`
 	Appearances []experts.AppearanceSeed `json:"appearances"`
 }
 
@@ -80,7 +81,7 @@ func (h *ExpertHandler) writeError(c *gin.Context, err error) {
 	case errors.Is(err, experts.ErrExpertConflict):
 		middleware.ConflictResponse(c, "EXPERT_CONFLICT", err.Error())
 	case errors.Is(err, experts.ErrSourcesChanged):
-		middleware.ConflictResponse(c, "EXPERT_SOURCES_CHANGED", "资料已变化，请重新预览")
+		middleware.ConflictResponse(c, "EXPERT_SOURCES_CHANGED", "人物、资料或归属已变化，请重新预览并核对本人")
 	default:
 		middleware.InternalErrorResponseWithCode(c, "EXPERT_REQUEST_FAILED", "专家库操作失败")
 	}
@@ -148,6 +149,9 @@ func (h *ExpertHandler) PreviewSeeds(c *gin.Context) {
 	var body expertSeedsRequest
 	if !decodeExpertBody(c, &body) {
 		return
+	}
+	if len(body.Appearances) > 0 {
+		body.Appearances[0].PreviewTarget = body.ExpertID
 	}
 	previews, err := h.module.PreviewSeeds(c.Request.Context(), body.Appearances)
 	if err != nil {
