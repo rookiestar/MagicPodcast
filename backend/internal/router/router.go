@@ -342,6 +342,8 @@ func SetupRouter(options ...Option) *gin.Engine {
 			{
 				expertsGroup.GET("", expertHandler.List)
 				expertsGroup.POST("", expertHandler.Create)
+				expertsGroup.POST("/check-seed", expertHandler.CheckSeed)
+				expertsGroup.POST("/discover", expertHandler.Discover)
 				expertsGroup.POST("/preview-seeds", expertHandler.PreviewSeeds)
 				expertsGroup.GET("/by-person/:personId", expertHandler.ByPerson)
 				expertsGroup.GET("/:id", expertHandler.Get)

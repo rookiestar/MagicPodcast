@@ -69,6 +69,16 @@ type trackingDecision struct {
 	// Existing means that the speech belongs to a user-confirmed local
 	// person. Never substitute a system proposal for that source of truth.
 	Existing bool
+	// 用户留在档案中的待办不允许后台扫描替换为自动收录。
+	SelectedForReview bool `json:",omitempty"`
+}
+
+func awaitingManualDecision(row models.ExpertTracking) bool {
+	switch row.Status {
+	case trackReview, trackDeferred, trackConflict:
+		return decisionOf(row).SelectedForReview
+	}
+	return false
 }
 
 func trackingDigest(v any) string {
@@ -114,7 +124,8 @@ func (d trackingDecision) resolve(view pi.EpisodePeople) []pi.AttributionFact {
 			return nil
 		}
 		if d.Existing {
-			if !a.UserConfirmed || a.PersonID == nil || *a.PersonID != d.PersonID || a.Status != pi.StatusConfirmed {
+			if !a.UserConfirmed || a.PersonID == nil || *a.PersonID != d.PersonID || a.Status != pi.StatusConfirmed ||
+				view.SplitSpeakers[a.SpeakerLabel] || view.SpeakerExceptions[order] {
 				return nil
 			}
 		} else if a.SpeakerLabel != d.Speaker || a.UserConfirmed || a.PersonID != nil || view.SpeakerExceptions[order] {
@@ -268,7 +279,7 @@ func decideTracking(p trackingProfile, view pi.EpisodePeople, matches []pi.Revie
 }
 
 func hasTrackingConflict(text string) bool {
-	for _, marker := range []string{"代班", "代播", "代替主持", "混声", "混杂", "转述", "引用", "剪辑片段", "他曾说", "她曾说", "原话是", "模仿", "并非本人", "未出席", "没来", "缺席"} {
+	for _, marker := range []string{"代班", "代播", "代替主持", "混声", "混杂", "转述", "引用", "剪辑片段", "他曾说", "她曾说", "原话是", "模仿", "并非本人", "未出席", "没来", "缺席", "重播", "往期回放", "重放上期", "往期录音", "片头预告", "下期预告", "借用他的话", "借用她的话"} {
 		if strings.Contains(text, marker) {
 			return true
 		}

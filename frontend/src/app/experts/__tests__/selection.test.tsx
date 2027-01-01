@@ -1,0 +1,334 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import Selection from "../new/page";
+
+const { discover, previewSeeds, create, checkSeed, push, params, lookup } = vi.hoisted(() => ({
+  discover: vi.fn(),
+  lookup: vi.fn(),
+  previewSeeds: vi.fn(),
+  create: vi.fn(),
+  checkSeed: vi.fn(),
+  push: vi.fn(),
+  params: new URLSearchParams(),
+}));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push }),
+  usePathname: () => "/experts/new",
+  useSearchParams: () => params,
+}));
+vi.mock("@/components/layout/PageLayout", () => ({
+  default: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("@/lib/api/tag", () => ({ tagApi: { list: async () => [{ id: 7, name: "访谈" }] } }));
+vi.mock("@/lib/api/expert", () => ({
+  expertApi: {
+    discover,
+    previewSeeds,
+    create,
+    checkSeed,
+    get: async (id: number) => ({ id, display_name: "林夏" }),
+    list: lookup,
+  },
+}));
+
+function speaker(episode: number) {
+  return {
+    episode_id: episode,
+    person_id: episode,
+    person_name: "李四",
+    episode_title: "访谈" + episode,
+    podcast_title: "实验室",
+    ok: true,
+    revision: "revision" + episode,
+    confirmed_speech: 1,
+    samples: [
+      {
+        text: "我是李四，来自青木实验室。",
+        start_ms: 3000,
+        fragment_order: 2,
+        source_version: "artifact-" + episode,
+      },
+    ],
+  };
+}
+const first = { ...speaker(2), aliases: ["小李"] };
+const other = speaker(3);
+const results = [first, other].map((person) => ({
+  id: person.episode_id,
+  podcast: person.podcast_title,
+  title: person.episode_title,
+  date: "2026-01-01",
+  transcript: true,
+  people: [person],
+}));
+
+beforeEach(() => {
+  sessionStorage.clear();
+  vi.clearAllMocks();
+  lookup.mockReset().mockResolvedValue({ items: [], total: 0 });
+  discover.mockResolvedValue({ items: results, total: 2 });
+  previewSeeds.mockResolvedValue({ previews: [first, other] });
+  create.mockResolvedValue({ id: 56 });
+  checkSeed.mockResolvedValue({
+    status: "conflict",
+    reason: "同名不同人",
+    revision: other.revision,
+    samples: [],
+  });
+});
+
+async function openReview() {
+  render(<Selection />);
+  const people = await screen.findAllByRole("button", { name: "选定本人" });
+  fireEvent.click(people[0]);
+  fireEvent.click((await screen.findAllByRole("button", { name: "加入核对" }))[0]);
+  fireEvent.click(screen.getByRole("button", { name: "核对已选 2 集" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  await dialog.findByRole("checkbox", { name: /已核对/ });
+  return dialog;
+}
+
+describe("专家库跨集核对", () => {
+  it("播客和单集标签单独传递，跨页保留已选且清除筛选不清空出场", async () => {
+    render(<Selection />);
+    fireEvent.click(screen.getByRole("button", { name: "找节目" }));
+    const tags = await screen.findAllByRole("button", { name: "访谈" });
+    fireEvent.click(tags[1]);
+    await waitFor(() =>
+      expect(discover.mock.lastCall?.[0]).toMatchObject({
+        query: "",
+        episode_tags: [7],
+        podcast_tags: [],
+      }),
+    );
+    fireEvent.click(tags[0]);
+    await waitFor(() =>
+      expect(discover.mock.lastCall?.[0]).toMatchObject({ episode_tags: [7], podcast_tags: [7] }),
+    );
+    fireEvent.click((await screen.findAllByText("选择本集"))[0]);
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+    expect(await screen.findByText(/查看所选 1 集的发言人/)).toBeInTheDocument();
+    expect(checkSeed).not.toHaveBeenCalled();
+  });
+
+  it("不按同名合并，人工逐项确认后仅提交对应的预览版本", async () => {
+    const dialog = await openReview();
+    const button = dialog.getByRole("button", { name: "用 2 集建立档案" });
+    expect(button).toBeDisabled();
+    fireEvent.click(dialog.getByRole("checkbox", { name: /已核对/ }));
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/experts/56"));
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0].appearances).toEqual(
+      [first, other].map((row) => ({
+        episode_id: row.episode_id,
+        person_id: row.person_id,
+        reviewed: row.revision,
+        pending: false,
+      })),
+    );
+    expect(checkSeed).not.toHaveBeenCalled();
+  });
+
+  it("核验冲突后禁止一键收录，只把存疑项留到档案待核对", async () => {
+    const dialog = await openReview();
+    fireEvent.click(dialog.getByRole("button", { name: "核验身份与发言" }));
+    await dialog.findByText("同名不同人");
+    expect(dialog.queryByRole("checkbox", { name: /已核对/ })).toBeNull();
+    expect(checkSeed).toHaveBeenCalledTimes(1);
+    fireEvent.click(dialog.getByRole("button", { name: "留到档案待核对" }));
+    fireEvent.click(dialog.getByRole("button", { name: "用 1 集建立档案" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0][0].appearances.map((s: { pending: boolean }) => s.pending)).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  it("预览失败可重试，不丢失发言人或提前写入档案", async () => {
+    previewSeeds
+      .mockRejectedValueOnce(new Error("读取失败"))
+      .mockResolvedValueOnce({ previews: [first] });
+    render(<Selection />);
+    const people = await screen.findAllByRole("button", { name: "选定本人" });
+    fireEvent.click(people[0]);
+    fireEvent.click(screen.getByRole("button", { name: "核对已选 1 集" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await dialog.findByRole("alert");
+    expect(create).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "重新核对" }));
+    await waitFor(() => expect(dialog.getByRole("button", { name: "用 1 集建立档案" })).toBeEnabled());
+    expect(previewSeeds).toHaveBeenCalledTimes(2);
+    expect(create).not.toHaveBeenCalled();
+  });
+});
+
+it("重新打开只恢复同版待办，不能沿用原先的本人确认", async () => {
+  const dialog = await openReview();
+  fireEvent.click(dialog.getByRole("button", { name: "留到档案待核对" }));
+  fireEvent.click(dialog.getByRole("button", { name: "取消" }));
+  fireEvent.click(screen.getByRole("button", { name: "核对已选 2 集" }));
+  const again = within(await screen.findByRole("dialog"));
+  expect(await again.findByRole("button", { name: "恢复核对" })).toBeInTheDocument();
+  fireEvent.click(again.getByRole("button", { name: "恢复核对" }));
+  fireEvent.click(again.getByRole("checkbox", { name: /已核对/ }));
+  expect(again.getByRole("button", { name: "用 2 集建立档案" })).toBeEnabled();
+  fireEvent.click(again.getByRole("button", { name: "取消" }));
+  previewSeeds.mockResolvedValueOnce({ previews: [first, { ...other, revision: "revision4" }] });
+  fireEvent.click(screen.getByRole("button", { name: "核对已选 2 集" }));
+  const changed = within(await screen.findByRole("dialog"));
+  expect(await changed.findByRole("checkbox", { name: /已核对/ })).not.toBeChecked();
+  expect(changed.getByRole("button", { name: "用 2 集建立档案" })).toBeDisabled();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("同名的相关线索只标出该段实际发言人，简介与逐字稿分别可回看", async () => {
+  discover.mockResolvedValue({
+    total: 1,
+    items: [
+      {
+        ...results[0],
+        people: [{ ...first, person_name: "王五" }],
+        notes: "简介提到李四。",
+        hit: "李四提出过这个观点。",
+        position: 8000,
+        source: "artifact-2",
+        fragment: 12,
+        speaker: first.person_id,
+      },
+    ],
+  });
+  render(<Selection />);
+  fireEvent.click(screen.getByRole("button", { name: "相关线索" }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "李四" } });
+  expect(await screen.findByRole("link", { name: /简介.*李四/ })).toHaveAttribute("href", "/episodes/2");
+  expect(screen.getByRole("link", { name: /逐字稿.*李四/ })).toHaveAttribute(
+    "href",
+    expect.stringContaining("fragment=12"),
+  );
+  expect(screen.getByText(/已确认属于「王五」/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "核对已选 1 集" })).toBeNull();
+  expect(checkSeed).not.toHaveBeenCalled();
+});
+
+it("节目汇总先展示全部发言人，选择参照后保留同名的单独记录与别名，隐藏无关人", async () => {
+  const unrelated = { ...speaker(7), person_name: "陆明" };
+  const alias = { ...other, person_name: "小李", aliases: [first.person_name], role: "host" };
+  discover.mockResolvedValue({
+    items: [
+      { ...results[0], people: [first, unrelated] },
+      { ...results[1], people: [alias] },
+    ],
+    total: 2,
+  });
+  render(<Selection />);
+  fireEvent.click(screen.getByRole("button", { name: "找节目" }));
+  const boxes = await screen.findAllByRole("checkbox", { name: "选择本集" });
+  boxes.forEach((box) => fireEvent.click(box));
+  fireEvent.click(await screen.findByRole("button", { name: /查看所选 2 集的发言人/ }));
+  const choices = screen.getAllByRole("button", { name: "选择" });
+  expect(choices).toHaveLength(3);
+  fireEvent.click(choices[0]);
+  expect(screen.queryByRole("heading", { name: /陆明/ })).toBeNull();
+  expect(screen.getByRole("heading", { name: /小李/ })).toBeInTheDocument();
+  expect(screen.getByText("主持人")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "核对已选 1 集" })).toBeEnabled();
+  expect(checkSeed).not.toHaveBeenCalled();
+});
+
+it("仅带入人工确认的别名与身份说明，保留英文别名中的空格", async () => {
+  previewSeeds.mockResolvedValueOnce({
+    previews: [
+      {
+        ...first,
+        identity_confirmed: true,
+        identity_note: "以青木实验室署名",
+        aliases: ["Lee Si", "阿四"],
+      },
+      other,
+    ],
+  });
+  const dlg = await openReview();
+  expect(dlg.getByDisplayValue("以青木实验室署名")).toBeInTheDocument();
+  expect(dlg.getByDisplayValue("Lee Si、阿四")).toBeInTheDocument();
+  fireEvent.click(dlg.getByRole("checkbox", { name: /已核对/ }));
+  fireEvent.click(dlg.getByRole("button", { name: "用 2 集建立档案" }));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  expect(create.mock.calls[0][0].aliases).toEqual(["Lee Si", "阿四"]);
+});
+
+it("人工确认的同一编号可一起确认，另一位同名者仍需单独核对", async () => {
+  const guest = { ...speaker(4), person_id: first.person_id };
+  const second = { ...speaker(5), person_id: first.person_id };
+  const rows = [first, guest, second, other];
+  discover.mockResolvedValue({
+    items: rows.map((person) => ({ ...results[0], id: person.episode_id, people: [person] })),
+    total: 4,
+  });
+  previewSeeds.mockResolvedValue({ previews: rows });
+  checkSeed.mockImplementation(async (_: unknown, row: { episode_id: number }) => ({
+    status: "confirmed",
+    revision: "revision" + row.episode_id,
+    samples: first.samples,
+    reason: "人与实际发言都已确认",
+  }));
+  render(<Selection />);
+  fireEvent.click((await screen.findAllByRole("button", { name: "选定本人" }))[0]);
+  for (let i = 0; i < 3; i++)
+    fireEvent.click((await screen.findAllByRole("button", { name: "加入核对" }))[0]);
+  fireEvent.click(screen.getByRole("button", { name: "核对已选 4 集" }));
+  const modal = within(await screen.findByRole("dialog"));
+  await modal.findAllByRole("checkbox", { name: /已核对/ });
+  for (let i = 0; i < 3; i++) {
+    fireEvent.click(modal.getAllByRole("button", { name: "核验身份与发言" })[0]);
+    await waitFor(() => expect(modal.getAllByText("人与实际发言都已确认")).toHaveLength(i + 1));
+  }
+  fireEvent.click(modal.getByRole("button", { name: "确认同一人物记录的 2 集" }));
+  expect(modal.getAllByRole("checkbox", { checked: true })).toHaveLength(2);
+  expect(modal.getByRole("button", { name: "用 4 集建立档案" })).toBeDisabled();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("已收录的出场单独计数，只把新增集送去追加核对", async () => {
+  const held = { ...first, holder: { id: 55, display_name: "林夏" } };
+  discover.mockResolvedValue({ items: [{ ...results[0], people: [held] }, results[1]], total: 2 });
+  previewSeeds.mockResolvedValue({ previews: [other] });
+  render(<Selection />);
+  fireEvent.click((await screen.findAllByRole("button", { name: "选定本人" }))[0]);
+  expect(screen.getByRole("link", { name: /查看「林夏」/ })).toHaveAttribute("href", "/experts/55");
+  expect(screen.queryByRole("button", { name: /核对新增 0 集/ })).toBeNull();
+  fireEvent.click((await screen.findAllByRole("button", { name: "加入核对" }))[0]);
+  expect(await screen.findByText(/已收录 1 集 · 可新增 1 集/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "核对新增 1 集" }));
+  await waitFor(() =>
+    expect(previewSeeds).toHaveBeenCalledWith([
+      { episode_id: other.episode_id, person_id: other.person_id },
+    ]),
+  );
+});
+
+it("可以追加到后续页的同名档案；改搜索词时清空旧目标并要求重新确认", async () => {
+  lookup
+    .mockResolvedValueOnce({ items: [{ id: 2, display_name: "小林", affiliation: "麦田" }], total: 2 })
+    .mockResolvedValueOnce({ items: [{ id: 4, display_name: "小林", affiliation: "白帆" }], total: 2 });
+  const dialog = await openReview();
+  fireEvent.click(await dialog.findByRole("radio", { name: /关联到已有档案/ }));
+  fireEvent.click(dialog.getByRole("button", { name: "加载更多档案" }));
+  const next = await dialog.findByRole("option", { name: /白帆/ });
+  expect(next).toHaveValue("4");
+  expect(lookup.mock.calls[1][0]).toMatchObject({ picker: 1, offset: 1 });
+  fireEvent.change(dialog.getByRole("combobox", { name: "目标档案" }), { target: { value: "4" } });
+  const checkboxes = dialog.getAllByRole("checkbox", { name: /已核对/ });
+  expect(checkboxes).toHaveLength(2);
+  checkboxes.forEach((box) => fireEvent.click(box));
+  expect(dialog.getByRole("button", { name: "补充 2 集" })).toBeEnabled();
+  fireEvent.change(dialog.getByRole("searchbox", { name: "搜索已有档案" }), {
+    target: { value: "小林" },
+  });
+  expect(dialog.getByRole("combobox", { name: "目标档案" })).toHaveValue("");
+  expect(dialog.getByRole("button", { name: "补充 2 集" })).toBeDisabled();
+  expect(dialog.queryAllByRole("checkbox", { checked: true })).toHaveLength(0);
+  expect(create).not.toHaveBeenCalled();
+});

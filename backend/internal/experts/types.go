@@ -24,8 +24,10 @@ var (
 
 // AppearanceSeed 用户选定的一个具体出场：单集 + 该集已确认人物。
 type AppearanceSeed struct {
-	EpisodeID uint `json:"episode_id"`
-	PersonID  uint `json:"person_id"`
+	Pending   bool   `json:"pending,omitempty"`
+	Reviewed  string `json:"reviewed,omitempty"`
+	EpisodeID uint   `json:"episode_id"`
+	PersonID  uint   `json:"person_id"`
 }
 
 // CreateRequest 建档请求。至少一个出场；未选人物不建档。
@@ -56,6 +58,8 @@ type SplitRequest struct {
 
 // ListQuery 列表查询：按姓名、别名、机构等查找。
 type ListQuery struct {
+	Picker bool
+	Topic  string
 	Query  string
 	Status string // "" / active / paused / all
 	Limit  int
@@ -64,15 +68,20 @@ type ListQuery struct {
 
 // SeedPreview 建档/加出场前的一次预览行。
 type SeedPreview struct {
-	EpisodeID uint `json:"episode_id"`
-	PersonID  uint `json:"person_id"`
+	snapshot  string
+	source    string
+	Revision  string `json:"revision"`
+	EpisodeID uint   `json:"episode_id"`
+	PersonID  uint   `json:"person_id"`
 
-	EpisodeTitle string `json:"episode_title"`
-	PodcastTitle string `json:"podcast_title"`
-	PublishedAt  string `json:"published_at"`
-	PersonName   string `json:"person_name"`
-	Role         string `json:"role"`
-	IdentityNote string `json:"identity_note"`
+	EpisodeTitle      string   `json:"episode_title"`
+	PodcastTitle      string   `json:"podcast_title"`
+	PublishedAt       string   `json:"published_at"`
+	PersonName        string   `json:"person_name"`
+	Aliases           []string `json:"aliases,omitempty"`
+	Role              string   `json:"role"`
+	IdentityConfirmed bool     `json:"identity_confirmed,omitempty"`
+	IdentityNote      string   `json:"identity_note"`
 
 	// OK 该出场是否可直接建档（人物已确认且未被排除）。
 	OK bool `json:"ok"`
@@ -90,6 +99,8 @@ type SeedPreview struct {
 
 // SpeechSample 一段可回跳的可靠发言样本。
 type SpeechSample struct {
+	Speaker       string `json:"speaker,omitempty"`
+	Caution       string `json:"caution,omitempty"`
 	FragmentOrder int    `json:"fragment_order"`
 	StartMS       int64  `json:"start_ms"`
 	Text          string `json:"text"`
@@ -111,6 +122,9 @@ type ExpertList struct {
 
 // ExpertListItem 列表行。
 type ExpertListItem struct {
+	Topics             []string  `json:"topics"`
+	ReviewCount        int64     `json:"review_count"`
+	ValidCount         int64     `json:"valid_count"`
 	CompletedCount     int       `json:"completed_count"`
 	LastExtraction     string    `json:"last_extraction"`
 	ID                 uint      `json:"id"`
@@ -185,6 +199,7 @@ type ExpertDetail struct {
 
 // ExpertStats 覆盖统计。
 type ExpertStats struct {
+	PendingCount     int64 `json:"pending_count"`
 	EpisodeCount     int64 `json:"episode_count"`
 	ValidCount       int64 `json:"valid_count"`
 	NeedsReviewCount int64 `json:"needs_review_count"`

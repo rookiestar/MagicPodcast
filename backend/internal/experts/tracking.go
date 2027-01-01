@@ -34,7 +34,8 @@ func (s *Service) trackingAllowance(ctx Ctx) (int, error) {
 	var used int
 	err := s.db.WithContext(ctx).Raw(`SELECT
 		(SELECT coalesce(sum(requests),0) FROM expert_tracking WHERE updated_at>=?) +
-		(SELECT coalesce(sum(attempts),0) FROM expert_extractions WHERE updated_at>=?)`, since, since).Scan(&used).Error
+		(SELECT coalesce(sum(attempts),0) FROM expert_extractions WHERE updated_at>=?) +
+		(SELECT count(*) FROM expert_seed_checks WHERE started_at>=?)`, since, since, since).Scan(&used).Error
 	return max(0, limit-used), err
 }
 
@@ -123,7 +124,7 @@ func (s *Service) scanTracking(ctx Ctx, p *trackedPeople, profile trackingProfil
 			return ctx.Err()
 		}
 		row := rows[ep.ID]
-		if blocked[ep.ID] || row.Status == trackRejected {
+		if blocked[ep.ID] || row.Status == trackRejected || awaitingManualDecision(row) {
 			continue
 		}
 		snapshot := trackingDigest(ep)

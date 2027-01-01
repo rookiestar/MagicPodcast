@@ -143,6 +143,32 @@ async function renderExpertDetail() {
 }
 
 describe("expert detail page (#768)", () => {
+  it("五集已收录与两条待办分开统计", async () => {
+    getMock.mockResolvedValue(detail({stats:{episode_count:5,valid_count:5,needs_review_count:0,pending_count:2}}));
+    await renderExpertDetail();
+    expect(screen.getByText(/关联 5 集 · 可用 5 · 待核对 2/)).toBeInTheDocument();
+  });
+
+  it("追踪暂停时也接收人工更正，晚到的旧请求不能恢复旧发言", async () => {
+    const paused = detail({ status: "paused" });
+    getMock.mockResolvedValue(paused);
+    await renderExpertDetail();
+    expect(screen.getByRole("link", { name: /跳到原文/ })).toBeInTheDocument();
+    let release!: (current: ExpertDetail) => void;
+    const pending = new Promise<ExpertDetail>((resolve) => { release = resolve });
+    getMock.mockReturnValueOnce(pending).mockResolvedValue(detail({
+      status: "paused",
+      appearances: [appearance({validity: "attribution_changed",valid:false,validity_reason:"人工已改判",samples:[]})],
+      stats: {episode_count:1,valid_count:0,needs_review_count:1},
+    }));
+    act(()=>{window.dispatchEvent(new Event("focus"))});
+    act(()=>{window.dispatchEvent(new CustomEvent("episode-people-changed",{detail:paused.appearances[0].episode_id}))});
+    await screen.findByText("人工已改判");
+    await act(async()=>{release(paused);await pending});
+    expect(screen.queryByRole("link",{name:/跳到原文/})).toBeNull();
+    expect(screen.getByText("人工已改判")).toBeInTheDocument();
+  });
+
   it("renders profile info, stats and appearance with jump links", async () => {
     await renderExpertDetail();
     expect(screen.getByText("甲公司")).toBeInTheDocument();
@@ -220,6 +246,7 @@ describe("expert detail page (#768)", () => {
     undoMock.mockResolvedValue(detail());
     await renderExpertDetail();
 
+    fireEvent.click(screen.getByText("更多操作"));
     fireEvent.click(screen.getByRole("button", { name: "撤销变更" }));
     await waitFor(() => {
       expect(screen.getByText(/将撤销：移出一个出场/)).toBeInTheDocument();
@@ -238,6 +265,7 @@ describe("expert detail page (#768)", () => {
       effect: "档案已有新增资料",
     });
     await renderExpertDetail();
+    fireEvent.click(screen.getByText("更多操作"));
     const open = screen.getByRole("button", { name: "撤销变更" });
     fireEvent.click(open);
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
@@ -257,6 +285,7 @@ describe("expert detail page (#768)", () => {
     });
     undoMock.mockRejectedValueOnce(new Error("资料已变化，请重新预览"));
     await renderExpertDetail();
+    fireEvent.click(screen.getByText("更多操作"));
     const open = screen.getByRole("button", { name: "撤销变更" });
     fireEvent.click(open);
     await screen.findByText("预览读取失败");
@@ -273,6 +302,7 @@ describe("expert detail page (#768)", () => {
     deleteMock.mockResolvedValue(undefined);
     await renderExpertDetail();
 
+    fireEvent.click(screen.getByText("更多操作"));
     fireEvent.click(screen.getByRole("button", { name: "删除档案" }));
     expect(await screen.findByText(/原节目、单集、人物确认与发言归属全部保留/)).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole("button", { name: "删除档案" }).at(-1)!);
@@ -286,6 +316,7 @@ describe("expert detail page (#768)", () => {
     setStatusMock.mockResolvedValue(detail({ status: "paused" }));
     await renderExpertDetail();
 
+    fireEvent.click(screen.getByText("更多操作"));
     fireEvent.click(screen.getByRole("button", { name: "暂停追踪" }));
     await waitFor(() => {
       expect(setStatusMock).toHaveBeenCalledWith(1, "paused");
@@ -444,6 +475,7 @@ describe("expert detail page (#768)", () => {
     mergeMock.mockResolvedValue(detail());
     await renderExpertDetail();
 
+    fireEvent.click(screen.getByText("更多操作"));
     fireEvent.click(screen.getByRole("button", { name: "合并其他档案" }));
     await screen.findByRole("option", { name: /李四（同名）/ });
     fireEvent.change(screen.getByLabelText(/来源档案/), { target: { value: "2" } });
