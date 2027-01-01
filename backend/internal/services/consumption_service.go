@@ -189,7 +189,11 @@ func (s *ConsumptionService) ListQueueRows(queueState string) (QueueSnapshot, er
 }
 
 func (s *ConsumptionService) QueueSummary() (QueueSummary, error) {
-	return readQueueSummary(s.db)
+	return s.QueueSummaryContext(context.Background())
+}
+
+func (s *ConsumptionService) QueueSummaryContext(ctx context.Context) (QueueSummary, error) {
+	return readQueueSummary(s.db.WithContext(ctx))
 }
 
 func readQueueSummary(db *gorm.DB) (QueueSummary, error) {

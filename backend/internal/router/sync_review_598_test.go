@@ -18,7 +18,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func setupReviewRouterDB(t *testing.T, name string) *gorm.DB {
+func configureReviewRouter(t *testing.T) {
 	t.Helper()
 	_, sourceFile, _, ok := runtime.Caller(0)
 	if !ok {
@@ -27,6 +27,11 @@ func setupReviewRouterDB(t *testing.T, name string) *gorm.DB {
 	configPath := filepath.Join(filepath.Dir(sourceFile), "..", "..", "configs", "config.example.yaml")
 	testconfig.Load(t, configPath)
 	t.Setenv("MAGICPODCAST_DISABLE_SCHEDULER", "1")
+}
+
+func setupReviewRouterDB(t *testing.T, name string) *gorm.DB {
+	t.Helper()
+	configureReviewRouter(t)
 	dsn := fmt.Sprintf("file:%s_%d?mode=memory&cache=shared", name, time.Now().UnixNano())
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	if err != nil {

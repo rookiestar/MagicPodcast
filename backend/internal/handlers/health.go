@@ -133,9 +133,10 @@ func (h *HealthHandler) Live(c *gin.Context) {
 
 // Ready is the explicit dependency-aware readiness endpoint.
 func (h *HealthHandler) Ready(c *gin.Context) {
-	db := database.GetDB()
+	ctx := c.Request.Context()
+	db := database.GetDB().WithContext(ctx)
 	sqlDB, err := db.DB()
-	if err != nil || sqlDB.Ping() != nil {
+	if err != nil || sqlDB.PingContext(ctx) != nil {
 		response := gin.H{
 			"status":   "error",
 			"service":  "magicpodcast-backend",

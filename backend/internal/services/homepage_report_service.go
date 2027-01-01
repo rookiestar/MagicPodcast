@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"regexp"
 	"strings"
 	"time"
@@ -108,6 +109,12 @@ func NewHomepageReportServiceWithLocation(db *gorm.DB, location *time.Location) 
 		location: location,
 		now:      time.Now,
 	}
+}
+
+func (s *HomepageReportService) WithContext(ctx context.Context) *HomepageReportService {
+	reader := *s
+	reader.db = s.db.WithContext(ctx)
+	return &reader
 }
 
 // ListToday returns today's publishable homepage reports with full content, newest first.
@@ -275,13 +282,20 @@ func (s *HomepageReportService) listPublishedSnapshot(from, to time.Time, limit 
 	query = query.Order(completionExpr + " DESC").Order("reports.id DESC")
 
 	out := make([]HomepageReport, 0)
+	// Before the first report of the day, the initial page only needs the
+	// latest visible day. Resolve its links in small batches, continuing past
+	// empty reports and across batch boundaries in the same snapshot.
+	batchSize := homepageReportQueryBatchSize
+	if view == homepageReportInitial && limit > 0 {
+		batchSize = 8
+	}
 	offset := 0
 	for {
 		batchQuery := query
 		if limit > 0 {
 			// Apply the history limit after homepage eligibility filtering. A
 			// newer empty/deleted report must not consume a visible slot.
-			batchQuery = batchQuery.Limit(homepageReportQueryBatchSize).Offset(offset)
+			batchQuery = batchQuery.Limit(batchSize).Offset(offset)
 		}
 
 		var rows []reportRow
@@ -333,7 +347,7 @@ func (s *HomepageReportService) listPublishedSnapshot(from, to time.Time, limit 
 			}
 		}
 
-		if limit == 0 || len(rows) < homepageReportQueryBatchSize {
+		if limit == 0 || len(rows) < batchSize {
 			break
 		}
 		offset += len(rows)

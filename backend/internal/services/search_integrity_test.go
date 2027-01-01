@@ -18,6 +18,29 @@ import (
 	"path/filepath"
 )
 
+func TestConfiguredSearchDefersAuditUntilFirstSearch(t *testing.T) {
+	db := testdb.Open(t)
+	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.Episode{}))
+	ddl, err := os.ReadFile("../../scripts/migrations/add_search_fts.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(ddl)).Error)
+	require.NoError(t, db.Exec("INSERT INTO podcasts(id,title,feed_url) VALUES(1,'Jeremy Stern','test')").Error)
+	svc := NewConfiguredSearchService(db)
+	for _, health := range svc.indexes {
+		health.mu.RLock()
+		idle := !health.running && health.checked.IsZero()
+		health.mu.RUnlock()
+		require.True(t, idle)
+	}
+	require.False(t, svc.canUseFTS(podcastSearchFTSTable, "Jeremy"))
+	got, err := svc.Search(SearchRequest{Query: "Jeremy", Type: "podcasts", Page: 1, PageSize: 5, EpisodePage: 1, EpisodePageSize: 5})
+	require.NoError(t, err)
+	require.Len(t, got.Podcasts, 1)
+	require.Eventually(t, func() bool {
+		return svc.canUseFTS(episodeSearchFTSTable, "Jeremy") && svc.canUseFTS(podcastSearchFTSTable, "Jeremy")
+	}, time.Second, 5*time.Millisecond)
+}
+
 func TestSearchMissingMaintenance(t *testing.T) {
 	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&models.Podcast{}, &models.Episode{}))
