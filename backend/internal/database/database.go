@@ -125,6 +125,11 @@ func initDB() (*gorm.DB, error) {
 // OpenSearchReader isolates expensive searches while leaving the runtime writer
 // pool at one connection. The file URI enforces a read-only WAL connection.
 func OpenSearchReader(path string) (*gorm.DB, error) {
+	return OpenReadOnly(path)
+}
+
+// OpenReadOnly opens one independent reader on the live SQLite file.
+func OpenReadOnly(path string) (*gorm.DB, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err

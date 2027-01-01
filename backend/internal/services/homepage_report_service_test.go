@@ -372,6 +372,27 @@ func TestHomepageReportService_IncludesGenerationScopedReportStats(t *testing.T)
 	assert.Contains(t, today[1].ReportStats.Line, "Token 未知")
 }
 
+func TestHomepageInitialCrossesBatchesBeforeFirstValidDay(t *testing.T) {
+	db := openHomepageReportTestDB(t)
+	svc := NewHomepageReportServiceWithLocation(db, time.UTC)
+	now := time.Date(2026, 12, 31, 6, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now.AddDate(0, 0, 1) }
+	ep := seedLiveEpisode(t, db, "live")
+	items := models.ReportEpisodeList{{EpisodeID: ep.ID, Order: 1, EpisodeTitle: ep.Title, PodcastTitle: "P"}}
+	seedPublishedReport(t, db, "previous", "daily", true, models.JobStatusCompleted, now.AddDate(0, 0, -1), items)
+	for i := 0; i < 10; i++ {
+		seedPublishedReport(t, db, "visible", "daily", true, models.JobStatusCompleted, now.Add(time.Duration(i)*time.Minute), items)
+		seedPublishedReport(t, db, "missing", "daily", true, models.JobStatusCompleted, now.Add(time.Hour+time.Duration(i)*time.Minute), nil)
+	}
+	result, err := svc.ListInitial()
+	require.NoError(t, err)
+	require.Len(t, result.Latest, 10)
+	require.NotEmpty(t, result.Latest[0].Content)
+	for _, row := range result.Latest[1:] {
+		require.Empty(t, row.Content)
+	}
+}
+
 func TestHomepageReportService_InitialIncludesOnlyOneFullReport(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	db := openHomepageReportTestDB(t)

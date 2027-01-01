@@ -262,15 +262,17 @@ func (h *DiscoveryHandler) ListHomepageReports(c *gin.Context) {
 		historyLimit = parsed
 	}
 
+	ctx := c.Request.Context()
+	reports := h.homepageReportService.WithContext(ctx)
 	var payload services.HomepageReportsPayload
 	var err error
 	switch c.Query("view") {
 	case "initial":
-		payload, err = h.homepageReportService.ListInitial()
+		payload, err = reports.ListInitial()
 	case "history":
-		payload, err = h.homepageReportService.ListHistoryDirectory(historyLimit)
+		payload, err = reports.ListHistoryDirectory(historyLimit)
 	default:
-		payload, err = h.homepageReportService.ListTodayAndHistory(historyLimit)
+		payload, err = reports.ListTodayAndHistory(historyLimit)
 	}
 	if err != nil {
 		middleware.InternalErrorResponseWithCode(c, "DATABASE_ERROR", "Failed to fetch homepage reports")
@@ -278,7 +280,7 @@ func (h *DiscoveryHandler) ListHomepageReports(c *gin.Context) {
 	}
 
 	episodeIDs := services.CollectHomepageEpisodeIDs(payload.Today, payload.History, payload.Latest)
-	decisions, err := h.triageService.DecisionsForEpisodes(episodeIDs)
+	decisions, err := h.consumptionService.StatesForEpisodesContext(ctx, episodeIDs)
 	if err != nil {
 		middleware.InternalErrorResponseWithCode(c, "DATABASE_ERROR", "Failed to fetch triage decisions")
 		return
@@ -435,7 +437,7 @@ func (h *DiscoveryHandler) ListCompletionHistory(c *gin.Context) {
 }
 
 func (h *DiscoveryHandler) GetQueueSummary(c *gin.Context) {
-	summary, err := h.consumptionService.QueueSummary()
+	summary, err := h.consumptionService.QueueSummaryContext(c.Request.Context())
 	if err != nil {
 		middleware.InternalErrorResponseWithCode(c, "DATABASE_ERROR", "Failed to fetch queue summary")
 		return

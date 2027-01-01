@@ -42,6 +42,7 @@ func WithTrial(v *airouting.Live) Option { return func(d *routerDependencies) { 
 type routerDependencies struct {
 	trial               *airouting.Live
 	searchReader        *gorm.DB
+	reportReader        *gorm.DB
 	processingService   *processing.Service
 	processingCanceler  processing.RunCanceler
 	processingScheduler processing.ScheduleStatusProvider
@@ -108,6 +109,11 @@ func WithLocalAdminPort(port int) Option {
 	return func(d *routerDependencies) {
 		d.localAdminPort = port
 	}
+}
+
+// WithReportReader keeps long report snapshots off the single runtime connection.
+func WithReportReader(reader *gorm.DB) Option {
+	return func(d *routerDependencies) { d.reportReader = reader }
 }
 
 func WithSearchReader(reader *gorm.DB) Option {
@@ -235,11 +241,15 @@ func SetupRouter(options ...Option) *gin.Engine {
 	v1 := r.Group("/api/v1")
 	{
 		discoveryDB := database.GetDB()
+		reportDB := dependencies.reportReader
+		if reportDB == nil {
+			reportDB = discoveryDB
+		}
 		discoveryLocation := cfg.DiscoveryLocation()
 		discoveryHandler := handlers.NewDiscoveryHandler(
 			services.NewDiscoveryService(discoveryDB),
 			services.NewTriageService(discoveryDB),
-			services.NewHomepageReportServiceWithLocation(discoveryDB, discoveryLocation),
+			services.NewHomepageReportServiceWithLocation(reportDB, discoveryLocation),
 		)
 		v1.GET("/discovery/candidates", discoveryHandler.ListCandidates)
 		v1.GET("/discovery/candidates/:episodeID", discoveryHandler.GetCandidate)

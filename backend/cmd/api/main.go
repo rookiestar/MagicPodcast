@@ -136,6 +136,13 @@ func main() {
 	if sqlReader, err := searchReader.DB(); err == nil {
 		defer sqlReader.Close()
 	}
+	reportReader, err := database.OpenReadOnly(cfg.Database.Path)
+	if err != nil {
+		logger.Fatalf("Failed to initialize read-only report connection: %v", err)
+	}
+	if pool, err := reportReader.DB(); err == nil {
+		defer pool.Close()
+	}
 	if cfg.LLM.Enabled {
 		if err := validatePersistedWorkflowLLMConfigs(db, cfg.LLM); err != nil {
 			logger.Fatalf("Workflow LLM configuration is invalid: %v", err)
@@ -159,6 +166,7 @@ func main() {
 	localAdminPortNum := localAdminPort(cfg.Server.Port)
 	routerOptions := []router.Option{
 		router.WithSearchReader(searchReader),
+		router.WithReportReader(reportReader),
 		router.WithBackgroundStartup(func(start func() error) { startRouterJobs = start }),
 		router.WithLocalAdminPort(localAdminPortNum),
 	}

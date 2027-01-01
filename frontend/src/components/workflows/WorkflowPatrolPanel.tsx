@@ -3,15 +3,26 @@
 // 工作流巡检面板（#756 §04）：在工作流管理页集中展示每日巡检的未处理
 // 异常——影响、原因、最近动作与时间，并提供任务/报告的可追溯入口。
 // 正常切源与无新内容不产生记录；巡检自身失败也在面板顶部提示。
+import { groupFindings, labels, describe, episodes, type Batch } from "./patrolGroups";
+import "./patrol.css";
 import { PatrolCycles } from "./PatrolCycles";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import { api, handleVoidResponse } from "@/lib/api";
 import type { ApiResponse } from "@/types";
 import { formatDateTime } from "@/lib/timeUtils";
-import { IconAlertTriangle, IconRefresh } from "@tabler/icons-react";
+import {
+  IconActivityHeartbeat,
+  IconRefresh,
+  IconArrowRight,
+  IconChevronRight,
+  IconChevronDown,
+  IconChevronLeft,
+  IconX,
+} from "@tabler/icons-react";
 
-interface PatrolFinding {
+export interface PatrolFinding {
+  pending?: number;
   id: number;
   workflow_id: number;
   cycle_key: string;
@@ -30,11 +41,10 @@ interface PatrolFinding {
   job_id?: number;
   from?: string;
   until?: string;
-  pending?: number;
   report_id?: number;
   included_report_id?: number;
   included_job_id?: number;
-  entries?: {episode_id: number; job_id?: number; verified?: boolean; reason: string}[];
+  entries?: { episode_id: number; job_id?: number; verified?: boolean; reason: string }[];
   evidence?: string;
   preview?: { action: string; evidence: string };
   category?: string;
@@ -55,12 +65,19 @@ interface PatrolFindingsResponse {
   groups?: number;
 }
 
-export default function WorkflowPatrolPanel() {
+export default function WorkflowPatrolPanel({
+  workflows = [],
+}: {
+  workflows?: { id: number; name: string }[];
+}) {
   const [data, setData] = useState<PatrolFindingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<"load" | "run" | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [opened, setOpened] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [selected, setSelected] = useState("");
+  const [tab, setTab] = useState<"当前" | "历史" | "逐期核对">("当前");
 
   const [preview, setPreview] = useState(false);
   const load = useCallback(async (after = "", review = false) => {
@@ -75,7 +92,10 @@ export default function WorkflowPatrolPanel() {
         after && old
           ? {
               ...page,
-              items: [...old.items, ...page.items.filter((it) => !old.items.some((prev) => prev.id === it.id))],
+              items: [
+                ...old.items,
+                ...page.items.filter((it) => !old.items.some((prev) => prev.id === it.id)),
+              ],
             }
           : page,
       );
@@ -105,138 +125,319 @@ export default function WorkflowPatrolPanel() {
     }
   };
 
+  useEffect(() => {
+    if (opened && !dialog.current?.open) dialog.current?.showModal();
+  }, [opened]);
+  useEffect(() => {
+    if (opened && dialog.current) dialog.current.scrollTop = 0;
+  }, [selected, tab, opened]);
   const items = data?.items ?? [];
   const patrolFailures = data?.patrol_failures ?? 0;
   if (loading && !data) {
     return <p role="status">正在读取巡检结果…</p>;
   }
   const counts = data?.counts;
-
-  const visible = expanded ? items : items.slice(0, 3);
+  const batches = groupFindings(items);
+  const current = batches.filter((b) => b.section !== "resolved" && b.section !== "performance");
+  const openCount = counts?.open ?? current.reduce((sum, b) => sum + b.rows.length, 0);
+  const first = current[0];
+  const active = batches.find((b) => b.key === selected);
+  const name = (row: PatrolFinding) =>
+    workflows.find((w) => w.id === row.workflow_id)?.name || "工作流 #" + row.workflow_id;
+  const title = (b: Batch) => name(b.rows[0]) + " · " + describe(b);
+  const complete = current.reduce((sum, b) => sum + b.rows.length, 0) === openCount;
+  const subtitle =
+    patrolFailures || data?.pending_at
+      ? first
+        ? title(first)
+        : ""
+      : complete
+        ? secondarySummary(current)
+        : counts
+          ? `需人工处理 ${counts.manual} 条 · 自动恢复中 ${counts.recovering} 条 · 待核对 ${counts.checking} 条`
+          : "";
+  function openDrawer(key = "") {
+    setSelected(key);
+    setTab("当前");
+    setOpened(true);
+  }
+  const headline = patrolFailures
+    ? "巡检自身有 " + patrolFailures + " 条失败记录"
+    : data?.pending_at
+      ? "巡检尚未完成，结果可能有变化"
+      : !complete
+        ? "未解决 " + openCount + " 条"
+        : first
+          ? title(first)
+          : openCount
+            ? "未解决 " + openCount + " 条"
+            : "暂无巡检异常";
+  const visible = batches.filter((b) =>
+    tab === "历史" ? ["resolved", "performance"].includes(b.section) : tab === "当前" && current.includes(b),
+  );
 
   return (
-    <section className="patrol-panel" aria-label="工作流巡检">
-      <div className="patrol-panel__head">
-        <h2 className="patrol-panel__title">
-          <IconAlertTriangle size={16} aria-hidden="true" />
-          {data && (counts?.open ?? items.length) > 0 ? "巡检发现" : "工作流巡检"}
-          {data && <span className="patrol-panel__count">{counts?.open ?? items.length}</span>}
-        </h2>
-        <button
-          type="button"
-          className="editorial-quiet-action"
-          onClick={error === "load" ? () => load() : runNow}
-          disabled={running || loading}
-        >
-          <IconRefresh size={14} aria-hidden="true" />
-          {loading ? "读取中…" : running ? "巡检中…" : error === "load" ? "重新读取" : "立即巡检"}
-        </button>
-      </div>
-      {error && (
-        <p role="alert" className="patrol-panel__failure">
-          {error === "load" ? "巡检结果读取失败，请重新读取。" : "本次巡检未完成，请稍后再试。"}
-          {data && "下方保留上次读取的结果。"}
-        </p>
-      )}
-      {data && <PatrolCycles key={data.finished_at} />}
-      {data?.finished_at && <p className="patrol-panel__time">最近成功巡检 {formatDateTime(data.finished_at)}</p>}
-      {!!counts?.open && (
-        <button
-          type="button"
-          disabled={running || loading}
-          className="editorial-quiet-action"
-          onClick={() => load("", !preview)}
-        >
-          {preview ? "退出预览" : "只读预览处置建议"}
-        </button>
-      )}
-      {preview && <p role="status">本次预览仅核对现有记录。展开各期可查看依据。</p>}
-      {data?.pending_at && <p role="status">巡检尚未完成，结果可能有变化</p>}
-      {counts && (
-        <div className="patrol-panel__reason">
-          <p>
-            未解决 {counts.open} 期（本轮新增 {counts.new}，持续 {counts.ongoing}）
-          </p>
-          <p>
-            其中需人工处理 {counts.manual}，自动恢复中 {counts.recovering}，待核对内容 {counts.checking}
-          </p>
-          <p>
-            已恢复 {counts.resolved} 期 · 性能历史 {counts.performance} 期
-          </p>
-        </div>
-      )}
-      {data && !items.length && patrolFailures === 0 && <p>暂无巡检异常</p>}
-      {patrolFailures > 0 && (
-        <p className="patrol-panel__failure" role="status">
-          每日巡检自身有 {patrolFailures} 条未完成记录，下一轮仍会按计划执行。
-        </p>
-      )}
-      <ul className="patrol-panel__list">
-        {visible.map((item) => (
-          <li key={item.id} className="patrol-panel__item">
-            {item.periods ? (
-              <details>
-                <summary className="cursor-pointer break-words" style={{ overflowWrap: "anywhere" }}>
-                  <strong>{categories[item.category ?? ""]}</strong> · {item.impact}
-                  <span className="patrol-panel__times">
-                    {item.kind === "feed_failed" ? "抓取失败 " : "涉及 "}
-                    {item.periods.length} 期
-                    {item.open_periods != null && item.open_periods < item.periods.length && (
-                      <> · 未解决 {item.open_periods} 期</>
-                    )}
-                  </span>
-                </summary>
-                {item.periods.map((period) => (
-                  <Period key={period.id} item={period} />
-                ))}
-              </details>
-            ) : (
-              <Period item={item} />
+    <section className="patrol-summary" aria-label="工作流巡检">
+      <div className="ps-line">
+        <div className="ps-brand">
+          <IconActivityHeartbeat size={22} aria-hidden />
+          <div>
+            每日巡检
+            {data?.finished_at && (
+              <time aria-label={"最近成功巡检 " + formatDateTime(data.finished_at)} title="最近成功巡检">
+                {formatDateTime(data.finished_at)}
+              </time>
             )}
-          </li>
-        ))}
-      </ul>
-      {(items.length > visible.length || data?.next) && !expanded && (
-        <button
-          type="button"
-          className="editorial-quiet-action patrol-panel__more"
-          onClick={() => setExpanded(true)}
+          </div>
+        </div>
+        <div className="ps-story">
+          {error && (
+            <p role="alert" className="patrol-panel__failure">
+              {error === "load" ? "巡检结果读取失败，请重新读取。" : "本次巡检未完成，请稍后再试。"}
+              {data && "下方保留上次读取的结果。"}
+            </p>
+          )}
+          {data && (
+            <>
+              <strong>{headline}</strong>
+              {subtitle && <p>{subtitle}</p>}
+            </>
+          )}
+        </div>
+        {error === "load" ? (
+          <button className="editorial-btn editorial-btn--primary" disabled={loading} onClick={() => load()}>
+            重新读取
+          </button>
+        ) : (
+          first &&
+          !patrolFailures &&
+          !data?.pending_at &&
+          first.section === "manual" &&
+          complete &&
+          current.filter((b) => b.section === "manual").length === 1 && (
+            <button className="editorial-btn editorial-btn--primary" onClick={() => openDrawer(first.key)}>
+              核对{episodes(first.rows) ? "单集" : "详情"} <IconArrowRight size={16} />
+            </button>
+          )
+        )}
+        {data && (
+          <button className="editorial-quiet-action ps-all" onClick={() => openDrawer()}>
+            全部巡检 <IconChevronRight size={15} />
+          </button>
+        )}
+      </div>
+      {opened && (
+        <dialog
+          onClose={() => setOpened(false)}
+          ref={dialog}
+          className="ps-sheet"
+          aria-label="每日巡检"
+          onClick={(event) => {
+            if (
+              event.target === dialog.current &&
+              event.clientX < event.currentTarget.getBoundingClientRect().left
+            )
+              dialog.current.close();
+          }}
         >
-          显示其余 {(data?.groups ?? items.length) - visible.length} 组
-        </button>
-      )}
-      {data?.next && expanded && !error && (
-        <button
-          className="editorial-quiet-action patrol-panel__more"
-          type="button"
-          disabled={loading}
-          onClick={() => load(data.next, preview)}
-        >
-          加载下一页
-        </button>
+          <div className="ps-top">
+            <div className="ps-between">
+              {active ? (
+                <button className="editorial-quiet-action" onClick={() => setSelected("")}>
+                  <IconChevronLeft size={16} />
+                  全部巡检
+                </button>
+              ) : (
+                <h2>每日巡检</h2>
+              )}
+              <button
+                className="editorial-quiet-action"
+                aria-label="关闭巡检"
+                onClick={() => dialog.current?.close()}
+              >
+                <IconX size={20} />
+              </button>
+            </div>
+            {!active && (
+              <div className="ps-between">
+                <div className="ps-tabs">
+                  {(["当前", "历史", "逐期核对"] as const).map((t) => (
+                    <button key={t} aria-pressed={tab === t} onClick={() => setTab(t)}>
+                      {t}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  className="editorial-quiet-action"
+                  disabled={loading || running}
+                  onClick={error === "load" ? () => load() : runNow}
+                >
+                  <IconRefresh size={14} />
+                  {loading ? "读取中…" : running ? "巡检中…" : error === "load" ? "重新读取" : "立即巡检"}
+                </button>
+              </div>
+            )}
+            {error && (
+              <p className="patrol-panel__failure">
+                {error === "load" ? "读取失败，保留上次结果" : "本次巡检未完成，请稍后再试。"}
+              </p>
+            )}
+            {data?.pending_at && <p>本轮巡检尚未完成</p>}
+            {!!patrolFailures && (
+              <p className="patrol-panel__failure">
+                每日巡检自身有 {patrolFailures} 条失败记录，下一轮仍会按计划执行。
+              </p>
+            )}
+          </div>
+          <div className="ps-body" key={active?.key || tab}>
+            {active ? (
+              <BatchDetail batch={active} name={name(active.rows[0])} />
+            ) : tab === "逐期核对" ? (
+              <PatrolCycles key={data?.finished_at} initialCurrent />
+            ) : (
+              <>
+                {Object.entries(labels).map(([section, label]) => {
+                  const rows = visible.filter((b) => b.section === section);
+                  return (
+                    rows.length > 0 && (
+                      <section key={section}>
+                        <h3 data-section={section}>{label}</h3>
+                        {rows.map((b) => {
+                          const r = b.rows[0];
+                          return (
+                            <button key={b.key} className="ps-row" onClick={() => setSelected(b.key)}>
+                              <span>
+                                {name(r)}
+                                <small>
+                                  {r.until
+                                    ? formatDateTime(r.until)
+                                    : r.cycle_key && Number.isFinite(Date.parse(r.cycle_key))
+                                      ? formatDateTime(r.cycle_key)
+                                      : r.job_id
+                                        ? "任务 #" + r.job_id
+                                        : formatDateTime(r.last_seen_at)}
+                                </small>
+                              </span>
+                              <span>
+                                {describe(b)} <IconChevronRight size={15} />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </section>
+                    )
+                  );
+                })}
+                {!visible.length && (
+                  <p>
+                    {data?.next && (tab === "历史" || !complete)
+                      ? "加载下一页查看更多记录"
+                      : tab === "当前"
+                        ? "暂无巡检异常"
+                        : "暂无历史记录"}
+                  </p>
+                )}
+                {counts && (
+                  <p className="ps-meta">
+                    {tab === "当前"
+                      ? `未解决 ${openCount} 条 · 本轮新增 ${counts.new} 条 · 持续 ${counts.ongoing} 条`
+                      : `已恢复 ${counts.resolved} 条 · 性能历史 ${counts.performance} 条`}
+                  </p>
+                )}
+                {tab === "当前" && openCount > 0 && (
+                  <button
+                    className="editorial-quiet-action"
+                    disabled={loading || running}
+                    onClick={() => load("", !preview)}
+                  >
+                    {preview ? "退出预览" : "只读预览处置建议"}
+                  </button>
+                )}
+                {preview && tab === "当前" && <p>仅核对已有记录，进入各期查看建议。</p>}
+                {data?.next && (tab === "历史" || !complete) && (
+                  <button
+                    className="editorial-quiet-action ps-more"
+                    disabled={loading || running}
+                    onClick={() => load(data.next, preview)}
+                  >
+                    加载下一页
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </dialog>
       )}
     </section>
   );
 }
 
-const categories: Record<string, string> = {
-  manual: "需人工处理",
-  recovering: "自动恢复中",
-  checking: "待核对内容",
-  resolved: "已恢复",
-  performance: "性能历史",
-};
+function secondarySummary(current: Batch[]) {
+  const others = current.slice(1);
+  const sections = new Set(others.map((batch) => batch.section));
+  return Array.from(sections, (section) => {
+    const matching = others.filter((batch) => batch.section === section);
+    if (section === "included")
+      return matching.reduce((sum, b) => sum + episodes(b.rows), 0) + " 集已收录待归档";
+    if (section === "slow") return matching.length + " 次运行偏慢";
+    return matching.length + " 期" + labels[section];
+  }).join(" · ");
+}
 
-function Period({ item }: { item: PatrolFinding }) {
+function BatchDetail({ batch, name }: { batch: Batch; name: string }) {
+  const first = batch.rows[0];
+  const shared = batch.rows.every((row) => row.evidence === first.evidence);
+  const explanation =
+    batch.section === "included"
+      ? "已核对正式报告，等待巡检归档，无需重复补入。"
+      : shared && first.evidence?.startsWith("缺少原筛选条件，")
+        ? "缺少当期筛选条件，请对照原报告判断哪些单集需要补入。"
+        : shared
+          ? first.evidence
+          : "";
+  return (
+    <>
+      <h3 data-section={batch.section}>{describe(batch)}</h3>
+      <h2>{name}</h2>
+      {explanation && <p className="ps-meta">{explanation}</p>}
+      {batch.rows.map((row) => (
+        <details key={row.id} open={batch.rows.length === 1 && !row.entries?.length}>
+          <summary>
+            <span>
+              {row.entries?.length ? (
+                <>
+                  <small>{row.impact?.match(/^节目 "(.+)" 当期/)?.[1] || row.impact || row.kind_label}</small>
+                  {row.entries.map((entry) => (
+                    <span key={entry.episode_id}>{"单集 #" + entry.episode_id}</span>
+                  ))}
+                </>
+              ) : (
+                row.impact
+              )}
+            </span>
+            <IconChevronDown size={16} />
+          </summary>
+          <Period
+            item={row}
+            hideEvidence={
+              shared &&
+              (explanation === first.evidence || first.evidence?.startsWith("缺少原筛选条件，") === true)
+            }
+          />
+        </details>
+      ))}
+    </>
+  );
+}
+function Period({ item, hideEvidence }: { item: PatrolFinding; hideEvidence: boolean }) {
   return (
     <div className="patrol-panel__item">
-      {item.category && <span className="patrol-panel__reason">{categories[item.category]}</span>}
       <div className="patrol-panel__row">
         <span className="patrol-panel__kind">{item.kind_label}</span>
         {item.occurrences > 1 && <span className="patrol-panel__times">巡检检出 {item.occurrences} 次</span>}
         <time className="patrol-panel__time">{formatDateTime(item.last_seen_at)}</time>
       </div>
-      <p className="patrol-panel__impact">{item.impact}</p>
+      {item.entries?.length ? null : <p className="patrol-panel__impact">{item.impact}</p>}
       {item.from && item.until && !item.from.startsWith("0001") && (
         <p className="patrol-panel__time">
           原报告范围 {formatDateTime(item.from)} 至 {formatDateTime(item.until)}
@@ -250,14 +451,24 @@ function Period({ item }: { item: PatrolFinding }) {
           建议{item.preview.action}。{item.preview.evidence}
         </p>
       )}
-      {!item.preview && item.evidence && <p className="patrol-panel__action">{item.evidence}</p>}
+      {!hideEvidence && !item.preview && item.evidence && (
+        <p className="patrol-panel__action">{item.evidence}</p>
+      )}
       {item.entries?.length ? (
         <ul className="patrol-panel__action">
           {item.entries.map((entry) => (
             <li key={entry.episode_id}>
-              <Link prefetch={false} href={`/episodes/${entry.episode_id}`}>单集 #{entry.episode_id}</Link>
-              {" · "}{entry.reason}
-              {entry.verified && entry.job_id && <Link prefetch={false} href={`/workflows/${item.workflow_id}/reports/${entry.job_id}`}> · 查看收录期次 #{entry.job_id}</Link>}
+              <Link prefetch={false} href={`/episodes/${entry.episode_id}`}>
+                单集 #{entry.episode_id}
+              </Link>
+              {" · "}
+              {entry.reason}
+              {entry.verified && entry.job_id && (
+                <Link prefetch={false} href={`/workflows/${item.workflow_id}/reports/${entry.job_id}`}>
+                  {" "}
+                  · 查看收录期次 #{entry.job_id}
+                </Link>
+              )}
             </li>
           ))}
         </ul>
@@ -269,19 +480,33 @@ function Period({ item }: { item: PatrolFinding }) {
         </p>
       )}
       <div className="patrol-panel__links">
-        {!item.workflow_id && <Link prefetch={false} href="/workflows">查看工作流列表</Link>}
+        {!item.workflow_id && (
+          <Link prefetch={false} href="/workflows">
+            查看工作流列表
+          </Link>
+        )}
         {item.included_report_id && item.included_report_id !== item.report_id && (
           <span>后续已收录于报告 #{item.included_report_id}</span>
         )}
         {item.included_job_id && item.workflow_id > 0 && (
-          <Link prefetch={false} href={`/workflows/${item.workflow_id}/reports/${item.included_job_id}`}>核对收录报告</Link>
+          <Link prefetch={false} href={`/workflows/${item.workflow_id}/reports/${item.included_job_id}`}>
+            核对收录报告
+          </Link>
         )}
-        {item.workflow_id > 0 && <Link prefetch={false} href={`/workflows/${item.workflow_id}?tab=jobs`}>打开工作流</Link>}
+        {item.workflow_id > 0 && (
+          <Link prefetch={false} href={`/workflows/${item.workflow_id}?tab=jobs`}>
+            打开工作流
+          </Link>
+        )}
         {item.report_id != null && item.job_id != null && (
-          <Link prefetch={false} href={`/workflows/${item.workflow_id}/reports/${item.job_id}`}>打开报告</Link>
+          <Link prefetch={false} href={`/workflows/${item.workflow_id}/reports/${item.job_id}`}>
+            打开报告
+          </Link>
         )}
         {item.job_id != null && (
-          <Link prefetch={false} href={`/workflows/${item.workflow_id}?tab=jobs&job=${item.job_id}`}>打开任务 {item.job_id}</Link>
+          <Link prefetch={false} href={`/workflows/${item.workflow_id}?tab=jobs&job=${item.job_id}`}>
+            打开任务 {item.job_id}
+          </Link>
         )}
       </div>
     </div>

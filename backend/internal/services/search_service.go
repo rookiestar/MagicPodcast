@@ -41,10 +41,21 @@ func NewConfiguredSearchService(db *gorm.DB) *SearchService {
 		}
 	}
 
-	return NewSearchServiceWithDB(db, searchConfig)
+	// A rolling candidate shares the disk with the live server. Do not scan
+	// the entire index during cutover. SearchContext uses the source until
+	// verification succeeds and schedules the audit after releasing the reader.
+	return newUnverifiedSearchService(db, searchConfig)
 }
 
 func NewSearchServiceWithDB(db *gorm.DB, searchConfig config.SearchConfig) *SearchService {
+	service := newUnverifiedSearchService(db, searchConfig)
+	for index := range service.indexes {
+		service.checkIndex(index)
+	}
+	return service
+}
+
+func newUnverifiedSearchService(db *gorm.DB, searchConfig config.SearchConfig) *SearchService {
 	service := &SearchService{
 		db:      db,
 		config:  searchConfig,
@@ -52,7 +63,6 @@ func NewSearchServiceWithDB(db *gorm.DB, searchConfig config.SearchConfig) *Sear
 	}
 	for index := range indexSources {
 		service.indexes[index] = &searchIndexHealth{reason: "pending verification"}
-		service.checkIndex(index)
 	}
 	return service
 }
