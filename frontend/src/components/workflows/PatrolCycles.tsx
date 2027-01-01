@@ -51,8 +51,8 @@ interface HistoryPage {
 const stamp = (date?: string) =>
   date && !date.startsWith("0001-") ? formatDateTime(date) : "暂无记录";
 
-export function PatrolCycles() {
-  const [mode, setMode] = useState<"current" | "preview" | null>(null);
+export function PatrolCycles({initialCurrent=false}:{initialCurrent?:boolean}) {
+  const [mode, setMode] = useState<"current" | "preview" | null>(initialCurrent ? "current" : null);
   const [id, setId] = useState(0);
   const [date, setDate] = useState("");
   const [status, setStatus] = useState("");

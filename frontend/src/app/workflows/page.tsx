@@ -278,7 +278,7 @@ export default function WorkflowsPage() {
       }
     >
       <div className="workflow-content py-0">
-        <WorkflowPatrolPanel />
+        <WorkflowPatrolPanel workflows={workflows} />
         {/* Error State */}
         {error && (
           <div className="editorial-state is-error">
