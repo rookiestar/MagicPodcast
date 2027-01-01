@@ -78,6 +78,9 @@ func TestCoordinatorCoalescesConcurrentRequestsAndHonorsRefreshInterval(t *testi
 	if err != nil || cached.Access.SourceType != AccessSourceSharedCache || cached.Access.CacheStatus != CacheStatusHit {
 		t.Fatalf("expected the minimum interval to reuse shared data, result=%#v err=%v", cached, err)
 	}
+	if cached.Access.Admission != (AdmissionTiming{}) {
+		t.Fatalf("cache hit inherited the original admission: %+v", cached.Access.Admission)
+	}
 	if got := atomic.LoadInt32(&requestCount); got != 1 {
 		t.Fatalf("minimum refresh interval caused an extra request: %d", got)
 	}
@@ -127,6 +130,26 @@ func TestCoordinatorUnconfiguredDomainHonorsRefreshHints(t *testing.T) {
 	}
 }
 
+func TestSharedSubscriberKeepsOnlyOwnWait(t *testing.T) {
+	c := NewCoordinator(DefaultCoordinatorConfig())
+	const url = "https://example.test/podcast.xml"
+	leader := &FetchResult{Access: AccessOutcome{SourceType: AccessSourcePrimary,
+		Admission: AdmissionTiming{Observed: true, Spacing: time.Second}, ResponseTimeMs: 210}}
+	joined := &inFlightFetch{done: make(chan struct{}), result: leader}
+	c.inFlight[CanonicalizeURL(url)] = joined
+	close(joined.done)
+	got, err := c.Do(t.Context(), url, func(context.Context, RequestValidators) (*FetchResult, error) {
+		t.Fatal("subscriber started a second request")
+		return nil, nil
+	})
+	if err != nil || got == nil || got.Access.SourceType != AccessSourceSharedCache || !got.Access.Admission.Observed || got.Access.Admission.Spacing != 0 || got.Access.ResponseTimeMs != 0 {
+		t.Fatalf("unexpected subscriber evidence: %+v, %v", got, err)
+	}
+	if leader.Access.Admission.Spacing != time.Second || leader.Access.ResponseTimeMs != 210 {
+		t.Fatal("subscriber changed leader timing")
+	}
+}
+
 func TestCoordinatorUnconfiguredDomainWithoutHintsRemainsOnDemand(t *testing.T) {
 	var feedRequests int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -147,6 +170,8 @@ func TestCoordinatorUnconfiguredDomainWithoutHintsRemainsOnDemand(t *testing.T) 
 	for i := 0; i < 2; i++ {
 		if result, err := fetcher.FetchFeedWithContextDetailed(context.Background(), feedURL); err != nil || result == nil || result.Feed == nil {
 			t.Fatalf("on-demand fetch %d failed: result=%#v err=%v", i+1, result, err)
+		} else if !result.Access.Admission.Observed || result.Access.Admission.Queue != 0 || result.Access.Admission.Spacing != 0 {
+			t.Fatalf("unlimited source should record zero waits: %+v", result.Access.Admission)
 		}
 	}
 	if got := atomic.LoadInt32(&feedRequests); got != 2 {

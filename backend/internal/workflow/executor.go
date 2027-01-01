@@ -1106,11 +1106,11 @@ func (e *Executor) recordObservedFeedAttempts(
 			UserAgentLastProbeAt: outcome.UserAgentLastProbeAt,
 		}
 		attempt.ConnectMs, attempt.FirstByteMs = outcome.ConnectMs, outcome.FirstByteMs
-		if outcome.Admission.Queue > 0 || outcome.Admission.Spacing > 0 || outcome.Admission.Phase != "" {
+		if outcome.Admission.Observed || outcome.Admission.Queue > 0 || outcome.Admission.Spacing > 0 || outcome.Admission.Phase != "" {
 			queue, spacing := outcome.Admission.Queue.Milliseconds(), outcome.Admission.Spacing.Milliseconds()
 			attempt.QueueMs, attempt.SpacingMs = &queue, &spacing
 		}
-		if outcome.Admission.Phase == "" && (outcome.ResponseTimeMs > 0 || outcome.HTTPStatus != nil || outcome.FailurePhase == feed.FailurePhaseRequest || outcome.FailurePhase == feed.FailurePhaseSent) {
+		if outcome.SourceType != feed.AccessSourceSharedCache && outcome.Admission.Phase == "" && (outcome.ResponseTimeMs > 0 || outcome.HTTPStatus != nil || outcome.FailurePhase == feed.FailurePhaseRequest || outcome.FailurePhase == feed.FailurePhaseSent) {
 			ms := int64(outcome.ResponseTimeMs)
 			attempt.RequestMs = &ms
 		}
