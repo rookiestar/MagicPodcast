@@ -35,6 +35,7 @@ func TestSeedChecksRespectBudgetDriftAndConsent(t *testing.T) {
 	candidate := confirmedGuest(t, env, 2, 8)
 	_, invalidErr := env.svc.CheckSeed(ctx, IdentityRequest{Candidate: candidate, Reference: AppearanceSeed{Reviewed: "invalid"}})
 	require.ErrorIs(t, invalidErr, ErrInvalidExpertRequest)
+	candidate = env.reviewTarget(t, id, candidate)[0]
 	req := IdentityRequest{ExpertID: id, Candidate: candidate}
 	t.Setenv("MAGIC_EXPERT_TRACKING_LIMIT", "0")
 	result, err := env.svc.CheckSeed(ctx, req)
@@ -74,6 +75,8 @@ func TestDeferredSelectionDoesNotEnterEvidence(t *testing.T) {
 	second := confirmedGuest(t, env, 2, 10)
 	third := confirmedGuest(t, env, 3, 11)
 	third.Pending = true
+	pair := env.reviewTarget(t, id, second, third)
+	second, third = pair[0], pair[1]
 	detail, err := env.svc.AddAppearances(ctx, id, []AppearanceSeed{second, third})
 	require.NoError(t, err)
 	require.Len(t, detail.Appearances, 2)
@@ -98,6 +101,7 @@ func TestFirstSelectionKeepsReviewSeparate(t *testing.T) {
 	first := confirmedGuest(t, env, 2, 11)
 	second := confirmedGuest(t, env, 3, 12)
 	second.Pending = true
+	second = env.reviewed(t, first, second)[1]
 	created, err := env.svc.Create(t.Context(), CreateRequest{Appearances: []AppearanceSeed{first, second}})
 	require.NoError(t, err)
 	require.Len(t, created.Appearances, 1)
@@ -190,6 +194,7 @@ func TestEightEpisodesWithMentionAndDeferredCandidates(t *testing.T) {
 		item.Pending = id > 6
 		selected = append(selected, item)
 	}
+	selected = env.reviewed(t, selected...)
 	// 第八集提到此人，逐字稿里没有归属于本人的出场。
 	mention := AppearanceSeed{EpisodeID: 9, PersonID: 12}
 	view := env.people.episodes[9]
@@ -224,13 +229,13 @@ func TestDeferredSelectionSurvivesProfileDriftWithoutRevivingEvidence(t *testing
 	env, id := setupTracking(t, 4)
 	later := confirmedGuest(t, env, 2, 8)
 	later.Pending = true
-	_, err := env.svc.AddAppearances(ctx, id, []AppearanceSeed{confirmedGuest(t, env, 3, 9), later})
+	_, err := env.svc.AddAppearances(ctx, id, env.reviewTarget(t, id, confirmedGuest(t, env, 3, 9), later))
 	require.NoError(t, err)
 	q, err := env.svc.Tracking(ctx, id)
 	require.NoError(t, err)
 	require.Len(t, q.Items, 1)
 	original := q.Items[0].TrackingSelection
-	_, err = env.svc.AddAppearances(ctx, id, []AppearanceSeed{confirmedGuest(t, env, 4, 10)})
+	_, err = env.svc.AddAppearances(ctx, id, env.reviewTarget(t, id, confirmedGuest(t, env, 4, 10)))
 	require.NoError(t, err)
 	require.NoError(t, env.svc.trackBatch(ctx))
 	q, err = env.svc.Tracking(ctx, id)
@@ -313,6 +318,7 @@ func TestUnknownSeedRequestsAreNotResent(t *testing.T) {
 			view := env.people.episodes[2]
 			view.Draft = nil
 			env.people.episodes[2] = view
+			candidate = env.reviewTarget(t, id, candidate)[0]
 			req := IdentityRequest{ExpertID: id, Candidate: candidate}
 			out, err := env.svc.CheckSeed(t.Context(), req)
 			if cause == context.Canceled {
@@ -335,4 +341,41 @@ func TestUnknownSeedRequestsAreNotResent(t *testing.T) {
 			require.Equal(t, 1, remaining)
 		})
 	}
+}
+
+func TestPendingConflictCannotBecomeBulkConfirmation(t *testing.T) {
+	ctx := t.Context()
+	env, id := setupTracking(t, 4)
+	var seeds []AppearanceSeed
+	for _, ep := range []uint{2, 3} {
+		seed := confirmedGuest(t, env, ep, 10+ep)
+		view := env.people.episodes[ep]
+		view.People = append(view.People, personView(ep+20, "李四", pi.StatusConfirmed, 1, 0))
+		env.people.episodes[ep] = view
+		seed = env.reviewTarget(t, id, seed)[0]
+		result, err := env.svc.CheckSeed(ctx, IdentityRequest{ExpertID: id, Candidate: seed})
+		require.NoError(t, err)
+		require.Equal(t, trackConflict, result.Status)
+		seed.Pending = true
+		seeds = append(seeds, seed)
+	}
+	_, err := env.svc.AddAppearances(ctx, id, seeds)
+	require.NoError(t, err)
+	q, err := env.svc.Tracking(ctx, id)
+	require.NoError(t, err)
+	require.Len(t, q.Items, 2)
+	var selection []TrackingSelection
+	for _, item := range q.Items {
+		require.Equal(t, trackConflict, item.Status)
+		selection = append(selection, item.TrackingSelection)
+	}
+	_, err = env.svc.ReviewTracking(ctx, id, TrackingReview{"confirm", selection})
+	require.Error(t, err)
+	// 历史版本可能已写成普通待核对，直接调用确认也应重新核对身份。
+	require.NoError(t, env.db.Model(&models.ExpertTracking{}).Where("expert_id=?", id).Update("status", trackReview).Error)
+	_, err = env.svc.ReviewTracking(ctx, id, TrackingReview{"confirm", selection})
+	require.ErrorIs(t, err, ErrSourcesChanged)
+	detail, err := env.svc.Get(ctx, id)
+	require.NoError(t, err)
+	require.Len(t, detail.Appearances, 1)
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+
 	"strconv"
 	"time"
 
@@ -22,11 +23,32 @@ const trackWaiting = "waiting"
 // attempts. Each job covers one episode; the subscription router additionally
 // enforces per-request limits, including retries and multi-part extraction.
 func (s *Service) trackingAllowance(ctx Ctx) (int, error) {
+	balance, err := s.trackingBalance(ctx)
+	return max(0, balance), err
+}
+
+// 三类任务先在同一事务内记账，余额为负则回滚。事务提交后才允许发起调用。
+var errTrackingLimit = errors.New("专家核验额度已用完")
+
+func (s *Service) checkTrackingReservation(ctx Ctx, tx *gorm.DB) error {
+	scoped := *s
+	scoped.db = tx
+	balance, err := scoped.trackingBalance(ctx)
+	if err != nil {
+		return err
+	}
+	if balance < 0 {
+		return errTrackingLimit
+	}
+	return nil
+}
+
+func (s *Service) trackingBalance(ctx Ctx) (int, error) {
 	limit := 3
 	if raw, ok := os.LookupEnv("MAGIC_EXPERT_TRACKING_LIMIT"); ok {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n <= 0 {
-			return 0, nil
+			return -1, nil
 		}
 		limit = n
 	}
@@ -36,7 +58,7 @@ func (s *Service) trackingAllowance(ctx Ctx) (int, error) {
 		(SELECT coalesce(sum(requests),0) FROM expert_tracking WHERE updated_at>=?) +
 		(SELECT coalesce(sum(attempts),0) FROM expert_extractions WHERE updated_at>=?) +
 		(SELECT count(*) FROM expert_seed_checks WHERE started_at>=?)`, since, since, since).Scan(&used).Error
-	return max(0, limit-used), err
+	return limit - used, err
 }
 
 // RunTracking is a single low-priority worker. Polling the current publication
@@ -180,17 +202,22 @@ func (s *Service) checkTracking(ctx Ctx, p *trackedPeople, profile trackingProfi
 			return failed("逐字稿暂时无法读取。")
 		}
 		if profile.relevant(ep, view.Attributions) {
-			allowance, err := s.trackingAllowance(ctx)
+			reserved := *row
+			reserved.Requests++
+			start := trackingDecision{Version: view.SourceVersion}
+			err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				if err := s.writeTracking(tx, &reserved, trackRunning, start, false); err != nil {
+					return err
+				}
+				return s.checkTrackingReservation(ctx, tx)
+			})
+			if errors.Is(err, errTrackingLimit) {
+				return s.saveTracking(ctx, row, trackWaiting, start, false)
+			}
 			if err != nil {
 				return err
 			}
-			if allowance == 0 {
-				return s.saveTracking(ctx, row, trackWaiting, trackingDecision{Version: view.SourceVersion}, false)
-			}
-			row.Requests++
-			if err := s.saveTracking(ctx, row, trackRunning, trackingDecision{Version: view.SourceVersion}, false); err != nil {
-				return err
-			}
+			*row = reserved
 			matches, err = reader.TrackingSuggest(airouting.SubscriptionOnly(ctx), src)
 			if err != nil {
 				return failed("订阅识别未完成，检查额度及可用性后重试。")
@@ -313,7 +340,10 @@ func (s *Service) extractNext(ctx Ctx, id uint) error {
 		if err := s.db.WithContext(ctx).Model(&models.Expert{}).Where("id=? AND status='active'", id).Count(&active).Error; err != nil || active == 0 {
 			return err
 		}
-		if err := s.runExtraction(airouting.SubscriptionOnly(ctx), id, &link); err != nil {
+		if err := s.runExtraction(airouting.SubscriptionOnly(ctx), id, &link, true); err != nil {
+			if errors.Is(err, errTrackingLimit) {
+				return nil
+			}
 			return fmt.Errorf("expert %d episode %d: wiki extraction failed; see timeline", id, link.EpisodeID)
 		}
 		return nil
@@ -348,9 +378,11 @@ func ensureMovableTracking(db *gorm.DB, links []models.ExpertAppearance) error {
 // it. A moved or manually removed link must not get scanned back into scope.
 func trackingBlocks(links []models.ExpertAppearance, rows map[uint]models.ExpertTracking) map[uint]bool {
 	blocked, active := map[uint]bool{}, map[uint]bool{}
+	activeEpisode := map[uint]bool{}
 	for _, a := range links {
 		if a.Status == models.ExpertAppearanceActive {
 			active[a.ID] = true
+			activeEpisode[a.EpisodeID] = true
 			if a.AddedVia != "tracking" {
 				blocked[a.EpisodeID] = true
 			}
@@ -358,7 +390,11 @@ func trackingBlocks(links []models.ExpertAppearance, rows map[uint]models.Expert
 			blocked[a.EpisodeID] = true
 		}
 	}
+	// 显式重新暂留只开放人工待办，后台仍跳过这些单集。
 	for _, r := range rows {
+		if r.AppearanceID == 0 && decisionOf(r).Reopened && !activeEpisode[r.EpisodeID] {
+			delete(blocked, r.EpisodeID)
+		}
 		if r.AppearanceID != 0 && !active[r.AppearanceID] {
 			blocked[r.EpisodeID] = true
 		}

@@ -279,6 +279,13 @@ func pairTuples(seeds []AppearanceSeed) [][]uint {
 
 // PreviewSeeds 逐行预览所选出场：单集信息、人物状态、发言样本与已有档案。
 func (s *Service) PreviewSeeds(ctx Ctx, seeds []AppearanceSeed) ([]SeedPreview, error) {
+	if len(seeds) == 0 {
+		return []SeedPreview{}, nil
+	}
+	return s.previewSelections(ctx, seeds, seeds[0].PreviewTarget, true)
+}
+
+func (s *Service) previewSelections(ctx Ctx, seeds []AppearanceSeed, target uint, bind bool) ([]SeedPreview, error) {
 	clean := normalizeSeeds(seeds)
 	if len(clean) == 0 {
 		return []SeedPreview{}, nil
@@ -366,6 +373,24 @@ func (s *Service) PreviewSeeds(ctx Ctx, seeds []AppearanceSeed) ([]SeedPreview, 
 		}
 		previews = append(previews, preview)
 	}
+	if bind && target == 0 {
+		for _, row := range previews {
+			if row.Holder != nil {
+				target = row.Holder.ID
+				break
+			}
+		}
+	}
+	if target != 0 {
+		if err := checkExclusions(s.db.WithContext(ctx), target, previews); err != nil {
+			return nil, err
+		}
+	}
+	if bind {
+		if err := bindReview(s.db.WithContext(ctx), target, previews); err != nil {
+			return nil, err
+		}
+	}
 	return previews, nil
 }
 
@@ -387,12 +412,15 @@ func normalizeSeeds(seeds []AppearanceSeed) []AppearanceSeed {
 }
 
 // validateSeeds 所有出场均可建档时返回预览行；任一不可用即返回引导错误。
-func (s *Service) validateSeeds(ctx Ctx, seeds []AppearanceSeed) ([]SeedPreview, error) {
-	previews, err := s.PreviewSeeds(ctx, seeds)
+func (s *Service) validateSeeds(ctx Ctx, seeds []AppearanceSeed, target uint) ([]SeedPreview, error) {
+	previews, err := s.previewSelections(ctx, seeds, target, true)
 	if err != nil {
 		return nil, err
 	}
 	for i, preview := range previews {
+		if preview.Reason == "rejected" {
+			return nil, fmt.Errorf("%w: 已人工排除，请在原档案的追踪记录中恢复待核对", ErrExpertConflict)
+		}
 		if !preview.OK {
 			return nil, &SeedInvalidError{Previews: previews}
 		}
@@ -421,10 +449,8 @@ func sanitizeAliases(aliases []string) []string {
 }
 
 // 手动确认只适用于用户看到的这一次出场，不能跨人物或版本复用。
-func checkIdentities(seeds []AppearanceSeed, previews []SeedPreview, reference uint) error {
-	if reference == 0 {
-		reference = seeds[0].PersonID
-	}
+func checkIdentities(seeds []AppearanceSeed, previews []SeedPreview) error {
+	reference := seeds[0].PersonID
 	seen := map[uint]uint{}
 	for i, seed := range seeds {
 		if id := seen[seed.EpisodeID]; id != 0 && id != seed.PersonID {
@@ -450,10 +476,6 @@ func (s *Service) Create(ctx Ctx, request CreateRequest) (ExpertDetail, error) {
 	if len([]rune(strings.TrimSpace(request.DisplayName))) > 200 {
 		return ExpertDetail{}, fmt.Errorf("%w: 展示名过长", ErrInvalidExpertRequest)
 	}
-	previews, err := s.validateSeeds(ctx, seeds)
-	if err != nil {
-		return ExpertDetail{}, err
-	}
 	holders, err := s.holdersForPairs(ctx, seeds)
 	if err != nil {
 		return ExpertDetail{}, err
@@ -469,8 +491,15 @@ func (s *Service) Create(ctx Ctx, request CreateRequest) (ExpertDetail, error) {
 	// 幂等：所有选中的配对都已属于同一档案 → 返回该档案。
 	if len(heldBy) == 1 && heldCount == len(seeds) {
 		for _, holder := range heldBy {
+			if err := s.verifyPendingRetry(ctx, holder.ID, waiting); err != nil {
+				return ExpertDetail{}, err
+			}
 			return s.Get(ctx, holder.ID)
 		}
+	}
+	previews, err := s.validateSeeds(ctx, seeds, 0)
+	if err != nil {
+		return ExpertDetail{}, err
 	}
 	if len(heldBy) > 0 {
 		for _, preview := range previews {
@@ -481,7 +510,7 @@ func (s *Service) Create(ctx Ctx, request CreateRequest) (ExpertDetail, error) {
 		return ExpertDetail{}, fmt.Errorf("%w: 所选出场分属多个已有档案，请先合并", ErrExpertConflict)
 	}
 
-	if err := checkIdentities(seeds, previews, 0); err != nil {
+	if err := checkIdentities(seeds, previews); err != nil {
 		return ExpertDetail{}, err
 	}
 	displayName := strings.TrimSpace(request.DisplayName)
@@ -612,6 +641,23 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 	default:
 		return ExpertList{}, fmt.Errorf("%w: 未知状态筛选", ErrInvalidExpertRequest)
 	}
+	// 搜索、议题过滤与当前页展示共用同一次证据核对，仅保留议题名。
+	byExpert := make(map[uint][]string)
+	topicsFor := func(id uint) ([]string, error) {
+		if topics, found := byExpert[id]; found {
+			return topics, nil
+		}
+		timeline, err := s.Timeline(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		var topics []string
+		for _, item := range timeline.Topics {
+			topics = append(topics, item.Topic)
+		}
+		byExpert[id] = topics
+		return topics, nil
+	}
 	q := strings.TrimSpace(query.Query)
 	if q != "" {
 		pattern := "%" + q + "%"
@@ -639,15 +685,15 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 			}
 		}
 		for _, id := range candidates {
-			tl, err := s.Timeline(ctx, id)
+			topics, err := topicsFor(id)
 			if errors.Is(err, ErrExpertNotFound) {
 				continue
 			}
 			if err != nil {
 				return ExpertList{}, err
 			}
-			for _, topic := range tl.Topics {
-				if strings.Contains(strings.ToLower(topic.Topic), strings.ToLower(q)) {
+			for _, topic := range topics {
+				if strings.Contains(strings.ToLower(topic), strings.ToLower(q)) {
 					matches = append(matches, id)
 					break
 				}
@@ -665,12 +711,12 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 			return ExpertList{}, err
 		}
 		for _, id := range ids {
-			timeline, err := s.Timeline(ctx, id)
+			topics, err := topicsFor(id)
 			if err != nil {
 				return ExpertList{}, err
 			}
-			for _, topic := range timeline.Topics {
-				if topic.Topic == filterTopic {
+			for _, topic := range topics {
+				if topic == filterTopic {
 					selected = append(selected, id)
 					break
 				}
@@ -744,14 +790,11 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 			if err != nil {
 				return ExpertList{}, err
 			}
-			timeline, err := s.Timeline(ctx, expert.ID)
+			topics, err := topicsFor(expert.ID)
 			if err != nil {
 				return ExpertList{}, err
 			}
-			var topics []string
-			for _, t := range timeline.Topics {
-				topics = append(topics, t.Topic)
-			}
+
 			items = append(items, ExpertListItem{
 				Topics: topics, ReviewCount: detail.Stats.NeedsReviewCount + pendingByID[expert.ID], ValidCount: detail.Stats.ValidCount,
 				ID:                 expert.ID,
@@ -1091,23 +1134,30 @@ func (s *Service) AddAppearances(ctx Ctx, expertID uint, seeds []AppearanceSeed)
 			return ExpertDetail{}, fmt.Errorf("%w: 出场已被档案「%s」关联，请先合并或拆分", ErrExpertConflict, holder.DisplayName)
 		}
 	}
-	if len(pending) == 0 && len(waiting) == 0 {
-		return s.Get(ctx, expertID)
+	if len(pending) == 0 && len(clean) > 0 {
+		err := s.verifyPendingRetry(ctx, expertID, waiting)
+		if err == nil {
+			return s.Get(ctx, expertID)
+		}
+		// 用户明确追加到本档案时，允许重新核对后只保存尚未提交的待办。
+		if !errors.Is(err, ErrExpertConflict) {
+			return ExpertDetail{}, err
+		}
+		if _, e := s.validateSeeds(ctx, waiting, expertID); e != nil {
+			return ExpertDetail{}, err
+		}
 	}
 	var previews []SeedPreview
 	if len(pending) > 0 {
-		previews, err = s.validateSeeds(ctx, pending)
+		previews, err = s.validateSeeds(ctx, pending, expertID)
 		if err != nil {
 			return ExpertDetail{}, err
 		}
-		var anchor models.ExpertAppearance
-		if err := s.db.Where("expert_id=? AND status=?", expertID, models.ExpertAppearanceActive).Order("id").First(&anchor).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return ExpertDetail{}, err
-		}
-		if err := checkIdentities(pending, previews, anchor.PersonID); err != nil {
-			return ExpertDetail{}, err
-		}
+		// 追加时参照是整个目标档案，所有新出场应提供与档案绑定的核对版本。
 		for _, seed := range pending {
+			if seed.Reviewed == "" {
+				return ExpertDetail{}, fmt.Errorf("%w: 请重新核对追加出场与目标身份", ErrInvalidExpertRequest)
+			}
 			var count int64
 			if err := s.db.Model(&models.ExpertAppearance{}).Where("expert_id=? AND episode_id=? AND status=?", expertID, seed.EpisodeID, models.ExpertAppearanceActive).Count(&count).Error; err != nil {
 				return ExpertDetail{}, err
@@ -1127,6 +1177,19 @@ func (s *Service) AddAppearances(ctx Ctx, expertID uint, seeds []AppearanceSeed)
 		versions[row.EpisodeID] = row.source
 	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if len(previews) > 0 || len(held.rows) > 0 {
+			digest, err := reviewTarget(tx, expertID)
+			if err != nil {
+				return err
+			}
+			for _, group := range [][]SeedPreview{previews, held.rows} {
+				for _, row := range group {
+					if row.targetRevision != digest {
+						return ErrSourcesChanged
+					}
+				}
+			}
+		}
 		if err := recheckSelected(tx, previews, expertID); err != nil {
 			return err
 		}

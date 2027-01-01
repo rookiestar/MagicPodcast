@@ -168,3 +168,32 @@ describe("experts list page (#768)", () => {
     expect(sessionStorage.getItem("expert-list-origin")).toBeNull();
   });
 });
+
+it("列表加载失败保留焦点和前两页，按原偏移重试", async () => {
+  const page = (id:number) => ({items:[{id, display_name:"档案"+id, aliases:[], topics:[], episode_count:1,status:"active"}],total:3});
+  listMock.mockResolvedValueOnce(page(1)).mockResolvedValueOnce(page(2)).mockRejectedValueOnce(new Error("超时")).mockResolvedValueOnce(page(3));
+  render(<ExpertsPage/>);
+  const more = await screen.findByRole("button",{name:"加载更多专家"});
+  more.focus();
+  fireEvent.click(more);
+  await screen.findByText("档案2");
+  fireEvent.click(more);
+  const retry = await screen.findByRole("button",{name:"加载失败，重试本页"});
+  expect(retry).toHaveFocus();
+  expect(screen.getByText("档案1")).toBeVisible();
+  expect(screen.getByText("档案2")).toBeVisible();
+  fireEvent.click(retry);
+  await screen.findByText("档案3");
+  expect(listMock.mock.calls.map(([q])=>q.offset ?? 0)).toEqual([0,1,2,2]);
+});
+
+it("返回列表时恢复途中失败，重试只读下一页并把焦点还给原档案",async()=>{
+  const entry=(id:number)=>({id,display_name:"档案"+id,aliases:[],topics:[],episode_count:1,status:"active"});
+  sessionStorage.setItem("expert-list-origin", JSON.stringify({query:"",topic:"",id:2,index:1}));
+  listMock.mockResolvedValueOnce({items:[entry(1)],total:2})
+    .mockRejectedValueOnce(new Error("超时")).mockResolvedValueOnce({items:[entry(2)],total:2});
+  render(<ExpertsPage/>);
+  fireEvent.click(await screen.findByRole("button",{name:"加载失败，重试本页"}));
+  await waitFor(()=>expect(screen.getByRole("link",{name:/档案2/})).toHaveFocus());
+  expect(listMock.mock.calls.map(([q])=>q.offset??0)).toEqual([0,1,1]);
+});

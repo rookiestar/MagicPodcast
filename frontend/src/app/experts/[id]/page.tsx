@@ -240,8 +240,13 @@ type DialogState =
 
 export default function ExpertDetailPage() {
   const params = useParams<{ id: string }>();
-  const router = useRouter();
   const expertID = Number(params?.id);
+  return <ExpertProfile key={expertID} expertID={expertID}/>;
+}
+
+function ExpertProfile({expertID}: {expertID:number}) {
+  const router = useRouter();
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const [detail, setDetail] = useState<ExpertDetail | null>(null);
   const [conversation, setConversation] = useState<{topic:string} | null>(null);
   const [withdrawn, setWithdrawn] = useState<number | null>(null);
@@ -274,6 +279,13 @@ export default function ExpertDetailPage() {
 
   // 撤销
   const [undoPreview, setUndoPreview] = useState<ExpertUndoPreview | null>(null);
+
+  const hasDetail = !!detail;
+  useEffect(() => {
+    if (hasDetail && document.activeElement === document.body && !window.location.hash) {
+      headingRef.current?.focus({ preventScroll: true });
+    }
+  }, [hasDetail]);
 
   const requestVersion = useRef(0);
   const reload = useCallback(async () => {
@@ -521,11 +533,12 @@ export default function ExpertDetailPage() {
     return "/experts"
   },[expertID]);
 
-  if (error) {
+  if (error && !detail) {
     return (
       <PageLayout rootClassName="editorial-page-shell" className="expert-page">
         <div className="expert-state" role="alert">
           <p>{error}</p>
+          <button className="editorial-quiet-action" onClick={() => void reload()}>重试</button>
           <Link href={backHref} prefetch={false} className="editorial-btn editorial-btn--ghost">
             返回专家库
           </Link>
@@ -559,9 +572,15 @@ export default function ExpertDetailPage() {
           </Link>
         </nav>
 
+        {error && (
+          <div role="alert" className="expert-notice">
+            刷新失败，以下为上次阅读内容。观点、履历与出场需重新核对，已暂停引用和追问。{error}
+            <button className="editorial-quiet-action" onClick={() => void reload()}>重试</button>
+          </div>
+        )}
         <header className="expert-detail-head">
           <div className="expert-detail-title-row">
-            <h1 className="expert-detail-title type-page-title">{detail.display_name}</h1>
+            <h1 ref={headingRef} tabIndex={-1} className="expert-detail-title type-page-title">{detail.display_name}</h1>
             {detail.status === "paused" && <span className="expert-card-badge">已暂停追踪</span>}
           </div>
           {detail.affiliation && (
@@ -648,10 +667,11 @@ export default function ExpertDetailPage() {
         {notice && (
           <p className="expert-notice" role="status">
             {notice}
-            {withdrawn !== null && <button type="button" className="editorial-quiet-action" onClick={()=>void toggleStatement(withdrawn, false)}>恢复该观点</button>}
+            {!error && withdrawn !== null && <button type="button" className="editorial-quiet-action" onClick={()=>void toggleStatement(withdrawn, false)}>恢复该观点</button>}
           </p>
         )}
 
+        <div ref={(node) => { node?.toggleAttribute("inert", !!error); }} style={error ? { opacity: 0.7 } : undefined}>
         <ExpertChat key={expertID} id={expertID} name={detail.display_name} start={conversation} wikiTopics={timeline?.topics.map(t=>t.topic)}>
         <section aria-label="观点与时间线" className="expert-timeline" data-testid="expert-timeline">
           <div className="expert-section-head">
@@ -703,11 +723,12 @@ export default function ExpertDetailPage() {
                       const published = statement.published_at ?? "";
                       return start && end && start <= published && end >= published.slice(0, end.length);
                     }).map(event => <p className="expert-career-period" key={event.id}>发布时的履历 · {event.org} {event.title}</p>)}
+                    {error && <strong>待重新核对 · 暂停引用</strong>}
                     <p className="expert-statement-text">{statement.statement}</p>
                     {statement.conditions && (
                       <p className="expert-statement-conditions">适用条件：{statement.conditions}</p>
                     )}
-                    {statement.quote && (
+                    {statement.quote && !error && (
                       <blockquote className="expert-statement-quote">
                         「{statement.quote}」
                         <Link
@@ -750,7 +771,7 @@ export default function ExpertDetailPage() {
                       {careerDate(event.period_start, event.precision) || "发生时间未详"}
                       {careerDate(event.period_end, event.precision) && ` – ${careerDate(event.period_end,event.precision)}`}
                     </span>
-                    {event.source_note && (
+                    {event.source_note && !error && (
                       <span className="expert-career-note">{event.source_note}
                         {event.source_version && event.fragment_order != null && <Link prefetch={false} href={`/episodes/${event.episode_id}?tab=transcript&artifact=transcript&source=${encodeURIComponent(event.source_version)}&fragment=${event.fragment_order}`}> 核对原话 ↗</Link>}
                       </span>
@@ -817,6 +838,7 @@ export default function ExpertDetailPage() {
             ))}
           </ul>
         </section>
+        </div>
       </div>
 
       {dialog.kind === "edit" && (

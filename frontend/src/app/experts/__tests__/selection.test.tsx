@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import Selection from "../new/page";
@@ -228,7 +228,7 @@ it("节目汇总先展示全部发言人，选择参照后保留同名的单独�
   const boxes = await screen.findAllByRole("checkbox", { name: "选择本集" });
   boxes.forEach((box) => fireEvent.click(box));
   fireEvent.click(await screen.findByRole("button", { name: /查看所选 2 集的发言人/ }));
-  const choices = screen.getAllByRole("button", { name: "选择" });
+  const choices = await screen.findAllByRole("button", { name: "选择" });
   expect(choices).toHaveLength(3);
   fireEvent.click(choices[0]);
   expect(screen.queryByRole("heading", { name: /陆明/ })).toBeNull();
@@ -320,7 +320,7 @@ it("可以追加到后续页的同名档案；改搜索词时清空旧目标并�
   expect(next).toHaveValue("4");
   expect(lookup.mock.calls[1][0]).toMatchObject({ picker: 1, offset: 1 });
   fireEvent.change(dialog.getByRole("combobox", { name: "目标档案" }), { target: { value: "4" } });
-  const checkboxes = dialog.getAllByRole("checkbox", { name: /已核对/ });
+  const checkboxes = await dialog.findAllByRole("checkbox", { name: /已核对/ });
   expect(checkboxes).toHaveLength(2);
   checkboxes.forEach((box) => fireEvent.click(box));
   expect(dialog.getByRole("button", { name: "补充 2 集" })).toBeEnabled();
@@ -328,7 +328,84 @@ it("可以追加到后续页的同名档案；改搜索词时清空旧目标并�
     target: { value: "小林" },
   });
   expect(dialog.getByRole("combobox", { name: "目标档案" })).toHaveValue("");
-  expect(dialog.getByRole("button", { name: "补充 2 集" })).toBeDisabled();
+  expect(await dialog.findByRole("button", { name: "补充 2 集" })).toBeDisabled();
   expect(dialog.queryAllByRole("checkbox", { checked: true })).toHaveLength(0);
   expect(create).not.toHaveBeenCalled();
+});
+
+it("移除参照后保留暂留候选，仍须明确选择本人",async()=>{
+ const dialog=await openReview();
+ fireEvent.change(dialog.getByLabelText("展示名"),{target:{value:"旧资料"}});
+ fireEvent.click(dialog.getByText("留到档案待核对"));
+ fireEvent.click(dialog.getByLabelText("移除访谈2的李四"));
+ expect(screen.getByText("核对已选 1 集")).toBeDisabled();
+ expect(screen.getByRole("alert")).toHaveTextContent("重新指定本人");
+ previewSeeds.mockResolvedValue({previews:[{...other,person_name:"王五"}]});
+ fireEvent.click(screen.getByText("指定本人 · 访谈3"));
+ fireEvent.click(screen.getByText("核对已选 1 集"));
+ await waitFor(()=>expect(screen.getByLabelText("展示名")).toHaveValue("王五"));
+ expect(screen.queryByDisplayValue("旧资料")).toBeNull();
+ expect(create).not.toHaveBeenCalled();
+});
+
+it("翻页失败时保留上一页及选择，重试只请求目标页",async()=>{
+  discover.mockReset().mockResolvedValueOnce({items:[results[0]],total:13})
+    .mockRejectedValueOnce(new Error("请求超时")).mockResolvedValueOnce({items:[results[1]],total:13});
+  render(<Selection/>);
+  fireEvent.click(screen.getByRole("button",{name:"找节目"}));
+  fireEvent.click(await screen.findByRole("checkbox",{name:"选择本集"}));
+  const next=screen.getByRole("button",{name:"下一页"});
+  next.focus();
+  fireEvent.click(next);
+  fireEvent.click(next);
+  await screen.findByText(/仍显示第 1 页，第 2 页加载失败/);
+  expect(next).toHaveFocus();
+  expect(screen.getByRole("checkbox",{name:"选择本集"})).toBeChecked();
+  fireEvent.click(screen.getByRole("button",{name:"重试"}));
+  await screen.findByText("2 / 2");
+  expect(screen.getByRole("checkbox",{name:"选择本集"})).not.toBeChecked();
+  expect(screen.getByText(/查看所选 1 集/)).toBeVisible();
+  expect(discover.mock.calls.map(([q])=>q.offset)).toEqual([0,12,12]);
+});
+it("从单集返回刷新失败时阻止提交，重试后标明删除和换版",async()=>{
+  render(<Selection/>);
+  fireEvent.click(screen.getByRole("button",{name:"找节目"}));
+  const boxes=await screen.findAllByRole("checkbox",{name:"选择本集"});
+  boxes.forEach(box=>fireEvent.click(box));
+  fireEvent.click(screen.getByRole("button",{name:/查看所选/}));
+  const people=await screen.findAllByRole("button",{name:"选择"});
+  fireEvent.click(people[0]);
+  fireEvent.click(people[1]);
+  discover.mockRejectedValueOnce(new Error("超时"));
+  fireEvent(window,new Event("pageshow"));
+  await screen.findByText(/刷新失败，旧记录/);
+  expect(screen.getByRole("button",{name:"核对已选 2 集"})).toBeDisabled();
+  discover.mockResolvedValueOnce({items:[{...results[1],people:[{...speaker(3), revision:"new"}]}],total:1});
+  fireEvent.click(screen.getByRole("button",{name:"重试刷新"}));
+  await screen.findByText(/已不可用，请从已选/);
+  expect(screen.getByText(/发言人或来源已变化/)).toBeVisible();
+  expect(screen.getByRole("button",{name:"核对已选 2 集"})).toBeDisabled();
+  expect(previewSeeds).not.toHaveBeenCalled();
+});
+
+it("重开草稿时逐批刷新，保留成功批次并忽略晚到响应",async()=>{
+  const programs=Array.from({length:13},(_,i)=>({...results[0],id:i+1,title:"访谈"+(i+1),people:[speaker(i+1)]}));
+  sessionStorage.setItem("expert-selection:"+params.toString(),JSON.stringify({
+    selected:[speaker(1)], programs, grouped:true,
+    query:{mode:"episode",query:"",podcast_tags:[],episode_tags:[],offset:0},
+  }));
+  discover.mockResolvedValueOnce({items:programs.slice(0,12),total:12}).mockRejectedValueOnce(new Error("超时"));
+  render(<Selection/>);
+  await screen.findByText(/1 集刷新失败/);
+  expect(screen.getByRole("button",{name:"核对已选 1 集"})).toBeEnabled();
+  const late=Promise.withResolvers<unknown>();
+  discover.mockReturnValueOnce(late.promise);
+  fireEvent.click(screen.getByRole("button",{name:"重试刷新"}));
+  await screen.findByText(/正在刷新所选/);
+  discover.mockResolvedValueOnce({items:programs.slice(0,12),total:12}).mockResolvedValueOnce({items:programs.slice(12),total:1});
+  fireEvent(window,new Event("pageshow"));
+  await screen.findByText(/13 集可用/);
+  await act(async()=>{late.resolve({items:[],total:0});await late.promise});
+  expect(screen.getByText(/13 集可用/)).toBeVisible();
+  expect(screen.getByRole("button",{name:"核对已选 1 集"})).toBeEnabled();
 });

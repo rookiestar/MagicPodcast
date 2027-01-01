@@ -245,7 +245,7 @@ func TestRelationLabelsInTimeline(t *testing.T) {
 	env.setSpeech(3, 8, fact(2, 20_000, "现金流紧张时验证需求之前不要急着扩招。"))
 	list, err := env.svc.List(context.Background(), ListQuery{})
 	require.NoError(t, err)
-	detail, err := env.svc.AddAppearances(context.Background(), list.Items[0].ID, env.reviewed(t, AppearanceSeed{EpisodeID: 3, PersonID: 8}))
+	detail, err := env.svc.AddAppearances(context.Background(), list.Items[0].ID, env.reviewTarget(t, list.Items[0].ID, AppearanceSeed{EpisodeID: 3, PersonID: 8}))
 	require.NoError(t, err)
 	ext.outputs = append(ext.outputs, statementOutput("扩张节奏", "现金流紧张时更要坚持先验证需求再扩张。",
 		"现金流紧张时验证需求之前不要急着扩招。", []int{2}))

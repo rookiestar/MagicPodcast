@@ -24,10 +24,11 @@ var (
 
 // AppearanceSeed 用户选定的一个具体出场：单集 + 该集已确认人物。
 type AppearanceSeed struct {
-	Pending   bool   `json:"pending,omitempty"`
-	Reviewed  string `json:"reviewed,omitempty"`
-	EpisodeID uint   `json:"episode_id"`
-	PersonID  uint   `json:"person_id"`
+	PreviewTarget uint   `json:"-"`
+	Pending       bool   `json:"pending,omitempty"`
+	Reviewed      string `json:"reviewed,omitempty"`
+	EpisodeID     uint   `json:"episode_id"`
+	PersonID      uint   `json:"person_id"`
 }
 
 // CreateRequest 建档请求。至少一个出场；未选人物不建档。
@@ -68,11 +69,12 @@ type ListQuery struct {
 
 // SeedPreview 建档/加出场前的一次预览行。
 type SeedPreview struct {
-	snapshot  string
-	source    string
-	Revision  string `json:"revision"`
-	EpisodeID uint   `json:"episode_id"`
-	PersonID  uint   `json:"person_id"`
+	targetRevision string
+	snapshot       string
+	source         string
+	Revision       string `json:"revision"`
+	EpisodeID      uint   `json:"episode_id"`
+	PersonID       uint   `json:"person_id"`
 
 	EpisodeTitle      string   `json:"episode_title"`
 	PodcastTitle      string   `json:"podcast_title"`

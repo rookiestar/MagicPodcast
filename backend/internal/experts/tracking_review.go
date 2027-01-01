@@ -257,7 +257,21 @@ func (s *Service) ReviewTracking(ctx Ctx, id uint, req TrackingReview) (Tracking
 			if err != nil {
 				return empty, err
 			}
-			if len(view.Attributions) == 0 {
+			if d.SelectedForReview {
+				src, err := p.sources(ctx, &view)
+				if err != nil {
+					return empty, ErrSourcesChanged
+				}
+				seed := SeedPreview{EpisodeID: row.EpisodeID, PersonID: d.PersonID, PersonName: d.Name, snapshot: row.Snapshot}
+				key := seedSnapshot(view, seed, seedCheckSources(src, view, d.PersonID))
+				state, err := checkPendingIdentity(db, key, profile, view, seed, &d)
+				if err != nil {
+					return empty, err
+				}
+				if state == trackConflict {
+					return empty, ErrSourcesChanged
+				}
+			} else if len(view.Attributions) == 0 {
 				if _, err := p.sources(ctx, &view); err != nil {
 					return empty, err
 				}
@@ -277,7 +291,7 @@ func (s *Service) ReviewTracking(ctx Ctx, id uint, req TrackingReview) (Tracking
 				currentSnapshot := trackingDigest(episodes[0])
 				if currentSnapshot != row.Snapshot || row.Profile != trackingDigest(profile) {
 					row.Snapshot = currentSnapshot
-					d = trackingDecision{Version: episodes[0].version()}
+					d = trackingDecision{Version: episodes[0].version(), Reopened: d.Reopened, SelectedForReview: d.SelectedForReview, PersonID: d.PersonID}
 				}
 			}
 			status = trackRejected
@@ -295,7 +309,7 @@ func (s *Service) ReviewTracking(ctx Ctx, id uint, req TrackingReview) (Tracking
 				}
 				if trackingDigest(eps[0]) != row.Snapshot || row.Profile != trackingDigest(profile) {
 					row.Snapshot, row.Profile = trackingDigest(eps[0]), trackingDigest(profile)
-					status, d = conflictDecision(trackingDecision{Version: eps[0].version()}, "逐字稿或档案已变化，请在单集内重新核对。")
+					status, d = conflictDecision(trackingDecision{Version: eps[0].version(), Reopened: d.Reopened, SelectedForReview: d.SelectedForReview, PersonID: d.PersonID}, "逐字稿或档案已变化，请在单集内重新核对。")
 				}
 			}
 		case req.Action == "retry" && row.Status == trackFailed:
