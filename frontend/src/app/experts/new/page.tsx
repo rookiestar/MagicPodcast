@@ -581,12 +581,14 @@ function Selection() {
               选择一位发言人 · {checkingPrograms ? "核对中" : programs.filter(row => !unavailable(row.id)).length + " 集可用"}
             </h2>
           ) : error ? (
-            <p role="alert">
-              {turning && `仍显示第 ${offset / 12 + 1} 页，第 ${query.offset / 12 + 1} 页加载失败。`}{error}{" "}
-              <button ref={retryButton} className="editorial-quiet-action" onClick={() => { restorePageFocus.current = turning && document.activeElement === retryButton.current; setRetry(retry + 1); }}>
-                重试
-              </button>
-            </p>
+            turning ? null : (
+              <p role="alert">
+                {error}{" "}
+                <button className="editorial-quiet-action" onClick={() => setRetry(retry + 1)}>
+                  重试
+                </button>
+              </p>
+            )
           ) : loading ? (
             <p role="status">正在查找…</p>
           ) : (
@@ -755,6 +757,21 @@ function Selection() {
             })}
           {!grouped && total > 12 && (
             <nav ref={pagination} tabIndex={-1} className="expert-filters" aria-label="翻页">
+              {turning && error && (
+                <p role="alert" className="basis-full">
+                  仍显示第 {offset / 12 + 1} 页，第 {query.offset / 12 + 1} 页加载失败。{error}{" "}
+                  <button
+                    ref={retryButton}
+                    className="editorial-quiet-action"
+                    onClick={() => {
+                      restorePageFocus.current = document.activeElement === retryButton.current;
+                      setRetry(retry + 1);
+                    }}
+                  >
+                    重试
+                  </button>
+                </p>
+              )}
               <button
                 className="editorial-quiet-action"
                 aria-disabled={!offset || loading}
