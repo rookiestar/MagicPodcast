@@ -45,7 +45,8 @@ const SanitizerVersion = "v15"
 // v55 original selection keywords are removed with the entire feed_gaps row.
 // v57 frozen filters include private keywords. v58 contains complete
 // unredacted report backups and fingerprints. Remove both before export.
-const sanitizerSchemaFingerprint = "33ff295aa826dd6809849a80d0aa1fda69594a1d9edc79dc991622b35afee5ac"
+// v59 核验请求快照和调用状态只留在当前环境。
+const sanitizerSchemaFingerprint = "11e25111c0666c0e21684b6f8f138bb8ff3491a517d17bc3d5eac93a3ac0347f"
 
 // v38 adds the reviewed partial ordering index for recent updates. It
 // indexes existing episode timestamps. v39 adds the event lookup index and
@@ -141,6 +142,7 @@ func SanitizeSnapshot(db *sql.DB) error {
 		"DELETE FROM person_appearance_overrides",
 		// 专家库追踪档案与人物同属个人整理内容：展示名、别名、机构说明、变更摘要、
 		// 观点原文与履历都可能携带真实身份与私人关注点，整表清除（#766 #768/#769）。
+		"DELETE FROM expert_seed_checks",
 		"DELETE FROM expert_tracking",
 		"DELETE FROM expert_public_sources",
 		"DELETE FROM expert_public_checks",
@@ -272,6 +274,7 @@ func VerifySanitizedSnapshot(db *sql.DB) error {
 		{"SELECT COUNT(*) FROM experts", "expert profiles"},
 		{"SELECT COUNT(*) FROM expert_aliases", "expert aliases"},
 		{"SELECT COUNT(*) FROM expert_appearances", "expert appearances"},
+		{"SELECT COUNT(*) FROM expert_seed_checks", "expert_seed_checks"},
 		{"SELECT COUNT(*) FROM expert_tracking", "expert_tracking"},
 		{"SELECT COUNT(*) FROM expert_public_sources", "expert_public_sources"},
 		{"SELECT COUNT(*) FROM expert_public_checks", "expert_public_checks"},

@@ -121,6 +121,8 @@ func (h *ExpertHandler) List(c *gin.Context) {
 		return
 	}
 	query := experts.ListQuery{
+		Picker: c.Query("picker") == "1",
+		Topic:  c.Query("topic"),
 		Query:  c.Query("q"),
 		Status: c.Query("status"),
 	}
@@ -621,4 +623,36 @@ func (h *ExpertHandler) RestoreStatement(c *gin.Context) {
 		return
 	}
 	middleware.SuccessResponse(c, timeline)
+}
+
+func (h *ExpertHandler) Discover(c *gin.Context) {
+	if !h.available(c) {
+		return
+	}
+	var query experts.DiscoveryQuery
+	if !decodeExpertBody(c, &query) {
+		return
+	}
+	result, err := h.module.Discover(c.Request.Context(), query)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	middleware.SuccessResponse(c, result)
+}
+
+func (h *ExpertHandler) CheckSeed(c *gin.Context) {
+	if !h.available(c) {
+		return
+	}
+	var req experts.IdentityRequest
+	if !decodeExpertBody(c, &req) {
+		return
+	}
+	result, err := h.module.CheckSeed(c.Request.Context(), req)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	middleware.SuccessResponse(c, result)
 }

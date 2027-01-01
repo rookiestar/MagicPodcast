@@ -8,6 +8,7 @@ const pushMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/api/expert", () => ({
   expertApi: {
+    discover: vi.fn().mockResolvedValue({ items: [], total: 0 }),
     list: listMock,
     previewSeeds: previewSeedsMock,
     create: createMock,
@@ -132,14 +133,38 @@ describe("experts list page (#768)", () => {
     expect(input.value).toBe("李四");
   });
 
-  it("opens the create dialog from the empty state CTA", async () => {
+  it("opens the selection page from the only empty state CTA", async () => {
     listMock.mockResolvedValue({ items: [], total: 0 });
     render(<ExpertsPage />);
 
     await screen.findByText("还没有专家档案");
-    const buttons = screen.getAllByRole("button", { name: "从单集建档" });
-    fireEvent.click(buttons[buttons.length - 1]);
-    expect(await screen.findByRole("dialog", { name: /建立专家档案/ })).toBeInTheDocument();
-    expect(screen.getByText(/不会重复建档/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "建立专家档案" }));
+    expect(pushMock).toHaveBeenCalledWith("/experts/new");
+  });
+  it("返回列表时逐页取回原结果并恢复键盘焦点", async () => {
+    sessionStorage.setItem(
+      "expert-list-origin",
+      JSON.stringify({ query: "李四", topic: "", id: 240, index: 214 }),
+    );
+    window.history.replaceState({}, "", "/experts?q=李四");
+    function entry(id: number) {
+      return {
+        id,
+        display_name: "李四" + id,
+        aliases: [],
+        episode_count: 1,
+        topics: [],
+        status: "active",
+        updated_at: "2026-09-02",
+      };
+    }
+    listMock
+      .mockResolvedValueOnce({ items: [entry(1)], total: 2 })
+      .mockResolvedValueOnce({ items: [entry(240)], total: 2 });
+    render(<ExpertsPage />);
+    const result = await screen.findByRole("link", { name: /李四240/ });
+    await waitFor(() => expect(result).toHaveFocus());
+    expect(listMock.mock.calls[1][0]).toMatchObject({ q: "李四", offset: 1 });
+    expect(sessionStorage.getItem("expert-list-origin")).toBeNull();
   });
 });

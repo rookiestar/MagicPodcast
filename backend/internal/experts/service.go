@@ -26,6 +26,8 @@ type Ctx = context.Context
 
 // Module 是专家库对 handler 与后续工单暴露的合同。
 type Module interface {
+	CheckSeed(ctx Ctx, req IdentityRequest) (IdentityResult, error)
+	Discover(ctx Ctx, query DiscoveryQuery) (DiscoveryResults, error)
 	PreviewSeeds(ctx Ctx, seeds []AppearanceSeed) ([]SeedPreview, error)
 	Create(ctx Ctx, request CreateRequest) (ExpertDetail, error)
 	List(ctx Ctx, query ListQuery) (ExpertList, error)
@@ -190,7 +192,12 @@ func (s *Service) speechSamples(ctx Ctx, episodeID, personID uint) ([]SpeechSamp
 		if len(samples) >= maxSampleCount {
 			break
 		}
+		warning := ""
+		if hasTrackingConflict(fact.Text) {
+			warning = "含有代班、引用或转述线索，不能据此归纳本人立场。"
+		}
 		samples = append(samples, SpeechSample{
+			Speaker: fact.SpeakerLabel, Caution: warning,
 			FragmentOrder: fact.FragmentOrder,
 			StartMS:       fact.StartMS,
 			Text:          fact.Text,
@@ -288,6 +295,7 @@ func (s *Service) PreviewSeeds(ctx Ctx, seeds []AppearanceSeed) ([]SeedPreview, 
 	if err != nil {
 		return nil, err
 	}
+	hasArtifacts := s.db.Migrator().HasTable("episode_artifact_sets")
 	peopleCache := map[uint]peopleView{}
 	previews := make([]SeedPreview, 0, len(clean))
 	for _, seed := range clean {
@@ -320,8 +328,10 @@ func (s *Service) PreviewSeeds(ctx Ctx, seeds []AppearanceSeed) ([]SeedPreview, 
 			continue
 		}
 		preview.PersonName = person.DisplayName
+		preview.Aliases = person.Aliases
 		preview.Role = person.Role
 		preview.IdentityNote = person.IdentityNote
+		preview.IdentityConfirmed = person.EvidenceKind == "user_confirmation"
 		preview.ConfirmedSpeech = person.ConfirmedSpeech
 		preview.PendingSpeech = person.PendingSpeech
 		if pview.excluded[seed.PersonID] {
@@ -335,9 +345,22 @@ func (s *Service) PreviewSeeds(ctx Ctx, seeds []AppearanceSeed) ([]SeedPreview, 
 			continue
 		}
 		preview.OK = true
+
 		if samples, err := s.speechSamples(ctx, seed.EpisodeID, seed.PersonID); err == nil {
 			preview.Samples = samples
 		}
+		preview.source = pview.version
+		if strings.HasPrefix(pview.version, "artifact-") && hasArtifacts {
+			ep, err := trackingEpisodes(s.db.WithContext(ctx), seed.EpisodeID)
+			if err != nil {
+				return nil, err
+			}
+			if len(ep) != 1 || ep[0].version() != pview.version {
+				return nil, ErrSourcesChanged
+			}
+			preview.snapshot = trackingDigest(ep[0])
+		}
+		preview.Revision = trackingDigest([]any{seed.EpisodeID, seed.PersonID, pview.version, person, preview.Samples, preview.snapshot})
 		if holder := holders[pairKey(seed.EpisodeID, seed.PersonID)]; holder != nil {
 			preview.Holder = holder
 		}
@@ -369,9 +392,12 @@ func (s *Service) validateSeeds(ctx Ctx, seeds []AppearanceSeed) ([]SeedPreview,
 	if err != nil {
 		return nil, err
 	}
-	for _, preview := range previews {
+	for i, preview := range previews {
 		if !preview.OK {
 			return nil, &SeedInvalidError{Previews: previews}
+		}
+		if seeds[i].Reviewed != "" && seeds[i].Reviewed != preview.Revision {
+			return nil, ErrSourcesChanged
 		}
 	}
 	return previews, nil
@@ -394,9 +420,30 @@ func sanitizeAliases(aliases []string) []string {
 	return clean
 }
 
+// 手动确认只适用于用户看到的这一次出场，不能跨人物或版本复用。
+func checkIdentities(seeds []AppearanceSeed, previews []SeedPreview, reference uint) error {
+	if reference == 0 {
+		reference = seeds[0].PersonID
+	}
+	seen := map[uint]uint{}
+	for i, seed := range seeds {
+		if id := seen[seed.EpisodeID]; id != 0 && id != seed.PersonID {
+			return fmt.Errorf("%w: 同一集有多位发言人，请回到单集核对", ErrExpertConflict)
+		}
+		seen[seed.EpisodeID] = seed.PersonID
+		if seed.PersonID != reference && (seed.Reviewed == "" || seed.Reviewed != previews[i].Revision) {
+			return fmt.Errorf("%w: 请逐集确认「%s」与目标人物是同一人", ErrInvalidExpertRequest, previews[i].PersonName)
+		}
+	}
+	return nil
+}
+
 // Create 建档。重复提交同一组出场且均属同一档案时幂等返回该档案，不重复建档。
 func (s *Service) Create(ctx Ctx, request CreateRequest) (ExpertDetail, error) {
-	seeds := normalizeSeeds(request.Appearances)
+	seeds, waiting, err := splitForReview(request.Appearances, true)
+	if err != nil {
+		return ExpertDetail{}, err
+	}
 	if len(seeds) == 0 {
 		return ExpertDetail{}, fmt.Errorf("%w: 未选定任何出场，不会自动建档", ErrInvalidExpertRequest)
 	}
@@ -434,6 +481,9 @@ func (s *Service) Create(ctx Ctx, request CreateRequest) (ExpertDetail, error) {
 		return ExpertDetail{}, fmt.Errorf("%w: 所选出场分属多个已有档案，请先合并", ErrExpertConflict)
 	}
 
+	if err := checkIdentities(seeds, previews, 0); err != nil {
+		return ExpertDetail{}, err
+	}
 	displayName := strings.TrimSpace(request.DisplayName)
 	if displayName == "" {
 		displayName = previews[0].PersonName
@@ -444,12 +494,19 @@ func (s *Service) Create(ctx Ctx, request CreateRequest) (ExpertDetail, error) {
 
 	// 版本读取走人物模块（内部自带事务），必须在开外层事务之前完成：
 	// SQLite 连接池会被钳制为 1，事务内再取连接会自我死锁。
+	held, err := s.prepareReview(ctx, waiting, 0, seeds)
+	if err != nil {
+		return ExpertDetail{}, err
+	}
 	sourceVersions := make(map[uint]string, len(previews))
 	for _, preview := range previews {
-		sourceVersions[preview.EpisodeID] = s.currentSourceVersion(ctx, preview.EpisodeID)
+		sourceVersions[preview.EpisodeID] = preview.source
 	}
 	var created models.Expert
 	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if err := recheckSelected(tx, previews, 0); err != nil {
+			return err
+		}
 		created = models.Expert{
 			DisplayName:        displayName,
 			Affiliation:        strings.TrimSpace(request.Affiliation),
@@ -478,6 +535,9 @@ func (s *Service) Create(ctx Ctx, request CreateRequest) (ExpertDetail, error) {
 			}).Error; err != nil {
 				return fmt.Errorf("experts: create appearance: %w", err)
 			}
+		}
+		if err := s.queueReview(ctx, tx, created.ID, held); err != nil {
+			return err
 		}
 		payload, _ := json.Marshal(map[string]any{
 			"expert_id": created.ID,
@@ -533,7 +593,6 @@ func replaceAliases(tx *gorm.DB, expertID uint, aliases []string) error {
 
 // List 按姓名、别名、机构与消歧说明查找专家。
 func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
-	_ = ctx
 	limit := query.Limit
 	if limit <= 0 {
 		limit = 50
@@ -599,11 +658,42 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 			pattern, pattern, pattern, pattern, matches,
 		)
 	}
+	filterTopic := strings.TrimSpace(query.Topic)
+	if filterTopic != "" {
+		var ids, selected []uint
+		if err := base.Session(&gorm.Session{}).Pluck("id", &ids).Error; err != nil {
+			return ExpertList{}, err
+		}
+		for _, id := range ids {
+			timeline, err := s.Timeline(ctx, id)
+			if err != nil {
+				return ExpertList{}, err
+			}
+			for _, topic := range timeline.Topics {
+				if topic.Topic == filterTopic {
+					selected = append(selected, id)
+					break
+				}
+			}
+		}
+		base = base.Where("id IN ?", selected)
+	}
 	var total int64
 	if err := base.Count(&total).Error; err != nil {
 		return ExpertList{}, fmt.Errorf("experts: count list: %w", err)
 	}
 	var experts []models.Expert
+	if query.Picker {
+		var refs []models.Expert
+		if err := base.Select("id, display_name, affiliation, status").Order("updated_at DESC, id DESC").Limit(limit).Offset(offset).Find(&refs).Error; err != nil {
+			return ExpertList{}, err
+		}
+		items := make([]ExpertListItem, 0, len(refs))
+		for _, e := range refs {
+			items = append(items, ExpertListItem{ID: e.ID, DisplayName: e.DisplayName, Affiliation: e.Affiliation, Status: e.Status, Aliases: []string{}})
+		}
+		return ExpertList{Items: items, Total: total}, nil
+	}
 	if err := base.Order("updated_at DESC, id DESC").Limit(limit).Offset(offset).Find(&experts).Error; err != nil {
 		return ExpertList{}, fmt.Errorf("experts: list: %w", err)
 	}
@@ -620,21 +710,6 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 		aliasMap := map[uint][]string{}
 		for _, row := range aliasRows {
 			aliasMap[row.ExpertID] = append(aliasMap[row.ExpertID], row.Alias)
-		}
-		type countRow struct {
-			ExpertID uint
-			Total    int64
-		}
-		var counts []countRow
-		if err := s.db.Model(&models.ExpertAppearance{}).
-			Select("expert_id, COUNT(*) AS total").
-			Where("expert_id IN ? AND status = ?", ids, models.ExpertAppearanceActive).
-			Group("expert_id").Scan(&counts).Error; err != nil {
-			return ExpertList{}, fmt.Errorf("experts: count appearances: %w", err)
-		}
-		countMap := map[uint]int64{}
-		for _, row := range counts {
-			countMap[row.ExpertID] = row.Total
 		}
 		type progress struct {
 			ExpertID  uint
@@ -653,19 +728,39 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 		for _, item := range totals {
 			byID[item.ExpertID] = item
 		}
+		pendingByID, err := s.pendingTrackingCounts(ctx, ids)
+		if err != nil {
+			return ExpertList{}, err
+		}
 		for _, expert := range experts {
+			if err := ctx.Err(); err != nil {
+				return ExpertList{}, err
+			}
 			itemAliases := aliasMap[expert.ID]
 			if itemAliases == nil {
 				itemAliases = []string{}
 			}
+			detail, err := s.loadExpertDetail(ctx, expert.ID)
+			if err != nil {
+				return ExpertList{}, err
+			}
+			timeline, err := s.Timeline(ctx, expert.ID)
+			if err != nil {
+				return ExpertList{}, err
+			}
+			var topics []string
+			for _, t := range timeline.Topics {
+				topics = append(topics, t.Topic)
+			}
 			items = append(items, ExpertListItem{
+				Topics: topics, ReviewCount: detail.Stats.NeedsReviewCount + pendingByID[expert.ID], ValidCount: detail.Stats.ValidCount,
 				ID:                 expert.ID,
 				DisplayName:        expert.DisplayName,
 				Affiliation:        expert.Affiliation,
 				DisambiguationNote: expert.DisambiguationNote,
 				Aliases:            itemAliases,
 				Status:             expert.Status,
-				EpisodeCount:       countMap[expert.ID],
+				EpisodeCount:       detail.Stats.EpisodeCount,
 				CompletedCount:     byID[expert.ID].Completed, LastExtraction: byID[expert.ID].Last,
 				CreatedAt: expert.CreatedAt,
 				UpdatedAt: expert.UpdatedAt,
@@ -677,6 +772,20 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 
 // Get 档案详情：出场逐行按当前事实判定有效性，样本仅取当前可靠发言。
 func (s *Service) Get(ctx Ctx, expertID uint) (ExpertDetail, error) {
+	detail, err := s.loadExpertDetail(ctx, expertID)
+	if err != nil {
+		return ExpertDetail{}, err
+	}
+	// 尚未正式关联的待办单独计数，不能计入出场、可用发言或观点。
+	counts, err := s.pendingTrackingCounts(ctx, []uint{expertID})
+	if err != nil {
+		return ExpertDetail{}, err
+	}
+	detail.Stats.PendingCount = counts[expertID]
+	return detail, nil
+}
+
+func (s *Service) loadExpertDetail(ctx Ctx, expertID uint) (ExpertDetail, error) {
 	var expert models.Expert
 	if err := s.db.First(&expert, expertID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -960,8 +1069,11 @@ func (s *Service) AddAppearances(ctx Ctx, expertID uint, seeds []AppearanceSeed)
 		}
 		return ExpertDetail{}, fmt.Errorf("experts: load expert: %w", err)
 	}
-	clean := normalizeSeeds(seeds)
-	if len(clean) == 0 {
+	clean, waiting, err := splitForReview(seeds, false)
+	if err != nil {
+		return ExpertDetail{}, err
+	}
+	if len(clean) == 0 && len(waiting) == 0 {
 		return ExpertDetail{}, fmt.Errorf("%w: 未选定任何出场", ErrInvalidExpertRequest)
 	}
 	holders, err := s.holdersForPairs(ctx, clean)
@@ -979,18 +1091,45 @@ func (s *Service) AddAppearances(ctx Ctx, expertID uint, seeds []AppearanceSeed)
 			return ExpertDetail{}, fmt.Errorf("%w: 出场已被档案「%s」关联，请先合并或拆分", ErrExpertConflict, holder.DisplayName)
 		}
 	}
-	if len(pending) == 0 {
+	if len(pending) == 0 && len(waiting) == 0 {
 		return s.Get(ctx, expertID)
 	}
-	if _, err := s.validateSeeds(ctx, pending); err != nil {
-		return ExpertDetail{}, err
+	var previews []SeedPreview
+	if len(pending) > 0 {
+		previews, err = s.validateSeeds(ctx, pending)
+		if err != nil {
+			return ExpertDetail{}, err
+		}
+		var anchor models.ExpertAppearance
+		if err := s.db.Where("expert_id=? AND status=?", expertID, models.ExpertAppearanceActive).Order("id").First(&anchor).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return ExpertDetail{}, err
+		}
+		if err := checkIdentities(pending, previews, anchor.PersonID); err != nil {
+			return ExpertDetail{}, err
+		}
+		for _, seed := range pending {
+			var count int64
+			if err := s.db.Model(&models.ExpertAppearance{}).Where("expert_id=? AND episode_id=? AND status=?", expertID, seed.EpisodeID, models.ExpertAppearanceActive).Count(&count).Error; err != nil {
+				return ExpertDetail{}, err
+			}
+			if count > 0 {
+				return ExpertDetail{}, fmt.Errorf("%w: 本集已关联其他发言人，请先核对", ErrExpertConflict)
+			}
+		}
 	}
 	// 版本读取必须在事务外（人物模块自带事务；pool=1 时事务内取连接会死锁）。
-	versions := make(map[uint]string, len(pending))
-	for _, seed := range pending {
-		versions[seed.EpisodeID] = s.currentSourceVersion(ctx, seed.EpisodeID)
+	held, err := s.prepareReview(ctx, waiting, expertID, pending)
+	if err != nil {
+		return ExpertDetail{}, err
+	}
+	versions := map[uint]string{}
+	for _, row := range previews {
+		versions[row.EpisodeID] = row.source
 	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if err := recheckSelected(tx, previews, expertID); err != nil {
+			return err
+		}
 		for _, seed := range pending {
 			if err := tx.Create(&models.ExpertAppearance{
 				ExpertID:      expertID,
@@ -1003,6 +1142,12 @@ func (s *Service) AddAppearances(ctx Ctx, expertID uint, seeds []AppearanceSeed)
 			}).Error; err != nil {
 				return fmt.Errorf("experts: add appearance: %w", err)
 			}
+		}
+		if err := s.queueReview(ctx, tx, expertID, held); err != nil {
+			return err
+		}
+		if len(pending) == 0 {
+			return nil
 		}
 		payload, _ := json.Marshal(map[string]any{"seeds": pending})
 		return recordOperation(tx, expertID, models.ExpertOperationAddAppearances,

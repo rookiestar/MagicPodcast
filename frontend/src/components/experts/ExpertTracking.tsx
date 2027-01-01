@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import useSWR from "swr";
 import { api, handleResponse, inlineApiErrorConfig } from "@/lib/api/client";
 import type { ApiResponse } from "@/types";
@@ -67,6 +67,19 @@ export function ExpertTracking({ expertId, onChange }: { expertId: number; onCha
   const [issue, setIssue] = useState("");
   const [playing, setPlaying] = useState("");
   const [history, setHistory] = useState(false);
+
+  // 档案改判也会使未收录的候选失去参照。暂停追踪时同样要即时撤下原话和批量勾选。
+  useEffect(() => {
+    const recheck = (event: Event) => {
+      if ((event as CustomEvent<number>).detail !== expertId) return;
+      setSelected([]);
+      setPlaying("");
+      void mutate();
+    };
+    window.addEventListener("expert-public-changed", recheck);
+    return () => window.removeEventListener("expert-public-changed", recheck);
+  }, [expertId, mutate]);
+
 
   if (!data) {
     return error ? (

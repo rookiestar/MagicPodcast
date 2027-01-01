@@ -3,6 +3,8 @@ import type { ApiResponse } from "@/types";
 
 /** 一段可回跳的可靠发言样本。 */
 export interface ExpertSpeechSample {
+  speaker?: string;
+  caution?: string;
   fragment_order: number;
   start_ms: number;
   text: string;
@@ -11,14 +13,17 @@ export interface ExpertSpeechSample {
 
 /** 建档/加出场前的一行预览。 */
 export interface ExpertSeedPreview {
+  revision?: string;
   episode_id: number;
   person_id: number;
   episode_title: string;
   podcast_title: string;
   published_at: string;
   person_name: string;
+  aliases?: string[];
   role: string;
   identity_note: string;
+  identity_confirmed?: boolean;
   ok: boolean;
   reason?: string;
   confirmed_speech: number;
@@ -79,6 +84,7 @@ export interface ExpertDetail {
     episode_count: number;
     valid_count: number;
     needs_review_count: number;
+    pending_count?: number;
   };
   created_at: string;
   updated_at: string;
@@ -86,6 +92,9 @@ export interface ExpertDetail {
 
 /** 列表行。 */
 export interface ExpertListItem {
+  topics?: string[];
+  review_count?: number;
+  valid_count?: number;
   completed_count?: number;
   last_extraction?: string;
   id: number;
@@ -142,6 +151,8 @@ export interface ExpertSplitPreview {
 }
 
 export interface AppearanceSeed {
+  pending?: boolean;
+  reviewed?: string;
   episode_id: number;
   person_id: number;
 }
@@ -173,9 +184,61 @@ export interface ExpertSplitPayload {
   };
 }
 
+export interface DiscoveryQuery {
+  aliases?: string[];
+  query: string;
+  mode: "person" | "episode" | "content";
+  podcast_tags: number[];
+  episode_tags: number[];
+  from: string;
+  until: string;
+  transcript: string;
+  confirmed: string;
+  offset: number;
+  episodes?: number[];
+}
+
+export interface DiscoveryEpisode {
+  id: number;
+  podcast: string;
+  title: string;
+  date: string;
+  transcript: boolean;
+  people: ExpertSeedPreview[] | null;
+  notes?: string;
+  speaker?: number;
+  hit?: string;
+  position?: number;
+  source?: string;
+  fragment?: number;
+}
+
+export interface IdentityResult {
+  status: string;
+  reason: string;
+  warning: string;
+  revision: string;
+  samples: ExpertSpeechSample[];
+  requests: number;
+}
+
 export const expertApi = {
+  checkSeed: async (reference: AppearanceSeed, candidate: AppearanceSeed, expertID?: number, signal?: AbortSignal) => {
+    const response = await api.post<ApiResponse<IdentityResult>>(
+      "/api/v1/experts/check-seed",
+      { reference, candidate, expert_id: expertID },
+      { ...inlineApiErrorConfig, signal, timeout: 240000 },
+    );
+    return handleResponse(response);
+  },
+  discover: async (query: DiscoveryQuery, config?: ApiRequestConfig) => {
+    const response = await api.post<ApiResponse<{ items: DiscoveryEpisode[]; total: number }>>(
+      "/api/v1/experts/discover", query, config,
+    );
+    return handleResponse(response);
+  },
   list: async (
-    params: { q?: string; status?: string; limit?: number; offset?: number } = {},
+    params: { picker?: 1; q?: string; topic?: string; status?: string; limit?: number; offset?: number } = {},
     config?: ApiRequestConfig,
   ): Promise<ExpertListResult> => {
     const response = await api.get<ApiResponse<ExpertListResult>>("/api/v1/experts", {

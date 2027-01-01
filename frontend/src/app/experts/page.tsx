@@ -6,13 +6,91 @@
 import Link from "next/link";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import PageLayout from "@/components/layout/PageLayout";
-import ExpertCreateDialog from "@/components/experts/ExpertCreateDialog";
-import { expertApi, type ExpertListItem } from "@/lib/api/expert";
+import { useRouter } from "next/navigation";
+import { expertApi, type DiscoveryEpisode, type ExpertListItem } from "@/lib/api/expert";
 import { getApiErrorMessage } from "@/lib/api/errorHandler";
 import { singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
 import { ExpertsGridSkeleton } from "./ExpertsGridSkeleton";
 
-
+function RecentEpisodes() {
+  const [episodes, setEpisodes] = useState<DiscoveryEpisode[]>([]);
+  const [message, setMessage] = useState("");
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      const config = { signal: controller.signal, errorPresentation: "inline" as const };
+      const scope = {
+        mode: "episode" as const,
+        query: "",
+        podcast_tags: [],
+        episode_tags: [],
+        from: "",
+        until: "",
+        transcript: "yes",
+        confirmed: "yes",
+        offset: 0,
+      };
+      try {
+        let data = await expertApi.discover(scope, config);
+        if (!data.items.some((item) => item.people?.length)) {
+          data = await expertApi.discover({ ...scope, confirmed: "" }, config);
+        }
+        if (!controller.signal.aborted) {
+          setEpisodes(data.items.slice(0, 4));
+          setMessage(data.items.length ? "" : "还没有逐字稿，先去播客挑选一集。");
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) setMessage(getApiErrorMessage(error));
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [retry]);
+  return (
+    <section className="expert-recent">
+      {message && (
+        <p>
+          {message}{" "}
+          {message.startsWith("还没有") ? (
+            <Link href="/podcasts">我的播客</Link>
+          ) : (
+            <button className="editorial-quiet-action" onClick={() => setRetry(retry + 1)}>
+              重试
+            </button>
+          )}
+        </p>
+      )}
+      {episodes.map((item) => (
+        <article key={item.id} className="expert-result">
+          <p className="type-secondary">
+            {item.podcast} · {item.title}
+          </p>
+          <div className="expert-topics">
+            {item.people?.length ? (
+              item.people.map((row) => (
+                <Link
+                  key={row.person_id}
+                  className="editorial-quiet-action"
+                  href={
+                    row.holder
+                      ? "/experts/" + row.holder.id
+                      : `/experts/new?episode=${item.id}&person=${row.person_id}`
+                  }
+                >
+                  {row.person_name}
+                  {row.identity_note && " · " + row.identity_note}
+                </Link>
+              ))
+            ) : (
+              <Link href={`/episodes/${item.id}?tab=transcript`}>核对人物与发言</Link>
+            )}
+          </div>
+        </article>
+      ))}
+    </section>
+  );
+}
 
 function ExpertsContent() {
   const href = useLocationHref();
@@ -21,13 +99,18 @@ function ExpertsContent() {
     [href],
   );
   const query = singleParam(searchParams, "q") ?? "";
+  const topic = singleParam(searchParams, "topic") ?? "";
   const [inputValue, setInputValue] = useState(query);
+  const composing = useRef(false);
+  const [allTopics, setAllTopics] = useState<string[]>([]);
   const [items, setItems] = useState<ExpertListItem[]>([]);
   const [total, setTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [createOpen, setCreateOpen] = useState(false);
+  const router = useRouter();
   const [reloadKey, setReloadKey] = useState(0);
+  const pageVersion = useRef(0);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 外部地址变化（如浏览器返回）时同步输入框。
@@ -36,31 +119,80 @@ function ExpertsContent() {
   }, [query]);
 
   useEffect(() => {
+    pageVersion.current++;
+    setLoadingMore(false);
     let cancelled = false;
     setLoading(true);
-    expertApi
-      .list({ q: query || undefined, limit: 200 })
-      .then((data) => {
+    let frame: number;
+    async function load() {
+      let cursor = 0;
+      let focusID = 0;
+      try {
+        const saved = JSON.parse(sessionStorage.getItem("expert-list-origin") ?? "null");
+        if (saved && saved.query === query && saved.topic === topic) {
+          cursor = Number(saved.index) || 0;
+          focusID = Number(saved.id) || 0;
+        }
+      } catch {
+        // 禁用会话存储时，网址仍然保留检索条件。
+      }
+      const records = new Map<number, ExpertListItem>();
+      let offset = 0;
+      for (;;) {
+        const result = await expertApi.list({
+          q: query || undefined,
+          ...(topic && { topic }),
+          ...(offset && { offset }),
+          limit: 200,
+        });
         if (cancelled) return;
-        setItems(data.items);
-        setTotal(data.total);
+        for (const row of result.items) records.set(row.id, row);
+        const rows = Array.from(records.values());
+        setItems(rows);
+        if (!topic) setAllTopics(Array.from(new Set(rows.flatMap((row) => row.topics ?? []))));
+        setTotal(result.total);
         setError(null);
-      })
+        offset += result.items.length;
+        if (
+          !result.items.length ||
+          !focusID ||
+          records.has(focusID) ||
+          offset > cursor ||
+          offset >= result.total
+        )
+          break;
+      }
+      if (focusID) {
+        frame = requestAnimationFrame(() => {
+          if (cancelled) return;
+          const target = document.getElementById("expert-card-" + focusID);
+          target?.scrollIntoView?.({ block: "nearest" });
+          target?.focus({ preventScroll: true });
+          try {
+            sessionStorage.removeItem("expert-list-origin");
+          } catch {
+            /* 恢复位置不影响列表阅读。 */
+          }
+        });
+      }
+    }
+    load()
       .catch((cause) => {
-        if (cancelled) return;
-        setError(getApiErrorMessage(cause));
+        if (!cancelled) setError(getApiErrorMessage(cause));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
+      if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [query, reloadKey]);
+  }, [query, topic, reloadKey]);
 
   const handleInputChange = (value: string) => {
     setInputValue(value);
     if (debounceRef.current) clearTimeout(debounceRef.current);
+    if (composing.current) return;
     debounceRef.current = setTimeout(() => {
       updateQuery({ q: value.trim() === "" ? null : value.trim() }, false);
     }, 300);
@@ -72,12 +204,30 @@ function ExpertsContent() {
     };
   }, []);
 
-  const summary =
-    total === null
-      ? null
-      : total === 0
-        ? null
-        : `${total} 位专家`;
+  async function loadNext() {
+    const version = pageVersion.current;
+    setLoadingMore(true);
+    try {
+      const next = await expertApi.list({
+        q: query || undefined,
+        topic: topic || undefined,
+        offset: items.length,
+        limit: 200,
+      });
+      if (version !== pageVersion.current) return;
+      setItems((prev) =>
+        Array.from(new Map([...prev, ...next.items].map((item) => [item.id, item])).values()),
+      );
+      setTotal(next.total);
+      setError(null);
+    } catch (cause) {
+      if (version === pageVersion.current) setError(getApiErrorMessage(cause));
+    } finally {
+      if (version === pageVersion.current) setLoadingMore(false);
+    }
+  }
+
+  const summary = total === null ? null : total === 0 ? null : `${total} 位专家`;
 
   return (
     <div className="expert-shell">
@@ -93,17 +243,57 @@ function ExpertsContent() {
             placeholder="按姓名、别名、机构或议题查找"
             aria-label="查找专家"
             value={inputValue}
+            onCompositionStart={() => {
+              composing.current = true;
+              if (debounceRef.current) clearTimeout(debounceRef.current);
+            }}
+            onCompositionEnd={(event) => {
+              composing.current = false;
+              handleInputChange(event.currentTarget.value);
+            }}
             onChange={(event) => handleInputChange(event.target.value)}
           />
           <button
             type="button"
             className="editorial-btn editorial-btn--primary"
-            onClick={() => setCreateOpen(true)}
+            onClick={() => {
+              if (debounceRef.current) clearTimeout(debounceRef.current);
+              const name = inputValue.trim();
+              router.push(name ? "/experts/new?q=" + encodeURIComponent(name) : "/experts/new");
+            }}
           >
-            从单集建档
+            {!loading && !error && query && total === 0 ? `在单集中查找「${query}」` : "建立专家档案"}
           </button>
         </div>
       </header>
+
+      {(topic || items.some((item) => item.topics?.length)) && (
+        <nav className="expert-topics" aria-label="按议题筛选">
+          <button
+            type="button"
+            className="editorial-tab"
+            aria-pressed={!topic}
+            onClick={() => updateQuery({ topic: null }, false)}
+          >
+            全部议题
+          </button>
+          {Array.from(
+            new Set(
+              [topic, ...allTopics, ...items.flatMap((item) => item.topics ?? [])].filter(Boolean),
+            ),
+          ).map((name) => (
+            <button
+              key={name}
+              type="button"
+              className="editorial-tab"
+              aria-pressed={topic === name}
+              onClick={() => updateQuery({ topic: topic === name ? null : name }, false)}
+            >
+              {name}
+            </button>
+          ))}
+        </nav>
+      )}
 
       {error && (
         <div className="expert-state" role="alert">
@@ -122,45 +312,63 @@ function ExpertsContent() {
 
       {!error && !loading && items.length === 0 && (
         <div className="expert-empty">
-          {query ? (
+          {query || topic ? (
             <>
-              <p className="expert-empty-title">没有匹配「{query}」的专家</p>
-              <p className="expert-empty-hint">试试姓名、别名或机构的一部分。</p>
+              <p className="expert-empty-title">没有匹配「{query || topic}」的专家</p>
+              <p className="expert-empty-hint">
+                <button
+                  type="button"
+                  className="editorial-quiet-action"
+                  onClick={() => updateQuery({ q: null, topic: null }, false)}
+                >
+                  清除搜索
+                </button>
+              </p>
             </>
           ) : (
             <>
-              <p className="expert-empty-title">还没有专家档案</p>
+              <h2 className="type-section-title">还没有专家档案</h2>
               <p className="expert-empty-hint">
-                从一集播客的「人物与发言」中选一位实际发言者建档；也可以在任意单集页选择已确认人物。
-                系统不会自动为库中人物建档。
+                从最近的单集中选一位发言人。 系统不会自动为库中人物建档。
               </p>
-              <button
-                type="button"
-                className="editorial-btn editorial-btn--primary"
-                onClick={() => setCreateOpen(true)}
-              >
-                从单集建档
-              </button>
+              <RecentEpisodes />
             </>
           )}
         </div>
       )}
 
-      {!error && items.length > 0 && (
+      {items.length > 0 && (
         <ul className="expert-list">
-          {items.map((expert) => (
+          {items.map((expert, index) => (
             <li key={expert.id}>
-              <Link href={`/experts/${expert.id}`} prefetch={false} className="expert-card">
+              <Link
+                id={"expert-card-" + expert.id}
+                href={`/experts/${expert.id}`}
+                prefetch={false}
+                className="expert-card"
+                onClick={(event) => {
+                  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+                  try {
+                    sessionStorage.setItem(
+                      "expert-list-origin",
+                      JSON.stringify({ query, topic, id: expert.id, index }),
+                    );
+                  } catch {
+                    /* 无法保存位置时仍可打开档案。 */
+                  }
+                }}
+              >
                 <div className="expert-card-main">
                   <span className="expert-card-name">
                     {expert.display_name}
-                    {expert.status === "paused" && (
-                      <span className="expert-card-badge">已暂停</span>
-                    )}
+                    {expert.status === "paused" && <span className="expert-card-badge">已暂停</span>}
                   </span>
                   {expert.affiliation && (
                     <span className="expert-card-affiliation">{expert.affiliation}</span>
                   )}
+                  {expert.topics?.length ? (
+                    <span className="expert-card-topics">{expert.topics.slice(0, 3).join(" · ")}</span>
+                  ) : null}
                   {expert.disambiguation_note && (
                     <span className="expert-card-note">{expert.disambiguation_note}</span>
                   )}
@@ -175,20 +383,30 @@ function ExpertsContent() {
                   )}
                 </div>
                 <span className="expert-card-count">
-                  {expert.episode_count} 集
-                  {expert.completed_count != null && <small style={{display:"block"}}>已整理 {expert.completed_count} 集{expert.last_extraction && ` · ${expert.last_extraction}`}</small>}
+                  {expert.valid_count ?? expert.episode_count} 集
+                  {!!expert.review_count && <small>待核对 {expert.review_count} 集</small>}
+                  {expert.completed_count != null && (
+                    <small style={{ display: "block" }}>
+                      已整理 {expert.completed_count} 集
+                      {expert.last_extraction && ` · ${expert.last_extraction}`}
+                    </small>
+                  )}
                 </span>
               </Link>
             </li>
           ))}
         </ul>
       )}
-
-      <ExpertCreateDialog
-        isOpen={createOpen}
-        onClose={() => setCreateOpen(false)}
-        entry="expert_list"
-      />
+      {!!total && items.length < total && (
+        <button
+          type="button"
+          disabled={loadingMore || loading}
+          className="editorial-quiet-action"
+          onClick={() => void loadNext()}
+        >
+          {loadingMore ? "加载中…" : "加载更多专家"}
+        </button>
+      )}
     </div>
   );
 }

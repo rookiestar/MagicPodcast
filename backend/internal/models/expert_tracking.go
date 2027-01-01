@@ -30,3 +30,14 @@ var ExpertTrackingIndexSQLs = []string{
 	"CREATE UNIQUE INDEX IF NOT EXISTS uniq_expert_tracking_episode ON expert_tracking(expert_id,episode_id)",
 	"CREATE INDEX IF NOT EXISTS idx_expert_tracking_episode ON expert_tracking(episode_id)",
 }
+
+// ExpertSeedCheck 在档案尚未创建时记录已发起的核验，避免中断后重复请求。
+// 只保存输入指纹与执行状态，原话仍由当前版本实时读取。
+type ExpertSeedCheck struct {
+	Snapshot  string    `gorm:"primaryKey"`
+	Status    string    `gorm:"not null"`
+	Matches   string    `gorm:"not null;default:''"`
+	StartedAt time.Time `gorm:"not null"`
+}
+
+func (ExpertSeedCheck) TableName() string { return "expert_seed_checks" }

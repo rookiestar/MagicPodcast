@@ -228,6 +228,7 @@ func TestTrackingNoDraftRespectsBudgetAndDeduplicates(t *testing.T) {
 func TestTrackingMoveNeedsEpisodeReviewAndUndoRestoresScope(t *testing.T) {
 	ctx := context.Background()
 	env, id := setupTracking(t, 2)
+	require.NoError(t, env.db.Create(&models.EpisodeArtifactSet{ID:3,RunID:3,EpisodeID:3,IsCurrent:true,TranscriptSHA256:strings.Repeat("c",64)}).Error)
 	env.seedEpisode(t, 3, "artifact-3", personView(8, "李四同名", pi.StatusConfirmed, 1, 0))
 	env.setSpeech(3, 8, fact(0, 0, "我在别的实验室。"))
 	target, err := env.svc.Create(ctx, CreateRequest{DisplayName: "李四同名", Appearances: []AppearanceSeed{{EpisodeID: 3, PersonID: 8}}})

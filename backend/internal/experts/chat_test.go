@@ -109,7 +109,7 @@ func TestChatEvidenceTimeScopeAndComparisons(t *testing.T) {
 	f.setSpeech(2, 4, fact(6, 6000, "交叉错误一"))
 	f.setSpeech(5, 3, fact(7, 7000, "交叉错误二"))
 	require.NoError(t, f.db.Model(&models.Episode{}).Where("id=?", 5).Update("published_date", time.Date(2024, 1, 1, 0, 0, 0, 0, time.Local)).Error)
-	_, err := f.svc.AddAppearances(t.Context(), f.id, []AppearanceSeed{{EpisodeID: 5, PersonID: 4}})
+	_, err := f.svc.AddAppearances(t.Context(), f.id, f.reviewed(t, AppearanceSeed{EpisodeID: 5, PersonID: 4}))
 	require.NoError(t, err)
 	sources, err := f.svc.ChatSources(t.Context(), f.id, "扩招", "", 0, time.Time{})
 	require.NoError(t, err)

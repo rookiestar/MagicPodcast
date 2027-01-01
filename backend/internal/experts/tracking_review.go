@@ -46,6 +46,75 @@ type TrackingOverview struct {
 	Items       []TrackingItem `json:"items"`
 }
 
+func (s *Service) pendingTrackingCounts(ctx Ctx, ids []uint) (map[uint]int64, error) {
+	counts := map[uint]int64{}
+	p, ok := s.people.(*trackedPeople)
+	if !ok || len(ids) == 0 {
+		return counts, nil
+	}
+	db := s.db.WithContext(ctx)
+	var saved []models.ExpertTracking
+	if err := db.Where("expert_id IN ?", ids).Find(&saved).Error; err != nil {
+		return nil, err
+	}
+	byExpert := map[uint]map[uint]models.ExpertTracking{}
+	var activeExperts []uint
+	hasOpen := map[uint]bool{}
+	for _, row := range saved {
+		if byExpert[row.ExpertID] == nil {
+			byExpert[row.ExpertID] = map[uint]models.ExpertTracking{}
+		}
+		byExpert[row.ExpertID][row.EpisodeID] = row
+		if (row.Status == trackReview || row.Status == trackConflict || row.Status == trackDeferred) && !hasOpen[row.ExpertID] {
+			hasOpen[row.ExpertID] = true
+			activeExperts = append(activeExperts, row.ExpertID)
+		}
+	}
+	if len(activeExperts) == 0 {
+		return counts, nil
+	}
+	episodes, err := trackingEpisodes(db, 0)
+	if err != nil {
+		return nil, err
+	}
+	epByID := make(map[uint]trackingEpisode, len(episodes))
+	for _, ep := range episodes {
+		epByID[ep.ID] = ep
+	}
+	var links []models.ExpertAppearance
+	if err := db.Where("expert_id IN ?", activeExperts).Find(&links).Error; err != nil {
+		return nil, err
+	}
+	linksByExpert := map[uint][]models.ExpertAppearance{}
+	for _, link := range links {
+		linksByExpert[link.ExpertID] = append(linksByExpert[link.ExpertID], link)
+	}
+	for _, id := range activeExperts {
+		profile, err := p.profile(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		profileDigest := trackingDigest(profile)
+		rows := byExpert[id]
+		skip := trackingBlocks(linksByExpert[id], rows)
+		for epID, row := range rows {
+			if row.Status != trackReview && row.Status != trackConflict && row.Status != trackDeferred {
+				continue
+			}
+			ep, live := epByID[epID]
+			if !live || skip[epID] {
+				continue
+			}
+			stale := row.Snapshot != trackingDigest(ep) || row.Profile != profileDigest
+			if stale && !awaitingManualDecision(row) {
+				continue
+			}
+			counts[id]++
+		}
+	}
+	return counts, nil
+}
+
 func (s *Service) Tracking(ctx Ctx, id uint) (TrackingOverview, error) {
 	result := TrackingOverview{Items: []TrackingItem{}}
 	p, ok := s.people.(*trackedPeople)
@@ -102,7 +171,18 @@ func (s *Service) Tracking(ctx Ctx, id uint) (TrackingOverview, error) {
 		if !ok || row.Status == trackRunning || row.Status == "" {
 			continue
 		}
-		if row.Status != trackRejected && (row.Snapshot != trackingDigest(ep) || row.Profile != trackingDigest(profile)) {
+		stale := row.Snapshot != trackingDigest(ep) || row.Profile != trackingDigest(profile)
+		if row.Status != trackRejected && stale {
+			if !awaitingManualDecision(row) {
+				continue
+			}
+			// 只保留用户的待核对意图。来源或参照变化后不展示旧原话，也不接受旧勾选。
+			result.Checked++
+			result.Items = append(result.Items, TrackingItem{
+				TrackingSelection: TrackingSelection{row.ID, row.Revision}, EpisodeID: ep.ID, Title: ep.Title,
+				Podcast: ep.PodcastTitle, ArtifactID: ep.ArtifactID, Status: trackConflict,
+				Reason: "逐字稿或档案已变化，请回单集核对后重新选择。", Samples: []SpeechSample{},
+			})
 			continue
 		}
 		if row.Status == trackWaiting {
@@ -189,6 +269,17 @@ func (s *Service) ReviewTracking(ctx Ctx, id uint, req TrackingReview) (Tracking
 		case req.Action == "defer" && row.Status == trackReview:
 			status = trackDeferred
 		case req.Action == "reject" && (row.Status == trackReview || row.Status == trackDeferred || row.Status == trackConflict || trackingAccepted(row.Status)):
+			if awaitingManualDecision(row) {
+				episodes, err := trackingEpisodes(db, row.EpisodeID)
+				if err != nil || len(episodes) != 1 {
+					return empty, ErrSourcesChanged
+				}
+				currentSnapshot := trackingDigest(episodes[0])
+				if currentSnapshot != row.Snapshot || row.Profile != trackingDigest(profile) {
+					row.Snapshot = currentSnapshot
+					d = trackingDecision{Version: episodes[0].version()}
+				}
+			}
 			status = trackRejected
 		case req.Action == "undo" && (row.Status == trackDeferred || row.Status == trackRejected):
 			status = trackReview

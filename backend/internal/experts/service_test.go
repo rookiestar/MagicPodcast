@@ -71,7 +71,7 @@ func setup(t *testing.T) *testEnv {
 		&models.Podcast{}, &models.Episode{},
 		&models.Expert{}, &models.ExpertAlias{}, &models.ExpertAppearance{}, &models.ExpertOperation{},
 		&models.ExpertStatement{}, &models.ExpertCareerEvent{}, &models.ExpertExtraction{},
-		&models.ExpertTracking{}, &models.ExpertPublicCheck{}, &models.ExpertPublicSource{}, &models.ExpertChatWorkspace{},
+		&models.ExpertSeedCheck{}, &models.ExpertTracking{}, &models.ExpertPublicCheck{}, &models.ExpertPublicSource{}, &models.ExpertChatWorkspace{},
 	))
 	people := &fakePeople{
 		episodes: map[uint]personidentity.EpisodePeople{},
@@ -297,12 +297,12 @@ func TestAddAppearancesIdempotentAndConflict(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	detail, err = env.svc.AddAppearances(context.Background(), detail.ID, []AppearanceSeed{{EpisodeID: 3, PersonID: 8}})
+	detail, err = env.svc.AddAppearances(context.Background(), detail.ID, env.reviewed(t, AppearanceSeed{EpisodeID: 3, PersonID: 8}))
 	require.NoError(t, err)
 	require.Len(t, detail.Appearances, 2)
 
 	// 幂等：重复添加同一配对无变化。
-	detailAgain, err := env.svc.AddAppearances(context.Background(), detail.ID, []AppearanceSeed{{EpisodeID: 3, PersonID: 8}})
+	detailAgain, err := env.svc.AddAppearances(context.Background(), detail.ID, env.reviewed(t, AppearanceSeed{EpisodeID: 3, PersonID: 8}))
 	require.NoError(t, err)
 	require.Len(t, detailAgain.Appearances, 2)
 
@@ -489,7 +489,7 @@ func TestSplitToNewExpertAndUndo(t *testing.T) {
 
 	detail, err := env.svc.Create(context.Background(), CreateRequest{
 		DisplayName: "李四",
-		Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}, {EpisodeID: 3, PersonID: 8}},
+		Appearances: env.reviewed(t, AppearanceSeed{EpisodeID: 2, PersonID: 3}, AppearanceSeed{EpisodeID: 3, PersonID: 8}),
 	})
 	require.NoError(t, err)
 	require.Len(t, detail.Appearances, 2)
@@ -535,7 +535,7 @@ func TestSplitToExistingExpert(t *testing.T) {
 
 	source, err := env.svc.Create(context.Background(), CreateRequest{
 		DisplayName: "李四",
-		Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}, {EpisodeID: 3, PersonID: 8}},
+		Appearances: env.reviewed(t, AppearanceSeed{EpisodeID: 2, PersonID: 3}, AppearanceSeed{EpisodeID: 3, PersonID: 8}),
 	})
 	require.NoError(t, err)
 	known3 := personView(9, "李四", personidentity.StatusConfirmed, 3, 0)
@@ -826,7 +826,7 @@ func TestUndoSplitFailsWhenTargetAppearanceMoved(t *testing.T) {
 	env.seedEpisode(t, 3, "artifact-2", known2)
 	source, err := env.svc.Create(context.Background(), CreateRequest{
 		DisplayName: "李四",
-		Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}, {EpisodeID: 3, PersonID: 8}},
+		Appearances: env.reviewed(t, AppearanceSeed{EpisodeID: 2, PersonID: 3}, AppearanceSeed{EpisodeID: 3, PersonID: 8}),
 	})
 	require.NoError(t, err)
 	var episode3ID uint
@@ -877,4 +877,29 @@ func TestExpertForPersonPairPrecise(t *testing.T) {
 	ref, err = env.svc.ExpertForPerson(context.Background(), 3, 3)
 	require.NoError(t, err)
 	require.Nil(t, ref, "同一人物在未关联单集不应视为已关联")
+}
+
+func (e *testEnv) reviewed(t *testing.T, seeds ...AppearanceSeed) []AppearanceSeed {
+	t.Helper()
+	rows, err := e.svc.PreviewSeeds(t.Context(), seeds)
+	require.NoError(t, err)
+	for i, row := range rows {
+		seeds[i].Reviewed = row.Revision
+	}
+	return seeds
+}
+
+func TestReviewDistinctPeopleBeforeCreate(t *testing.T) {
+	for _, name := range []string{"周宁", "陈远"} {
+		env := setup(t)
+		env.seedEpisode(t, 1, "v1", personView(12, "周宁", personidentity.StatusConfirmed, 1, 0))
+		env.seedEpisode(t, 2, "v1", personView(34, name, personidentity.StatusConfirmed, 1, 0))
+		seeds := []AppearanceSeed{{EpisodeID: 1, PersonID: 12}, {EpisodeID: 2, PersonID: 34}}
+		_, err := env.svc.Create(t.Context(), CreateRequest{Appearances: seeds})
+		require.ErrorIs(t, err, ErrInvalidExpertRequest)
+		reviewed := env.reviewed(t, seeds...)
+		env.people.episodes[2] = confirmedView("v2", personView(34, name, personidentity.StatusConfirmed, 1, 0))
+		_, err = env.svc.Create(t.Context(), CreateRequest{Appearances: reviewed})
+		require.ErrorIs(t, err, ErrSourcesChanged)
+	}
 }

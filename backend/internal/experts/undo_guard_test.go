@@ -51,7 +51,7 @@ func TestSplitUndoKeepsNewConversationAndConclusions(t *testing.T) {
 	env := setup(t)
 	env.seedEpisode(t, 2, "v1", personView(3, "李四", personidentity.StatusConfirmed, 1, 0))
 	env.seedEpisode(t, 3, "v2", personView(8, "李四", personidentity.StatusConfirmed, 2, 0))
-	detail, err := env.svc.Create(ctx, CreateRequest{DisplayName: "李四", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}, {EpisodeID: 3, PersonID: 8}}})
+	detail, err := env.svc.Create(ctx, CreateRequest{DisplayName: "李四", Appearances: env.reviewed(t, AppearanceSeed{EpisodeID: 2, PersonID: 3}, AppearanceSeed{EpisodeID: 3, PersonID: 8})})
 	require.NoError(t, err)
 	_, err = env.svc.Split(ctx, detail.ID, SplitRequest{AppearanceIDs: []uint{detail.Appearances[1].ID}, NewExpert: &CreateRequest{DisplayName: "新档案"}})
 	require.NoError(t, err)

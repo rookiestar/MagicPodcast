@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion = 58
+const CurrentSchemaVersion = 59
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -757,6 +757,12 @@ func migrationRegistry() []Migration {
 			Apply:       func(db *gorm.DB) error { return db.AutoMigrate(&models.ReportRevision{}) },
 			Contract:    MigrationContract{SchemaChanges: []SchemaChangeRule{{Operation: SchemaChangeCreateTable, Table: "report_revisions"}}},
 		},
+		{
+			Version: 59, Name: "expert-seed-checks",
+			Description: "Record outstanding identity checks before an expert exists (#936).",
+			Apply:       func(db *gorm.DB) error { return db.AutoMigrate(&models.ExpertSeedCheck{}) },
+			Contract:    MigrationContract{SchemaChanges: []SchemaChangeRule{{Operation: SchemaChangeCreateTable, Table: "expert_seed_checks"}}},
+		},
 	}
 }
 
@@ -796,7 +802,7 @@ var baselineRequiredTables = []string{
 	"episodes_tags",
 }
 
-var requiredTables = append(append([]string(nil), baselineRequiredTables...), feed.FeedSnapshotsTableName, "podcast_alternative_feeds", "job_feed_attempts", feed.FeedUserAgentGatesTableName, feed.FeedUserAgentGateAuditsTableName, feed.FeedUserAgentGateRecoveryFeedsTableName, "episode_triage_decisions", "consumption_queue_orders", "episode_completions", "episode_processing_runs", "processing_checkpoints", "episode_artifact_sets", "knowledge_deliveries", "episode_audio_assets", "processing_schedule_runs", "processing_schedule_items", models.EpisodeArtifactAudioRecovery{}.TableName(), models.Person{}.TableName(), models.PersonAlias{}.TableName(), models.EpisodeAppearance{}.TableName(), models.SpeechAttribution{}.TableName(), models.PersonUserConfirmation{}.TableName(), models.ContentSearchFragment{}.TableName(), models.ContentSearchCoverage{}.TableName(), models.PersonPreparation{}.TableName(), models.PersonAppearanceOverride{}.TableName(), models.PersonDraft{}.TableName(), models.EpisodeCollection{}.TableName(), models.EpisodeCollectionItem{}.TableName(), models.EpisodeExternalRef{}.TableName(), models.EpisodeCollectionAdoption{}.TableName(), models.PodcastHistorySyncTask{}.TableName(), models.ReportEpisodeInclusion{}.TableName(), models.WorkflowPatrolFinding{}.TableName(), models.Expert{}.TableName(), models.ExpertAlias{}.TableName(), models.ExpertAppearance{}.TableName(), models.ExpertOperation{}.TableName(), models.ExpertStatement{}.TableName(), models.ExpertCareerEvent{}.TableName(), models.ExpertExtraction{}.TableName(), models.ExpertTracking{}.TableName(), models.ExpertPublicSource{}.TableName(), models.ExpertPublicCheck{}.TableName(), models.ExpertChatWorkspace{}.TableName())
+var requiredTables = append(append([]string(nil), baselineRequiredTables...), feed.FeedSnapshotsTableName, "podcast_alternative_feeds", "job_feed_attempts", feed.FeedUserAgentGatesTableName, feed.FeedUserAgentGateAuditsTableName, feed.FeedUserAgentGateRecoveryFeedsTableName, "episode_triage_decisions", "consumption_queue_orders", "episode_completions", "episode_processing_runs", "processing_checkpoints", "episode_artifact_sets", "knowledge_deliveries", "episode_audio_assets", "processing_schedule_runs", "processing_schedule_items", models.EpisodeArtifactAudioRecovery{}.TableName(), models.Person{}.TableName(), models.PersonAlias{}.TableName(), models.EpisodeAppearance{}.TableName(), models.SpeechAttribution{}.TableName(), models.PersonUserConfirmation{}.TableName(), models.ContentSearchFragment{}.TableName(), models.ContentSearchCoverage{}.TableName(), models.PersonPreparation{}.TableName(), models.PersonAppearanceOverride{}.TableName(), models.PersonDraft{}.TableName(), models.EpisodeCollection{}.TableName(), models.EpisodeCollectionItem{}.TableName(), models.EpisodeExternalRef{}.TableName(), models.EpisodeCollectionAdoption{}.TableName(), models.PodcastHistorySyncTask{}.TableName(), models.ReportEpisodeInclusion{}.TableName(), models.WorkflowPatrolFinding{}.TableName(), models.Expert{}.TableName(), models.ExpertAlias{}.TableName(), models.ExpertAppearance{}.TableName(), models.ExpertOperation{}.TableName(), models.ExpertStatement{}.TableName(), models.ExpertCareerEvent{}.TableName(), models.ExpertExtraction{}.TableName(), models.ExpertTracking{}.TableName(), models.ExpertPublicSource{}.TableName(), models.ExpertPublicCheck{}.TableName(), models.ExpertChatWorkspace{}.TableName(), models.ExpertSeedCheck{}.TableName())
 
 func InspectSchema(db *gorm.DB) (SchemaStatus, error) {
 	if db == nil {

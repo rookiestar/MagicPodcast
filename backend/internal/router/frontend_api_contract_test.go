@@ -96,6 +96,8 @@ func TestFrontendAPIContractRoutesRegistered(t *testing.T) {
 		"POST /api/v1/episodes/:id/attributions/corrections",
 		"GET /api/v1/experts",
 		"POST /api/v1/experts",
+		"POST /api/v1/experts/check-seed",
+		"POST /api/v1/experts/discover",
 		"POST /api/v1/experts/preview-seeds",
 		"GET /api/v1/experts/by-person/:personId",
 		"GET /api/v1/experts/:id",

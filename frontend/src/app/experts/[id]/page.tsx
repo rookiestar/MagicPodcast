@@ -275,31 +275,50 @@ export default function ExpertDetailPage() {
   // 撤销
   const [undoPreview, setUndoPreview] = useState<ExpertUndoPreview | null>(null);
 
+  const requestVersion = useRef(0);
   const reload = useCallback(async () => {
     if (!expertID) return;
+    const version = ++requestVersion.current;
     try {
       const [data, tl] = await Promise.all([expertApi.get(expertID), timelineApi.get(expertID)]);
+      if (version !== requestVersion.current) return;
       setDetail(data);
       setTimeline(tl);
-      window.dispatchEvent(new CustomEvent("expert-public-changed",{detail:expertID}));
+      window.dispatchEvent(new CustomEvent("expert-public-changed", { detail: expertID }));
       setError(null);
       return tl;
     } catch (cause) {
-      setError(getApiErrorMessage(cause));
+      if (version === requestVersion.current) setError(getApiErrorMessage(cause));
     }
   }, [expertID]);
 
   useEffect(() => {
+    const version = requestVersion;
     void reload();
+    return () => { version.current++ };
   }, [reload]);
 
   useEffect(() => {
-    if(!detail || detail.status === "paused" || busy) return;
-    const refresh = () => { if (document.visibilityState === "visible") void reload(); };
-    const interval = window.setInterval(refresh, 30000);
-    window.addEventListener("focus",refresh);
-    return () => {window.clearInterval(interval); window.removeEventListener("focus", refresh);};
-  }, [detail,busy,reload]);
+    if (!detail || busy) return;
+    // 暂停只停止主动追踪。改判发言或从单集返回时仍须重新读取当前证据。
+    const refresh = () => {
+      if (document.visibilityState === "visible") void reload();
+    };
+    const onCorrection = (event: Event) => {
+      const episodeID = (event as CustomEvent<number>).detail;
+      if (detail.appearances.some((row) => row.episode_id === episodeID)) void reload();
+    };
+    const timer = detail.status === "paused" ? undefined : window.setInterval(refresh, 30000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("episode-people-changed", onCorrection);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("episode-people-changed", onCorrection);
+    };
+  }, [detail, busy, reload]);
 
   const openDialog = useCallback((next: DialogState) => {
     setNotice(null);
@@ -387,6 +406,7 @@ export default function ExpertDetailPage() {
         const next = withdraw
           ? await timelineApi.withdraw(expertID, statementID, reason)
           : await timelineApi.restore(expertID, statementID);
+        requestVersion.current++;
         setTimeline(next);
         window.dispatchEvent(new CustomEvent("expert-public-changed",{detail:expertID}));
         setWithdrawn(withdraw ? statementID : null);
@@ -487,11 +507,19 @@ export default function ExpertDetailPage() {
     }
   }, [detail, mergeSourceID]);
 
-  const backHref = useMemo(() => "/experts", []);
-  const isBackToSelf = useMemo(
-    () => typeof document !== "undefined" && document.referrer.includes("/experts"),
-    [],
-  );
+  const backHref = useMemo(() => {
+    if (typeof window === "undefined") return "/experts";
+    try {
+      const from=JSON.parse(sessionStorage.getItem("expert-list-origin") ?? "null");
+      if (from?.id === expertID) {
+        const params=new URLSearchParams();
+        if (from.query) params.set("q",from.query)
+        if (from.topic) params.set("topic",from.topic)
+        if (params.size) return "/experts?"+params.toString()
+      }
+    } catch { /* 可从直接链接打开的档案返回专家库。 */ }
+    return "/experts"
+  },[expertID]);
 
   if (error) {
     return (
@@ -526,13 +554,6 @@ export default function ExpertDetailPage() {
             href={backHref}
             prefetch={false}
             className="editorial-quiet-action expert-back-link"
-            {...(isBackToSelf ? { onClick: undefined } : {})}
-            onClickCapture={(event) => {
-              if (isBackToSelf && window.history.length > 1) {
-                event.preventDefault();
-                router.back();
-              }
-            }}
           >
             ← 专家库
           </Link>
@@ -540,7 +561,7 @@ export default function ExpertDetailPage() {
 
         <header className="expert-detail-head">
           <div className="expert-detail-title-row">
-            <h1 className="expert-detail-title">{detail.display_name}</h1>
+            <h1 className="expert-detail-title type-page-title">{detail.display_name}</h1>
             {detail.status === "paused" && <span className="expert-card-badge">已暂停追踪</span>}
           </div>
           {detail.affiliation && (
@@ -560,58 +581,68 @@ export default function ExpertDetailPage() {
           )}
           <p className="expert-detail-stats">
             关联 {detail.stats.episode_count} 集 · 可用 {detail.stats.valid_count} · 待核对{" "}
-            {detail.stats.needs_review_count}
+            {detail.stats.needs_review_count + (detail.stats.pending_count ?? 0)}
           </p>
-          <div className="expert-detail-actions">
-            <button
-              type="button"
-              className="editorial-btn editorial-btn--primary"
-              onClick={() => openDialog({ kind: "edit" })}
-            >
-              编辑资料
-            </button>
-            <button
-              type="button"
-              className="editorial-btn editorial-btn--ghost"
-              onClick={() =>
-                void run(
-                  () =>
-                    expertApi.setStatus(
-                      detail.id,
-                      detail.status === "paused" ? "active" : "paused",
-                    ),
-                  detail.status === "paused" ? "已恢复追踪" : "已暂停追踪",
-                )
-              }
-              disabled={busy}
-            >
-              {detail.status === "paused" ? "恢复追踪" : "暂停追踪"}
-            </button>
-            <button
-              type="button"
-              className="editorial-quiet-action"
-              onClick={() => openDialog({ kind: "merge" })}
-              disabled={busy}
-            >
-              合并其他档案
-            </button>
-            <button
-              type="button"
-              className="editorial-quiet-action"
-              onClick={() => openDialog({ kind: "undo" })}
-              disabled={busy}
-            >
-              撤销变更
-            </button>
-            <button
-              type="button"
-              className="editorial-quiet-action expert-danger-action"
-              onClick={() => openDialog({ kind: "delete" })}
-              disabled={busy}
-            >
-              删除档案
-            </button>
-          </div>
+          <Link
+            className="editorial-btn editorial-btn--ghost"
+            prefetch={false}
+            href={`/experts/new?target=${detail.id}`}
+          >
+            补充单集
+          </Link>
+          <details className="expert-management">
+            <summary className="editorial-quiet-action">更多操作</summary>
+            <div className="expert-detail-actions">
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--primary"
+                onClick={() => openDialog({ kind: "edit" })}
+              >
+                编辑资料
+              </button>
+              <button
+                type="button"
+                className="editorial-btn editorial-btn--ghost"
+                onClick={() =>
+                  void run(
+                    () =>
+                      expertApi.setStatus(
+                        detail.id,
+                        detail.status === "paused" ? "active" : "paused",
+                      ),
+                    detail.status === "paused" ? "已恢复追踪" : "已暂停追踪",
+                  )
+                }
+                disabled={busy}
+              >
+                {detail.status === "paused" ? "恢复追踪" : "暂停追踪"}
+              </button>
+              <button
+                type="button"
+                className="editorial-quiet-action"
+                onClick={() => openDialog({ kind: "merge" })}
+                disabled={busy}
+              >
+                合并其他档案
+              </button>
+              <button
+                type="button"
+                className="editorial-quiet-action"
+                onClick={() => openDialog({ kind: "undo" })}
+                disabled={busy}
+              >
+                撤销变更
+              </button>
+              <button
+                type="button"
+                className="editorial-quiet-action expert-danger-action"
+                onClick={() => openDialog({ kind: "delete" })}
+                disabled={busy}
+              >
+                删除档案
+              </button>
+            </div>
+          </details>
         </header>
 
         {notice && (
@@ -637,7 +668,6 @@ export default function ExpertDetailPage() {
               </button>
             )}
           </div>
-          {timeline && (timeline.career.length>0 || timeline.extractions.length>1) && <Chronology timeline={timeline}/>}
           {timeline && timeline.topics.length === 0 && (
             <p className="expert-empty-hint">
               还没有整理出的观点。对下方出场点「整理」，将从该集已确认发言提炼带出处的观点、条件与否定。
@@ -656,7 +686,9 @@ export default function ExpertDetailPage() {
                       <span className={`expert-kind-badge is-${statement.kind}`}>
                         {EXPERT_STATEMENT_KINDS[statement.kind] ?? statement.kind}
                       </span>
-                      <span className="expert-statement-time">发布于 {statement.published_at?.slice(0, 10)}</span>
+                      {statement.published_at && !/^(0001|1970)-01-01/.test(statement.published_at) && (
+                        <span className="expert-statement-time">发布于 {statement.published_at.slice(0, 10)}</span>
+                      )}
                       {statement.relation_label && (
                         <span className="expert-relation-badge">{statement.relation_label}</span>
                       )}
@@ -762,6 +794,7 @@ export default function ExpertDetailPage() {
               </ul>
             </div>
           )}
+          {timeline && (timeline.career.length>0 || timeline.extractions.length>1) && <Chronology timeline={timeline}/>}
         </section>
 
         </ExpertChat>

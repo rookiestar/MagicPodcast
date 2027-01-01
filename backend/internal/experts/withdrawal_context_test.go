@@ -223,7 +223,7 @@ func TestUndoSplitRacingRebuildKeepsPrivateConclusionAndWithdrawal(t *testing.T)
 	env, ext := extractTestEnv(t)
 	other := personView(8, "李四", personidentity.StatusConfirmed, 1, 0)
 	env.seedEpisode(t, 3, "artifact-1", other)
-	old, err := env.svc.Create(ctx, CreateRequest{DisplayName: "李四", Appearances: []AppearanceSeed{{EpisodeID: 2, PersonID: 3}, {EpisodeID: 3, PersonID: 8}}})
+	old, err := env.svc.Create(ctx, CreateRequest{DisplayName: "李四", Appearances: env.reviewed(t, AppearanceSeed{EpisodeID: 2, PersonID: 3}, AppearanceSeed{EpisodeID: 3, PersonID: 8})})
 	require.NoError(t, err)
 	var move models.ExpertAppearance
 	require.NoError(t, env.db.First(&move, "expert_id=? AND episode_id=?", old.ID, 2).Error)

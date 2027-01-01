@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act,fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SWRConfig } from "swr";
 import { describe, expect, it, vi } from "vitest";
 
@@ -12,6 +12,20 @@ vi.mock("@/lib/api/client", () => ({
 }));
 
 describe("专家追踪", () => {
+  it("暂停时也响应本档案纠错，移除旧原文和确认入口", async()=>{
+    const entry = {id:12,revision:4,episode_id:14,title:"孤岛访谈",podcast:"群岛",status:"review",name:"林宁",fragments:1,
+      samples:[{fragment_order:1,source_version:"artifact-5",start_ms:5600,text:"今天只讨论一个问题。"}]}
+    const before={paused:true,checked:1,total:1,missing:0,requests:0,extractions:0,allowance:0,items:[entry]}
+    get.mockReset().mockResolvedValueOnce(before).mockResolvedValue({...before,items:[{...entry,status:"conflict",reason:"档案参照已变化",samples:[]}]})
+    render(<SWRConfig value={{provider:()=>new Map()}}><ExpertTracking expertId={5} onChange={vi.fn()}/></SWRConfig>)
+    expect(await screen.findByText(/今天只讨论一个问题/)).toBeInTheDocument()
+    act(()=>{window.dispatchEvent(new CustomEvent("expert-public-changed",{detail:8}))})
+    expect(get).toHaveBeenCalledTimes(1)
+    act(()=>{window.dispatchEvent(new CustomEvent("expert-public-changed",{detail:5}))})
+    expect(await screen.findByText(/档案参照已变化/)).toBeInTheDocument()
+    expect(screen.queryByText(/今天只讨论一个问题/)).toBeNull()
+    expect(screen.queryByRole("checkbox")).toBeNull()
+  })
   it("只可批量确认可核对的发言，保留试听位置、版本与冲突入口", async () => {
     const onChange = vi.fn();
     const item = {
