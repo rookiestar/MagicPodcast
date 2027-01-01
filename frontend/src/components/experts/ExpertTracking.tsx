@@ -68,17 +68,34 @@ export function ExpertTracking({ expertId, onChange }: { expertId: number; onCha
   const [playing, setPlaying] = useState("");
   const [history, setHistory] = useState(false);
 
-  // 档案改判也会使未收录的候选失去参照。暂停追踪时同样要即时撤下原话和批量勾选。
+  // 档案改判也会使未收录的候选失去参照。暂停追踪时同样要即时复核，并仅撤下已失效的勾选与试听。
   useEffect(() => {
     const recheck = (event: Event) => {
       if ((event as CustomEvent<number>).detail !== expertId) return;
-      setSelected([]);
-      setPlaying("");
       void mutate();
     };
     window.addEventListener("expert-public-changed", recheck);
     return () => window.removeEventListener("expert-public-changed", recheck);
   }, [expertId, mutate]);
+
+  useEffect(() => {
+    if (!data) return;
+    const validSelect = new Set(
+      data.items
+        .filter((item) => item.status === "review" && item.samples.length > 0)
+        .map(keyOf),
+    );
+    const validPlay = new Set(
+      data.items.flatMap((item) =>
+        item.samples.map((sample) => keyOf(item) + "/" + sample.fragment_order),
+      ),
+    );
+    setSelected((prev) => {
+      const next = prev.filter((key) => validSelect.has(key));
+      return next.length === prev.length ? prev : next;
+    });
+    setPlaying((prev) => (prev && !validPlay.has(prev) ? "" : prev));
+  }, [data]);
 
 
   if (!data) {
