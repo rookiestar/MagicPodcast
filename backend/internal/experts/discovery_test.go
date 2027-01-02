@@ -1,6 +1,7 @@
 package experts
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -14,6 +15,8 @@ func TestDiscoveryScopeAndSpeakers(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&models.Person{}, &models.PersonAlias{}, &models.EpisodeAppearance{}, &models.ContentSearchFragment{}))
 	require.NoError(t, db.Exec("INSERT INTO podcasts_tags(podcast_id,tag_id) SELECT podcast_id,7 FROM episodes WHERE id=1").Error)
 	require.NoError(t, db.Exec("INSERT INTO episodes_tags(episode_id,tag_id) VALUES(1,8),(2,7)").Error)
+	require.NoError(t, db.AutoMigrate(&models.Tag{}))
+	require.NoError(t, db.Create(&[]models.Tag{{ID: 7, Name: "访谈"}, {ID: 8, Name: "科技"}, {ID: 11, Name: "无关联"}}).Error)
 	pid := uint(7)
 	require.NoError(t, db.Create(&models.Person{ID: 7, DisplayName: "李四", StableKey: "li"}).Error)
 	require.NoError(t, db.Create(&models.PersonAlias{PersonID: 7, Alias: "小李"}).Error)
@@ -23,16 +26,35 @@ func TestDiscoveryScopeAndSpeakers(t *testing.T) {
 	require.NoError(t, db.Create(&models.ContentSearchFragment{EpisodeID: 2, SourceVersion: "artifact-2", SourceKind: "transcript", Text: "提及李四", Current: true, StartMS: 6000}).Error)
 	env.people.episodes[1] = confirmedView("artifact-1", personView(7, "李四", "confirmed", 1, 0))
 	env.people.episodes[1].People[0].Aliases = []string{"小李"}
+	grouped, err := env.svc.Discover(t.Context(), DiscoveryQuery{Mode: "person", GroupPeople: true, Query: "小李"})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, grouped.Total)
+	require.Len(t, grouped.Items, 1)
+	require.EqualValues(t, 7, grouped.Items[0].MatchID)
+	require.EqualValues(t, 1, grouped.Items[0].Appearances)
+	scope, err := env.svc.Discover(t.Context(), DiscoveryQuery{Mode: "episode", Tags: []uint{7}, ListTags: true})
+	require.NoError(t, err)
+	require.Len(t, scope.Items, 2)
+	require.NotNil(t, scope.AvailableTags)
+	require.ElementsMatch(t, []uint{7, 8}, *scope.AvailableTags)
+	for _, row := range scope.Items {
+		require.NotEmpty(t, row.TagSources[7])
+		require.Contains(t, row.Tags, "访谈")
+	}
+	_, err = env.svc.Discover(t.Context(), DiscoveryQuery{Mode: "person", GroupPeople: true, PersonID: 7})
+	require.ErrorIs(t, err, ErrInvalidExpertRequest)
 	for _, c := range []struct {
 		q  DiscoveryQuery
 		id uint
 	}{
+		{DiscoveryQuery{Mode: "episode", Tags: []uint{7, 8}}, 1},
 		{DiscoveryQuery{Mode: "episode", PodcastTags: []uint{7}}, 1},
 		{DiscoveryQuery{Mode: "episode", EpisodeTags: []uint{7}}, 2},
 		{DiscoveryQuery{Mode: "episode", PodcastTags: []uint{7}, EpisodeTags: []uint{8}, Confirmed: "yes"}, 1},
 		{DiscoveryQuery{Mode: "person", Query: "小李"}, 1},
 		{DiscoveryQuery{Mode: "person", Query: "李老师", Aliases: []string{"小李"}}, 1},
 		{DiscoveryQuery{Mode: "content", Query: "李四"}, 2},
+		{DiscoveryQuery{Mode: "content", Tags: []uint{7}}, 2},
 	} {
 		result, err := env.svc.Discover(t.Context(), c.q)
 		require.NoError(t, err)
@@ -49,6 +71,29 @@ func TestDiscoveryScopeAndSpeakers(t *testing.T) {
 			require.Zero(t, result.Items[0].Speaker)
 		}
 	}
+}
+
+func TestDiscoveryGroupsAllEpisodesByPersonID(t *testing.T) {
+	env, _ := setupTracking(t, 2)
+	db := env.db
+	require.NoError(t, db.AutoMigrate(&models.Person{}, &models.PersonAlias{}, &models.EpisodeAppearance{}, &models.ContentSearchFragment{}))
+	require.NoError(t, db.Create(&models.Person{ID: 7, DisplayName: "李四", StableKey: "li"}).Error)
+	pid := uint(7)
+	for _, id := range []uint{1, 2} {
+		version := fmt.Sprintf("artifact-%d", id)
+		require.NoError(t, db.Create(&models.PersonUserConfirmation{EpisodeID: id, Kind: models.PersonConfirmationKindName, PersonID: &pid, DisplayName: "李四", Status: "confirmed", SourceVersion: version}).Error)
+		require.NoError(t, db.Create(&models.EpisodeAppearance{EpisodeID: id, PersonID: 7, Status: "confirmed", SourceVersion: version}).Error)
+		env.people.episodes[id] = confirmedView(version, personView(7, "李四", "confirmed", 1, 0))
+	}
+	people, err := env.svc.Discover(t.Context(), DiscoveryQuery{Mode: "person", GroupPeople: true})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, people.Total)
+	require.Len(t, people.Items, 1)
+	require.EqualValues(t, 2, people.Items[0].Appearances)
+	require.Len(t, people.Items[0].People, 1)
+	episodes, err := env.svc.Discover(t.Context(), DiscoveryQuery{Mode: "person", PersonID: pid})
+	require.NoError(t, err)
+	require.Len(t, episodes.Items, 2)
 }
 
 func TestTranscriptMentionsDoNotIdentifyTheGuest(t *testing.T) {

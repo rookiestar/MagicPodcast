@@ -118,12 +118,15 @@ type ExpertRef struct {
 
 // ExpertList 列表结果。
 type ExpertList struct {
-	Items []ExpertListItem `json:"items"`
-	Total int64            `json:"total"`
+	TopicCounts map[string]int   `json:"topic_counts,omitempty"`
+	Items       []ExpertListItem `json:"items"`
+	Total       int64            `json:"total"`
 }
 
 // ExpertListItem 列表行。
 type ExpertListItem struct {
+	LatestView         string    `json:"latest_view,omitempty"`
+	LatestDate         string    `json:"latest_date,omitempty"`
 	Topics             []string  `json:"topics"`
 	ReviewCount        int64     `json:"review_count"`
 	ValidCount         int64     `json:"valid_count"`

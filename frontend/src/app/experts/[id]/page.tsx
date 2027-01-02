@@ -3,6 +3,8 @@
 // 专家详情页（#766 #768）：出场列表按当前事实实时判定有效性，样本可回跳原文；
 // 支持编辑资料、暂停/恢复、合并、拆分、移出出场与撤销最近一次变更；删除档案说明影响范围。
 
+import "../experts.css";
+import { NameSeal } from "../ExpertMedia";
 import ExpertChat, {TopicConclusions} from "@/components/experts/ExpertChat";
 import ExpertPublic from "@/components/experts/ExpertPublic";
 import { ExpertTracking } from "@/components/experts/ExpertTracking";
@@ -247,6 +249,7 @@ export default function ExpertDetailPage() {
 function ExpertProfile({expertID}: {expertID:number}) {
   const router = useRouter();
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const [pane,setPane]=useState<"read"|"review">("read")
   const [detail, setDetail] = useState<ExpertDetail | null>(null);
   const [conversation, setConversation] = useState<{topic:string} | null>(null);
   const [withdrawn, setWithdrawn] = useState<number | null>(null);
@@ -281,6 +284,21 @@ function ExpertProfile({expertID}: {expertID:number}) {
   const [undoPreview, setUndoPreview] = useState<ExpertUndoPreview | null>(null);
 
   const hasDetail = !!detail;
+  // 位置只记录在当前历史项，直接访问同一档案时从头阅读。
+  useEffect(() => {
+    if (!hasDetail) return;
+    const saved = window.history.state?.expertReading;
+    if (saved?.id !== expertID) return;
+    if (saved.pane !== pane) {
+      setPane(saved.pane);
+      return;
+    }
+    const { expertReading, ...state } = window.history.state;
+    window.history.replaceState(state, "");
+    const link = document.getElementById(expertReading.anchor);
+    link?.focus({ preventScroll: true });
+    window.scrollTo(0, link ? window.scrollY + link.getBoundingClientRect().top - saved.top : saved.y);
+  }, [expertID, hasDetail, pane]);
   useEffect(() => {
     if (hasDetail && document.activeElement === document.body && !window.location.hash) {
       headingRef.current?.focus({ preventScroll: true });
@@ -561,7 +579,15 @@ function ExpertProfile({expertID}: {expertID:number}) {
 
   return (
     <PageLayout rootClassName="editorial-page-shell" className="expert-page">
-      <div className="expert-shell" style={{maxWidth: "960px", marginInline:"auto",width:"100%"}}>
+      <div
+        onClickCapture={(event) => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          const link = event.target instanceof Element ? event.target.closest("a") : null;
+          if (!link?.pathname.startsWith("/episodes/")) return;
+          const expertReading = { id: expertID, pane, anchor:link.id, top: link.getBoundingClientRect().top, y:window.scrollY };
+          window.history.replaceState({...window.history.state,expertReading}, "");
+        }}
+        className="expert-shell wiki-story" style={{maxWidth: "960px", marginInline:"auto",width:"100%"}}>
         <nav className="expert-detail-nav" aria-label="返回">
           <Link
             href={backHref}
@@ -580,6 +606,7 @@ function ExpertProfile({expertID}: {expertID:number}) {
         )}
         <header className="expert-detail-head">
           <div className="expert-detail-title-row">
+            <NameSeal name={detail.display_name} id={detail.id}/>
             <h1 ref={headingRef} tabIndex={-1} className="expert-detail-title type-page-title">{detail.display_name}</h1>
             {detail.status === "paused" && <span className="expert-card-badge">已暂停追踪</span>}
           </div>
@@ -672,6 +699,11 @@ function ExpertProfile({expertID}: {expertID:number}) {
         )}
 
         <div ref={(node) => { node?.toggleAttribute("inert", !!error); }} style={error ? { opacity: 0.7 } : undefined}>
+        <nav className="wiki-tabs" aria-label="档案阅读">
+          <button aria-pressed={pane==="read"} onClick={()=>setPane("read")}>观点与原话 · {timeline?.topics.reduce((total, topic) => total + topic.statements.length, 0) ?? 0}</button>
+          <button aria-pressed={pane==="review"} onClick={()=>setPane("review")}>待核对 · {detail.stats.needs_review_count+(detail.stats.pending_count??0)}</button>
+        </nav>
+        <div hidden={pane!=="read"}>
         <ExpertChat key={expertID} id={expertID} name={detail.display_name} start={conversation} wikiTopics={timeline?.topics.map(t=>t.topic)}>
         <section aria-label="观点与时间线" className="expert-timeline" data-testid="expert-timeline">
           <div className="expert-section-head">
@@ -732,11 +764,11 @@ function ExpertProfile({expertID}: {expertID:number}) {
                       <blockquote className="expert-statement-quote">
                         「{statement.quote}」
                         <Link
-                          href={`/episodes/${statement.episode_id}?tab=transcript&artifact=transcript&source=${encodeURIComponent(statement.source_version)}&fragment=${statement.fragment_orders[0] ?? 0}`}
+                          id={`return-statement-${statement.id}`} href={`/episodes/${statement.episode_id}?tab=transcript&artifact=transcript&source=${encodeURIComponent(statement.source_version)}&fragment=${statement.fragment_orders[0] ?? 0}`}
                           prefetch={false}
                           className="expert-sample-jump"
                         >
-                          {formatMS(statement.start_ms)} ↗
+                          回看原话 · {formatMS(statement.start_ms)} ↗
                         </Link>
                       </blockquote>
                     )}
@@ -773,7 +805,7 @@ function ExpertProfile({expertID}: {expertID:number}) {
                     </span>
                     {event.source_note && !error && (
                       <span className="expert-career-note">{event.source_note}
-                        {event.source_version && event.fragment_order != null && <Link prefetch={false} href={`/episodes/${event.episode_id}?tab=transcript&artifact=transcript&source=${encodeURIComponent(event.source_version)}&fragment=${event.fragment_order}`}> 核对原话 ↗</Link>}
+                        {event.source_version && event.fragment_order != null && <Link prefetch={false} id={`return-event-${event.id}`} href={`/episodes/${event.episode_id}?tab=transcript&artifact=transcript&source=${encodeURIComponent(event.source_version)}&fragment=${event.fragment_order}`}> 核对原话 ↗</Link>}
                       </span>
                     )}
                   </li>
@@ -819,15 +851,18 @@ function ExpertProfile({expertID}: {expertID:number}) {
         </section>
 
         </ExpertChat>
-        <ExpertTracking key={`tracking-${expertID}`} expertId={expertID} onChange={reload}/>
         <ExpertPublic key={detail.updated_at} expertID={expertID}/>
+        </div>
+        <div hidden={pane!=="review"}>
+        <ExpertTracking key={`tracking-${expertID}`} expertId={expertID} onChange={reload}/>
+        </div>
         <section aria-label="出场列表" className="expert-appearances">
           <h2 className="expert-section-title">出场</h2>
-          {detail.appearances.length === 0 && (
+          {pane==="read"&&detail.appearances.length === 0 && (
             <p className="expert-empty-hint">还没有关联的出场。可从单集「人物与发言」继续添加。</p>
           )}
           <ul>
-            {detail.appearances.map((appearance) => (
+            {detail.appearances.filter(a=>pane==="review"?!a.valid:a.valid).map((appearance) => (
               <ExpertAppearanceRow
                 key={appearance.id}
                 appearance={appearance}
