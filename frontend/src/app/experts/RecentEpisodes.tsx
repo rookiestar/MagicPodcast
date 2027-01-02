@@ -117,31 +117,39 @@ export function RecentEpisodes({
     const generation = generationRef.current;
     const controller = new AbortController();
     moreControllerRef.current = controller;
-    const offset = nextOffset.current;
-    const needed = Math.min(2, 6 - episodes.length);
+    let offset = nextOffset.current;
+    const needed = 6 - episodes.length;
     setLoadingMore(true);
     setMoreError("");
     try {
-      const data = await expertApi.discover(
-        {
-          ...recentBaseScope,
-          confirmed: confirmedMode,
-          offset,
-          limit: needed,
-        },
-        { signal: controller.signal, errorPresentation: "inline" as const },
-      );
-      if (controller.signal.aborted || generation !== generationRef.current) return;
       const seen = new Set(episodes.map((row) => row.id));
-      const appended = data.items.filter((row) => {
-        if (seen.has(row.id)) return false;
-        seen.add(row.id);
-        return true;
-      }).slice(0, needed);
-      nextOffset.current = offset + data.items.length;
+      const appended: DiscoveryEpisode[] = [];
+      let more = true;
+      while (more && appended.length < needed) {
+        const data = await expertApi.discover(
+          {
+            ...recentBaseScope,
+            confirmed: confirmedMode,
+            offset,
+            limit: Math.min(2, needed - appended.length),
+          },
+          { signal: controller.signal, errorPresentation: "inline" as const },
+        );
+        if (controller.signal.aborted || generation !== generationRef.current) return;
+        for (const row of data.items) {
+          if (seen.has(row.id)) continue;
+          seen.add(row.id);
+          appended.push(row);
+          if (appended.length === needed) break;
+        }
+        more = data.items.length > 0 && hasMoreDiscovery(
+          offset, data.items.length, data.total, data.total_known, data.has_more,
+        );
+        offset += data.items.length;
+      }
+      nextOffset.current = offset;
       setEpisodes([...episodes, ...appended]);
-      setHasMore(data.items.length > 0 &&
-        hasMoreDiscovery(offset, data.items.length, data.total, data.total_known, data.has_more));
+      setHasMore(more);
       setMoreError("");
     } catch (cause) {
       if (!controller.signal.aborted && generation === generationRef.current) {
