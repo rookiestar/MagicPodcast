@@ -97,6 +97,22 @@ describe("ConsumptionDetailPanel", () => {
     expect(await screen.findByRole("link", { name: "安全链接" })).toBeVisible();
   });
 
+  it("links the series name to the podcast page", () => {
+    render(
+      <ConsumptionDetailPanel
+        item={item}
+        isQueueBusy={false}
+        onClose={vi.fn()}
+        onItemChange={vi.fn()}
+        onMove={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByRole("link", { name: item.podcast_title }),
+    ).toHaveAttribute("href", `/podcasts/${item.podcast_id}`);
+  });
+
   it("keeps the detail usable when Show Notes fail and retries locally", async () => {
     apiMocks.getShowNotes
       .mockRejectedValueOnce(new Error("offline"))
