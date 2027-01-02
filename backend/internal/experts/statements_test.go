@@ -216,6 +216,8 @@ func TestInvalidFactsImmediateExitAndObserver(t *testing.T) {
 	expertID := func() uint {
 		list, err := env.svc.List(context.Background(), ListQuery{})
 		require.NoError(t, err)
+		require.NotEmpty(t, list.Items[0].LatestView)
+		require.NotEmpty(t, list.TopicCounts)
 		return list.Items[0].ID
 	}()
 
@@ -226,6 +228,11 @@ func TestInvalidFactsImmediateExitAndObserver(t *testing.T) {
 	timeline, err := env.svc.Timeline(context.Background(), expertID)
 	require.NoError(t, err)
 	require.Empty(t, timeline.Topics, "人物确认失效后观点立即退出")
+	list, err := env.svc.List(context.Background(), ListQuery{})
+	require.NoError(t, err)
+	require.Empty(t, list.Items[0].LatestView)
+	require.Empty(t, list.TopicCounts)
+
 	require.True(t, timeline.Extractions[0].Stale || timeline.Extractions[0].Status == models.ExpertExtractionStale || timeline.Extractions[0].Status == models.ExpertExtractionCompleted)
 
 	// 观察者：人物事实变化回调把整理状态标 stale（等待重算）。

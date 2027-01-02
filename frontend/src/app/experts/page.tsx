@@ -3,6 +3,9 @@
 // 专家库一级入口（#766 #768）：按姓名、别名、机构或议题查找专家；
 // 查询条件保存在网址参数，返回列表时恢复查询与位置。
 
+import { IconPlus } from "@tabler/icons-react";
+import { NameSeal } from "./ExpertMedia";
+import "./experts.css";
 import Link from "next/link";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import PageLayout from "@/components/layout/PageLayout";
@@ -24,6 +27,8 @@ function ExpertsContent() {
   const [inputValue, setInputValue] = useState(query);
   const composing = useRef(false);
   const lastCommittedIme = useRef<string | null>(null);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [showRecent, setShowRecent] = useState(false);
   const [allTopics, setAllTopics] = useState<string[]>([]);
   const [items, setItems] = useState<ExpertListItem[]>([]);
   const [total, setTotal] = useState<number | null>(null);
@@ -56,7 +61,9 @@ function ExpertsContent() {
       let cursor = 0;
       let focusID = 0;
       try {
-        const saved = JSON.parse(sessionStorage.getItem("expert-list-origin") ?? "null");
+        const saved = JSON.parse(
+          sessionStorage.getItem("expert-list-origin") ?? "null",
+        );
         if (saved && saved.query === query && saved.topic === topic) {
           cursor = Number(saved.index) || 0;
           focusID = Number(saved.id) || 0;
@@ -78,7 +85,14 @@ function ExpertsContent() {
         for (const row of result.items) records.set(row.id, row);
         const rows = Array.from(records.values());
         setItems(rows);
-        if (!topic) setAllTopics(Array.from(new Set(rows.flatMap((row) => row.topics ?? []))));
+        if (!topic)
+          setAllTopics(
+            Array.from(new Set(rows.flatMap((row) => row.topics ?? []))),
+          );
+        if (result.topic_counts) {
+          setCounts(result.topic_counts);
+          setAllTopics(Object.keys(result.topic_counts));
+        }
         setTotal(result.total);
         setError(null);
         offset += result.items.length;
@@ -158,7 +172,11 @@ function ExpertsContent() {
       });
       if (version !== pageVersion.current) return;
       setItems((prev) =>
-        Array.from(new Map([...prev, ...next.items].map((item) => [item.id, item])).values()),
+        Array.from(
+          new Map(
+            [...prev, ...next.items].map((item) => [item.id, item]),
+          ).values(),
+        ),
       );
       nextOffset.current += next.items.length;
       setFailedMore(false);
@@ -179,7 +197,8 @@ function ExpertsContent() {
     }
   }
 
-  const summary = total === null ? null : total === 0 ? null : `${total} 位专家`;
+  const summary =
+    total === null ? null : total === 0 ? null : `${total} 位专家`;
 
   return (
     <div className="expert-shell">
@@ -223,10 +242,17 @@ function ExpertsContent() {
             onClick={() => {
               if (debounceRef.current) clearTimeout(debounceRef.current);
               const name = inputValue.trim();
-              router.push(name ? "/experts/new?q=" + encodeURIComponent(name) : "/experts/new");
+              router.push(
+                name
+                  ? "/experts/new?q=" + encodeURIComponent(name)
+                  : "/experts/new",
+              );
             }}
           >
-            {!loading && !error && query && total === 0 ? `在单集中查找「${query}」` : "建立专家档案"}
+            <IconPlus size={18} />
+            {!loading && !error && query && total === 0
+              ? `在单集中查找「${query}」`
+              : "建立专家档案"}
           </button>
         </div>
       </header>
@@ -239,11 +265,15 @@ function ExpertsContent() {
             aria-pressed={!topic}
             onClick={() => updateQuery({ topic: null }, false)}
           >
-            全部议题
+            全部议题 {!topic && !!total && <small>{total}</small>}
           </button>
           {Array.from(
             new Set(
-              [topic, ...allTopics, ...items.flatMap((item) => item.topics ?? [])].filter(Boolean),
+              [
+                topic,
+                ...allTopics,
+                ...items.flatMap((item) => item.topics ?? []),
+              ].filter(Boolean),
             ),
           ).map((name) => (
             <button
@@ -251,9 +281,11 @@ function ExpertsContent() {
               type="button"
               className="editorial-tab"
               aria-pressed={topic === name}
-              onClick={() => updateQuery({ topic: topic === name ? null : name }, false)}
+              onClick={() =>
+                updateQuery({ topic: topic === name ? null : name }, false)
+              }
             >
-              {name}
+              {name} {counts[name] != null && <small>{counts[name]}</small>}
             </button>
           ))}
         </nav>
@@ -278,7 +310,9 @@ function ExpertsContent() {
         <div className="expert-empty">
           {query || topic ? (
             <>
-              <p className="expert-empty-title">没有匹配「{query || topic}」的专家</p>
+              <p className="expert-empty-title">
+                没有匹配「{query || topic}」的专家
+              </p>
               <p className="expert-empty-hint">
                 <button
                   type="button"
@@ -291,10 +325,6 @@ function ExpertsContent() {
             </>
           ) : (
             <>
-              <h2 className="type-section-title">还没有专家档案</h2>
-              <p className="expert-empty-hint">
-                从最近的单集中选一位发言人。 系统不会自动为库中人物建档。
-              </p>
               <RecentEpisodes />
             </>
           )}
@@ -302,64 +332,89 @@ function ExpertsContent() {
       )}
 
       {items.length > 0 && (
-        <ul className="expert-list">
-          {items.map((expert, index) => (
-            <li key={expert.id}>
-              <Link
-                id={"expert-card-" + expert.id}
-                href={`/experts/${expert.id}`}
-                prefetch={false}
-                className="expert-card"
-                onClick={(event) => {
-                  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-                  try {
-                    sessionStorage.setItem(
-                      "expert-list-origin",
-                      JSON.stringify({ query, topic, id: expert.id, index }),
-                    );
-                  } catch {
-                    /* 无法保存位置时仍可打开档案。 */
-                  }
-                }}
-              >
-                <div className="expert-card-main">
-                  <span className="expert-card-name">
-                    {expert.display_name}
-                    {expert.status === "paused" && <span className="expert-card-badge">已暂停</span>}
-                  </span>
-                  {expert.affiliation && (
-                    <span className="expert-card-affiliation">{expert.affiliation}</span>
-                  )}
-                  {expert.topics?.length ? (
-                    <span className="expert-card-topics">{expert.topics.slice(0, 3).join(" · ")}</span>
-                  ) : null}
-                  {expert.disambiguation_note && (
-                    <span className="expert-card-note">{expert.disambiguation_note}</span>
-                  )}
-                  {(expert.aliases?.length ?? 0) > 0 && (
-                    <span className="expert-card-aliases">
-                      {(expert.aliases ?? []).map((alias) => (
-                        <span key={alias} className="expert-card-alias">
-                          {alias}
+        <div className="wiki-index">
+          <div className="wiki-columns" aria-hidden="true">
+            <span>专家 · 议题</span>
+            <span>最近观点</span>
+            <span>收录单集</span>
+            <span>最近出场</span>
+          </div>
+          <ul className="expert-list">
+            {items.map((expert, index) => (
+              <li key={expert.id}>
+                <Link
+                  id={"expert-card-" + expert.id}
+                  href={`/experts/${expert.id}`}
+                  prefetch={false}
+                  className="expert-card"
+                  onClick={(event) => {
+                    if (
+                      event.metaKey ||
+                      event.ctrlKey ||
+                      event.altKey ||
+                      event.shiftKey
+                    )
+                      return;
+                    try {
+                      sessionStorage.setItem(
+                        "expert-list-origin",
+                        JSON.stringify({ query, topic, id: expert.id, index }),
+                      );
+                    } catch {
+                      /* 无法保存位置时仍可打开档案。 */
+                    }
+                  }}
+                >
+                  <div className="expert-card-main">
+                    <NameSeal id={expert.id} name={expert.display_name} />
+                    <div>
+                      <span className="expert-card-name">
+                        {expert.display_name}
+                        {expert.status === "paused" && (
+                          <span className="expert-card-badge">已暂停</span>
+                        )}
+                      </span>
+                      {expert.affiliation && (
+                        <span className="expert-card-affiliation">
+                          {expert.affiliation}
                         </span>
-                      ))}
-                    </span>
-                  )}
-                </div>
-                <span className="expert-card-count">
-                  {expert.valid_count ?? expert.episode_count} 集
-                  {!!expert.review_count && <small>待核对 {expert.review_count} 集</small>}
-                  {expert.completed_count != null && (
-                    <small style={{ display: "block" }}>
-                      已整理 {expert.completed_count} 集
-                      {expert.last_extraction && ` · ${expert.last_extraction}`}
-                    </small>
-                  )}
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
+                      )}
+                      {expert.topics?.length ? (
+                        <span className="expert-card-topics">
+                          {expert.topics.slice(0, 3).join(" · ")}
+                        </span>
+                      ) : null}
+                      {expert.disambiguation_note && (
+                        <span className="expert-card-note">
+                          {expert.disambiguation_note}
+                        </span>
+                      )}
+                      {(expert.aliases?.length ?? 0) > 0 && (
+                        <span className="expert-card-aliases">
+                          {(expert.aliases ?? []).map((alias) => (
+                            <span key={alias} className="expert-card-alias">
+                              {alias}
+                            </span>
+                          ))}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <span className="wiki-view">
+                    {expert.latest_view || "暂无已核实观点"}
+                  </span>
+                  <span className="expert-card-count">
+                    {expert.valid_count ?? expert.episode_count} 集
+                    {!!expert.review_count && (
+                      <small>待核对 {expert.review_count} 集</small>
+                    )}
+                  </span>
+                  <time>{expert.latest_date?.slice(0, 10) || "—"}</time>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {!!total && items.length < total && (
         <button
@@ -368,8 +423,21 @@ function ExpertsContent() {
           className="editorial-quiet-action"
           onClick={() => void loadNext()}
         >
-          {loadingMore ? "加载中…" : failedMore ? "加载失败，重试本页" : "加载更多专家"}
+          {loadingMore
+            ? "加载中…"
+            : failedMore
+              ? "加载失败，重试本页"
+              : "加载更多专家"}
         </button>
+      )}
+      {!!total && !topic && !query && (
+        <details
+          className="wiki-recent-toggle"
+          onToggle={(event) => setShowRecent(event.currentTarget.open)}
+        >
+          <summary>最近出场</summary>
+          {showRecent && <RecentEpisodes collapsible />}
+        </details>
       )}
     </div>
   );

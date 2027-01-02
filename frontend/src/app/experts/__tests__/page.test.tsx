@@ -104,8 +104,8 @@ describe("experts list page (#768)", () => {
     listMock.mockResolvedValue({ items: [], total: 0 });
     render(<ExpertsPage />);
 
-    expect(await screen.findByText("还没有专家档案")).toBeInTheDocument();
-    expect(screen.getByText(/系统不会自动为库中人物建档/)).toBeInTheDocument();
+    expect(await screen.findByText("最近出场")).toBeInTheDocument();
+    expect(screen.queryByText("还没有专家档案")).not.toBeInTheDocument();
     expect(listMock).toHaveBeenCalledWith({ q: undefined, limit: 200 });
   });
 
@@ -131,7 +131,9 @@ describe("experts list page (#768)", () => {
     render(<ExpertsPage />);
 
     expect(listMock).toHaveBeenCalledWith({ q: "李四", limit: 200 });
-    const input = screen.getByRole("searchbox", { name: "查找专家" }) as HTMLInputElement;
+    const input = screen.getByRole("searchbox", {
+      name: "查找专家",
+    }) as HTMLInputElement;
     expect(input.value).toBe("李四");
   });
 
@@ -139,7 +141,7 @@ describe("experts list page (#768)", () => {
     listMock.mockResolvedValue({ items: [], total: 0 });
     render(<ExpertsPage />);
 
-    await screen.findByText("还没有专家档案");
+    await screen.findByText("最近出场");
     fireEvent.click(screen.getByRole("button", { name: "建立专家档案" }));
     expect(pushMock).toHaveBeenCalledWith("/experts/new");
   });
@@ -172,32 +174,66 @@ describe("experts list page (#768)", () => {
 });
 
 it("列表加载失败保留焦点和前两页，按原偏移重试", async () => {
-  const page = (id:number) => ({items:[{id, display_name:"档案"+id, aliases:[], topics:[], episode_count:1,status:"active"}],total:3});
-  listMock.mockResolvedValueOnce(page(1)).mockResolvedValueOnce(page(2)).mockRejectedValueOnce(new Error("超时")).mockResolvedValueOnce(page(3));
-  render(<ExpertsPage/>);
-  const more = await screen.findByRole("button",{name:"加载更多专家"});
+  const page = (id: number) => ({
+    items: [
+      {
+        id,
+        display_name: "档案" + id,
+        aliases: [],
+        topics: [],
+        episode_count: 1,
+        status: "active",
+      },
+    ],
+    total: 3,
+  });
+  listMock
+    .mockResolvedValueOnce(page(1))
+    .mockResolvedValueOnce(page(2))
+    .mockRejectedValueOnce(new Error("超时"))
+    .mockResolvedValueOnce(page(3));
+  render(<ExpertsPage />);
+  const more = await screen.findByRole("button", { name: "加载更多专家" });
   more.focus();
   fireEvent.click(more);
   await screen.findByText("档案2");
   fireEvent.click(more);
-  const retry = await screen.findByRole("button",{name:"加载失败，重试本页"});
+  const retry = await screen.findByRole("button", {
+    name: "加载失败，重试本页",
+  });
   expect(retry).toHaveFocus();
   expect(screen.getByText("档案1")).toBeVisible();
   expect(screen.getByText("档案2")).toBeVisible();
   fireEvent.click(retry);
   await screen.findByText("档案3");
-  expect(listMock.mock.calls.map(([q])=>q.offset ?? 0)).toEqual([0,1,2,2]);
+  expect(listMock.mock.calls.map(([q]) => q.offset ?? 0)).toEqual([0, 1, 2, 2]);
 });
 
-it("返回列表时恢复途中失败，重试只读下一页并把焦点还给原档案",async()=>{
-  const entry=(id:number)=>({id,display_name:"档案"+id,aliases:[],topics:[],episode_count:1,status:"active"});
-  sessionStorage.setItem("expert-list-origin", JSON.stringify({query:"",topic:"",id:2,index:1}));
-  listMock.mockResolvedValueOnce({items:[entry(1)],total:2})
-    .mockRejectedValueOnce(new Error("超时")).mockResolvedValueOnce({items:[entry(2)],total:2});
-  render(<ExpertsPage/>);
-  fireEvent.click(await screen.findByRole("button",{name:"加载失败，重试本页"}));
-  await waitFor(()=>expect(screen.getByRole("link",{name:/档案2/})).toHaveFocus());
-  expect(listMock.mock.calls.map(([q])=>q.offset??0)).toEqual([0,1,1]);
+it("返回列表时恢复途中失败，重试只读下一页并把焦点还给原档案", async () => {
+  const entry = (id: number) => ({
+    id,
+    display_name: "档案" + id,
+    aliases: [],
+    topics: [],
+    episode_count: 1,
+    status: "active",
+  });
+  sessionStorage.setItem(
+    "expert-list-origin",
+    JSON.stringify({ query: "", topic: "", id: 2, index: 1 }),
+  );
+  listMock
+    .mockResolvedValueOnce({ items: [entry(1)], total: 2 })
+    .mockRejectedValueOnce(new Error("超时"))
+    .mockResolvedValueOnce({ items: [entry(2)], total: 2 });
+  render(<ExpertsPage />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "加载失败，重试本页" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("link", { name: /档案2/ })).toHaveFocus(),
+  );
+  expect(listMock.mock.calls.map(([q]) => q.offset ?? 0)).toEqual([0, 1, 1]);
 });
 
 describe("近期出场首批四集与按需补齐六集 (#973)", () => {
@@ -320,6 +356,6 @@ describe("近期出场首批四集与按需补齐六集 (#973)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     const verifyLink = await screen.findByRole("link", { name: "核对人物与发言" });
-    expect(verifyLink).toHaveAttribute("href", "/episodes/9?tab=transcript");
+    expect(verifyLink).toHaveAttribute("href", "/episodes/9?tab=transcript&panel=people");
   });
 });

@@ -675,6 +675,7 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 	}
 	// 搜索、议题过滤与当前页展示共用同一次证据核对，仅保留议题名。
 	byExpert := make(map[uint][]string)
+	latest := make(map[uint]StatementView)
 	topicsFor := func(id uint) ([]string, error) {
 		if topics, found := byExpert[id]; found {
 			return topics, nil
@@ -686,6 +687,15 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 		var topics []string
 		for _, item := range timeline.Topics {
 			topics = append(topics, item.Topic)
+			for _, view := range item.Statements {
+				if !view.Valid || view.Status != models.ExpertStatementActive || view.Kind != models.ExpertStatementViewpoint {
+					continue
+				}
+				old, found := latest[id]
+				if !found || view.PublishedAt.After(old.PublishedAt) || view.PublishedAt.Equal(old.PublishedAt) && view.ID > old.ID {
+					latest[id] = view
+				}
+			}
 		}
 		byExpert[id] = topics
 		return topics, nil
@@ -737,7 +747,8 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 		)
 	}
 	filterTopic := strings.TrimSpace(query.Topic)
-	if filterTopic != "" {
+	counts := map[string]int{}
+	if !query.Picker && offset == 0 || filterTopic != "" {
 		var ids, selected []uint
 		if err := base.Session(&gorm.Session{}).Pluck("id", &ids).Error; err != nil {
 			return ExpertList{}, err
@@ -748,13 +759,15 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 				return ExpertList{}, err
 			}
 			for _, topic := range topics {
+				counts[topic]++
 				if topic == filterTopic {
 					selected = append(selected, id)
-					break
 				}
 			}
 		}
-		base = base.Where("id IN ?", selected)
+		if filterTopic != "" {
+			base = base.Where("id IN ?", selected)
+		}
 	}
 	var total int64
 	if err := base.Count(&total).Error; err != nil {
@@ -827,8 +840,19 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 				return ExpertList{}, err
 			}
 
+			view := latest[expert.ID]
+			summary := view.Statement
+			if view.Conditions != "" {
+				summary += "（" + view.Conditions + "）"
+			}
+			date := ""
+			for _, a := range detail.Appearances {
+				if a.Valid && a.PublishedAt > date {
+					date = a.PublishedAt
+				}
+			}
 			items = append(items, ExpertListItem{
-				Topics: topics, ReviewCount: detail.Stats.NeedsReviewCount + pendingByID[expert.ID], ValidCount: detail.Stats.ValidCount,
+				LatestView: summary, LatestDate: date, Topics: topics, ReviewCount: detail.Stats.NeedsReviewCount + pendingByID[expert.ID], ValidCount: detail.Stats.ValidCount,
 				ID:                 expert.ID,
 				DisplayName:        expert.DisplayName,
 				Affiliation:        expert.Affiliation,
@@ -842,7 +866,7 @@ func (s *Service) List(ctx Ctx, query ListQuery) (ExpertList, error) {
 			})
 		}
 	}
-	return ExpertList{Items: items, Total: total}, nil
+	return ExpertList{Items: items, Total: total, TopicCounts: counts}, nil
 }
 
 // Get 档案详情：出场逐行按当前事实判定有效性，样本仅取当前可靠发言。

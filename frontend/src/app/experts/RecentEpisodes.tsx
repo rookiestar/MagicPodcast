@@ -1,9 +1,11 @@
 "use client";
 
+import { IconArrowRight, IconArrowUpRight } from "@tabler/icons-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { expertApi, type DiscoveryEpisode, type DiscoveryQuery } from "@/lib/api/expert";
 import { getApiErrorMessage } from "@/lib/api/errorHandler";
+import { EpisodeArt, NameSeal } from "./ExpertMedia";
 
 const recentBaseScope: DiscoveryQuery = {
   mode: "episode",
@@ -32,7 +34,13 @@ function hasMoreDiscovery(
   return known ? offset + itemsLength < total : false;
 }
 
-export function RecentEpisodes({ targetCount = 4 }: { targetCount?: 4 | 6 }) {
+export function RecentEpisodes({
+  collapsible = false,
+  targetCount = 4,
+}: {
+  collapsible?: boolean;
+  targetCount?: 4 | 6;
+}) {
   const [episodes, setEpisodes] = useState<DiscoveryEpisode[]>([]);
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -171,10 +179,16 @@ export function RecentEpisodes({ targetCount = 4 }: { targetCount?: 4 | 6 }) {
   }, [targetCount, loadingInitial, loadingMore, error, moreError, hasMore, episodes.length, loadMore]);
 
   return (
-    <section className="expert-recent" aria-label="近期出场">
+    <section className="expert-recent" aria-label="最近出场">
+      <div className="wiki-section">
+        {!collapsible && <h2>最近出场</h2>}
+        <Link className="editorial-quiet-action" href="/experts/new?episodes=1">
+          从节目中找人 <IconArrowRight size={17} />
+        </Link>
+      </div>
       {loadingInitial && episodes.length === 0 && (
         <p role="status" className="type-secondary">
-          正在加载近期出场…
+          正在查找近期人物…
         </p>
       )}
       {error && (
@@ -194,33 +208,61 @@ export function RecentEpisodes({ targetCount = 4 }: { targetCount?: 4 | 6 }) {
           还没有逐字稿，先去播客挑选一集。 <Link href="/podcasts">我的播客</Link>
         </p>
       )}
-      {episodes.map((item) => (
-        <article key={item.id} className="expert-result">
-          <p className="type-secondary">
-            {item.podcast} · {item.title}
-          </p>
-          <div className="expert-topics">
-            {item.people?.length ? (
-              item.people.map((row) => (
-                <Link
-                  key={row.person_id}
-                  className="editorial-quiet-action"
-                  href={
-                    row.holder
-                      ? "/experts/" + row.holder.id
-                      : `/experts/new?episode=${item.id}&person=${row.person_id}`
-                  }
-                >
-                  {row.person_name}
-                  {row.identity_note && " · " + row.identity_note}
+      <div className="wiki-gallery">
+        {episodes.map((item) => (
+          <article className="wiki-feature" key={item.id}>
+            <Link
+              prefetch={false}
+              href={`/episodes/${item.id}?tab=transcript&panel=people`}
+              aria-label={item.title + " · 查看本集发言人"}
+            >
+              <EpisodeArt item={item} />
+            </Link>
+            <div>
+              <p className="wiki-meta">
+                {item.podcast}
+                <time>{item.date}</time>
+              </p>
+              <h3>
+                <Link prefetch={false} href={`/episodes/${item.id}`}>
+                  {item.title}
                 </Link>
-              ))
-            ) : (
-              <Link href={`/episodes/${item.id}?tab=transcript`}>核对人物与发言</Link>
-            )}
-          </div>
-        </article>
-      ))}
+              </h3>
+              <div className="wiki-names">
+                {item.people?.length ? (
+                  item.people.map((person) => (
+                    <Link
+                      key={person.person_id}
+                      prefetch={false}
+                      className="wiki-person"
+                      title={[person.identity_note, person.holder?.display_name]
+                        .filter(Boolean)
+                        .join(" · ")}
+                      href={
+                        person.holder
+                          ? "/experts/" + person.holder.id
+                          : `/experts/new?episode=${item.id}&person=${person.person_id}`
+                      }
+                    >
+                      <NameSeal id={person.person_id} name={person.person_name} />
+                      {person.person_name}
+                      {person.holder && <small>已建档</small>}
+                      <IconArrowUpRight size={15} />
+                    </Link>
+                  ))
+                ) : (
+                  <Link
+                    href={`/episodes/${item.id}?tab=transcript&panel=people`}
+                    className="editorial-quiet-action"
+                  >
+                    核对人物与发言
+                  </Link>
+                )}
+              </div>
+            </div>
+          </article>
+        ))}
+      </div>
       {!loadingInitial && !error && episodes.length > 0 && hasMore && episodes.length < 6 && (
         <div className="expert-filters">
           {moreError ? (
@@ -238,7 +280,7 @@ export function RecentEpisodes({ targetCount = 4 }: { targetCount?: 4 | 6 }) {
           ) : (
             <button
               type="button"
-              className="editorial-quiet-action"
+              className="editorial-quiet-action wiki-more"
               aria-disabled={loadingMore}
               onClick={() => void loadMore()}
             >
@@ -249,7 +291,7 @@ export function RecentEpisodes({ targetCount = 4 }: { targetCount?: 4 | 6 }) {
       )}
       {!loadingInitial && !error && episodes.length >= 6 && hasMore && (
         <div className="expert-filters">
-          <Link href="/experts/new" className="editorial-quiet-action">
+          <Link href="/experts/new" className="editorial-quiet-action wiki-more">
             查看更多出场
           </Link>
         </div>

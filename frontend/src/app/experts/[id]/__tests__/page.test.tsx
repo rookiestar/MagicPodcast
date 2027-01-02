@@ -163,6 +163,7 @@ describe("expert detail page (#768)", () => {
     }));
     act(()=>{window.dispatchEvent(new Event("focus"))});
     act(()=>{window.dispatchEvent(new CustomEvent("episode-people-changed",{detail:paused.appearances[0].episode_id}))});
+    fireEvent.click(await screen.findByRole("button",{name:/待核对 ·/}));
     await screen.findByText("人工已改判");
     await act(async()=>{release(paused);await pending});
     expect(screen.queryByRole("link",{name:/跳到原文/})).toBeNull();
@@ -200,6 +201,7 @@ describe("expert detail page (#768)", () => {
       }),
     );
     await renderExpertDetail();
+    fireEvent.click(await screen.findByRole("button",{name:/待核对 ·/}));
 
     expect(screen.getByText("待核对")).toBeInTheDocument();
     expect(screen.getByText("人物确认已失效，需重新核对")).toBeInTheDocument();

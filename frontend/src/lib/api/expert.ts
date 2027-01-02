@@ -94,6 +94,8 @@ export interface ExpertDetail {
 
 /** 列表行。 */
 export interface ExpertListItem {
+  latest_view?: string;
+  latest_date?: string;
   topics?: string[];
   review_count?: number;
   valid_count?: number;
@@ -111,6 +113,7 @@ export interface ExpertListItem {
 }
 
 export interface ExpertListResult {
+  topic_counts?: Record<string,number>;
   items: ExpertListItem[];
   total: number;
 }
@@ -187,6 +190,10 @@ export interface ExpertSplitPayload {
 }
 
 export interface DiscoveryQuery {
+  list_tags?: boolean;
+  tags?: number[];
+  group_people?: boolean;
+  person_id?: number;
   expert_id?: number;
   aliases?: string[];
   query: string;
@@ -205,6 +212,11 @@ export interface DiscoveryQuery {
 }
 
 export interface DiscoveryEpisode {
+  cover?: string;
+  tags?: string[];
+  tag_sources?: Record<number,string>;
+  match_id?: number;
+  appearances?: number;
   id: number;
   podcast_id?: number;
   podcast: string;
@@ -222,6 +234,7 @@ export interface DiscoveryEpisode {
 }
 
 export interface DiscoveryResult {
+  available_tags?: number[];
   items: DiscoveryEpisode[];
   total: number;
   total_known?: boolean;
