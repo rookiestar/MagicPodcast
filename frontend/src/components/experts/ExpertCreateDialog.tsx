@@ -17,15 +17,17 @@ import { getApiErrorMessage } from "@/lib/api/errorHandler";
 import { episodeCopilotApi } from "@/lib/api/episodeCopilot";
 import { episodeIDFromHref } from "@/lib/navigation";
 
+export type ReviewSeed = AppearanceSeed & { source_version?: string };
+
 interface ExpertCreateDialogProps {
   fullPage?: boolean;
   isOpen: boolean;
   onClose: () => void;
   /** 预置的出场（从单集「人物与发言」进入时携带）。 */
-  initialSeeds?: AppearanceSeed[];
+  initialSeeds?: ReviewSeed[];
   onRemoveSeed?: (episodeID: number, personID: number) => void;
   onRemoveReference?: () => void;
-  onDeferredChange?: (revision: string, pending: boolean) => void;
+  onDeferredChange?: (revision: string, pending: boolean, row: ExpertSeedPreview) => void;
   targetID?: number;
   /** 建档入口标注。 */
   entry?: "single_episode" | "expert_list";
@@ -77,7 +79,7 @@ export default function ExpertCreateDialog({
   zIndex,
 }: ExpertCreateDialogProps) {
   const router = useRouter();
-  const [seeds, setSeeds] = useState<AppearanceSeed[]>(initialSeeds ?? []);
+  const [seeds, setSeeds] = useState<ReviewSeed[]>(initialSeeds ?? []);
   const [episodeInput, setEpisodeInput] = useState("");
   const [episodePeople, setEpisodePeople] = useState<
     Array<{
@@ -105,6 +107,7 @@ export default function ExpertCreateDialog({
   const [expertQuery, setExpertQuery] = useState("");
   const [expertQueryInput, setExpertQueryInput] = useState("");
   const expertQueryComposing = useRef(false);
+  const pickerPaused = useRef(false);
   const expertQueryLastIme = useRef<string | null>(null);
   const [existingExperts, setExistingExperts] = useState<
     Array<{ id: number; display_name: string; affiliation?: string }>
@@ -166,6 +169,9 @@ export default function ExpertCreateDialog({
     setSubmitError(null);
     setExpertQuery("");
     setExpertQueryInput("");
+    expertQueryComposing.current = false;
+    expertQueryLastIme.current = null;
+    pickerPaused.current = false;
     setPickerOffset(0);
     setPickerTotal(0);
     setPickerError("");
@@ -191,14 +197,33 @@ export default function ExpertCreateDialog({
     };
   }, [isOpen, initialSeeds, targetID, resetReview]);
 
+  function changeExpertQuery(value: string) {
+    if (value === expertQuery) {
+      if (pickerPaused.current) setPickerRetry((retry) => retry + 1);
+      return;
+    }
+    setExpertQuery(value);
+    setPickerTotal(0);
+    setPickerOffset(0);
+    setLinkTarget(null);
+    setRestoreDeferred(false);
+    resetReview();
+    setExistingExperts([]);
+  }
+
   useEffect(() => {
     if (!isOpen || targetID || !seeds.length) return;
+    pickerPaused.current = false;
     let cancelled = false;
     setLoadingTargets(true);
     setPickerError("");
     const timer = setTimeout(
       async () => {
         try {
+          if (expertQueryComposing.current) {
+            pickerPaused.current = true;
+            return;
+          }
           const result = await expertApi.list({
             picker: 1,
             limit: 200,
@@ -261,7 +286,7 @@ export default function ExpertCreateDialog({
 
   const previewTarget = linkMode ? linkTarget : null;
   const loadPreview = useCallback(
-    async (current: AppearanceSeed[]) => {
+    async (current: ReviewSeed[]) => {
       const request = ++previewSequence.current;
       if (current.length === 0) {
         setPreview({ loading: false, previews: [], error: null });
@@ -269,16 +294,21 @@ export default function ExpertCreateDialog({
       }
       setPreview({ previews: [], loading: true, error: null });
       try {
+        const requestSeeds = current.map(({ episode_id, person_id, reviewed, pending }) => ({
+          episode_id, person_id, reviewed, pending,
+        }));
         const data = previewTarget
-          ? await expertApi.previewSeeds(current, previewTarget)
-          : await expertApi.previewSeeds(current);
+          ? await expertApi.previewSeeds(requestSeeds, previewTarget)
+          : await expertApi.previewSeeds(requestSeeds);
         if (request !== previewSequence.current) return;
         if (
           current.length !== data.previews.length ||
           data.previews.some(
             (row, index) =>
               row.episode_id !== current[index].episode_id ||
-              row.person_id !== current[index].person_id,
+              row.person_id !== current[index].person_id ||
+              (row.ok && !!current[index].source_version &&
+                current[index].source_version !== row.source_version),
           )
         ) {
           setPreview({
@@ -979,7 +1009,7 @@ export default function ExpertCreateDialog({
                                     ? values.filter((id) => id !== revision)
                                     : [...values, revision],
                                 );
-                                onDeferredChange?.(revision, !later);
+                                onDeferredChange?.(revision, !later, row);
                               }}
                             >
                               {later ? "恢复核对" : "留到档案待核对"}
@@ -1224,13 +1254,7 @@ export default function ExpertCreateDialog({
                       const committed = event.currentTarget.value;
                       expertQueryLastIme.current = committed;
                       setExpertQueryInput(committed);
-                      setExpertQuery(committed);
-                      setPickerTotal(0);
-                      setPickerOffset(0);
-                      setLinkTarget(null);
-                      setRestoreDeferred(false);
-                      resetReview();
-                      setExistingExperts([]);
+                      changeExpertQuery(committed);
                     }}
                     onChange={(event) => {
                       const value = event.target.value;
@@ -1241,13 +1265,7 @@ export default function ExpertCreateDialog({
                         return;
                       }
                       expertQueryLastIme.current = null;
-                      setExpertQuery(value);
-                      setPickerTotal(0);
-                      setPickerOffset(0);
-                      setLinkTarget(null);
-                      setRestoreDeferred(false);
-                      resetReview();
-                      setExistingExperts([]);
+                      changeExpertQuery(value);
                     }}
                   />
                 )}

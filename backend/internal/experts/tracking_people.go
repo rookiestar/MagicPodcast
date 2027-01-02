@@ -72,9 +72,10 @@ func trackingEpisodesByIDs(db *gorm.DB, ids []uint) (map[uint]trackingEpisode, e
 		return nil, err
 	}
 	for _, ep := range episodes {
-		if _, exists := result[ep.ID]; !exists {
-			result[ep.ID] = ep
+		if _, exists := result[ep.ID]; exists {
+			return nil, ErrSourcesChanged
 		}
+		result[ep.ID] = ep
 	}
 	return result, nil
 }

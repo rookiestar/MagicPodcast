@@ -202,7 +202,7 @@ func TestDiscoveryEpisodePaginationSkipTotalAndIndexPlan(t *testing.T) {
 	newest := models.Episode{PodcastID: activeShow.ID, Title: "最新集", GUID: "g-13", PublishedDate: sameDay.Add(24 * time.Hour)}
 	require.NoError(t, db.Create(&newest).Error)
 
-	p1Fast, err := svc.Discover(ctx, DiscoveryQuery{Mode: "episode", Detail: "summary", SkipTotal: true, Offset: 0})
+	p1Fast, err := svc.Discover(ctx, DiscoveryQuery{Mode: "episode", Detail: "summary", Limit: 13, SkipTotal: true, Offset: 0})
 	require.NoError(t, err)
 	p1Exact, err := svc.Discover(ctx, DiscoveryQuery{Mode: "episode", Offset: 0})
 	require.NoError(t, err)
@@ -454,4 +454,24 @@ func TestDiscoverySummaryNarrowingReuseAndInvalidationAcrossQA(t *testing.T) {
 		require.NotEqual(t, ep3.ID, src.EpisodeID)
 	}
 	require.False(t, svc.ChatSourcesCurrent(ctx, expertA.ID, chatSrcs))
+}
+
+type failedSpeechSource struct{ PeopleSource }
+
+func (failedSpeechSource) ReliableSpeech(context.Context, uint, uint) ([]pi.AttributionFact, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestDiscoveryPreviewReadFailureAndSourceDrift(t *testing.T) {
+	env := setup(t)
+	env.seedEpisode(t, 2, "artifact-1", personView(3, "李四", pi.StatusConfirmed, 1, 0))
+	env.svc.people = failedSpeechSource{env.svc.people}
+	ctx := context.Background()
+	_, err := env.svc.PreviewSeeds(ctx, []AppearanceSeed{{EpisodeID: 2, PersonID: 3}})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	rows := []DiscoveryEpisode{{ID: 2, Transcript: true, Source: "artifact-2"}}
+	err = env.svc.populateDiscoverySummaries(ctx, DiscoveryQuery{Mode: "episode"}, "", rows)
+	require.ErrorIs(t, err, ErrSourcesChanged)
+	require.Empty(t, rows[0].People)
 }

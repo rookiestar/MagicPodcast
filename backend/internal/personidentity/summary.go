@@ -187,12 +187,14 @@ func (s *Service) ListEpisodesPeopleSummary(ctx context.Context, episodeIDs []ui
 		activeEpisodes := make([]uint, 0, len(appearancesByEp))
 		activeEpSeen := make(map[uint]bool, len(appearancesByEp))
 		for _, epID := range validIDs {
+			eligible := appearancesByEp[epID][:0]
 			for _, app := range appearancesByEp[epID] {
 				confirmed := nameConfirmed[epID][app.PersonID]
 				ov := overrides[epID][app.PersonID]
 				if !confirmed && (!prepared[epID] || app.Status != StatusPending) && !ov.Excluded {
 					continue
 				}
+				eligible = append(eligible, app)
 				if !personSeen[app.PersonID] {
 					personSeen[app.PersonID] = true
 					personIDs = append(personIDs, app.PersonID)
@@ -202,6 +204,7 @@ func (s *Service) ListEpisodesPeopleSummary(ctx context.Context, episodeIDs []ui
 					activeEpisodes = append(activeEpisodes, epID)
 				}
 			}
+			appearancesByEp[epID] = eligible
 		}
 		if len(personIDs) == 0 {
 			return nil
@@ -279,9 +282,6 @@ func (s *Service) ListEpisodesPeopleSummary(ctx context.Context, episodeIDs []ui
 			for _, app := range appearancesByEp[epID] {
 				confirmed := nameConfirmed[epID][app.PersonID]
 				ov := overrides[epID][app.PersonID]
-				if !confirmed && (!prepared[epID] || app.Status != StatusPending) && !ov.Excluded {
-					continue
-				}
 				person, exists := peopleByID[app.PersonID]
 				if !exists {
 					return ErrPersonNotFound

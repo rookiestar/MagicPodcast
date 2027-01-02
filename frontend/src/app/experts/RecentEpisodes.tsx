@@ -36,10 +36,8 @@ function hasMoreDiscovery(
 
 export function RecentEpisodes({
   collapsible = false,
-  targetCount = 4,
 }: {
   collapsible?: boolean;
-  targetCount?: 4 | 6;
 }) {
   const [episodes, setEpisodes] = useState<DiscoveryEpisode[]>([]);
   const [loadingInitial, setLoadingInitial] = useState(true);
@@ -52,13 +50,13 @@ export function RecentEpisodes({
   const [retry, setRetry] = useState(0);
   const generationRef = useRef(0);
   const moreControllerRef = useRef<AbortController | null>(null);
-  const autoExpandedRef = useRef(false);
+  const nextOffset = useRef(0);
 
   useEffect(() => {
     const generation = ++generationRef.current;
     moreControllerRef.current?.abort();
     moreControllerRef.current = null;
-    autoExpandedRef.current = false;
+    nextOffset.current = 0;
     const controller = new AbortController();
     setLoadingInitial(true);
     setLoadingMore(false);
@@ -82,6 +80,7 @@ export function RecentEpisodes({
           data.items.length > 4 ||
           hasMoreDiscovery(0, firstBatch.length, data.total, data.total_known, data.has_more);
         setConfirmedMode(usedConfirmed);
+        nextOffset.current = firstBatch.length;
         setEpisodes(firstBatch);
         setHasMore(more);
         setEmpty(firstBatch.length === 0);
@@ -118,8 +117,8 @@ export function RecentEpisodes({
     const generation = generationRef.current;
     const controller = new AbortController();
     moreControllerRef.current = controller;
-    const offset = episodes.length;
-    const needed = Math.min(2, 6 - offset);
+    const offset = nextOffset.current;
+    const needed = Math.min(2, 6 - episodes.length);
     setLoadingMore(true);
     setMoreError("");
     try {
@@ -133,19 +132,16 @@ export function RecentEpisodes({
         { signal: controller.signal, errorPresentation: "inline" as const },
       );
       if (controller.signal.aborted || generation !== generationRef.current) return;
-      const seenBefore = new Set(episodes.map((row) => row.id));
-      const uniqueIncoming = data.items.filter((row) => !seenBefore.has(row.id));
-      const appended = uniqueIncoming.slice(0, needed);
-      setEpisodes((prev) => {
-        const seen = new Set(prev.map((row) => row.id));
-        const unique = data.items.filter((row) => !seen.has(row.id));
-        const remaining = Math.max(0, 6 - prev.length);
-        return unique.length ? [...prev, ...unique.slice(0, remaining)] : prev;
-      });
-      const more =
-        uniqueIncoming.length > appended.length ||
-        hasMoreDiscovery(offset, data.items.length, data.total, data.total_known, data.has_more);
-      setHasMore(more);
+      const seen = new Set(episodes.map((row) => row.id));
+      const appended = data.items.filter((row) => {
+        if (seen.has(row.id)) return false;
+        seen.add(row.id);
+        return true;
+      }).slice(0, needed);
+      nextOffset.current = offset + data.items.length;
+      setEpisodes([...episodes, ...appended]);
+      setHasMore(data.items.length > 0 &&
+        hasMoreDiscovery(offset, data.items.length, data.total, data.total_known, data.has_more));
       setMoreError("");
     } catch (cause) {
       if (!controller.signal.aborted && generation === generationRef.current) {
@@ -160,23 +156,6 @@ export function RecentEpisodes({
       }
     }
   }, [confirmedMode, episodes, loadingInitial, loadingMore]);
-
-  useEffect(() => {
-    if (
-      targetCount > 4 &&
-      !autoExpandedRef.current &&
-      !loadingInitial &&
-      !loadingMore &&
-      !error &&
-      !moreError &&
-      hasMore &&
-      episodes.length > 0 &&
-      episodes.length < targetCount
-    ) {
-      autoExpandedRef.current = true;
-      void loadMore();
-    }
-  }, [targetCount, loadingInitial, loadingMore, error, moreError, hasMore, episodes.length, loadMore]);
 
   return (
     <section className="expert-recent" aria-label="最近出场">

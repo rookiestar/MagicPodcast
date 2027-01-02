@@ -163,22 +163,11 @@ type peopleView struct {
 }
 
 func (s *Service) loadPeopleView(ctx Ctx, episodeID uint) peopleView {
-	view := peopleView{people: map[uint]personidentity.PersonView{}, excluded: map[uint]bool{}}
 	epPeople, err := s.people.ListEpisodePeople(ctx, episodeID)
 	if err != nil {
-		view.available = false
-		view.reason = "person_facts_unavailable"
-		return view
+		return peopleView{reason: "person_facts_unavailable"}
 	}
-	view.available = true
-	view.version = epPeople.SourceVersion
-	for _, person := range epPeople.People {
-		view.people[person.ID] = person
-	}
-	for _, excluded := range epPeople.ExcludedPeople {
-		view.excluded[excluded.ID] = true
-	}
-	return view
+	return peopleViewFromEpisodePeople(epPeople)
 }
 
 // speechSamples 读取可靠发言并转成样本。
@@ -387,9 +376,11 @@ func (s *Service) previewSelectionsWithViews(ctx Ctx, seeds []AppearanceSeed, ta
 		}
 		preview.OK = true
 
-		if samples, err := s.speechSamples(ctx, seed.EpisodeID, seed.PersonID); err == nil {
-			preview.Samples = samples
+		samples, err := s.speechSamples(ctx, seed.EpisodeID, seed.PersonID)
+		if err != nil {
+			return nil, fmt.Errorf("read preview speech: %w", err)
 		}
+		preview.Samples = samples
 		preview.source = pview.version
 		preview.SourceVersion = pview.version
 		if strings.HasPrefix(pview.version, "artifact-") && hasArtifacts {

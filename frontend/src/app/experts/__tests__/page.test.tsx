@@ -297,7 +297,7 @@ describe("近期出场首批四集与按需补齐六集 (#973)", () => {
       })
       .mockRejectedValueOnce(new Error("补齐超时"))
       .mockResolvedValueOnce({
-        items: [recentEpisode(4), recentEpisode(5), recentEpisode(6)],
+        items: [recentEpisode(4), recentEpisode(5), recentEpisode(5), recentEpisode(6)],
         total: -1,
         total_known: false,
         has_more: true,

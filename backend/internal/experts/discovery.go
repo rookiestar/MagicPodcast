@@ -139,16 +139,13 @@ func validateDiscoveryQuery(q DiscoveryQuery) (int, string, error) {
 		return 0, "", ErrInvalidExpertRequest
 	}
 	limit := q.Limit
-	if limit == 0 {
+	if limit == 0 || (detail == "summary" && limit > defaultDiscoveryLimit) {
 		limit = defaultDiscoveryLimit
 	}
 	return limit, detail, nil
 }
 
 func discoveryScope(db *gorm.DB, q DiscoveryQuery) (*gorm.DB, bool, error) {
-	if _, _, err := validateDiscoveryQuery(q); err != nil {
-		return nil, false, err
-	}
 	term := strings.TrimSpace(q.Query)
 	personGroupedOrID := q.Mode == "person" && (q.GroupPeople || q.PersonID != 0)
 	personNarrowed := q.Mode == "person" && !personGroupedOrID &&
@@ -540,9 +537,10 @@ func (s *Service) populateDiscoverySummaries(ctx Ctx, q DiscoveryQuery, term str
 		if !ok {
 			continue
 		}
-		if summary.SourceVersion != "" && row.Source == "" {
-			row.Source = summary.SourceVersion
+		if row.Source != "" && summary.SourceVersion != row.Source {
+			return ErrSourcesChanged
 		}
+		row.Source = summary.SourceVersion
 		excluded := make(map[uint]bool, len(summary.ExcludedPeople))
 		for _, ex := range summary.ExcludedPeople {
 			excluded[ex.ID] = true

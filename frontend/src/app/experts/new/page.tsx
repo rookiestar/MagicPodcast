@@ -11,12 +11,13 @@ import {
 } from "@tabler/icons-react";
 import { EpisodeArt, NameSeal } from "../ExpertMedia";
 import SearchFilters from "./SearchFilters";
+import RecentSelectableEpisode from "./RecentSelectableEpisode";
 import "../experts.css";
 import Link from "next/link";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import PageLayout from "@/components/layout/PageLayout";
-import ExpertCreateDialog from "@/components/experts/ExpertCreateDialog";
+import ExpertCreateDialog, { type ReviewSeed } from "@/components/experts/ExpertCreateDialog";
 import {
   expertApi,
   type DiscoveryQuery,
@@ -46,7 +47,6 @@ type QuoteState = {
   loading?: boolean;
   error?: string;
   preview?: ExpertSeedPreview;
-  expanded?: boolean;
 };
 
 function sameSeed(a: AppearanceSeed, b: AppearanceSeed) {
@@ -121,8 +121,10 @@ function quoteInvalidReason(reason?: string): string {
       return "已人工排除，请在原档案追踪记录中撤销排除。";
     case "excluded":
       return "该人物在当前单集已被排除。";
+    case "person_pending":
     case "not_confirmed":
       return "该人物归属已变更或待核对，不能继续选择。";
+    case "not_participant":
     case "no_person":
       return "该单集已无此已确认人物。";
     case "episode_missing":
@@ -230,6 +232,7 @@ function Selection() {
   const restorePageFocus = useRef(false);
   const requestSeq = useRef(0);
   const composingRef = useRef(false);
+  const pausedSearch = useRef(false);
   const lastImeCommittedRef = useRef<string | null>(null);
   const pendingTriggerRef = useRef<"immediate" | "typing">("immediate");
   const pageFallbackDoneRef = useRef(false);
@@ -245,26 +248,22 @@ function Selection() {
   const [error, setError] = useState("");
   const [targetError, setTargetError] = useState("");
   const [targetName, setTargetName] = useState("");
-  const [preview, setPreview] = useState<AppearanceSeed[] | null>(null);
+  const [preview, setPreview] = useState<ReviewSeed[] | null>(null);
   const [quotes, setQuotes] = useState<Record<string, QuoteState>>({});
-  const [quoteInvalidated, setQuoteInvalidated] = useState<number[]>([]);
   const quoteControllers = useRef<Record<string, AbortController>>({});
 
-  useEffect(() => {
-    const controllers = quoteControllers.current;
-    return () => {
-      Object.values(controllers).forEach((controller) => controller.abort());
-    };
-  }, []);
-
-  useEffect(() => {
+  const abortQuotes = useCallback(() => {
     Object.values(quoteControllers.current).forEach((controller) =>
       controller.abort(),
     );
     quoteControllers.current = {};
+  }, []);
+
+  useEffect(() => {
     setQuotes({});
-    setQuoteInvalidated([]);
-  }, [target]);
+    setCompare(undefined);
+    return abortQuotes;
+  }, [target, abortQuotes]);
 
   useEffect(() => {
     let cancelled = false;
@@ -564,6 +563,10 @@ function Selection() {
       };
     }
     const timer = setTimeout(() => {
+      if (composingRef.current) {
+        pausedSearch.current = true;
+        return;
+      }
       void run();
     }, delay);
     return () => {
@@ -589,8 +592,11 @@ function Selection() {
   ).join(",");
   useEffect(() => {
     const refreshOnReturn = () => {
-      if (document.visibilityState === "visible" && refreshIDs)
-        setRefreshKey((value) => value + 1);
+      if (document.visibilityState !== "visible") return;
+      abortQuotes();
+      setCompare(undefined);
+      setQuotes({});
+      if (refreshIDs) setRefreshKey((value) => value + 1);
     };
     window.addEventListener("pageshow", refreshOnReturn);
     document.addEventListener("visibilitychange", refreshOnReturn);
@@ -598,7 +604,7 @@ function Selection() {
       window.removeEventListener("pageshow", refreshOnReturn);
       document.removeEventListener("visibilitychange", refreshOnReturn);
     };
-  }, [refreshIDs]);
+  }, [refreshIDs, abortQuotes]);
 
   useEffect(() => {
     if (!ready || (!grouped && !refreshKey)) {
@@ -662,20 +668,14 @@ function Selection() {
         return;
       }
       const existing = quotes[rowKey];
-      if (
-        !force &&
-        existing &&
-        existing.scopeKey === scopeKey &&
-        (existing.loading || (existing.preview && !existing.error))
-      ) {
-        return;
-      }
+      // 比对会随原话状态重绘。失败也要保留，直到用户明确重试。
+      if (!force && existing?.scopeKey === scopeKey) return;
       quoteControllers.current[rowKey]?.abort();
       const controller = new AbortController();
       quoteControllers.current[rowKey] = controller;
       setQuotes((current) => ({
         ...current,
-        [rowKey]: { scopeKey, loading: true, expanded: true },
+        [rowKey]: { scopeKey, loading: true },
       }));
       try {
         const data = await expertApi.previewSeeds(
@@ -685,21 +685,12 @@ function Selection() {
         );
         if (controller.signal.aborted) return;
         const fresh = data.previews[0];
-        const drifted =
-          !fresh ||
-          !fresh.ok ||
-          fresh.reason === "rejected" ||
-          (!!person.source_version &&
-            !!fresh.source_version &&
-            fresh.source_version !== person.source_version);
-        if (drifted) {
-          setQuoteInvalidated((ids) =>
-            ids.includes(person.episode_id) ? ids : [...ids, person.episode_id],
-          );
+        if (!fresh || !sameSeed(fresh, person)) {
+          throw new Error("原话与所选人物不符，请重试。");
         }
         setQuotes((current) => ({
           ...current,
-          [rowKey]: { scopeKey, loading: false, preview: fresh, expanded: true },
+          [rowKey]: { scopeKey, loading: false, preview: fresh },
         }));
       } catch (cause) {
         if (controller.signal.aborted || isRequestCancelled(cause)) return;
@@ -709,7 +700,6 @@ function Selection() {
             scopeKey,
             loading: false,
             error: getApiErrorMessage(cause),
-            expanded: true,
           },
         }));
       } finally {
@@ -725,9 +715,14 @@ function Selection() {
     new Set([
       ...selected
         .filter((old) => {
-          const episode = freshPrograms.get(old.episode_id);
-          if (!episode) return false;
-          const current = episode.people?.find((row) => sameSeed(row, old));
+          if (quoteStatus(old).invalid) return true;
+          const refreshed = freshPrograms.get(old.episode_id);
+          const visible = items.find(
+            (item) => item.id === old.episode_id &&
+              item.people?.some((person) => sameSeed(person, old)),
+          );
+          if (!refreshed && !visible) return false;
+          const current = (refreshed ?? visible)?.people?.find((row) => sameSeed(row, old));
           return (
             !current?.ok ||
             current.reason === "rejected" ||
@@ -742,9 +737,6 @@ function Selection() {
           );
         })
         .map((row) => row.episode_id),
-      ...quoteInvalidated.filter((epID) =>
-        selected.some((row) => row.episode_id === epID),
-      ),
     ]),
   );
 
@@ -773,6 +765,7 @@ function Selection() {
     changes: Partial<DiscoveryQuery>,
     trigger: "immediate" | "typing" = "immediate",
   ) {
+    pausedSearch.current = false;
     pendingTriggerRef.current = trigger;
     if (changes.mode) setDrawer(false);
     if (changes.query !== undefined || changes.mode) setLastPerson(undefined);
@@ -823,12 +816,13 @@ function Selection() {
 
   function pick(person: ExpertSeedPreview) {
     setSelectionError("");
-    if (selected.some((item) => sameSeed(item, person))) {
+    const existing = selected.find((item) => sameSeed(item, person));
+    if (existing) {
       const removedAnchor =
         !needsAnchor && !target && selected[0] && sameSeed(selected[0], person);
       if (removedAnchor) setNeedsAnchor(selected.length > 1);
       setPending((values) =>
-        removedAnchor ? [] : values.filter((id) => id !== person.revision),
+        removedAnchor ? [] : values.filter((id) => id !== existing.revision),
       );
       setSelected(selected.filter((item) => !sameSeed(item, person)));
       return;
@@ -899,7 +893,8 @@ function Selection() {
     selected.some((row) => row.holder && row.holder.id !== linkID);
   const rows = grouped ? programs : items;
   const isStaleFilter =
-    !grouped && shownFilterKey !== null && shownFilterKey !== currentFilterKey;
+    !grouped && shownFilterKey !== null &&
+    (shownFilterKey !== currentFilterKey || searchInput !== query.query);
   const offset = shownOffset ?? query.offset;
   const turning = !isStaleFilter && shownOffset !== null && offset !== query.offset;
   const canGoNext = hasMore || (totalKnown && offset + 12 < total);
@@ -936,6 +931,7 @@ function Selection() {
       !excluded.some((row) => sameSeed(row, person)) &&
       person.ok &&
       person.reason !== "rejected" &&
+      !quoteStatus(person).invalid &&
       !unavailable(person.episode_id) &&
       !selected.some((r) => r.episode_id === person.episode_id) &&
       (!person.holder || person.holder.id === linkID),
@@ -948,7 +944,7 @@ function Selection() {
   ).length;
 
   function chooseMatching() {
-    if (!anchor || checkingPrograms || needsAnchor || isStaleFilter) return;
+    if (!anchor || checkingPrograms || needsAnchor || isStaleFilter || turning) return;
     const seen = new Set(selected.map((r) => r.episode_id));
     const add = eligible.filter((row) => {
       if (seen.has(row.episode_id)) return false;
@@ -966,15 +962,43 @@ function Selection() {
     const entry =
       quotes[rowKey]?.scopeKey === scopeKey ? quotes[rowKey] : undefined;
     const loaded = entry?.preview;
-    const effective = loaded ?? person;
-    const versionDrifted =
-      !!loaded &&
-      !!person.source_version &&
-      !!loaded.source_version &&
-      loaded.source_version !== person.source_version;
-    const invalid =
-      !!loaded && (!loaded.ok || loaded.reason === "rejected" || versionDrifted);
+    // 摘要和原话都必须有效。人工排除或改归属不一定会换逐字稿版本。
+    const blocked = !person.ok || person.reason === "rejected";
+    const versionDrifted = !!loaded?.ok && !blocked && (
+      (!!person.source_version && loaded.source_version !== person.source_version) ||
+      loaded.holder?.id !== person.holder?.id
+    );
+    const invalid = blocked || versionDrifted ||
+      (!!loaded && (!loaded.ok || loaded.reason === "rejected"));
+    const effective = blocked ? person : loaded ?? person;
     return { entry, loaded, effective, versionDrifted, invalid };
+  }
+
+  function canSelectEpisode(item: DiscoveryEpisode) {
+    return item.transcript && !!item.people?.some(
+      (person) => !quoteStatus(person).invalid,
+    );
+  }
+
+  const showShortcut =
+    !grouped && !loading && !error && !isStaleFilter && !turning &&
+    query.mode === "episode" && shownOffset === 0 && hasMore &&
+    !query.query.trim() && !query.episodes?.length &&
+    !query.transcript && !query.confirmed && !query.from && !query.until &&
+    !query.tags?.length && !query.podcast_tags.length && !query.episode_tags.length &&
+    items.length > 0 && !items.some(canSelectEpisode);
+
+  function renderQuoteDetails(person: ExpertSeedPreview, disabled: boolean, label = "看原话") {
+    return (
+      <details onToggle={(event) => {
+        if (event.currentTarget.open && person.samples_deferred && !disabled) {
+          void loadQuote(person);
+        }
+      }}>
+        <summary>{label}</summary>
+        {renderQuoteContent(person, disabled)}
+      </details>
+    );
   }
 
   function renderQuoteContent(person: ExpertSeedPreview, disabled: boolean) {
@@ -1009,7 +1033,7 @@ function Selection() {
         <p role="alert">
           {versionDrifted
             ? "该单集逐字稿或归属已换版，请刷新列表后重新核对。"
-            : quoteInvalidReason(loaded?.reason)}
+            : quoteInvalidReason(effective.reason)}
         </p>
       );
     }
@@ -1126,7 +1150,9 @@ function Selection() {
                   const committed = event.currentTarget.value;
                   lastImeCommittedRef.current = committed;
                   setSearchInput(committed);
-                  filter({ query: committed }, "immediate");
+                  if (pausedSearch.current || committed !== query.query) {
+                    filter({ query: committed }, "immediate");
+                  }
                 }}
                 onChange={(event) => {
                   const value = event.target.value;
@@ -1189,27 +1215,7 @@ function Selection() {
               <span>
                 {anchor.podcast_title} · {anchor.episode_title}
               </span>
-              <details
-                onToggle={(event) => {
-                  if (event.currentTarget.open && anchor.samples_deferred) {
-                    void loadQuote(anchor);
-                  }
-                }}
-              >
-                <summary
-                  onClick={(event) => {
-                    if (
-                      !event.currentTarget.parentElement?.hasAttribute("open") &&
-                      anchor.samples_deferred
-                    ) {
-                      void loadQuote(anchor);
-                    }
-                  }}
-                >
-                  本人原话
-                </summary>
-                {renderQuoteContent(anchor, false)}
-              </details>
+              {renderQuoteDetails(anchor, false, "本人原话")}
             </div>
           )}
 
@@ -1265,7 +1271,7 @@ function Selection() {
               <button
                 className="editorial-btn editorial-btn--ghost"
                 onClick={() => chooseMatching()}
-                disabled={checkingPrograms || isStaleFilter}
+                disabled={checkingPrograms || isStaleFilter || turning}
               >
                 选中本页同一人物的 {eligible.length} 集
               </button>
@@ -1387,34 +1393,11 @@ function Selection() {
                         {effective.reason === "rejected" && (
                           <p>已人工排除，请在原档案追踪记录中撤销排除。</p>
                         )}
-                        <details
-                          onToggle={(event) => {
-                            if (event.currentTarget.open && row.samples_deferred) {
-                              void loadQuote(row);
-                            }
-                          }}
-                        >
-                          <summary
-                            onClick={(event) => {
-                              if (
-                                !event.currentTarget.parentElement?.hasAttribute("open") &&
-                                row.samples_deferred
-                              ) {
-                                void loadQuote(row);
-                              }
-                            }}
-                          >
-                            看原话
-                          </summary>
-                          {renderQuoteContent(
-                            row,
-                            checkingPrograms || unavailable(row.episode_id),
-                          )}
-                        </details>
+                        {renderQuoteDetails(row, checkingPrograms || unavailable(row.episode_id))}
                         {anchor && anchor.person_id !== row.person_id && (
                           <button
                             className="editorial-quiet-action"
-                            onClick={() => setCompare(effective)}
+                            onClick={() => setCompare(row)}
                           >
                             同名比对
                           </button>
@@ -1435,8 +1418,8 @@ function Selection() {
                         }
                         onClick={() =>
                           selected.some((person) => sameSeed(person, row))
-                            ? removePerson(effective)
-                            : pick(effective)
+                            ? removePerson(row)
+                            : pick(row)
                         }
                       >
                         {checkingPrograms
@@ -1502,6 +1485,18 @@ function Selection() {
           )}
           {grouped && speakerGroups.size === 0 && (
             <p>所选单集尚无已确认人物，去单集核对后再试。</p>
+          )}
+          {showShortcut && (
+            <RecentSelectableEpisode
+              key={currentFilterKey}
+              query={query}
+              target={target}
+              page={items}
+              programs={programs}
+              checking={checkingPrograms}
+              canSelect={canSelectEpisode}
+              onToggle={toggleProgram}
+            />
           )}
           {!grouped &&
             shownOffset !== null &&
@@ -1583,11 +1578,7 @@ function Selection() {
                           turning ||
                           checkingPrograms ||
                           (!programs.some((p) => p.id === item.id) &&
-                            (!item.transcript ||
-                              !item.people?.some(
-                                (person) =>
-                                  person.ok && person.reason !== "rejected",
-                              )))
+                            !canSelectEpisode(item))
                         }
                         checked={programs.some((row) => row.id === item.id)}
                         onChange={() => {
@@ -1710,37 +1701,14 @@ function Selection() {
                                   </Link>
                                 </span>
                               )}
-                              <details
-                                onToggle={(event) => {
-                                  if (
-                                    event.currentTarget.open &&
-                                    person.samples_deferred
-                                  ) {
-                                    void loadQuote(person);
-                                  }
-                                }}
-                              >
-                                <summary
-                                  onClick={(event) => {
-                                    if (
-                                      !event.currentTarget.parentElement?.hasAttribute("open") &&
-                                      person.samples_deferred
-                                    ) {
-                                      void loadQuote(person);
-                                    }
-                                  }}
-                                >
-                                  看原话
-                                </summary>
-                                {renderQuoteContent(person, isStaleFilter)}
-                              </details>
+                              {renderQuoteDetails(person, isStaleFilter || turning)}
                               {anchor &&
                                 anchor.person_id !== person.person_id && (
                                   <button
                                     type="button"
                                     className="editorial-quiet-action"
-                                    disabled={isStaleFilter}
-                                    onClick={() => setCompare(effective)}
+                                    disabled={isStaleFilter || turning}
+                                    onClick={() => setCompare(person)}
                                   >
                                     比对身份
                                   </button>
@@ -1751,7 +1719,7 @@ function Selection() {
                                   <button
                                     type="button"
                                     className="editorial-quiet-action"
-                                    disabled={isStaleFilter}
+                                    disabled={isStaleFilter || turning}
                                     onClick={() => {
                                       setReturnOffset(query.offset);
                                       setLastPerson(person.person_id);
@@ -1792,8 +1760,8 @@ function Selection() {
                               }
                               onClick={() => {
                                 if (isStaleFilter) return;
-                                if (chosen) removePerson(effective);
-                                else pick(effective);
+                                if (chosen) removePerson(person);
+                                else pick(person);
                               }}
                             >
                               {chosen
@@ -2005,6 +1973,7 @@ function Selection() {
                     candidates.map((row) => ({
                       episode_id: row.episode_id,
                       person_id: row.person_id,
+                      source_version: row.source_version,
                       ...(row.revision && pending.includes(row.revision)
                         ? { pending: true, reviewed: row.revision }
                         : {}),
@@ -2050,12 +2019,15 @@ function Selection() {
             }
             disabled={
               checkingPrograms ||
+              isStaleFilter ||
+              turning ||
               unavailable(compare.episode_id) ||
+              unavailable(anchor.episode_id) ||
               compare.reason === "rejected" ||
               quoteStatus(compare).invalid
             }
             apply={() => {
-              pick(quoteStatus(compare).effective);
+              pick(compare);
               setCompare(undefined);
             }}
           >
@@ -2103,7 +2075,12 @@ function Selection() {
             if (anchor) pick(anchor);
             setPreview(null);
           }}
-          onDeferredChange={(revision, defer) => {
+          onDeferredChange={(revision, defer, person) => {
+            if (defer) {
+              setSelected((current) => current.map((item) =>
+                sameSeed(item, person) ? { ...item, revision } : item,
+              ));
+            }
             setPending((values) =>
               defer
                 ? values.includes(revision)
