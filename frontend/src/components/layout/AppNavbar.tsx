@@ -13,7 +13,7 @@ import { CompactLogo } from "./Logo";
 const navItems = [
   { label: "首页", href: "/" },
   { label: "播客", href: "/podcasts" },
-  { label: "专家库", href: "/experts" },
+  { label: "专家", href: "/experts" },
   { label: "管理", href: "/workflows" },
 ];
 
