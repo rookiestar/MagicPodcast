@@ -3,162 +3,18 @@
 // 专家库一级入口（#766 #768）：按姓名、别名、机构或议题查找专家；
 // 查询条件保存在网址参数，返回列表时恢复查询与位置。
 
-import {
-  IconArrowRight,
-  IconArrowUpRight,
-  IconPlus,
-} from "@tabler/icons-react";
-import { NameSeal, EpisodeArt } from "./ExpertMedia";
+import { IconPlus } from "@tabler/icons-react";
+import { NameSeal } from "./ExpertMedia";
 import "./experts.css";
 import Link from "next/link";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import PageLayout from "@/components/layout/PageLayout";
 import { useRouter } from "next/navigation";
-import {
-  expertApi,
-  type DiscoveryEpisode,
-  type ExpertListItem,
-} from "@/lib/api/expert";
+import { expertApi, type ExpertListItem } from "@/lib/api/expert";
 import { getApiErrorMessage } from "@/lib/api/errorHandler";
 import { singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
 import { ExpertsGridSkeleton } from "./ExpertsGridSkeleton";
-
-function RecentEpisodes({ collapsible = false }: { collapsible?: boolean }) {
-  const [expanded, setExpanded] = useState(false);
-  const [episodes, setEpisodes] = useState<DiscoveryEpisode[]>([]);
-  const [message, setMessage] = useState("");
-  const [retry, setRetry] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    async function load() {
-      setMessage("");
-      const config = {
-        signal: controller.signal,
-        errorPresentation: "inline" as const,
-      };
-      const scope = {
-        mode: "episode" as const,
-        query: "",
-        podcast_tags: [],
-        episode_tags: [],
-        from: "",
-        until: "",
-        transcript: "yes",
-        confirmed: "yes",
-        offset: 0,
-      };
-      try {
-        let data = await expertApi.discover(scope, config);
-        if (!data.items.some((item) => item.people?.length)) {
-          data = await expertApi.discover({ ...scope, confirmed: "" }, config);
-        }
-        if (!controller.signal.aborted) {
-          setEpisodes(data.items);
-          setMessage(
-            data.items.length ? "" : "还没有逐字稿，先去播客挑选一集。",
-          );
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) setMessage(getApiErrorMessage(error));
-      }
-    }
-    void load();
-    return () => controller.abort();
-  }, [retry]);
-  return (
-    <section className="expert-recent" aria-label="最近出场">
-      <div className="wiki-section">
-        {!collapsible && <h2>最近出场</h2>}
-        <Link className="editorial-quiet-action" href="/experts/new?episodes=1">
-          从节目中找人 <IconArrowRight size={17} />
-        </Link>
-      </div>
-      {!episodes.length && !message && <p role="status">正在查找近期人物…</p>}
-      {message && (
-        <p>
-          {message}{" "}
-          {message.startsWith("还没有") ? (
-            <Link href="/podcasts">我的播客</Link>
-          ) : (
-            <button
-              className="editorial-quiet-action"
-              onClick={() => setRetry(retry + 1)}
-            >
-              重试
-            </button>
-          )}
-        </p>
-      )}
-      <div className="wiki-gallery">
-        {episodes.slice(0, expanded ? undefined : 6).map((item) => (
-          <article className="wiki-feature" key={item.id}>
-            <Link
-              prefetch={false}
-              href={`/episodes/${item.id}?tab=transcript&panel=people`}
-              aria-label={item.title + " · 查看本集发言人"}
-            >
-              <EpisodeArt item={item} />
-            </Link>
-            <div>
-              <p className="wiki-meta">
-                {item.podcast}
-                <time>{item.date}</time>
-              </p>
-              <h3>
-                <Link prefetch={false} href={`/episodes/${item.id}`}>
-                  {item.title}
-                </Link>
-              </h3>
-              <div className="wiki-names">
-                {item.people?.length ? (
-                  item.people.map((person) => (
-                    <Link
-                      key={person.person_id}
-                      prefetch={false}
-                      className="wiki-person"
-                      title={[person.identity_note, person.holder?.display_name]
-                        .filter(Boolean)
-                        .join(" · ")}
-                      href={
-                        person.holder
-                          ? "/experts/" + person.holder.id
-                          : `/experts/new?episode=${item.id}&person=${person.person_id}`
-                      }
-                    >
-                      <NameSeal
-                        id={person.person_id}
-                        name={person.person_name}
-                      />
-                      {person.person_name}
-                      {person.holder && <small>已建档</small>}
-                      <IconArrowUpRight size={15} />
-                    </Link>
-                  ))
-                ) : (
-                  <Link
-                    href={`/episodes/${item.id}?tab=transcript&panel=people`}
-                    className="editorial-quiet-action"
-                  >
-                    核对人物与发言
-                  </Link>
-                )}
-              </div>
-            </div>
-          </article>
-        ))}
-      </div>
-      {episodes.length > 6 && (
-        <button
-          className="editorial-quiet-action wiki-more"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? "收起" : "更多出场 ↓"}
-        </button>
-      )}
-    </section>
-  );
-}
+import { RecentEpisodes } from "./RecentEpisodes";
 
 function ExpertsContent() {
   const href = useLocationHref();
@@ -170,6 +26,7 @@ function ExpertsContent() {
   const topic = singleParam(searchParams, "topic") ?? "";
   const [inputValue, setInputValue] = useState(query);
   const composing = useRef(false);
+  const lastCommittedIme = useRef<string | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [showRecent, setShowRecent] = useState(false);
   const [allTopics, setAllTopics] = useState<string[]>([]);
@@ -272,10 +129,14 @@ function ExpertsContent() {
     };
   }, [query, topic, reloadKey]);
 
-  const handleInputChange = (value: string) => {
+  const handleInputChange = (value: string, immediate = false) => {
     setInputValue(value);
     if (debounceRef.current) clearTimeout(debounceRef.current);
     if (composing.current) return;
+    if (immediate) {
+      updateQuery({ q: value.trim() === "" ? null : value.trim() }, false);
+      return;
+    }
     debounceRef.current = setTimeout(() => {
       updateQuery({ q: value.trim() === "" ? null : value.trim() }, false);
     }, 300);
@@ -355,13 +216,25 @@ function ExpertsContent() {
             value={inputValue}
             onCompositionStart={() => {
               composing.current = true;
+              lastCommittedIme.current = null;
               if (debounceRef.current) clearTimeout(debounceRef.current);
             }}
             onCompositionEnd={(event) => {
               composing.current = false;
-              handleInputChange(event.currentTarget.value);
+              const committed = event.currentTarget.value;
+              lastCommittedIme.current = committed;
+              handleInputChange(committed, true);
             }}
-            onChange={(event) => handleInputChange(event.target.value)}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (lastCommittedIme.current !== null && lastCommittedIme.current === value) {
+                lastCommittedIme.current = null;
+                setInputValue(value);
+                return;
+              }
+              lastCommittedIme.current = null;
+              handleInputChange(value);
+            }}
           />
           <button
             type="button"

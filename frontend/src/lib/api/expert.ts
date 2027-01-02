@@ -13,6 +13,8 @@ export interface ExpertSpeechSample {
 
 /** 建档/加出场前的一行预览。 */
 export interface ExpertSeedPreview {
+  source_version?: string;
+  samples_deferred?: boolean;
   revision?: string;
   episode_id: number;
   person_id: number;
@@ -196,6 +198,9 @@ export interface DiscoveryQuery {
   aliases?: string[];
   query: string;
   mode: "person" | "episode" | "content";
+  detail?: "summary" | "full";
+  limit?: number;
+  skip_total?: boolean;
   podcast_tags: number[];
   episode_tags: number[];
   from: string;
@@ -213,8 +218,10 @@ export interface DiscoveryEpisode {
   match_id?: number;
   appearances?: number;
   id: number;
+  podcast_id?: number;
   podcast: string;
   title: string;
+  cover_url?: string;
   date: string;
   transcript: boolean;
   people: ExpertSeedPreview[] | null;
@@ -224,6 +231,14 @@ export interface DiscoveryEpisode {
   position?: number;
   source?: string;
   fragment?: number;
+}
+
+export interface DiscoveryResult {
+  available_tags?: number[];
+  items: DiscoveryEpisode[];
+  total: number;
+  total_known?: boolean;
+  has_more?: boolean;
 }
 
 export interface IdentityResult {
@@ -244,8 +259,8 @@ export const expertApi = {
     );
     return handleResponse(response);
   },
-  discover: async (query: DiscoveryQuery, config?: ApiRequestConfig) => {
-    const response = await api.post<ApiResponse<{ items: DiscoveryEpisode[]; total: number;available_tags?: number[] }>>(
+  discover: async (query: DiscoveryQuery, config?: ApiRequestConfig): Promise<DiscoveryResult> => {
+    const response = await api.post<ApiResponse<DiscoveryResult>>(
       "/api/v1/experts/discover", query, config,
     );
     return handleResponse(response);
