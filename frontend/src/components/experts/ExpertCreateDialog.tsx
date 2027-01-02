@@ -90,6 +90,9 @@ export default function ExpertCreateDialog({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [linkMode, setLinkMode] = useState(false);
   const [expertQuery, setExpertQuery] = useState("");
+  const [expertQueryInput, setExpertQueryInput] = useState("");
+  const expertQueryComposing = useRef(false);
+  const expertQueryLastIme = useRef<string | null>(null);
   const [existingExperts, setExistingExperts] = useState<
     Array<{ id: number; display_name: string; affiliation?: string }>
   >([]);
@@ -144,6 +147,7 @@ export default function ExpertCreateDialog({
     setNote(null);
     setSubmitError(null);
     setExpertQuery("");
+    setExpertQueryInput("");
     setPickerOffset(0);
     setPickerTotal(0);
     setPickerError("");
@@ -980,9 +984,34 @@ export default function ExpertCreateDialog({
                     aria-label="搜索已有档案"
                     placeholder="姓名、机构或别名"
                     className="expert-create-input"
-                    value={expertQuery}
+                    value={expertQueryInput}
+                    onCompositionStart={() => {
+                      expertQueryComposing.current = true;
+                      expertQueryLastIme.current = null;
+                    }}
+                    onCompositionEnd={(event) => {
+                      expertQueryComposing.current = false;
+                      const committed = event.currentTarget.value;
+                      expertQueryLastIme.current = committed;
+                      setExpertQueryInput(committed);
+                      setExpertQuery(committed);
+                      setPickerTotal(0);
+                      setPickerOffset(0);
+                      setLinkTarget(null);
+                      setRestoreDeferred(false);
+                      resetReview();
+                      setExistingExperts([]);
+                    }}
                     onChange={(event) => {
-                      setExpertQuery(event.target.value);
+                      const value = event.target.value;
+                      setExpertQueryInput(value);
+                      if (expertQueryComposing.current) return;
+                      if (expertQueryLastIme.current !== null && expertQueryLastIme.current === value) {
+                        expertQueryLastIme.current = null;
+                        return;
+                      }
+                      expertQueryLastIme.current = null;
+                      setExpertQuery(value);
                       setPickerTotal(0);
                       setPickerOffset(0);
                       setLinkTarget(null);

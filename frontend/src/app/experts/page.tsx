@@ -7,90 +7,11 @@ import Link from "next/link";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import PageLayout from "@/components/layout/PageLayout";
 import { useRouter } from "next/navigation";
-import { expertApi, type DiscoveryEpisode, type ExpertListItem } from "@/lib/api/expert";
+import { expertApi, type ExpertListItem } from "@/lib/api/expert";
 import { getApiErrorMessage } from "@/lib/api/errorHandler";
 import { singleParam, updateQuery, useLocationHref } from "@/lib/navigation";
 import { ExpertsGridSkeleton } from "./ExpertsGridSkeleton";
-
-function RecentEpisodes() {
-  const [episodes, setEpisodes] = useState<DiscoveryEpisode[]>([]);
-  const [message, setMessage] = useState("");
-  const [retry, setRetry] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    async function load() {
-      const config = { signal: controller.signal, errorPresentation: "inline" as const };
-      const scope = {
-        mode: "episode" as const,
-        query: "",
-        podcast_tags: [],
-        episode_tags: [],
-        from: "",
-        until: "",
-        transcript: "yes",
-        confirmed: "yes",
-        offset: 0,
-      };
-      try {
-        let data = await expertApi.discover(scope, config);
-        if (!data.items.some((item) => item.people?.length)) {
-          data = await expertApi.discover({ ...scope, confirmed: "" }, config);
-        }
-        if (!controller.signal.aborted) {
-          setEpisodes(data.items.slice(0, 4));
-          setMessage(data.items.length ? "" : "还没有逐字稿，先去播客挑选一集。");
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) setMessage(getApiErrorMessage(error));
-      }
-    }
-    void load();
-    return () => controller.abort();
-  }, [retry]);
-  return (
-    <section className="expert-recent">
-      {message && (
-        <p>
-          {message}{" "}
-          {message.startsWith("还没有") ? (
-            <Link href="/podcasts">我的播客</Link>
-          ) : (
-            <button className="editorial-quiet-action" onClick={() => setRetry(retry + 1)}>
-              重试
-            </button>
-          )}
-        </p>
-      )}
-      {episodes.map((item) => (
-        <article key={item.id} className="expert-result">
-          <p className="type-secondary">
-            {item.podcast} · {item.title}
-          </p>
-          <div className="expert-topics">
-            {item.people?.length ? (
-              item.people.map((row) => (
-                <Link
-                  key={row.person_id}
-                  className="editorial-quiet-action"
-                  href={
-                    row.holder
-                      ? "/experts/" + row.holder.id
-                      : `/experts/new?episode=${item.id}&person=${row.person_id}`
-                  }
-                >
-                  {row.person_name}
-                  {row.identity_note && " · " + row.identity_note}
-                </Link>
-              ))
-            ) : (
-              <Link href={`/episodes/${item.id}?tab=transcript`}>核对人物与发言</Link>
-            )}
-          </div>
-        </article>
-      ))}
-    </section>
-  );
-}
+import { RecentEpisodes } from "./RecentEpisodes";
 
 function ExpertsContent() {
   const href = useLocationHref();
@@ -102,6 +23,7 @@ function ExpertsContent() {
   const topic = singleParam(searchParams, "topic") ?? "";
   const [inputValue, setInputValue] = useState(query);
   const composing = useRef(false);
+  const lastCommittedIme = useRef<string | null>(null);
   const [allTopics, setAllTopics] = useState<string[]>([]);
   const [items, setItems] = useState<ExpertListItem[]>([]);
   const [total, setTotal] = useState<number | null>(null);
@@ -193,10 +115,14 @@ function ExpertsContent() {
     };
   }, [query, topic, reloadKey]);
 
-  const handleInputChange = (value: string) => {
+  const handleInputChange = (value: string, immediate = false) => {
     setInputValue(value);
     if (debounceRef.current) clearTimeout(debounceRef.current);
     if (composing.current) return;
+    if (immediate) {
+      updateQuery({ q: value.trim() === "" ? null : value.trim() }, false);
+      return;
+    }
     debounceRef.current = setTimeout(() => {
       updateQuery({ q: value.trim() === "" ? null : value.trim() }, false);
     }, 300);
@@ -271,13 +197,25 @@ function ExpertsContent() {
             value={inputValue}
             onCompositionStart={() => {
               composing.current = true;
+              lastCommittedIme.current = null;
               if (debounceRef.current) clearTimeout(debounceRef.current);
             }}
             onCompositionEnd={(event) => {
               composing.current = false;
-              handleInputChange(event.currentTarget.value);
+              const committed = event.currentTarget.value;
+              lastCommittedIme.current = committed;
+              handleInputChange(committed, true);
             }}
-            onChange={(event) => handleInputChange(event.target.value)}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (lastCommittedIme.current !== null && lastCommittedIme.current === value) {
+                lastCommittedIme.current = null;
+                setInputValue(value);
+                return;
+              }
+              lastCommittedIme.current = null;
+              handleInputChange(value);
+            }}
           />
           <button
             type="button"

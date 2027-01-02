@@ -1045,3 +1045,20 @@ func TestUsageLedgerExplicitUpgrade(t *testing.T) {
 	}
 	require.NoError(t, ApplyMigrations(db))
 }
+
+func TestPublishedOrderIndexUpgradeFromV59(t *testing.T) {
+	db := openMigrationTestDB(t, defaultSQLiteBusyTimeoutMS)
+	require.NoError(t, applyMigrationSet(db, migrationRegistry()[:59]))
+	require.ErrorIs(t, RequireSchemaReady(db), ErrSchemaNotReady)
+	var before int64
+	require.NoError(t, db.Raw(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, models.EpisodePublishedOrderIndexName).Scan(&before).Error)
+	require.Zero(t, before)
+
+	require.NoError(t, ApplyMigrations(db))
+	require.NoError(t, ApplyMigrations(db))
+	require.NoError(t, RequireSchemaReady(db))
+
+	var after int64
+	require.NoError(t, db.Raw(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, models.EpisodePublishedOrderIndexName).Scan(&after).Error)
+	require.EqualValues(t, 1, after)
+}

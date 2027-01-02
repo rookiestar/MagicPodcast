@@ -58,7 +58,8 @@ const sanitizerSchemaFingerprint = "11e25111c0666c0e21684b6f8f138bb8ff3491a517d1
 // v50 indexes only expert / episode identifiers.
 // v52 due-time index contains only scheduled timestamps.
 // v56 change metadata contains private reading history. Remove all events.
-const sanitizerSchemaObjectsFingerprint = "a9de63070006be2f61172d9486996b40dc3cb04018be646406f59fe2aac2508f"
+// v60 adds a read index on reviewed episode columns (deleted_at, published_date, id).
+const sanitizerSchemaObjectsFingerprint = "0794ce6bbf16174c89f66aaf56abc1ca051e02214517620512febc5889d75e0a"
 
 var richTextURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 

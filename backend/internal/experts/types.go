@@ -69,12 +69,14 @@ type ListQuery struct {
 
 // SeedPreview 建档/加出场前的一次预览行。
 type SeedPreview struct {
-	targetRevision string
-	snapshot       string
-	source         string
-	Revision       string `json:"revision"`
-	EpisodeID      uint   `json:"episode_id"`
-	PersonID       uint   `json:"person_id"`
+	targetRevision  string
+	snapshot        string
+	source          string
+	SourceVersion   string `json:"source_version,omitempty"`
+	SamplesDeferred bool   `json:"samples_deferred,omitempty"`
+	Revision        string `json:"revision"`
+	EpisodeID       uint   `json:"episode_id"`
+	PersonID        uint   `json:"person_id"`
 
 	EpisodeTitle      string   `json:"episode_title"`
 	PodcastTitle      string   `json:"podcast_title"`

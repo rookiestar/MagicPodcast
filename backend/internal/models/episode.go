@@ -30,6 +30,7 @@ const EpisodeDiscoveryRecentLegacyIndexName = "idx_episodes_discovery_recent"
 const EpisodeActiveLinkIndexName = "idx_episodes_active_link"
 
 const EpisodeDiscoveryRecentIndexName = "idx_episodes_discovery_recent_ms"
+const EpisodePublishedOrderIndexName = "idx_episodes_deleted_published_id_desc"
 
 const EpisodeDiscoveryRecentLegacyIndexSQL = `CREATE INDEX ` + EpisodeDiscoveryRecentLegacyIndexName + `
 	ON episodes (julianday(COALESCE(fetched_at, created_at)) DESC, id DESC)
@@ -38,6 +39,9 @@ const EpisodeDiscoveryRecentLegacyIndexSQL = `CREATE INDEX ` + EpisodeDiscoveryR
 const EpisodeDiscoveryRecentIndexSQL = `CREATE INDEX ` + EpisodeDiscoveryRecentIndexName + `
 	ON episodes (discovery_recent_ms DESC, id DESC)
 	WHERE deleted_at IS NULL AND collection_only = 0`
+
+const EpisodePublishedOrderIndexSQL = `CREATE INDEX IF NOT EXISTS ` + EpisodePublishedOrderIndexName + `
+	ON episodes (deleted_at, published_date DESC, id DESC)`
 
 // Episode 播客单集模型
 type Episode struct {

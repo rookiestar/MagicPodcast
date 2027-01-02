@@ -39,7 +39,17 @@ func (ep trackingEpisode) version() string { return fmt.Sprintf("artifact-%d", e
 // corrections and identity-relevant metadata. A stale lease or review must
 // never commit over a newer generation, even while the expert is paused.
 func trackingEpisodes(db *gorm.DB, id uint) ([]trackingEpisode, error) {
-	q := db.Table("episode_artifact_sets a").
+	q := trackingEpisodesQuery(db)
+	if id != 0 {
+		q = q.Where("e.id=?", id)
+	}
+	var episodes []trackingEpisode
+	err := q.Order("a.id DESC").Scan(&episodes).Error
+	return episodes, err
+}
+
+func trackingEpisodesQuery(db *gorm.DB) *gorm.DB {
+	return db.Table("episode_artifact_sets a").
 		Joins("JOIN episodes e ON e.id=a.episode_id AND e.deleted_at IS NULL").
 		Joins("JOIN podcasts p ON p.id=e.podcast_id AND p.deleted_at IS NULL").
 		Joins("LEFT JOIN person_preparations pp ON pp.episode_id=e.id").
@@ -50,12 +60,23 @@ func trackingEpisodes(db *gorm.DB, id uint) ([]trackingEpisode, error) {
 			pp.revision,d.id AS draft_id,d.revision AS draft_revision,cast(d.updated_at as text) AS draft_updated,
 			(SELECT max(updated_at) FROM person_appearance_overrides WHERE episode_id=e.id) AS overrides,
 			(SELECT max(updated_at) FROM person_user_confirmations WHERE episode_id=e.id) AS confirmations`)
-	if id != 0 {
-		q = q.Where("e.id=?", id)
+}
+
+func trackingEpisodesByIDs(db *gorm.DB, ids []uint) (map[uint]trackingEpisode, error) {
+	result := make(map[uint]trackingEpisode, len(ids))
+	if len(ids) == 0 {
+		return result, nil
 	}
 	var episodes []trackingEpisode
-	err := q.Order("a.id DESC").Scan(&episodes).Error
-	return episodes, err
+	if err := trackingEpisodesQuery(db).Where("e.id IN ?", ids).Order("a.id DESC").Scan(&episodes).Error; err != nil {
+		return nil, err
+	}
+	for _, ep := range episodes {
+		if _, exists := result[ep.ID]; !exists {
+			result[ep.ID] = ep
+		}
+	}
+	return result, nil
 }
 
 func currentTrackingEpisode(db *gorm.DB, id uint, snapshot string) (trackingEpisode, error) {
@@ -195,6 +216,62 @@ func (p *trackedPeople) overlays(ctx Ctx, view pi.EpisodePeople, id uint) ([]tra
 			Status: pi.StatusConfirmed, StatusReason: d.Reason, EvidenceKind: kind, ConfirmedSpeech: len(facts)}, facts})
 	}
 	return out, nil
+}
+
+func (p *trackedPeople) ListEpisodesPeopleSummary(ctx Ctx, episodeIDs []uint) (map[uint]pi.EpisodePeopleSummary, error) {
+	result := make(map[uint]pi.EpisodePeopleSummary, len(episodeIDs))
+	if len(episodeIDs) == 0 {
+		return result, nil
+	}
+	if summarizer, ok := p.base.(peopleSummarySource); ok {
+		var err error
+		result, err = summarizer.ListEpisodesPeopleSummary(ctx, episodeIDs)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		for _, episodeID := range episodeIDs {
+			view, err := p.base.ListEpisodePeople(ctx, episodeID)
+			if err != nil {
+				return nil, err
+			}
+			result[episodeID] = pi.EpisodePeopleSummary{
+				EpisodeID:      view.EpisodeID,
+				SourceVersion:  view.SourceVersion,
+				People:         view.People,
+				ExcludedPeople: view.ExcludedPeople,
+			}
+		}
+	}
+	var overlayEpisodes []uint
+	if err := p.db.WithContext(ctx).Table("expert_tracking t").
+		Distinct("t.episode_id").
+		Joins("JOIN expert_appearances a ON a.id=t.appearance_id AND a.episode_id=t.episode_id AND a.expert_id=t.expert_id AND a.status='active' AND a.deleted_at IS NULL").
+		Joins("JOIN experts e ON e.id=t.expert_id AND e.deleted_at IS NULL").
+		Where("t.episode_id IN ? AND t.status IN ?", episodeIDs, []string{trackVerified, trackConfirmed}).
+		Pluck("t.episode_id", &overlayEpisodes).Error; err != nil {
+		return nil, err
+	}
+	for _, episodeID := range overlayEpisodes {
+		view, err := p.ListEpisodePeople(ctx, episodeID)
+		if err != nil {
+			return nil, err
+		}
+		result[episodeID] = pi.EpisodePeopleSummary{
+			EpisodeID:      view.EpisodeID,
+			SourceVersion:  view.SourceVersion,
+			People:         view.People,
+			ExcludedPeople: view.ExcludedPeople,
+		}
+	}
+	return result, nil
+}
+
+func (p *trackedPeople) ConfirmedHitSpeakers(ctx Ctx, hits []pi.FragmentSpeakerQuery) (map[uint]uint, error) {
+	if resolver, ok := p.base.(hitSpeakerResolver); ok {
+		return resolver.ConfirmedHitSpeakers(ctx, hits)
+	}
+	return nil, nil
 }
 
 func (p *trackedPeople) ListEpisodePeople(ctx Ctx, episodeID uint) (pi.EpisodePeople, error) {

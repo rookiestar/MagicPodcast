@@ -674,15 +674,90 @@ func (s *Service) reindexSearch(ctx context.Context, episodeID uint, listed Epis
 }
 
 func (s *Service) ReliableSpeech(ctx context.Context, episodeID uint, personID uint) ([]AttributionFact, error) {
-	facts, err := s.CurrentFacts(ctx, episodeID)
+	var out []AttributionFact
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		reader := *s
+		reader.db = tx
+		if err := reader.requireEpisode(ctx, episodeID); err != nil {
+			return err
+		}
+		currentTranscript := currentAttributionVersion(tx, episodeID, SourceTranscript)
+		currentShowNotes := currentAttributionVersion(tx, episodeID, SourceShowNotes)
+
+		transcriptAllowed := false
+		if currentTranscript != "unavailable" {
+			var appearance models.EpisodeAppearance
+			err := tx.Where("episode_id = ? AND person_id = ? AND source_version = ? AND status = ?", episodeID, personID, currentTranscript, StatusConfirmed).
+				First(&appearance).Error
+			if err == nil {
+				var nameCount int64
+				if err := tx.Model(&models.PersonUserConfirmation{}).
+					Where("episode_id = ? AND kind = ? AND person_id = ?", episodeID, models.PersonConfirmationKindName, personID).
+					Count(&nameCount).Error; err != nil {
+					return err
+				}
+				var excludedCount int64
+				if err := tx.Model(&models.PersonAppearanceOverride{}).
+					Where("episode_id = ? AND person_id = ? AND excluded = ?", episodeID, personID, true).
+					Count(&excludedCount).Error; err != nil {
+					return err
+				}
+				transcriptAllowed = nameCount > 0 && excludedCount == 0
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+
+		var rows []models.SpeechAttribution
+		query := tx.Where("episode_id = ? AND person_id = ? AND status = ?", episodeID, personID, StatusConfirmed)
+		if transcriptAllowed {
+			query = query.Where("(source_kind = ? AND source_version = ?) OR (source_kind = ? AND source_version = ?)",
+				SourceTranscript, currentTranscript, SourceShowNotes, currentShowNotes)
+		} else {
+			query = query.Where("source_kind = ? AND source_version = ?", SourceShowNotes, currentShowNotes)
+		}
+		if err := query.Order("source_version DESC, fragment_order ASC").Find(&rows).Error; err != nil {
+			return fmt.Errorf("list reliable speech: %w", err)
+		}
+
+		var fragByOrder map[int][]models.PersonUserConfirmation
+		if transcriptAllowed && len(rows) > 0 {
+			var fragConfirmations []models.PersonUserConfirmation
+			if err := tx.Where("episode_id = ? AND kind = ? AND source_kind = ? AND source_version = ?",
+				episodeID, models.PersonConfirmationKindAttribution, SourceTranscript, currentTranscript).
+				Find(&fragConfirmations).Error; err != nil {
+				return err
+			}
+			fragByOrder = make(map[int][]models.PersonUserConfirmation, len(fragConfirmations))
+			for _, conf := range fragConfirmations {
+				fragByOrder[conf.FragmentOrder] = append(fragByOrder[conf.FragmentOrder], conf)
+			}
+		}
+
+		out = make([]AttributionFact, 0, len(rows))
+		for _, row := range rows {
+			if row.SourceKind == SourceTranscript {
+				if confirmationForFragment(fragByOrder[row.FragmentOrder], row) == nil {
+					continue
+				}
+			}
+			out = append(out, AttributionFact{
+				EpisodeID:     row.EpisodeID,
+				PersonID:      row.PersonID,
+				SourceKind:    row.SourceKind,
+				SourceVersion: row.SourceVersion,
+				FragmentOrder: row.FragmentOrder,
+				SpeakerLabel:  row.SpeakerLabel,
+				StartMS:       row.StartMS,
+				Text:          row.Text,
+				Status:        row.Status,
+				Current:       true,
+			})
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	out := make([]AttributionFact, 0, len(facts))
-	for _, fact := range facts {
-		if fact.Current && fact.Status == StatusConfirmed && fact.PersonID != nil && *fact.PersonID == personID {
-			out = append(out, fact)
-		}
 	}
 	return out, nil
 }

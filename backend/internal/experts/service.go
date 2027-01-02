@@ -286,13 +286,37 @@ func (s *Service) PreviewSeeds(ctx Ctx, seeds []AppearanceSeed) ([]SeedPreview, 
 }
 
 func (s *Service) previewSelections(ctx Ctx, seeds []AppearanceSeed, target uint, bind bool) ([]SeedPreview, error) {
+	return s.previewSelectionsWithViews(ctx, seeds, target, bind, nil)
+}
+
+func peopleViewFromEpisodePeople(epPeople personidentity.EpisodePeople) peopleView {
+	view := peopleView{
+		people:    make(map[uint]personidentity.PersonView, len(epPeople.People)),
+		excluded:  make(map[uint]bool, len(epPeople.ExcludedPeople)),
+		version:   epPeople.SourceVersion,
+		available: true,
+	}
+	for _, person := range epPeople.People {
+		view.people[person.ID] = person
+	}
+	for _, excluded := range epPeople.ExcludedPeople {
+		view.excluded[excluded.ID] = true
+	}
+	return view
+}
+
+func (s *Service) previewSelectionsWithViews(ctx Ctx, seeds []AppearanceSeed, target uint, bind bool, preloaded map[uint]personidentity.EpisodePeople) ([]SeedPreview, error) {
 	clean := normalizeSeeds(seeds)
 	if len(clean) == 0 {
 		return []SeedPreview{}, nil
 	}
 	episodeIDs := make([]uint, 0, len(clean))
+	seenEp := make(map[uint]bool, len(clean))
 	for _, seed := range clean {
-		episodeIDs = append(episodeIDs, seed.EpisodeID)
+		if !seenEp[seed.EpisodeID] {
+			seenEp[seed.EpisodeID] = true
+			episodeIDs = append(episodeIDs, seed.EpisodeID)
+		}
 	}
 	infos, err := s.loadEpisodeInfos(episodeIDs)
 	if err != nil {
@@ -303,7 +327,17 @@ func (s *Service) previewSelections(ctx Ctx, seeds []AppearanceSeed, target uint
 		return nil, err
 	}
 	hasArtifacts := s.db.Migrator().HasTable("episode_artifact_sets")
-	peopleCache := map[uint]peopleView{}
+	var trackingMap map[uint]trackingEpisode
+	if hasArtifacts {
+		trackingMap, err = trackingEpisodesByIDs(s.db.WithContext(ctx), episodeIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	peopleCache := make(map[uint]peopleView, len(episodeIDs))
+	for epID, epPeople := range preloaded {
+		peopleCache[epID] = peopleViewFromEpisodePeople(epPeople)
+	}
 	previews := make([]SeedPreview, 0, len(clean))
 	for _, seed := range clean {
 		preview := SeedPreview{EpisodeID: seed.EpisodeID, PersonID: seed.PersonID}
@@ -357,15 +391,13 @@ func (s *Service) previewSelections(ctx Ctx, seeds []AppearanceSeed, target uint
 			preview.Samples = samples
 		}
 		preview.source = pview.version
+		preview.SourceVersion = pview.version
 		if strings.HasPrefix(pview.version, "artifact-") && hasArtifacts {
-			ep, err := trackingEpisodes(s.db.WithContext(ctx), seed.EpisodeID)
-			if err != nil {
-				return nil, err
-			}
-			if len(ep) != 1 || ep[0].version() != pview.version {
+			ep, found := trackingMap[seed.EpisodeID]
+			if !found || ep.version() != pview.version {
 				return nil, ErrSourcesChanged
 			}
-			preview.snapshot = trackingDigest(ep[0])
+			preview.snapshot = trackingDigest(ep)
 		}
 		preview.Revision = trackingDigest([]any{seed.EpisodeID, seed.PersonID, pview.version, person, preview.Samples, preview.snapshot})
 		if holder := holders[pairKey(seed.EpisodeID, seed.PersonID)]; holder != nil {

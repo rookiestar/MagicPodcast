@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const CurrentSchemaVersion = 59
+const CurrentSchemaVersion = 60
 
 var ErrSchemaNotReady = errors.New("database schema is not ready")
 
@@ -762,6 +762,16 @@ func migrationRegistry() []Migration {
 			Description: "Record outstanding identity checks before an expert exists (#936).",
 			Apply:       func(db *gorm.DB) error { return db.AutoMigrate(&models.ExpertSeedCheck{}) },
 			Contract:    MigrationContract{SchemaChanges: []SchemaChangeRule{{Operation: SchemaChangeCreateTable, Table: "expert_seed_checks"}}},
+		},
+		{
+			Version: 60, Name: "episodes-published-order-index",
+			Description: "Index active episodes by published date and id descending for expert discovery pagination (#971).",
+			Apply: func(db *gorm.DB) error {
+				return db.Exec(models.EpisodePublishedOrderIndexSQL).Error
+			},
+			Contract: MigrationContract{SchemaChanges: []SchemaChangeRule{
+				{Operation: SchemaChangeCreateIndex, Table: "episodes", Object: models.EpisodePublishedOrderIndexName},
+			}},
 		},
 	}
 }
