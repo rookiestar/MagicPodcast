@@ -60,7 +60,7 @@ describe("global navigation", () => {
       </>,
     );
 
-    for (const label of ["首页", "播客", "专家库", "管理"]) {
+    for (const label of ["首页", "播客", "专家", "管理"]) {
       expect(screen.getAllByRole("link", { name: label })).toHaveLength(2);
     }
     for (const label of ["导入", "工作流"]) {
@@ -91,7 +91,7 @@ describe("global navigation", () => {
     expect(mobileItems).toEqual([
       "首页",
       "播客",
-      "专家库",
+      "专家",
       "管理",
       "搜索",
       "Inbox",
