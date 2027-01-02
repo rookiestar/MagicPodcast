@@ -23,6 +23,7 @@ import {
 import { isAxiosError } from "axios";
 import { OriginalEpisodeActions } from "@/components/common/OriginalEpisodeActions";
 import { ShowNotesDocumentView } from "@/components/common/ShowNotesDocumentView";
+import PrefetchLink from "@/components/common/PrefetchLink";
 import { episodeApi, tagApi } from "@/lib/api";
 import { inlineApiErrorConfig } from "@/lib/api/client";
 import {
@@ -1175,7 +1176,17 @@ export default function ConsumptionDetailPanel({
           hidden={showMobileCopilot}
         >
           <header className={styles.detailHero}>
-            <p className={styles.detailSeries}>{item.podcast_title}</p>
+            <p className={styles.detailSeries}>
+              {item.podcast_id ? (
+                <PrefetchLink
+                  href={`/podcasts/${item.podcast_id}`}
+                  prefetchId={item.podcast_id}
+                  prefetchType="podcast"
+                >
+                  {item.podcast_title}
+                </PrefetchLink>
+              ) : item.podcast_title}
+            </p>
             <EditorialTitle as="h1" id="consumption-detail-title" className={styles.detailTitle}>
               {titleDetail ? (
                 <>
