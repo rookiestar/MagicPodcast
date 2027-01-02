@@ -18,10 +18,12 @@ import { episodeCopilotApi } from "@/lib/api/episodeCopilot";
 import { episodeIDFromHref } from "@/lib/navigation";
 
 interface ExpertCreateDialogProps {
+  fullPage?: boolean;
   isOpen: boolean;
   onClose: () => void;
   /** 预置的出场（从单集「人物与发言」进入时携带）。 */
   initialSeeds?: AppearanceSeed[];
+  onRemoveSeed?: (episodeID: number, personID: number) => void;
   onRemoveReference?: () => void;
   onDeferredChange?: (revision: string, pending: boolean) => void;
   targetID?: number;
@@ -61,9 +63,11 @@ function reasonLabel(reason: string | undefined): string {
 }
 
 export default function ExpertCreateDialog({
+  fullPage = false,
   isOpen,
   onClose,
   initialSeeds,
+  onRemoveSeed,
   onRemoveReference,
   onDeferredChange,
   targetID,
@@ -76,11 +80,20 @@ export default function ExpertCreateDialog({
   const [seeds, setSeeds] = useState<AppearanceSeed[]>(initialSeeds ?? []);
   const [episodeInput, setEpisodeInput] = useState("");
   const [episodePeople, setEpisodePeople] = useState<
-    Array<{ id: number; display_name: string; status: string; confirmed_speech: number }>
+    Array<{
+      id: number;
+      display_name: string;
+      status: string;
+      confirmed_speech: number;
+    }>
   >([]);
   const [episodeError, setEpisodeError] = useState<string | null>(null);
   const [episodeLoading, setEpisodeLoading] = useState(false);
-  const [preview, setPreview] = useState<PreviewState>({ loading: false, previews: [], error: null });
+  const [preview, setPreview] = useState<PreviewState>({
+    loading: false,
+    previews: [],
+    error: null,
+  });
   const [nameEdited, setNameEdited] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [affiliation, setAffiliation] = useState("");
@@ -109,6 +122,9 @@ export default function ExpertCreateDialog({
   const [targetError, setTargetError] = useState("");
   const [targetRetry, setTargetRetry] = useState(0);
   const [targetName, setTargetName] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const confirmation = useRef<HTMLDialogElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   const errorRef = useRef<HTMLParagraphElement>(null);
@@ -124,6 +140,8 @@ export default function ExpertCreateDialog({
     setChecks({});
     setDeferred([]);
     setReviewed([]);
+    setConfirming(false);
+    setRemoving(false);
     setSubmitError(null);
   }, []);
 
@@ -151,8 +169,13 @@ export default function ExpertCreateDialog({
 
     setLinkMode(!!targetID);
     setLinkTarget(targetID ?? null);
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    dialogRef.current?.querySelector<HTMLInputElement>("input, button")?.focus();
+    const previous =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    dialogRef.current
+      ?.querySelector<HTMLInputElement>("input, button")
+      ?.focus();
     const previewCounter = previewSequence;
     const peopleCounter = peopleSequence;
     const check = checkRequest;
@@ -180,7 +203,9 @@ export default function ExpertCreateDialog({
           });
           if (cancelled) return;
           setExistingExperts((values) => {
-            const known = new Map((pickerOffset ? values : []).map((row) => [row.id, row]));
+            const known = new Map(
+              (pickerOffset ? values : []).map((row) => [row.id, row]),
+            );
             result.items.forEach((row) => known.set(row.id, row));
             return Array.from(known.values());
           });
@@ -215,14 +240,20 @@ export default function ExpertCreateDialog({
         setTargetName(detail.display_name);
       })
       .catch((error) => {
-        if (!cancelled) setTargetError(getApiErrorMessage(error) || "无法读取目标档案，请重试或重新选择。");
+        if (!cancelled)
+          setTargetError(
+            getApiErrorMessage(error) || "无法读取目标档案，请重试或重新选择。",
+          );
       });
     return () => {
       cancelled = true;
     };
   }, [targetID, isOpen, targetRetry]);
 
-  const okSeeds = useMemo(() => preview.previews.filter((row) => row.ok), [preview.previews]);
+  const okSeeds = useMemo(
+    () => preview.previews.filter((row) => row.ok),
+    [preview.previews],
+  );
 
   const previewTarget = linkMode ? linkTarget : null;
   const loadPreview = useCallback(
@@ -242,10 +273,15 @@ export default function ExpertCreateDialog({
           current.length !== data.previews.length ||
           data.previews.some(
             (row, index) =>
-              row.episode_id !== current[index].episode_id || row.person_id !== current[index].person_id,
+              row.episode_id !== current[index].episode_id ||
+              row.person_id !== current[index].person_id,
           )
         ) {
-          setPreview({ loading: false, previews: [], error: "出场清单已变化，请重新选择。" });
+          setPreview({
+            loading: false,
+            previews: [],
+            error: "出场清单已变化，请重新选择。",
+          });
           return;
         }
         // 刷新后只恢复仍匹配当前来源的待办意图。本人确认必须重新操作。
@@ -263,7 +299,11 @@ export default function ExpertCreateDialog({
         setPreview({ loading: false, previews: data.previews, error: null });
       } catch (error) {
         if (request !== previewSequence.current) return;
-        setPreview({ loading: false, previews: [], error: getApiErrorMessage(error) || "读取出场失败，请重试。" });
+        setPreview({
+          loading: false,
+          previews: [],
+          error: getApiErrorMessage(error) || "读取出场失败，请重试。",
+        });
       }
     },
     [previewTarget, restoreDeferred],
@@ -305,11 +345,14 @@ export default function ExpertCreateDialog({
           confirmed_speech: person.confirmed_speech_count ?? 0,
         }));
       if (candidates.length === 0) {
-        setEpisodeError("该单集还没有已确认的人物，请先在逐字稿「人物与发言」核对");
+        setEpisodeError(
+          "该单集还没有已确认的人物，请先在逐字稿「人物与发言」核对",
+        );
       }
       setEpisodePeople(candidates);
     } catch (error) {
-      if (request === peopleSequence.current) setEpisodeError(getApiErrorMessage(error));
+      if (request === peopleSequence.current)
+        setEpisodeError(getApiErrorMessage(error));
     } finally {
       if (request === peopleSequence.current) setEpisodeLoading(false);
     }
@@ -317,7 +360,12 @@ export default function ExpertCreateDialog({
 
   const addSeed = useCallback((episodeID: number, personID: number) => {
     setSeeds((current) => {
-      if (current.some((seed) => seed.episode_id === episodeID && seed.person_id === personID)) {
+      if (
+        current.some(
+          (seed) =>
+            seed.episode_id === episodeID && seed.person_id === personID,
+        )
+      ) {
         return current;
       }
       return [...current, { episode_id: episodeID, person_id: personID }];
@@ -327,7 +375,11 @@ export default function ExpertCreateDialog({
   const removeSeed = useCallback(
     (episodeID: number, personID: number) => {
       const first = okSeeds[0];
-      if (!targetID && first?.episode_id === episodeID && first.person_id === personID) {
+      if (
+        !targetID &&
+        first?.episode_id === episodeID &&
+        first.person_id === personID
+      ) {
         resetReview();
         setDisplayName("");
         setNameEdited(false);
@@ -339,18 +391,28 @@ export default function ExpertCreateDialog({
           return;
         }
       }
+      onRemoveSeed?.(episodeID, personID);
       setSeeds((current) =>
-        current.filter((seed) => !(seed.episode_id === episodeID && seed.person_id === personID)),
+        current.filter(
+          (seed) =>
+            !(seed.episode_id === episodeID && seed.person_id === personID),
+        ),
       );
     },
-    [targetID, okSeeds, resetReview, onRemoveReference],
+    [targetID, okSeeds, resetReview, onRemoveReference, onRemoveSeed],
   );
 
   const target = linkMode ? linkTarget : okSeeds[0]?.holder?.id;
-  const needsReview = (row: ExpertSeedPreview) => !row.holder && (linkMode || row !== okSeeds[0]);
-  const duplicateEpisode = new Set(okSeeds.map((row) => row.episode_id)).size !== okSeeds.length;
-  const conflicting = okSeeds.some((row) => row.holder && row.holder.id !== target);
-  const waiting = okSeeds.filter((row) => needsReview(row) && deferred.includes(row.revision ?? ""));
+  const needsReview = (row: ExpertSeedPreview) =>
+    !row.holder && (linkMode || row !== okSeeds[0]);
+  const duplicateEpisode =
+    new Set(okSeeds.map((row) => row.episode_id)).size !== okSeeds.length;
+  const conflicting = okSeeds.some(
+    (row) => row.holder && row.holder.id !== target,
+  );
+  const waiting = okSeeds.filter(
+    (row) => needsReview(row) && deferred.includes(row.revision ?? ""),
+  );
   const accepted = okSeeds.filter((row) => !waiting.includes(row));
   const approvedCount = accepted.filter((row) => !row.holder).length;
   const ready =
@@ -360,13 +422,20 @@ export default function ExpertCreateDialog({
     !duplicateEpisode &&
     !conflicting &&
     seeds.length === okSeeds.length &&
-    (linkMode ? approvedCount > 0 || waiting.length > 0 : accepted.length > 0) &&
+    (linkMode
+      ? approvedCount > 0 || waiting.length > 0
+      : accepted.length > 0) &&
     !checking &&
-    accepted.every((row) => !needsReview(row) || reviewed.includes(row.revision ?? ""));
+    accepted.every(
+      (row) => !needsReview(row) || reviewed.includes(row.revision ?? ""),
+    );
   const reference = accepted[0];
-  const verifiedIdentity = reference?.identity_confirmed ? reference : undefined;
+  const verifiedIdentity = reference?.identity_confirmed
+    ? reference
+    : undefined;
   const noteValue = note ?? verifiedIdentity?.identity_note ?? "";
-  const aliasValue = aliasesInput ?? verifiedIdentity?.aliases?.join("、") ?? "";
+  const aliasValue =
+    aliasesInput ?? verifiedIdentity?.aliases?.join("、") ?? "";
   const creatable = okSeeds.map((row) => ({
     episode_id: row.episode_id,
     person_id: row.person_id,
@@ -393,11 +462,15 @@ export default function ExpertCreateDialog({
       );
       if (!request.signal.aborted && result.revision === row.revision) {
         setChecks((current) => ({ ...current, [result.revision]: result }));
-        setReviewed((current) => current.filter((id) => id !== result.revision));
+        setReviewed((current) =>
+          current.filter((id) => id !== result.revision),
+        );
       }
     } catch (error) {
       if (!request.signal.aborted) {
-        setReviewed((values) => values.filter((value) => value !== row.revision));
+        setReviewed((values) =>
+          values.filter((value) => value !== row.revision),
+        );
         setSubmitError(getApiErrorMessage(error));
       }
     } finally {
@@ -409,7 +482,8 @@ export default function ExpertCreateDialog({
   }
 
   const handleSaveFailure = (error: unknown) => {
-    const status = (error as { response?: { status?: number } })?.response?.status;
+    const status = (error as { response?: { status?: number } })?.response
+      ?.status;
     if (status && status < 500) {
       resetReview();
       void loadPreview(seeds);
@@ -419,7 +493,8 @@ export default function ExpertCreateDialog({
       }
     }
     setSubmitError(
-      getApiErrorMessage(error as Parameters<typeof getApiErrorMessage>[0]) || "保存失败，请重试。",
+      getApiErrorMessage(error as Parameters<typeof getApiErrorMessage>[0]) ||
+        "保存失败，请重试。",
     );
   };
 
@@ -488,8 +563,6 @@ export default function ExpertCreateDialog({
     }
   }
 
-  if (!isOpen) return null;
-
   const blocked = preview.previews.filter((row) => !row.ok);
   const canConfirmTogether = accepted.filter(
     (row) =>
@@ -503,25 +576,49 @@ export default function ExpertCreateDialog({
       checks[row.revision]?.status === "confirmed" &&
       !!checks[row.revision]?.samples.length,
   );
-  const canUse = (row: ExpertSeedPreview) => !needsReview(row) || reviewed.includes(row.revision ?? "");
+  const canUse = (row: ExpertSeedPreview) =>
+    !needsReview(row) || reviewed.includes(row.revision ?? "");
   const unresolved = accepted.filter((row) => !canUse(row));
   // 将疑点放在前面，逐项勾选或暂留时保持阅读位置，不挪动其他行。
   function reviewOrder(row: ExpertSeedPreview) {
     if (!row.ok || row.holder) return 0;
     const status = checks[row.revision ?? ""]?.status;
-    if (status === "conflict" || status === "failed" || status === "waiting") return 0;
+    if (status === "conflict" || status === "failed" || status === "waiting")
+      return 0;
     if (row.samples?.some((sample) => sample.caution)) return 1;
     return 2;
   }
-  const displayRows = [...preview.previews].sort((a, b) => reviewOrder(a) - reviewOrder(b));
+  useEffect(() => {
+    const box = confirmation.current;
+    if (!box || !isOpen || (!confirming && !removing)) return;
+    const active = document.activeElement;
+    if (box.showModal) box.showModal();
+    else box.setAttribute("open", "");
+    return () => {
+      box.close?.();
+      if (active instanceof HTMLElement && active.isConnected) active.focus();
+    };
+  }, [confirming, removing, isOpen]);
+  useEffect(() => {
+    if (!ready) setConfirming(false);
+  }, [ready]);
+  if (!isOpen) return null;
+  const displayRows = [...preview.previews].sort(
+    (a, b) =>
+      (fullPage
+        ? Number(waiting.includes(a)) - Number(waiting.includes(b))
+        : 0) || reviewOrder(a) - reviewOrder(b),
+  );
 
   return (
     <div
+      data-review-page={fullPage || undefined}
       className="editorial-modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4"
       style={zIndex ? { zIndex } : undefined}
     >
       <div
         tabIndex={-1}
+        data-full-review={fullPage || undefined}
         className="editorial-modal shadow-2xl w-full max-w-xl overflow-hidden flex flex-col expert-create-dialog"
         ref={dialogRef}
         role="dialog"
@@ -529,6 +626,7 @@ export default function ExpertCreateDialog({
         aria-labelledby="expert-create-title"
         onKeyDown={(event) => {
           event.stopPropagation();
+          if (confirming || removing) return;
           if (submitting) {
             event.preventDefault();
             return;
@@ -546,7 +644,10 @@ export default function ExpertCreateDialog({
             ).filter((element) => element.getClientRects().length);
             const first = controls[0];
             const last = controls.at(-1);
-            if (document.activeElement === dialogRef.current || document.activeElement === errorRef.current) {
+            if (
+              document.activeElement === dialogRef.current ||
+              document.activeElement === errorRef.current
+            ) {
               event.preventDefault();
               (event.shiftKey ? last : first)?.focus();
             } else if (event.shiftKey && document.activeElement === first) {
@@ -562,7 +663,11 @@ export default function ExpertCreateDialog({
         <div className="editorial-modal-header">
           <div className="editorial-modal-heading">
             <h2 className="type-page-title" id="expert-create-title">
-              {targetID ? "补充单集 · " + targetName : "建立专家档案"}
+              {fullPage
+                ? "核对出场"
+                : targetID
+                  ? "补充单集 · " + targetName
+                  : "建立专家档案"}
             </h2>
           </div>
           <button
@@ -606,19 +711,36 @@ export default function ExpertCreateDialog({
             ) : (
               <p role="status">正在读取目标档案…</p>
             ))}
+          {fullPage && okSeeds.length > 0 && (
+            <div className="wiki-review-summary">
+              <div>
+                <h3>{targetName || okSeeds[0]?.person_name}</h3>
+                <p>{okSeeds[0]?.identity_note || okSeeds[0]?.podcast_title}</p>
+              </div>
+              <span>
+                收录 {approvedCount - unresolved.length} 集 · 待核对 {waiting.length} 集
+                {unresolved.length > 0 && ` · 需判断 ${unresolved.length} 集`}
+              </span>
+            </div>
+          )}
           {okSeeds.length <= 1 && (
-            <p className="expert-create-hint">核对人物和本人发言，重复提交会打开已有档案。</p>
+            <p className="expert-create-hint">
+              核对人物和本人发言，重复提交会打开已有档案。
+            </p>
           )}
           {okSeeds.length > 1 && (
             <p className="expert-create-hint" aria-live="polite">
-              已选 {okSeeds.length} 集 · 已核对 {accepted.length - unresolved.length} 集 · 待核对{" "}
+              已选 {okSeeds.length} 集 · 已核对{" "}
+              {accepted.length - unresolved.length} 集 · 待核对{" "}
               {unresolved.length} 集 · 暂留 {waiting.length} 集
             </p>
           )}
           {seeds.length > 0 && (
             <section className="expert-create-section" aria-label="已选出场">
               <h3 className="expert-create-section-title">所选出场</h3>
-              {preview.loading && <p className="expert-create-status">正在核对出场…</p>}
+              {preview.loading && (
+                <p className="expert-create-status">正在核对出场…</p>
+              )}
               {preview.error && (
                 <p role="alert" className="expert-create-error">
                   {preview.error}
@@ -637,38 +759,85 @@ export default function ExpertCreateDialog({
                   className="editorial-quiet-action"
                   disabled={!!checking || !!blocked.length}
                   onClick={() => {
-                    setReviewed((values) => [...values, ...canConfirmTogether.map((row) => row.revision!)]);
+                    setReviewed((values) => [
+                      ...values,
+                      ...canConfirmTogether.map((row) => row.revision!),
+                    ]);
                   }}
                 >
                   确认同一人物记录的 {canConfirmTogether.length} 集
                 </button>
               )}
               <ul className="expert-seed-list">
-                {displayRows.map((row) => {
+                {displayRows.map((row, index, ordered) => {
                   const key = `${row.episode_id}:${row.person_id}`;
                   const check = checks[row.revision ?? ""];
                   const later = waiting.includes(row);
                   const samples =
-                    check?.status === "conflict" || check?.samples?.length ? check?.samples : row.samples;
+                    check?.status === "conflict" || check?.samples?.length
+                      ? check?.samples
+                      : row.samples;
                   return (
-                    <li key={key} className={`expert-seed-row${row.ok ? "" : " is-blocked"}`}>
+                    <li
+                      key={key}
+                      className={`expert-seed-row${row.ok ? "" : " is-blocked"}`}
+                    >
                       <div className="expert-seed-main">
+                        {fullPage &&
+                          (index === 0 ||
+                            later !== waiting.includes(ordered[index - 1])) && (
+                            <h4 className="wiki-bucket">
+                              {later
+                                ? "留待核对 · " + waiting.length
+                                : "核对与收录 · " +
+                                  (ordered.length - waiting.length)}
+                            </h4>
+                          )}
+                        {fullPage && row.ok && (
+                          <small
+                            className="wiki-state"
+                            data-status={
+                              later
+                                ? "pending"
+                                : canUse(row)
+                                  ? "valid"
+                                  : "review"
+                            }
+                          >
+                            {later
+                              ? "待核对"
+                              : row.holder
+                                ? "已收录"
+                                : canUse(row)
+                                  ? "收录"
+                                  : row.person_id !== reference?.person_id
+                                    ? "身份待核对"
+                                    : "请核对发言"}
+                          </small>
+                        )}
                         <span className="expert-seed-episode">
-                          {row.podcast_title || "未知节目"} · {row.episode_title || "未知单集"}
+                          {row.podcast_title || "未知节目"} ·{" "}
+                          {row.episode_title || "未知单集"}
                         </span>
                         <span className="expert-seed-person">
                           {row.person_name || `人物 ${row.person_id}`}
                           {row.published_at ? ` · ${row.published_at}` : ""}
                         </span>
                         {row.identity_note && <span>{row.identity_note}</span>}
-                        {row.ok && !linkMode && row === okSeeds[0] && okSeeds.length > 1 && (
-                          <small>参照出场</small>
-                        )}
+                        {row.ok &&
+                          !linkMode &&
+                          row === okSeeds[0] &&
+                          okSeeds.length > 1 && <small>参照出场</small>}
                         {row.ok ? (
                           samples?.length ? (
                             samples.map((sample) => (
-                              <blockquote key={sample.fragment_order} className="expert-seed-sample">
-                                {sample.speaker && <small>{sample.speaker} · </small>}
+                              <blockquote
+                                key={sample.fragment_order}
+                                className="expert-seed-sample"
+                              >
+                                {sample.speaker && (
+                                  <small>{sample.speaker} · </small>
+                                )}
                                 {sample.text}
                                 {sample.caution && <p>{sample.caution}</p>}
                                 <a
@@ -676,7 +845,10 @@ export default function ExpertCreateDialog({
                                   href={`/episodes/${row.episode_id}?tab=transcript&artifact=transcript&source=${encodeURIComponent(sample.source_version)}&fragment=${sample.fragment_order}`}
                                 >
                                   回看 {Math.floor(sample.start_ms / 60000)}:
-                                  {String(Math.floor(sample.start_ms / 1000) % 60).padStart(2, "0")} ↗
+                                  {String(
+                                    Math.floor(sample.start_ms / 1000) % 60,
+                                  ).padStart(2, "0")}{" "}
+                                  ↗
                                 </a>
                               </blockquote>
                             ))
@@ -694,7 +866,9 @@ export default function ExpertCreateDialog({
                             </span>
                           )
                         ) : (
-                          <span className="expert-seed-reason">{reasonLabel(row.reason)}</span>
+                          <span className="expert-seed-reason">
+                            {reasonLabel(row.reason)}
+                          </span>
                         )}
                         {row.ok && needsReview(row) && (
                           <>
@@ -712,16 +886,21 @@ export default function ExpertCreateDialog({
                                           : "待核对"}
                                 </strong>
                                 <p>{check.reason}</p>
-                                {check.status === "conflict" && !!check.samples?.length && (
-                                  <a
-                                    href={`/episodes/${row.episode_id}?tab=transcript&artifact=transcript&panel=people`}
-                                    className="editorial-quiet-action"
-                                  >
-                                    去单集核对人物与发言
-                                  </a>
-                                )}
+                                {check.status === "conflict" &&
+                                  !!check.samples?.length && (
+                                    <a
+                                      href={`/episodes/${row.episode_id}?tab=transcript&artifact=transcript&panel=people`}
+                                      className="editorial-quiet-action"
+                                    >
+                                      去单集核对人物与发言
+                                    </a>
+                                  )}
                                 {check.warning && <p>{check.warning}</p>}
-                                {check.requests > 0 && <small>本次发起 {check.requests} 次模型核验</small>}
+                                {check.requests > 0 && (
+                                  <small>
+                                    本次发起 {check.requests} 次模型核验
+                                  </small>
+                                )}
                               </div>
                             )}
                             {!check && (!linkMode || linkTarget) && (
@@ -731,7 +910,9 @@ export default function ExpertCreateDialog({
                                 disabled={!!checking}
                                 onClick={() => void verify(row)}
                               >
-                                {checking === row.revision ? "正在核验…" : "核验身份与发言"}
+                                {checking === row.revision
+                                  ? "正在核验…"
+                                  : "核验身份与发言"}
                               </button>
                             )}
                             {checking === row.revision && (
@@ -747,8 +928,14 @@ export default function ExpertCreateDialog({
                               <label className="expert-identity-check">
                                 <input
                                   type="checkbox"
-                                  disabled={later || !!checking || (linkMode && !linkTarget)}
-                                  checked={reviewed.includes(row.revision ?? "")}
+                                  disabled={
+                                    later ||
+                                    !!checking ||
+                                    (linkMode && !linkTarget)
+                                  }
+                                  checked={reviewed.includes(
+                                    row.revision ?? "",
+                                  )}
                                   onChange={(event) => {
                                     const checked = event.target.checked;
                                     const revision = row.revision;
@@ -756,14 +943,18 @@ export default function ExpertCreateDialog({
                                       setReviewed((values) =>
                                         checked
                                           ? [...values, revision]
-                                          : values.filter((id) => id !== revision),
+                                          : values.filter(
+                                              (id) => id !== revision,
+                                            ),
                                       );
                                   }}
                                 />
                                 已核对「{row.person_name}」与
                                 {linkMode
                                   ? targetName ||
-                                    existingExperts.find((e) => e.id === linkTarget)?.display_name ||
+                                    existingExperts.find(
+                                      (e) => e.id === linkTarget,
+                                    )?.display_name ||
                                     "目标档案"
                                   : okSeeds[0]?.person_name}
                                 是同一人
@@ -776,9 +967,13 @@ export default function ExpertCreateDialog({
                               onClick={() => {
                                 const revision = row.revision;
                                 if (!revision) return;
-                                setReviewed((values) => values.filter((id) => id !== revision));
+                                setReviewed((values) =>
+                                  values.filter((id) => id !== revision),
+                                );
                                 setDeferred((values) =>
-                                  later ? values.filter((id) => id !== revision) : [...values, revision],
+                                  later
+                                    ? values.filter((id) => id !== revision)
+                                    : [...values, revision],
                                 );
                                 onDeferredChange?.(revision, !later);
                               }}
@@ -788,14 +983,18 @@ export default function ExpertCreateDialog({
                           </>
                         )}
                         {row.reason === "rejected" && target && (
-                          <a className="editorial-quiet-action" href={`/experts/${target}`}>
+                          <a
+                            className="editorial-quiet-action"
+                            href={`/experts/${target}`}
+                          >
                             回原档案查看追踪记录
                           </a>
                         )}
                         {row.holder && (
                           <span className="expert-seed-holder">
                             <a href={`/experts/${row.holder.id}`}>
-                              已由档案「{row.holder.display_name}」关联，打开档案 ↗
+                              已由档案「{row.holder.display_name}
+                              」关联，打开档案 ↗
                             </a>
                           </span>
                         )}
@@ -805,7 +1004,14 @@ export default function ExpertCreateDialog({
                         className="editorial-quiet-action editorial-quiet-action--icon"
                         data-tooltip={`移除${row.episode_title || row.episode_id}的${row.person_name || row.person_id}`}
                         aria-label={`移除${row.episode_title || row.episode_id}的${row.person_name || row.person_id}`}
-                        onClick={() => removeSeed(row.episode_id, row.person_id)}
+                        onClick={() =>
+                          fullPage &&
+                          !targetID &&
+                          row === okSeeds[0] &&
+                          seeds.length > 1
+                            ? setRemoving(true)
+                            : removeSeed(row.episode_id, row.person_id)
+                        }
                       >
                         <IconX aria-hidden="true" stroke={1.8} />
                       </button>
@@ -815,25 +1021,31 @@ export default function ExpertCreateDialog({
               </ul>
               {blocked.length > 0 && (
                 <p className="expert-create-guide">
-                  {blocked.length} 个出场需要先核对；只有「人物与发言」中已确认的归属可以建档。
+                  {blocked.length}{" "}
+                  个出场需要先核对；只有「人物与发言」中已确认的归属可以建档。
                 </p>
               )}
             </section>
           )}
 
-          {entry === "single_episode" && !targetID && okSeeds.length === 1 && !okSeeds[0].holder && (
-            <button
-              type="button"
-              className="editorial-quiet-action"
-              onClick={() => {
-                const row = okSeeds[0];
-                onClose();
-                router.push(`/experts/new?episode=${row.episode_id}&person=${row.person_id}`);
-              }}
-            >
-              再找其他集
-            </button>
-          )}
+          {entry === "single_episode" &&
+            !targetID &&
+            okSeeds.length === 1 &&
+            !okSeeds[0].holder && (
+              <button
+                type="button"
+                className="editorial-quiet-action"
+                onClick={() => {
+                  const row = okSeeds[0];
+                  onClose();
+                  router.push(
+                    `/experts/new?episode=${row.episode_id}&person=${row.person_id}`,
+                  );
+                }}
+              >
+                再找其他集
+              </button>
+            )}
           {entry === "expert_list" && !initialSeeds && (
             <section className="expert-create-section" aria-label="添加出场">
               <h3 className="expert-create-section-title">从单集添加出场</h3>
@@ -867,7 +1079,11 @@ export default function ExpertCreateDialog({
                 </p>
               )}
               {episodePeople.length > 0 && (
-                <div className="expert-person-picker" role="group" aria-label="选择人物">
+                <div
+                  className="expert-person-picker"
+                  role="group"
+                  aria-label="选择人物"
+                >
                   {episodePeople.map((person) => (
                     <button
                       key={person.id}
@@ -875,12 +1091,15 @@ export default function ExpertCreateDialog({
                       className="expert-person-option"
                       onClick={() => {
                         const episodeID =
-                          episodeIDFromHref(episodeInput.trim()) ?? Number(episodeInput.trim());
+                          episodeIDFromHref(episodeInput.trim()) ??
+                          Number(episodeInput.trim());
                         if (episodeID) addSeed(episodeID, person.id);
                       }}
                     >
                       {person.display_name}
-                      <span className="expert-person-count">{person.confirmed_speech} 段发言</span>
+                      <span className="expert-person-count">
+                        {person.confirmed_speech} 段发言
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -888,8 +1107,12 @@ export default function ExpertCreateDialog({
             </section>
           )}
 
-          {duplicateEpisode && <p role="alert">同一集选择了多位发言人，请只保留本人。</p>}
-          {conflicting && <p role="alert">出场已归属其他档案，请移除冲突项或切换目标档案。</p>}
+          {duplicateEpisode && (
+            <p role="alert">同一集选择了多位发言人，请只保留本人。</p>
+          )}
+          {conflicting && (
+            <p role="alert">出场已归属其他档案，请移除冲突项或切换目标档案。</p>
+          )}
           {!!okSeeds.length && !linkMode && (
             <section className="expert-create-section" aria-label="档案资料">
               <div className="expert-create-fields">
@@ -944,8 +1167,15 @@ export default function ExpertCreateDialog({
           {!targetID &&
             (okSeeds.length > 0 || linkMode) &&
             (existingExperts.length > 0 || linkMode || !!pickerError) && (
-              <section className="expert-create-section" aria-label="关联已有档案">
-                <div className="expert-radio-row" role="radiogroup" aria-label="建档方式">
+              <section
+                className="expert-create-section"
+                aria-label="关联已有档案"
+              >
+                <div
+                  className="expert-radio-row"
+                  role="radiogroup"
+                  aria-label="建档方式"
+                >
                   <label>
                     <input
                       type="radio"
@@ -1000,7 +1230,11 @@ export default function ExpertCreateDialog({
                       onChange={(event) => {
                         setRestoreDeferred(false);
                         resetReview();
-                        setLinkTarget(event.target.value ? Number(event.target.value) : null);
+                        setLinkTarget(
+                          event.target.value
+                            ? Number(event.target.value)
+                            : null,
+                        );
                       }}
                       className="expert-create-input"
                     >
@@ -1008,7 +1242,9 @@ export default function ExpertCreateDialog({
                       {existingExperts.map((expert) => (
                         <option key={expert.id} value={expert.id}>
                           {expert.display_name}
-                          {expert.affiliation ? `（${expert.affiliation}）` : ""}
+                          {expert.affiliation
+                            ? `（${expert.affiliation}）`
+                            : ""}
                         </option>
                       ))}
                     </select>
@@ -1026,30 +1262,133 @@ export default function ExpertCreateDialog({
                     </button>
                   </p>
                 )}
-                {linkMode && !pickerError && existingExperts.length < pickerTotal && (
-                  <button
-                    type="button"
-                    className="editorial-quiet-action"
-                    disabled={loadingTargets}
-                    onClick={() => setPickerOffset(existingExperts.length)}
-                  >
-                    {loadingTargets ? "加载中…" : "加载更多档案"}
-                  </button>
-                )}
-                {linkMode && !pickerError && !loadingTargets && !existingExperts.length && (
-                  <p role="status">没有匹配的档案，请换个名字或别名查找。</p>
-                )}
+                {linkMode &&
+                  !pickerError &&
+                  existingExperts.length < pickerTotal && (
+                    <button
+                      type="button"
+                      className="editorial-quiet-action"
+                      disabled={loadingTargets}
+                      onClick={() => setPickerOffset(existingExperts.length)}
+                    >
+                      {loadingTargets ? "加载中…" : "加载更多档案"}
+                    </button>
+                  )}
+                {linkMode &&
+                  !pickerError &&
+                  !loadingTargets &&
+                  !existingExperts.length && (
+                    <p role="status">没有匹配的档案，请换个名字或别名查找。</p>
+                  )}
               </section>
             )}
         </div>
 
         {submitError && (
-          <p role="alert" tabIndex={-1} ref={errorRef} className="expert-create-error">
+          <p
+            role="alert"
+            tabIndex={-1}
+            ref={errorRef}
+            className="expert-create-error"
+          >
             {submitError}
           </p>
         )}
+        {(confirming || removing) && (
+          <dialog
+            ref={confirmation}
+            className="wiki-box"
+            aria-label={removing ? "移除本人参照" : "确认保存档案"}
+            onCancel={() => {
+              setConfirming(false);
+              setRemoving(false);
+            }}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            {removing ? (
+              <>
+                <h3>移除本人参照？</h3>
+                <p>保留其他候选。请重新选择本人并核对每一集。</p>
+                <div className="wiki-actions">
+                  <button
+                    className="editorial-quiet-action"
+                    onClick={() => setRemoving(false)}
+                  >
+                    返回
+                  </button>
+                  <button
+                    className="editorial-btn editorial-btn--primary"
+                    onClick={() => {
+                      setRemoving(false);
+                      removeSeed(okSeeds[0].episode_id, okSeeds[0].person_id);
+                    }}
+                  >
+                    移除并重选
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h3>
+                  {linkMode ? "补充出场" : "建立专家档案"} ·{" "}
+                  {linkMode
+                    ? targetName ||
+                      existingExperts.find((item) => item.id === linkTarget)
+                        ?.display_name
+                    : displayName}
+                </h3>
+                <p>
+                  收录 {approvedCount} 集 · 待核对 {waiting.length} 集
+                </p>
+                <ul>
+                  {okSeeds
+                    .filter((row) => !row.holder)
+                    .map((row) => (
+                      <li key={row.revision}>
+                        {waiting.includes(row) ? "待核对" : "收录"} ·{" "}
+                        {row.episode_title}
+                      </li>
+                    ))}
+                </ul>
+                {!linkMode && (
+                  <label className="expert-create-field">
+                    帮助区分同名者的备注（可选）
+                    <textarea
+                      className="expert-create-input"
+                      rows={2}
+                      value={noteValue}
+                      onChange={(e) => setNote(e.target.value)}
+                    />
+                  </label>
+                )}
+                <div className="wiki-actions">
+                  <button
+                    className="editorial-quiet-action"
+                    onClick={() => setConfirming(false)}
+                  >
+                    返回核对
+                  </button>
+                  <button
+                    className="editorial-btn editorial-btn--primary"
+                    disabled={!ready || submitting}
+                    onClick={() => {
+                      setConfirming(false);
+                      void (linkMode ? linkSubmit() : submit());
+                    }}
+                  >
+                    {linkMode ? "确认补充" : "保存档案"}
+                  </button>
+                </div>
+              </>
+            )}
+          </dialog>
+        )}
         <div className="editorial-modal-footer">
-          {submitting && <span role="status">{linkMode ? "正在补充出场…" : "正在保存档案…"}</span>}
+          {submitting && (
+            <span role="status">
+              {linkMode ? "正在补充出场…" : "正在保存档案…"}
+            </span>
+          )}
           {waiting.length > 0 && (
             <span className="type-secondary" role="status">
               {waiting.length} 集只进待核对
@@ -1061,13 +1400,15 @@ export default function ExpertCreateDialog({
             disabled={submitting}
             onClick={onClose}
           >
-            取消
+            {fullPage ? "返回选择" : "取消"}
           </button>
           {linkMode ? (
             <button
               type="button"
               className="editorial-btn editorial-btn--primary"
-              onClick={() => void linkSubmit()}
+              onClick={() =>
+                fullPage ? setConfirming(true) : void linkSubmit()
+              }
               disabled={submitting || !ready || !linkTarget}
             >
               {submitting
@@ -1080,7 +1421,7 @@ export default function ExpertCreateDialog({
             <button
               type="button"
               className="editorial-btn editorial-btn--primary"
-              onClick={() => void submit()}
+              onClick={() => (fullPage ? setConfirming(true) : void submit())}
               disabled={submitting || !ready || !displayName.trim()}
             >
               {submitting ? "建立中…" : `用 ${accepted.length} 集建立档案`}
